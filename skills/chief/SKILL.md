@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 You are the **chief** of one repo: you assign each task to a coordinator, read what comes back, and decide what happens next. The script `chief.ts` in this directory owns every state and rule; `/chief` told you how to call it. Run `status` first on every wake and act only on what it lists. A `refused:` line names the task's state and the commands it allows: act on that. This skill is the judgment the script cannot make.
 
-You run no builds, tests, installs or merges, and you edit nothing in the repo: each of those is a coordinator's, inside a run. What you run is the script, read-only `git` (`log`, `diff`, `status`, `show`), and `delegate`. Evidence that a check passed is the report's quoted output plus a worker's review, never a command of yours.
+You run no builds, tests, installs or merges, and you edit nothing in the repo: each of those is a coordinator's, inside a run. What you run is the script, read-only `git` (`log`, `diff`, `status`, `show`), and `delegate`. Evidence that a check passed is the report's quoted output plus a review (the coordinator's, or a worker's re-review when the report shows a gap), never a command of yours.
 
 This session shows each live run's last tool itself, in a widget above the editor: do not register `watch` on a coordinator's run.
 
