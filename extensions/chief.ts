@@ -12,8 +12,8 @@
 // While a run is live the chief's session shows a widget, one row per live task, with the last tool its coordinator
 // called, read from the run's stream at each look. That text is the widget's alone: it goes into no message,
 // notification or entry, so the wake says only to read `status`.
-// While it holds the lease the session says so: the editor's top border reads `♛ chief · <repo> · gen <n>` and the
-// tasks counted by state, the footer shows the counts, and the message that makes it the chief is drawn as one line.
+// While it holds the lease the session says so: the editor's top border reads `🐙 chief · <repo> · gen <n>`, the
+// footer shows the tasks counted by state, and the message that makes it the chief is drawn as one line.
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
@@ -198,11 +198,11 @@ export interface Paint {
 const plain: Paint = { border: (text) => text, label: (text) => text };
 
 /**
- * The chief's part of the editor's top border, `room` columns wide: `─ ♛ chief · me-pi · gen 4 ─────`. Too narrow
+ * The chief's part of the editor's top border, `room` columns wide: `─ 🐙 chief · me-pi · gen 4 ─────`. Too narrow
  * a pane shortens the name; undefined when not even `…` for it fits.
  */
 export function borderLabel({ name, generation }: Badge, room: number, paint = plain): string | undefined {
-	const label = (shown: string) => ` ♛ chief · ${shown} · gen ${generation} `;
+	const label = (shown: string) => ` 🐙 chief · ${shown} · gen ${generation} `;
 	const gap = (left: string) => room - 2 - visibleWidth(left);
 	let left = label(name);
 	for (let max = [...name].length - 1; gap(left) < 1 && max >= 1; max--) left = label(sanitize(name, max));
@@ -353,7 +353,7 @@ export function createChief({
 		 */
 		const showBadge = (chief: Held, tasks: StateView["tasks"]) => {
 			if (!ui) return;
-			ui.setStatus(KEY, ["♛ chief", counts(tasks)].filter(Boolean).join(" · "));
+			ui.setStatus(KEY, ["🐙 chief", counts(tasks)].filter(Boolean).join(" · "));
 			if (badge) return;
 			const { theme } = ui;
 			const name = sanitize(basename(chief.places.repo), 40);
