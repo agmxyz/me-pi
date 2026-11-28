@@ -1334,20 +1334,24 @@ test("no row kind draws a line wider than the terminal at widths 1 to 20", () =>
 	};
 	const piEdit = PI.edit;
 	PI.edit = { ...piEdit, renderCall: () => focusable };
-	const own = drawnRow("edit", { path: "a.ts" }, undefined, { expanded: true });
-	// Pi learns the row's height as it draws it, and then sends the click to the line under it.
-	assert.deepEqual(own.render(20).map(stripVTControlCharacters), ["", "mine"]);
-	const clicked = own.handleMouse({
-		type: "click",
-		button: "left",
-		x: 2,
-		y: 1,
-		screenX: 2,
-		screenY: 1,
-		width: 20,
-		height: 3,
-	} as any);
-	PI.edit = piEdit;
+	let clicked: any;
+	try {
+		const own = drawnRow("edit", { path: "a.ts" }, undefined, { expanded: true });
+		// Pi learns the row's height as it draws it, and then sends the click to the line under it.
+		assert.deepEqual(own.render(20).map(stripVTControlCharacters), ["", "mine"]);
+		clicked = own.handleMouse({
+			type: "click",
+			button: "left",
+			x: 2,
+			y: 1,
+			screenX: 2,
+			screenY: 1,
+			width: 20,
+			height: 3,
+		} as any);
+	} finally {
+		PI.edit = piEdit;
+	}
 	assert.equal(clicked?.focusTarget, focusable, "a click that takes focus gives it to Pi's component");
 	// The live area above the editor.
 	const slot = widgetSlot();
