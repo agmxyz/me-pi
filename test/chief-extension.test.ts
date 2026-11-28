@@ -230,6 +230,8 @@ function session(
 		},
 		/** The editor's lines at `width`, drawn by the factory set now in a TUI with no colours. */
 		drawEditor: (width = 80) => editor?.(TUI_STUB, EDITOR_THEME, {}).render(width),
+		/** An editor made by the factory set now, kept to be drawn again later. */
+		makeEditor: () => editor?.(TUI_STUB, EDITOR_THEME, {}) as any,
 		/** The chief's footer status; undefined while there is none. */
 		status: () => statuses.get("chief"),
 		/** The lines of the message `sent[index]`, drawn by the extension's renderer, collapsed or expanded. */
@@ -1616,6 +1618,13 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	assert.equal(lines[0], `─ ♛ chief · repo · gen 1 ${"─".repeat(35)}`);
 	assert.equal(visibleWidth(lines[0]), 60);
 	assert.equal(lines.at(-1), "─".repeat(60), "only the top border is drawn over");
+	// Pi embeds its working spinner in the top border of an editor that asks for it; the label goes after it.
+	const editor = a.makeEditor();
+	assert.equal(editor.embedWorkingStatus, true);
+	editor.setWorkingStatusIndicator({ renderInBorder: () => "⠏ Working", renderSpinnerInBorder: () => "⠏" });
+	assert.equal(editor.render(60)[0], `── ⠏ Working ── ♛ chief · repo · gen 1 ${"─".repeat(21)}`);
+	editor.setWorkingStatusIndicator(undefined);
+	assert.equal(editor.render(60)[0], lines[0]);
 	assert.equal(a.status(), "♛ chief");
 
 	// The counts change at the next look: every task, live or not, by state.
@@ -1715,6 +1724,15 @@ test("an editor another extension set is wrapped while the session is the chief,
 	b.setEditor(later);
 	await b.shutdown();
 	assert.equal(b.editor(), later);
+
+	// An extension that wrapped the chief's editor keeps drawing it after the session is not the chief: unlabelled.
+	const c = session("c", r.repo);
+	await c.chief();
+	const kept = c.makeEditor();
+	assert.match(kept.render(40)[0], /♛ chief · repo · gen 3/);
+	c.setEditor(() => kept);
+	await c.shutdown();
+	assert.equal(kept.render(40)[0], "─".repeat(40));
 });
 
 test("the message that makes a session the chief is drawn as one line, expands to all it says, and the model is given all of it", async (t) => {

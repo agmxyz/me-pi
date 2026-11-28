@@ -173,7 +173,7 @@ const others = (tasks: StateView["tasks"]) =>
 	joined(tally(tasks.filter((task) => !task.live)).sort(([a], [b]) => a.localeCompare(b)));
 
 /** Every task counted by state, the largest count first and ties in alphabetical order: `2 running · 1 asked`. */
-export const counts = (tasks: StateView["tasks"]) =>
+const counts = (tasks: StateView["tasks"]) =>
 	joined(tally(tasks).sort(([a, x], [b, y]) => y - x || a.localeCompare(b)));
 
 /** What the editor's top border names while this session is the chief: the repo's folder, the generation, the counts. */
@@ -258,7 +258,7 @@ interface Activation {
 }
 
 /** `chief of me-pi (generation 4) · guard on · ctrl+o for the rules`. */
-export const activationLine = ({ repo, generation, guard }: Activation, expandKey: string) =>
+const activationLine = ({ repo, generation, guard }: Activation, expandKey: string) =>
 	[
 		`chief of ${repo} (generation ${generation})`,
 		guard ? `guard ${guard}` : "no guard loaded",
@@ -335,12 +335,12 @@ export function createChief({
 		let tasks: StateView["tasks"] = [];
 		let widget: Widget | undefined;
 		/** Every task as the last look saw it while this session held the lease, and the editor that says so. */
-		let seen: StateView["tasks"] = [];
+		let lastTasks: StateView["tasks"] = [];
 		let badge: Badged | undefined;
 
 		/** The editor goes back to the one it was, unless another extension has replaced it since; the counts go. */
 		const hideBadge = () => {
-			seen = [];
+			lastTasks = [];
 			if (!badge) return;
 			const { factory, previous } = badge;
 			badge = undefined;
@@ -353,7 +353,7 @@ export function createChief({
 		 * extension set, and the counts in the footer. Called again, it shows the counts of `tasks`.
 		 */
 		const showBadge = (chief: Held, tasks: StateView["tasks"]) => {
-			seen = tasks;
+			lastTasks = tasks;
 			if (!ui) return;
 			ui.setStatus(KEY, ["♛ chief", counts(tasks)].filter(Boolean).join(" · "));
 			if (badge) return badge.tui?.requestRender();
@@ -361,32 +361,33 @@ export function createChief({
 			const name = sanitize(basename(chief.places.repo), 40);
 			// An editor that wraps this one after it is restored keeps drawing it: it then draws no label.
 			const label: Relabel = (line, border) =>
-				badge !== shown
+				badge !== drawn
 					? line
 					: labelBorder(
 							line,
-							{ name, generation: chief.generation, counts: counts(seen) },
+							{ name, generation: chief.generation, counts: counts(lastTasks) },
 							{ border, label: (text) => theme.fg("accent", text), counts: (text) => theme.fg("muted", text) },
 						);
 			const previous = ui.getEditorComponent();
-			const shown: Badged = {
+			const drawn: Badged = {
 				previous,
 				factory: (tui, editorTheme, keybindings) => {
-					shown.tui = tui;
+					drawn.tui = tui;
 					if (!previous) return new ChiefEditor(tui, editorTheme, keybindings, label);
-					// An editor another extension set keeps all it does; only its top border is drawn over.
+					// An editor another extension set keeps all it does; only its top border is drawn over, in a copy
+					// of its lines, so none it keeps is changed.
 					const editor: EditorComponent = previous(tui, editorTheme, keybindings);
 					const render = editor.render.bind(editor);
 					editor.render = (width) => {
-						const lines = render(width);
+						const lines = [...render(width)];
 						if (lines.length > 0) lines[0] = label(lines[0], (text) => editor.borderColor?.(text) ?? text);
 						return lines;
 					};
 					return editor;
 				},
 			};
-			badge = shown;
-			ui.setEditorComponent(shown.factory);
+			badge = drawn;
+			ui.setEditorComponent(drawn.factory);
 		};
 
 		const activityLines = (now: number) => {
