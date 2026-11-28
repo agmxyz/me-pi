@@ -1954,7 +1954,8 @@ test("cleanup of a row whose pane is already gone removes the worktree and close
 	const out = assertOk(f.run("cleanup"));
 	const effects = f.calls.filter((c) => EFFECT.test(c));
 	assert.deepEqual(
-		effects.filter((c) => c.includes(r5.id) || c.includes("t5")),
+		// The random temp root can hold "t5" and would let #6's calls in (#170), so it is left out.
+		effects.filter((c) => c.includes(r5.id) || c.replaceAll(ROOT, "<root>").includes("t5")),
 		[`git worktree remove ${r5.wt}`, "git branch -D feat/t5"],
 	);
 	assert.match(out, /Resources left:\n- #6 branch feat\/t6: kept, the PR is not merged$/);
