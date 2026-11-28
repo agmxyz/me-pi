@@ -85,9 +85,15 @@ interface Activity {
 	error?: string;
 }
 
-/** Reads what the run's stream gained since the last read, as `watch` reads a watch's stream. */
-function follow(path: string, seen: Activity) {
+/**
+ * Reads what the stream of the run in `runDir` gained since the last read, as `watch` reads a watch's stream. A
+ * failure is the row's to show, never the look's: the wake does not wait for the widget.
+ */
+function follow(runDir: string, seen: Activity) {
+	const path = join(runDir, "stream.jsonl");
 	try {
+		const dir = statSync(runDir, { throwIfNoEntry: false });
+		seen.since ??= dir?.birthtimeMs || undefined;
 		const { tool, next, skipped, rewritten } = readLastTool(path, seen.read);
 		if (rewritten) seen.tool = undefined;
 		if (tool) seen.tool = tool;
@@ -95,7 +101,8 @@ function follow(path: string, seen: Activity) {
 		if (rewritten || seen.tool) seen.unknown = undefined;
 		if (skipped && !seen.tool) seen.unknown = true;
 		seen.read = next;
-		seen.written = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+		// A run that has not created its stream yet is quiet from its directory's last change.
+		seen.written = (statSync(path, { throwIfNoEntry: false }) ?? dir)?.mtimeMs;
 		seen.error = undefined;
 	} catch (error) {
 		seen.error = sanitize((error as Error).message.split("\n")[0], 60);
@@ -242,9 +249,7 @@ export function createChief({
 					seen = { run: task.run };
 					activity.set(task.id, seen);
 				}
-				const runDir = runDirOf(dir, task.id, task.run);
-				seen.since ??= statSync(runDir, { throwIfNoEntry: false })?.birthtimeMs || undefined;
-				follow(join(runDir, "stream.jsonl"), seen);
+				follow(runDirOf(dir, task.id, task.run), seen);
 			}
 			tasks = view.tasks;
 			if (widget) return widget.tui?.requestRender();
@@ -252,18 +257,22 @@ export function createChief({
 			redraw.unref();
 			const drawn: Widget = { redraw };
 			widget = drawn;
-			ui?.setWidget(ACTIVITY, (tui, theme) => {
-				drawn.tui = tui;
-				return {
-					invalidate() {},
-					render(width: number) {
-						const { rows, dim } = activityLines(Date.now());
-						return [...rows, ...dim.map((line) => theme.fg("dim", line))].map((line) =>
-							truncateToWidth(line, width, "…"),
-						);
-					},
-				};
-			});
+			ui?.setWidget(
+				ACTIVITY,
+				(tui, theme) => {
+					drawn.tui = tui;
+					return {
+						invalidate() {},
+						render(width: number) {
+							const { rows, dim } = activityLines(Date.now());
+							return [...rows, ...dim.map((line) => theme.fg("dim", line))].map((line) =>
+								truncateToWidth(line, width, "…"),
+							);
+						},
+					};
+				},
+				{ placement: "belowEditor" },
+			);
 		};
 
 		/** The chief state of the repo `cwd` is in, or the script's refusal: `cwd` is in no git checkout. */
@@ -322,7 +331,13 @@ export function createChief({
 				return;
 			}
 			shown = undefined;
+			wake(chief, view);
+			// After the wake, so that nothing of the widget's can keep a wake from being sent.
 			showActivity(view);
+		};
+
+		/** Wakes the chief when a run is over, or past its deadline, that it was not woken for. */
+		const wake = (chief: Held, view: StateView) => {
 			const news = view.tasks.filter(
 				(task) => task.ended > (chief.ended.get(task.id) ?? 0) || (task.overdue && !chief.overdue.has(runOf(task))),
 			);

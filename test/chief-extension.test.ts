@@ -167,8 +167,9 @@ function session(
 		isIdle: () => self.idle,
 		ui: {
 			notify: (text: string, type: string) => notes.push({ text, type }),
-			setWidget: (key: string, content: typeof widget) => {
+			setWidget: (key: string, content: typeof widget, options?: object) => {
 				assert.equal(key, "chief-activity");
+				if (content) assert.deepEqual(options, { placement: "belowEditor" });
 				widget = content;
 			},
 			confirm: async (title: string, message: string) => {
@@ -1410,7 +1411,11 @@ test("the chief's widget shows one row per live task with its last tool, and fol
 		"⏵ alpha  run 1 · 0s · edit src/b.ts",
 		"⏵ beta  run 1 · 0s · write red .md",
 	]);
-	assert.ok(a.redraws() > 0, "a look draws the widget again");
+	const drawn = a.redraws();
+	t.mock.timers.tick(500);
+	assert.equal(a.redraws(), drawn, "nothing is drawn between ticks of the redraw timer");
+	t.mock.timers.tick(500);
+	assert.equal(a.redraws(), drawn + 1, "the redraw timer draws the ages again every second");
 
 	// A stream not written for a minute is quiet, by its mtime.
 	const old = new Date(Date.now() - 150_000);
@@ -1430,6 +1435,9 @@ test("the chief's widget shows one row per live task with its last tool, and fol
 	await tick(t);
 	assert.equal(a.widget(), undefined);
 	assert.equal(a.wakes().length, 3, "f1 and f2 at one look, then alpha, then beta");
+	const gone = a.redraws();
+	await tick(t, 2);
+	assert.equal(a.redraws(), gone, "the redraw timer stopped with the widget");
 	await a.shutdown();
 });
 
@@ -1460,6 +1468,13 @@ test("the widget caps its rows, and a run it reads again starts from nothing", a
 	writeFileSync(s.path, '{"type":"message_update"}\n');
 	await tick(t);
 	assert.match(a.widget()![0], / · no tool yet$/);
+	// A run whose directory cannot be read is shown so in its row; the wakes go on.
+	mkdirSync(join(r.state, "tasks", "t6", "runs"), { recursive: true });
+	writeFileSync(join(r.state, "tasks", "t6", "runs", "1"), "");
+	r.seed({ type: "launch-failed", task: "t1", run: 1, detail: "x" });
+	await tick(t);
+	assert.match(a.widget()![1], /^⏵ t6 {2}run 1 · \d+s · \? stream: ENOTDIR: not a directory/);
+	assert.equal(a.wakes().length, 1);
 	await a.shutdown();
 	assert.equal(a.widget(), undefined, "shutdown removes the widget");
 });
