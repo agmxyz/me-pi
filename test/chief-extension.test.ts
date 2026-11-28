@@ -14,7 +14,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -30,7 +30,7 @@ process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 // Whatever started these tests, the sessions in them are attended main sessions, started as any is.
 for (const name of ["ME_PI_UNATTENDED", "ME_PI_RUN", "ME_PI_GUARD"]) delete process.env[name];
 
-const { createChief, reconcileInChild } = await import("../extensions/chief.ts");
+const { borderLabel, createChief, labelBorder, reconcileInChild } = await import("../extensions/chief.ts");
 const { main, systemRunner } = await import("../skills/chief/chief.ts");
 const { default: registerGuard } = await import("../packages/pi-workers/extensions/guard.ts");
 
@@ -115,6 +115,10 @@ function session(
 	/** The activity widget as it was last set, and how often it was asked to draw itself again. */
 	let widget: ((tui: any, theme: any) => { render(width: number): string[] }) | undefined;
 	let redraws = 0;
+	/** The editor factory, the footer statuses and the message renderers as the extension last set them. */
+	let editor: ((tui: any, theme: any, keybindings: any) => { render(width: number): string[] }) | undefined;
+	const statuses = new Map<string, string>();
+	const renderers: Record<string, (message: any, options: any, theme: any) => any> = {};
 	/** The dialogs the session opened, and what the user answers: `confirm`, and each `input` in turn. */
 	const dialogs: { kind: string; title: string; message?: string }[] = [];
 	const self = {
@@ -140,6 +144,9 @@ function session(
 		},
 		sendMessage: (message: any, options: any) => {
 			sent.push({ message, options });
+		},
+		registerMessageRenderer: (customType: string, renderer: any) => {
+			renderers[customType] = renderer;
 		},
 		appendEntry: (customType: string, data: unknown) => {
 			entries.push({ customType, data });
@@ -172,6 +179,16 @@ function session(
 				if (content) assert.deepEqual(options, { placement: "aboveEditor" });
 				widget = content;
 			},
+			setStatus: (key: string, text: string | undefined) => {
+				assert.equal(key, "chief");
+				if (text === undefined) statuses.delete(key);
+				else statuses.set(key, text);
+			},
+			getEditorComponent: () => editor,
+			setEditorComponent: (factory: typeof editor) => {
+				editor = factory;
+			},
+			theme: { fg: (_color: string, text: string) => text },
 			confirm: async (title: string, message: string) => {
 				dialogs.push({ kind: "confirm", title, message });
 				return self.confirm();
@@ -206,12 +223,43 @@ function session(
 		widget: (width = 200) =>
 			widget?.({ requestRender: () => redraws++ }, { fg: (_color: string, text: string) => text }).render(width),
 		redraws: () => redraws,
+		/** The editor factory set now, which a test may replace as another extension would. */
+		editor: () => editor,
+		setEditor: (factory: typeof editor) => {
+			editor = factory;
+		},
+		/** The editor's lines at `width`, drawn by the factory set now in a TUI with no colours. */
+		drawEditor: (width = 80) => editor?.(TUI_STUB, EDITOR_THEME, {}).render(width),
+		/** The chief's footer status; undefined while there is none. */
+		status: () => statuses.get("chief"),
+		/** The lines of the message `sent[index]`, drawn by the extension's renderer, collapsed or expanded. */
+		drawMessage: (index: number, expanded = false, width = 200) => {
+			const { message } = sent[index];
+			const options = { expanded, outputPad: 0, keyText: () => "ctrl+o", keyHint: () => "" };
+			const lines: string[] | undefined = renderers[message.customType]?.(message, options, PLAIN)?.render(width);
+			// Pi's text components pad each line to the width.
+			return lines?.map((line) => line.trimEnd());
+		},
 		dialogs,
 		asUser,
 		/** The wakes sent: the messages that start a turn. */
 		wakes: () => sent.filter(({ options }) => options?.triggerTurn),
 	});
 }
+
+/** A theme with no colours, a TUI that only counts nothing, and an editor theme as Pi gives an editor factory. */
+const PLAIN = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text };
+const TUI_STUB = { terminal: { rows: 40, columns: 80 }, requestRender() {} };
+const EDITOR_THEME = {
+	borderColor: (text: string) => text,
+	selectList: {
+		selectedPrefix: (text: string) => text,
+		selectedText: (text: string) => text,
+		description: (text: string) => text,
+		scrollInfo: (text: string) => text,
+		noMatch: (text: string) => text,
+	},
+};
 
 /** Lets `looks` looks of the chief's timer run to their end, one at a time. */
 async function tick(t: { mock: { timers: { tick(ms: number): void } } }, looks = 1) {
@@ -1552,4 +1600,158 @@ test("the widget goes when the lease is lost, and comes at the first look of a c
 	assert.equal(a.widget(), undefined);
 	assert.match(a.notes.at(-1)!.text, /no longer holds the chief lease/);
 	await a.shutdown();
+});
+
+test("while it holds the lease, the editor's top border names the chief, its repo, generation and tasks, and the footer counts them", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	assert.equal(a.editor(), undefined);
+	await a.start();
+	assert.equal(a.editor(), undefined, "a session that is not the chief keeps Pi's editor");
+	assert.equal(a.status(), undefined);
+
+	await a.chief();
+	const lines = a.drawEditor(60)!;
+	assert.equal(lines[0], `─ ♛ chief · repo · gen 1 ${"─".repeat(35)}`);
+	assert.equal(visibleWidth(lines[0]), 60);
+	assert.equal(lines.at(-1), "─".repeat(60), "only the top border is drawn over");
+	assert.equal(a.status(), "♛ chief");
+
+	// The counts change at the next look: every task, live or not, by state.
+	r.seed(...r.launch("alpha", r.repo, "main", LIVE), ...r.launch("beta", r.worktree, "wt", LIVE));
+	r.seed({ type: "run-started", task: "alpha", run: 1, wrapper: LIVE, pi: LIVE });
+	r.seed({ type: "run-started", task: "beta", run: 1, wrapper: LIVE, pi: LIVE });
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	await tick(t);
+	assert.equal(a.drawEditor(60)![0], `─ ♛ chief · repo · gen 1 ${"─".repeat(12)} 2 running · 1 queued ─`);
+	assert.equal(a.status(), "♛ chief · 2 running · 1 queued");
+	r.seed({ type: "cancel", task: "beta" });
+	await tick(t);
+	assert.equal(a.drawEditor(70)![0], `─ ♛ chief · repo · gen 1 ${"─".repeat(9)} 1 queued · 1 running · 1 stopping ─`);
+	assert.equal(a.status(), "♛ chief · 1 queued · 1 running · 1 stopping");
+	await a.shutdown();
+});
+
+test("in a narrow pane the border drops the counts first, then shortens the name, and is stripped of control characters", () => {
+	const badge = { name: "me-pi", generation: 4, counts: "2 running · 1 asked" };
+	assert.equal(borderLabel(badge, 60), `─ ♛ chief · me-pi · gen 4 ${"─".repeat(12)} 2 running · 1 asked ─`);
+	assert.equal(borderLabel(badge, 51), "─ ♛ chief · me-pi · gen 4 ─── 2 running · 1 asked ─");
+	// Counts that would leave less than three `─` go first.
+	assert.equal(borderLabel(badge, 50), `─ ♛ chief · me-pi · gen 4 ${"─".repeat(24)}`);
+	assert.equal(borderLabel(badge, 28), "─ ♛ chief · me-pi · gen 4 ──");
+	// Then the name is shortened, to one `…` at the least; below that the border is Pi's alone.
+	assert.equal(borderLabel(badge, 27), "─ ♛ chief · me-… · gen 4 ──");
+	assert.equal(borderLabel(badge, 24), "─ ♛ chief · … · gen 4 ──");
+	assert.equal(borderLabel(badge, 23), undefined);
+	for (let width = 24; width < 70; width++) assert.equal(visibleWidth(borderLabel(badge, width)!), width, `${width}`);
+	assert.equal(labelBorder("─".repeat(10), badge), "─".repeat(10), "too narrow: the border as Pi drew it");
+	// What Pi drew at the left of the border, its working spinner, stays, and the label takes the `─` after it.
+	assert.equal(
+		labelBorder(`── ⠏ Working ${"─".repeat(67)}`, badge),
+		`── ⠏ Working ── ♛ chief · me-pi · gen 4 ${"─".repeat(18)} 2 running · 1 asked ─`,
+	);
+	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(28)}`, badge), `── ⠏ Working ── ♛ chief · me-… · gen 4 ──`);
+
+	// A repo folder's control characters never reach the terminal.
+	const r = repository();
+	const named = join(dirname(r.repo), "a\u001b[31mb\u0007c");
+	mkdirSync(named);
+	git(named, "init", "-q", "-b", "main");
+	git(named, "commit", "-q", "--allow-empty", "-m", "first");
+	return (async () => {
+		const a = session("a", named);
+		await a.chief();
+		assert.equal(a.drawEditor(40)![0], `─ ♛ chief · ab c · gen 1 ${"─".repeat(15)}`);
+		await a.shutdown();
+	})();
+});
+
+test("the editor and the footer go back to what they were on release, on the lease's loss and at the session's end", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	// Released: the session ends, as it does on exit and on /reload.
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.notEqual(a.editor(), undefined);
+	assert.equal(a.status(), "♛ chief");
+	await a.shutdown();
+	assert.equal(a.editor(), undefined, "Pi's own editor again");
+	assert.equal(a.status(), undefined);
+	assert.equal(leaseOf(r.repo), undefined, "and the lease was released");
+
+	// Lost: the user took the lease over for another session.
+	const b = session("b", r.repo);
+	await b.chief();
+	r.seed({ type: "lease-claimed", session: "c", generation: 3, holder: LIVE, takeover: true });
+	await tick(t);
+	assert.match(b.notes.at(-1)!.text, /no longer holds the chief lease/);
+	assert.equal(b.editor(), undefined);
+	assert.equal(b.status(), undefined);
+	await b.shutdown();
+});
+
+test("an editor another extension set is wrapped while the session is the chief, and is the editor again after", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	// Another extension's editor: its own text, its own borders.
+	const theirs = () => ({ render: (width: number) => ["═".repeat(width), "their text", "═".repeat(width)] });
+	a.setEditor(theirs);
+	await a.chief();
+	assert.notEqual(a.editor(), theirs);
+	// Its border holds no run of `─`, so there is no room for the label; its text and its other lines stay.
+	assert.deepEqual(a.drawEditor(40), ["═".repeat(40), "their text", "═".repeat(40)]);
+	const dashed = () => ({ render: (width: number) => ["─".repeat(width), "their text", "~".repeat(width)] });
+	await a.shutdown();
+	assert.equal(a.editor(), theirs, "their editor, not Pi's, once the session is not the chief");
+
+	const b = session("b", r.repo);
+	b.setEditor(dashed);
+	await b.chief();
+	assert.deepEqual(b.drawEditor(40), [`─ ♛ chief · repo · gen 2 ${"─".repeat(15)}`, "their text", "~".repeat(40)]);
+	// An extension that replaced the editor since keeps it: only the chief's own editor is taken back.
+	const later = () => ({ render: (width: number) => ["later".padEnd(width)] });
+	b.setEditor(later);
+	await b.shutdown();
+	assert.equal(b.editor(), later);
+});
+
+test("the message that makes a session the chief is drawn as one line, expands to all it says, and the model is given all of it", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo, { guard: true });
+	await a.chief();
+	const told = a.sent.find(({ message }) => message.details?.activation)!;
+	assert.equal(a.sent.indexOf(told), 0);
+	const index = a.sent.indexOf(told);
+	assert.deepEqual(a.drawMessage(index), ["chief of repo (generation 1) · guard on · ctrl+o for the rules"]);
+	// Expanded: the line, then every line the model was given.
+	const content: string = told.message.content;
+	assert.deepEqual(a.drawMessage(index, true, 2000), [
+		"chief of repo (generation 1) · guard on · ctrl+o for the rules",
+		...content.split("\n"),
+	]);
+	// The model's content is what it was: the full text, which begins as it did.
+	assert.match(content, /^This session is the chief of \S+repo \(generation 1\)\.\nRead \S+SKILL\.md now/);
+	assert.equal(content.split("\n").length, 8);
+	// Collapsed, it is one line at every width.
+	assert.equal(a.drawMessage(index, false, 20)!.length, 1);
+	assert.ok(visibleWidth(a.drawMessage(index, false, 20)![0]) <= 20);
+
+	// After /guard off it says so; every other message of the chief is drawn as Pi draws it.
+	await a.guard("off");
+	await a.chief();
+	const again = a.sent.findLastIndex(({ message }) => message.details?.activation);
+	assert.deepEqual(a.drawMessage(again), ["chief of repo (generation 1) · guard off · ctrl+o for the rules"]);
+	const other = a.sent.findIndex(({ message }) => !message.details);
+	assert.match(a.sent[other].message.content, /^The user typed `\/guard off`/);
+	assert.equal(a.drawMessage(other), undefined);
+
+	// A session that loads no guard says so.
+	const b = session("b", repository().repo);
+	await b.chief();
+	assert.deepEqual(b.drawMessage(0), ["chief of repo (generation 1) · no guard loaded · ctrl+o for the rules"]);
+	await a.shutdown();
+	await b.shutdown();
 });
