@@ -919,7 +919,7 @@ const SUMMARIES: Record<string, Summarize> = {
 			if (dir !== HERE) place = dir;
 		}
 		const { first, rest } = commandLines(printable(command));
-		const more = rest.length > 0 ? ` ⏎${rest.length}` : "";
+		const more = rest.length > 0 ? ` +${rest.length} more` : "";
 		// The prompt is dim so the eye lands on the command.
 		const head = (room: number) =>
 			theme.fg("dim", "$ ") +
