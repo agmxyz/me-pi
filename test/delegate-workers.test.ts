@@ -626,7 +626,14 @@ test("a delegate.json costCapUsd is the hard cost cap", { timeout: 20000 }, asyn
 		env: { FAKE_PI_MODE: "expensive", FAKE_PI_COST: "11" },
 		limits: { timeoutSecs: 1.5 },
 	});
-	assert.match(text(await run(under.tool, { role: "general", task: "x" })), /^✗ stopped: timeout after 1\.5s\n/);
+	const timedOut = await run(under.tool, { role: "general", task: "x" });
+	assert.match(text(timedOut), /^✗ stopped: timeout after 1\.5s\n/);
+	// $11 is past the $9.60 wrap-up share of the $12 cap but under the cap itself.
+	const facts = timedOut.details.round1[0].provenance[0].stopFacts.map((f) => [f.cause, f.resource]);
+	assert.deepEqual(
+		facts.filter(([, resource]) => resource.endsWith("cost")),
+		[["wrap-up-limit", "tool-cost"]],
+	);
 	const over = setup(t, { config, env: { FAKE_PI_MODE: "expensive", FAKE_PI_COST: "12" } });
 	assert.match(text(await run(over.tool, { role: "general", task: "x" })), /^✗ stopped: cost cap \$12 reached\n/);
 });

@@ -234,7 +234,7 @@ test("ledger: with the cost cap off, no cost fact or stop at any cost; time limi
 				delayMs: 1,
 				errorMessage: "temporary provider failure",
 			},
-			reply("answer"),
+			reply("answer", { cost: 1_000_000 }),
 		],
 		{ budget },
 	);
@@ -242,7 +242,7 @@ test("ledger: with the cost cap off, no cost fact or stop at any cost; time limi
 	const facts = (p) => p.stopFacts.map((f) => [f.cause, f.resource]);
 	assert.deepEqual(facts(provenance), [["provider-retry-classified", "provider"]]);
 	assert.equal(result.failure, undefined);
-	assert.ok(result.usage.cost.total > 2_000_000, "the handback still reports cost");
+	assert.ok(result.usage.cost.total >= 3_000_000, "the handback still reports cost");
 
 	const late = ledgerFor(
 		[
@@ -257,6 +257,7 @@ test("ledger: with the cost cap off, no cost fact or stop at any cost; time limi
 		],
 		{ budget: { ...budget, toolDeadline: Date.now() - 1 }, exit: 1 },
 	);
+	assert.deepEqual(late.kills, []);
 	assert.deepEqual(facts(late.provenance), [
 		["provider-retry-classified", "provider"],
 		["wrap-up-limit", "tool-time"],
