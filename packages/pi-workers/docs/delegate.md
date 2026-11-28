@@ -66,6 +66,19 @@ Optional model pools live at `~/.pi/agent/delegate.json`. Without a file, worker
 
 Optional top-level `readOnlySkills` lists the skills read-only workers see in their prompt and can load with `Skill`, for example `["code-review", "codebase-design", "diagnosing-bugs", "domain-modeling", "research", "writing-for-agents", "pr"]`; without it they see all discovered skills. A listed name that Pi did not discover is ignored.
 
+Optional top-level `costCapUsd` sets the hard cap on Pi's estimated cost per worker run, for every role: a positive number of USD, or `false` to turn the cost cap off; without it the cap is $5. Tool calls are still blocked at 80% of the cap (see [Limits](#limits)). With a subscription (for example `claude-code` or `openai-codex`), Pi's cost is an estimate at API list prices, not a charge, so a subscription-only setup can rely on the time limits alone:
+
+```json
+{
+  "version": 3,
+  "scout": { "models": [] },
+  "worker": { "models": [] },
+  "costCapUsd": false
+}
+```
+
+With the cap off, time limits, the `scout` tool-call limit and infra retries are unchanged, and handbacks still report cost. Any other value (`0`, a negative number, a string, `true`, `null`) fails every call with an error naming `costCapUsd`. A running session must `/reload` before you add the key: older code rejects unknown keys, so a session that has not reloaded fails every `delegate` call.
+
 Only `"version": 3` is accepted; an older config (v1 `{ "models": [...], "default": ... }` or v2 string-list pools) fails with an error until it is rewritten in this shape. Replace the example IDs with models available to your Pi installation: a ref may be `provider/id` or, as with Pi's `--model`, a bare model id when exactly one logged-in provider offers it (for example `z-ai/glm-5.3-flash` resolves to `openrouter/z-ai/glm-5.3-flash`); workers get the resolved `provider/id`; an ambiguous ref fails the call, and a ref Pi's catalog does not match passes through unchanged for Pi to resolve. Each entry needs a `thinking` value: scout entries accept `low` or `off`; worker entries accept `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Optional pool-level `thinking` sets the level for models without a per-model entry; if omitted, the session level is used. `scout` serves scouts; `worker` serves `general`. Pools are role defaults, not allowlists. The first entry is the role's default model, also for concurrent calls; later entries are not a failover sequence. They set the thinking level when a run names that model. The coordinator is not told the pool, so a later entry runs only when you ask for it by name, for example "review this with Sonnet".
 
 The `review` pool was removed: a config that still has a `review` key fails every call with an error pointing here, and the file is never rewritten. To migrate, move the `review.models` entries not already listed into `worker.models` after the first entry, delete `review`, and `/reload`. For a second-opinion review, pass `runs: [{ model: "<review model>" }]`.
@@ -96,7 +109,7 @@ This is not a sandbox: Pi extensions and the coordinator's Bash run with Pi's op
 
 ### Limits
 
-Workers have hard time limits of 5 minutes for `scout` and 15 minutes for `general`; each run has a nominal $5 cost cap. Pi-reported cost is an estimate; it may be absent or overshoot and is not billing authorization. Tool calls are blocked at 80% of the time or cost limit to prompt a final answer; a worker that ignores three such blocks is terminated on the next blocked call. A worker with `output: true` can still `write` into its own output directory after that point, and each such write counts as one of the three. `scout` alone is capped at 60 tool calls; `general` has no attempt-count gate and remain subject to the time and cost gates. At most four workers can run at once across calls. Workers are asked for answers under ~300 words; an answer over 4 KiB reaches the main session as its head, `[N bytes cut]`, up to three cut `BLOCKED:` lines, and its last 600 bytes, with a path to the full answer. Changed limits take effect only after the runtime loads them. These limits do not make execution safe; per-invocation guard and resource limits remain enforced, and further attempts follow [Coordinator recovery](#coordinator-recovery). The coordinator itself has no cap: whoever started it watches for one that is stuck or looping.
+Workers have hard time limits of 5 minutes for `scout` and 15 minutes for `general`; each run has a nominal cost cap (default $5, configurable with [`costCapUsd`](#configure-model-pools), or off). Pi-reported cost is an estimate; it may be absent or overshoot and is not billing authorization. Tool calls are blocked at 80% of the time or cost limit to prompt a final answer; a worker that ignores three such blocks is terminated on the next blocked call. A worker with `output: true` can still `write` into its own output directory after that point, and each such write counts as one of the three. `scout` alone is capped at 60 tool calls; `general` has no attempt-count gate and remain subject to the time and cost gates. At most four workers can run at once across calls. Workers are asked for answers under ~300 words; an answer over 4 KiB reaches the main session as its head, `[N bytes cut]`, up to three cut `BLOCKED:` lines, and its last 600 bytes, with a path to the full answer. Changed limits take effect only after the runtime loads them. These limits do not make execution safe; per-invocation guard and resource limits remain enforced, and further attempts follow [Coordinator recovery](#coordinator-recovery). The coordinator itself has no cap: whoever started it watches for one that is stuck or looping.
 
 ### Infra failures
 

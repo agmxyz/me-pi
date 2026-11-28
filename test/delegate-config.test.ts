@@ -184,7 +184,7 @@ test("an implementSkills key fails with a migration pointer before any worker st
 	writeFileSync(path, JSON.stringify({ ...base, implementSkils: ["tdd"] }));
 	assert.throws(
 		() => loadModelSet(path),
-		/unknown key\(s\) implementSkils \(allowed: version, scout, worker, readOnlySkills\)/,
+		/unknown key\(s\) implementSkils \(allowed: version, scout, worker, readOnlySkills, costCapUsd\)/,
 	);
 });
 test("v3 model configs validate per-model thinking", (t) => {
@@ -241,6 +241,31 @@ test("v3 model configs validate per-model thinking", (t) => {
 		assert.equal(res.isError, true);
 		assert.match(text(res), /scout\.models must be an array/);
 	});
+});
+
+test("costCapUsd takes a positive number or false; omitted keeps the default; anything else names the key", () => {
+	const base = { version: 3, scout: { models: [] }, worker: { models: [] } };
+	const write = (content: string) => {
+		const path = scratch("cost-cap-delegate.json");
+		writeFileSync(path, content);
+		return path;
+	};
+	assert.equal(loadModelSet(write(JSON.stringify(base))).costCapUsd, undefined);
+	assert.equal(loadModelSet(write(JSON.stringify({ ...base, costCapUsd: 12 }))).costCapUsd, 12);
+	assert.equal(loadModelSet(write(JSON.stringify({ ...base, costCapUsd: 0.5 }))).costCapUsd, 0.5);
+	assert.equal(loadModelSet(write(JSON.stringify({ ...base, costCapUsd: false }))).costCapUsd, false);
+	const json = JSON.stringify(base).slice(0, -1);
+	for (const literal of ["0", "-1", "1e999", "-1e999", '"5"', "true", "null", "[]", "{}"]) {
+		assert.throws(
+			() => loadModelSet(write(`${json},"costCapUsd":${literal}}`)),
+			/delegate config .*\.costCapUsd must be a positive number of USD, or false to turn the cost cap off$/,
+			literal,
+		);
+	}
+	assert.throws(
+		() => loadModelSet(write(JSON.stringify({ ...base, costCap: 5 }))),
+		/unknown key\(s\) costCap \(allowed: version, scout, worker, readOnlySkills, costCapUsd\)/,
+	);
 });
 
 test("a review pool fails with a migration pointer before any worker starts, without rewriting the file", async (t) => {

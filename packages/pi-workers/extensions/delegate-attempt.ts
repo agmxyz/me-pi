@@ -86,13 +86,19 @@ export interface AttemptBudget {
 	/** The role's configured time limit, named in the timeout message; retries keep `hardDeadline`, so time left shrinks. */
 	limitSecs: number;
 	hardDeadline: number;
-	/** The role's configured cost cap, named in the cost-cap message; retries lower `hardCostCapUsd` by what was spent. */
-	limitCostUsd: number;
-	hardCostCapUsd: number;
+	/**
+	 * The configured cost cap, named in the cost-cap message; retries lower `hardCostCapUsd` by what was spent.
+	 * null cost fields mean the cost cap is off: no cost fact or stop.
+	 */
+	limitCostUsd: number | null;
+	hardCostCapUsd: number | null;
 	toolDeadline: number;
-	toolCostCapUsd: number;
+	toolCostCapUsd: number | null;
 	toolCalls: number | null;
 }
+
+/** Whether `cost` reached `cap`; a null cap (cost cap off) is never reached. */
+const reached = (cost: number, cap: number | null): boolean => cap !== null && cost >= cap;
 
 function toolLabel(name: string): string {
 	const label = name
@@ -443,8 +449,8 @@ export function createAttemptLedger({
 			if (now >= budget.hardDeadline) retainParentFact("hard-timeout", "hard-time");
 			if (now >= budget.toolDeadline) retainParentFact("wrap-up-limit", "tool-time");
 			const spentCost = costOf(result.usage);
-			if (spentCost >= budget.hardCostCapUsd) retainParentFact("hard-cost-limit", "hard-cost");
-			if (spentCost >= budget.toolCostCapUsd) retainParentFact("wrap-up-limit", "tool-cost");
+			if (reached(spentCost, budget.hardCostCapUsd)) retainParentFact("hard-cost-limit", "hard-cost");
+			if (reached(spentCost, budget.toolCostCapUsd)) retainParentFact("wrap-up-limit", "tool-cost");
 			if (job.role === "scout" && budget.toolCalls !== null && (result.toolCallCount ?? 0) >= budget.toolCalls)
 				retainParentFact("wrap-up-limit", "tool-calls");
 			return;
@@ -472,8 +478,8 @@ export function createAttemptLedger({
 		// enforcing hard cost: stopping the child may prevent its later auto_retry_start event.
 		if (msg.stopReason !== "stop") {
 			const currentCost = costOf(result.usage);
-			if (currentCost >= budget.toolCostCapUsd) retainParentFact("wrap-up-limit", "tool-cost");
-			if (currentCost >= budget.hardCostCapUsd) {
+			if (reached(currentCost, budget.toolCostCapUsd)) retainParentFact("wrap-up-limit", "tool-cost");
+			if (reached(currentCost, budget.hardCostCapUsd)) {
 				retainParentFact("hard-cost-limit", "hard-cost");
 				stop(`cost cap $${budget.limitCostUsd} reached`);
 			}

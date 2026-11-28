@@ -76,6 +76,12 @@ test("workerLaunch builds a scout's read-only args and protocol env", () => {
 	assert.deepEqual(read.skills, ["pr"]);
 	assert.deepEqual(read.budget, BUDGET);
 	assert.deepEqual(read.identity, { jobId: "job-1", attempt: 2 });
+	const off = { ...BUDGET, cost: null };
+	const offEnv = workerLaunch(job, { run: { thinking: "low" }, outDir: undefined, attemptIndex: 1, budget: off }).env;
+	assert.equal(offEnv.ME_PI_BUDGET, '{"tools":60,"deadline":1700000000000,"cost":null}');
+	assert.deepEqual(readWorkerEnv(offEnv).budget, off);
+	for (const raw of ['{"tools":60,"deadline":1}', '{"tools":60,"deadline":1,"cost":"4"}'])
+		assert.throws(() => readWorkerEnv({ ...offEnv, ME_PI_BUDGET: raw }), /invalid ME_PI_BUDGET/, raw);
 });
 
 test("workerLaunch keeps the coordinator's supervisor status variables from every worker", () => {
