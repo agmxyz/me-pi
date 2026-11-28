@@ -13,9 +13,8 @@ process.env.TMPDIR = ROOT;
 process.env.PI_CODING_AGENT_DIR = join(ROOT, "agent");
 process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 
-const { assess, createWatch, duration, readLastTool, runPs, sanitizeLabel, STREAM_MAX_READ } = await import(
-	"../extensions/watch.ts"
-);
+const { assess, createWatch, duration, runPs, sanitizeLabel } = await import("../extensions/watch.ts");
+const { readLastTool, STREAM_MAX_READ } = await import("../extensions/lib/pi-stream.ts");
 type Ps = Awaited<ReturnType<typeof runPs>>;
 
 const INTERVAL = 1000;
