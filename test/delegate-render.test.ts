@@ -509,7 +509,8 @@ test("no delegate row draws a line wider than the terminal at widths 1 to 20", (
 		),
 	};
 	for (const [kind, component] of Object.entries(rows)) {
-		const over = [];
+		// A row that draws nothing proves nothing about its width.
+		const over = component.render(20).length > 0 ? [] : ["draws nothing at width 20"];
 		for (let width = 1; width <= 20; width++)
 			for (const line of component.render(width))
 				if (visibleWidth(line) > width) over.push(`${width}: ${strip(line)}`);

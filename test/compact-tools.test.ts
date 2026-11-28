@@ -1185,19 +1185,24 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	}
 });
 
-/** Every line a component draws at each width from 1 to 20 that is wider than that width. */
+/**
+ * Every line a component draws at each width from 1 to 20 that is wider than that width, or a note that it
+ * draws nothing at width 20: a row that draws nothing proves nothing about its width.
+ */
 function overWide(render: (width: number) => string[]): string[] {
-	const found: string[] = [];
+	const found: string[] = render(20).length > 0 ? [] : ["draws nothing at width 20"];
 	for (let width = 1; width <= 20; width++)
 		for (const line of render(width))
 			if (visibleWidth(line) > width) found.push(`${width}: ${JSON.stringify(stripVTControlCharacters(line))}`);
 	return found;
 }
 /** A row as Pi's own row component draws it at a width, every line kept as drawn. */
+let sweepRows = 0;
 function drawnRow(name: string, args: any, result?: any, { expanded = false, partial = false } = {}) {
+	// An id of its own: the module's transcript, which earlier tests filled, has no call with it.
 	const component = new ToolExecutionComponent(
 		name,
-		"call-1",
+		`sweep-${sweepRows++}`,
 		args,
 		{},
 		resolver(name, () => PI[name]),
@@ -1249,6 +1254,12 @@ test("no row kind draws a line wider than the terminal at widths 1 to 20", () =>
 			{ content: text("Could not find the text"), isError: true },
 		],
 		["write", "write", { path: `${"dir/".repeat(10)}a.ts`, content: numbered(9) }, { content: text("ok") }],
+		[
+			"write failed",
+			"write",
+			{ path: "a.ts", content: numbered(9) },
+			{ content: text(`EACCES: permission denied ${"x".repeat(40)}`), isError: true },
+		],
 		["write expanded", "write", { path: "a.ts", content: numbered(9) }, { content: text("ok") }, { expanded: true }],
 		["Skill", "Skill", { name: "tdd".repeat(10) }, { content: text("loaded") }],
 		["Skill failed", "Skill", { name: "tdd" }, { content: text("no such skill ".repeat(5)), isError: true }],
@@ -1285,7 +1296,24 @@ test("no row kind draws a line wider than the terminal at widths 1 to 20", () =>
 	s.step([ran("ls", "a"), ["sweepStep", {}, { content: text("ok"), details: { title: "Find it ".repeat(5) } }]]);
 	s.step([ran("rg greet", "a"), ["sweepPlan", {}, { content: text("ok") }]]);
 	s.step([edited, ran("make", "Error: boom\n\nCommand exited with code 1", { isError: true })]);
+	s.step([
+		ran("make", "ok"),
+		ran("npm run lint", `Error: ${"lint ".repeat(20)}\n\nCommand exited with code 1`, { isError: true }),
+	]);
+	s.step([ran("true", "")]);
 	s.reply("done");
+	const narrow = s
+		.rows()
+		.flatMap((row: any) => row.render(20).map((line: string) => stripVTControlCharacters(line).trim()));
+	for (const line of [
+		"▸ Find it Find it …",
+		"⋮ 1 call, nothing …",
+		"✓ plan 2/5 2/5 2/5…",
+		"✗ $ make · exit 1 …",
+		"✗ $ npm r… · exit 1",
+		"│ Error: lint lint",
+	])
+		assert.ok(narrow.includes(line), `${line} in ${JSON.stringify(narrow)}`);
 	assert.deepEqual(
 		overWide((width) => s.rows().flatMap((row: any) => row.render(width))),
 		[],
@@ -1297,6 +1325,30 @@ test("no row kind draws a line wider than the terminal at widths 1 to 20", () =>
 		[],
 		"every row expanded",
 	);
+	// Pi's own rendering, cut to the width, still takes a click and the focus it gives.
+	const focusable = {
+		invalidate() {},
+		render: () => ["mine"],
+		handleInput() {},
+		handleMouse: () => ({ handled: true, focus: true }),
+	};
+	const piEdit = PI.edit;
+	PI.edit = { ...piEdit, renderCall: () => focusable };
+	const own = drawnRow("edit", { path: "a.ts" }, undefined, { expanded: true });
+	// Pi learns the row's height as it draws it, and then sends the click to the line under it.
+	assert.deepEqual(own.render(20).map(stripVTControlCharacters), ["", "mine"]);
+	const clicked = own.handleMouse({
+		type: "click",
+		button: "left",
+		x: 2,
+		y: 1,
+		screenX: 2,
+		screenY: 1,
+		width: 20,
+		height: 3,
+	} as any);
+	PI.edit = piEdit;
+	assert.equal(clicked?.focusTarget, focusable, "a click that takes focus gives it to Pi's component");
 	// The live area above the editor.
 	const slot = widgetSlot();
 	handlers.agent_start({}, slot.ctx);

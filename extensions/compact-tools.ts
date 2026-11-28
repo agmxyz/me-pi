@@ -27,6 +27,7 @@ import {
 	type Component,
 	getCapabilities,
 	hyperlink,
+	MouseRegion,
 	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -471,12 +472,20 @@ const lines = (render: (width: number) => string[], invalidate = () => {}): Comp
 	invalidate,
 	render: (width) => render(width).map((line) => truncateToWidth(line, width, "…")),
 });
-/** A component with its lines cut to the width it got. */
-const cut = (child: Component) =>
-	lines(
-		(width) => child.render(width),
-		() => child.invalidate(),
-	);
+/**
+ * A component with its lines cut to the width it got. Cutting moves no line, so mouse events reach it as Pi's
+ * own wrapper passes them, and a click that takes focus gives it to the component.
+ */
+const cut = (child: Component): Component => {
+	const region = new MouseRegion(child, () => undefined);
+	return {
+		...lines(
+			(width) => child.render(width),
+			() => child.invalidate(),
+		),
+		handleMouse: (event) => region.handleMouse(event),
+	};
+};
 
 /**
  * Text as one terminal row may show it: no escape sequences, and no control characters such as a carriage
