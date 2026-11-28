@@ -45,7 +45,7 @@ The per-task policy, fixed when the task starts, for how accepted work finishes:
 _Avoid_: Finish mode, task mode, batch mode, PR mode
 
 **PR delivery**:
-The landing in which a coordinator takes a pull request to green, the gate replaces acceptance, and the chief merges into a spec branch or the user approves the merge into `main`.
+The landing in which a coordinator takes a pull request to green, the gate replaces acceptance, and the merge is the chief's into a spec branch and the user's into `main`.
 _Avoid_: Batch mode, PR mode
 
 **Chief lease**:

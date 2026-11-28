@@ -2,7 +2,7 @@
 
 On 2026-11-27 we decided that a session holding the chief lease is blocked from `edit` and `write` everywhere in the repo, and that a one-line fix, a glossary term or an ADR is a task for a coordinator like any other change. The chief keeps its working memory in its state directory outside the repo, and runs no builds, tests, installs or merges. The chief exists to keep one conversation and one picture of the repo; an allowance for trivial fixes is where delegation erodes, and a chief that edits becomes a second writer beside its coordinators.
 
-On 2026-11-28 the merge prohibition was superseded by [ADR 0006](0006-script-merges-gated-pull-requests.md): the chief's script merges gated pull requests under the conditions there. The other prohibitions remain.
+On 2026-11-28 the merge prohibition was superseded by [ADR 0006](0006-script-merges-gated-pull-requests.md): the chief's script merges gated pull requests under the conditions there. **(proposed, 2026-11-29)** The script may also run the repo's configured setup command, including an install: this is the user's configuration, not the chief's choice. The other prohibitions remain.
 
 ## Considered options
 

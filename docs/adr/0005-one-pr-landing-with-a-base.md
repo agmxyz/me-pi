@@ -11,4 +11,4 @@ On 2026-11-28 we decided that PR delivery is one landing, fixed at launch with i
 ## Consequences
 
 - One task has one worktree, branch and PR; the base is fixed at launch.
-- The four landings remain available, with `pr` the default for changes where supported.
+- The four landings remain available, with `pr` the default for any change; local landings remain for local work and repos without GitHub.
