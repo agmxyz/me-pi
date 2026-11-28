@@ -25,7 +25,7 @@ Install pi-workers with its command, then restart Pi or run `/reload`. For the o
 { "packages": [{ "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/steps.ts", "extensions/minimal-footer.ts"] }] }
 ```
 
-Without a filter, `pi install git:github.com/agmxyz/me-pi` loads all seven plus the pi-workers extensions, so don't combine it with the npm install.
+Without a filter, `pi install git:github.com/agmxyz/me-pi` loads all eight plus the pi-workers extensions, so don't combine it with the npm install.
 
 ## Setup
 
