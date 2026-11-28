@@ -256,15 +256,15 @@ function counted(
 	elsewhere = () => false,
 ): Component & { inner: Component } {
 	ownLines.set(toolCallId, { ...ownLines.get(toolCallId), [part]: inner.render(PROBE_WIDTH).length });
-	return {
-		inner,
-		invalidate: () => inner.invalidate(),
-		render(width) {
+	const drawn = lines(
+		(width) => {
 			const drawn = inner.render(width);
 			ownLines.set(toolCallId, { ...ownLines.get(toolCallId), [part]: drawn.length });
 			return elsewhere() ? [] : drawn;
 		},
-	};
+		() => inner.invalidate(),
+	);
+	return { ...drawn, inner };
 }
 /** The first call of the message that has a row of this module's: it draws the message's headings. */
 function carrier(call: Call): Call | undefined {
@@ -323,10 +323,10 @@ function hasHeading(call: Call): boolean {
 }
 /** A row with its message's headings above it. */
 function headed(child: Component, toolCallId: string): Component {
-	return {
-		invalidate: () => child.invalidate(),
-		render: (width) => [...headings(transcript.calls.get(toolCallId), width), ...child.render(width)],
-	};
+	return lines(
+		(width) => [...headings(transcript.calls.get(toolCallId), width), ...child.render(width)],
+		() => child.invalidate(),
+	);
 }
 /** The nearest call above or below that has a place in the transcript. */
 function neighbour(call: Call, step: 1 | -1): Call | undefined {
@@ -463,7 +463,20 @@ function rowState(context: Context): RowState {
 	context.state.compactTools ??= {};
 	return context.state.compactTools;
 }
-const lines = (render: (width: number) => string[]): Component => ({ invalidate() {}, render });
+/**
+ * A component from a render function, with every line it draws cut to the width it got: the one place this
+ * module's lines are cut, so a part drawn too wide, its own or another tool's, never reaches past the screen's edge.
+ */
+const lines = (render: (width: number) => string[], invalidate = () => {}): Component => ({
+	invalidate,
+	render: (width) => render(width).map((line) => truncateToWidth(line, width, "…")),
+});
+/** A component with its lines cut to the width it got. */
+const cut = (child: Component) =>
+	lines(
+		(width) => child.render(width),
+		() => child.invalidate(),
+	);
 
 /**
  * Text as one terminal row may show it: no escape sequences, and no control characters such as a carriage
@@ -1031,18 +1044,16 @@ function headLine(summary: Summary, state: RowState, theme: Theme, context: Cont
 			].join(sep);
 		const headIn = (room: number) =>
 			typeof summary.head === "function" ? summary.head(room) : truncateToWidth(summary.head, room, "…");
-		const roomBeside = (meta: string) => Math.max(8, inner - (meta ? visibleWidth(meta) + 3 : 0));
+		// The head keeps up to eight columns before the facts, and never more than the line has.
+		const least = Math.max(1, Math.min(8, inner));
+		const roomBeside = (meta: string) => Math.max(least, inner - (meta ? visibleWidth(meta) + 3 : 0));
 		let meta = factsIn(summary.place);
 		// A row too wide for the line cuts its directory to at most half the line, keeping its end: where the command ran.
 		if (summary.place && visibleWidth(headIn(inner)) > roomBeside(meta))
-			meta = factsIn(startCut(summary.place, Math.max(8, Math.floor(inner / 2) - 3)));
+			meta = factsIn(startCut(summary.place, Math.max(least, Math.floor(inner / 2) - 3)));
 		const head = headIn(roomBeside(meta));
-		// The head keeps at least its minimum room, so facts too wide for the rest are cut at the line's end.
-		const line = truncateToWidth(
-			`${pad}${glyph(state, theme, summary.unproven)} ${head}${meta ? sep : ""}${meta}`,
-			width,
-			"…",
-		);
+		// Facts too wide for the rest of the line, and a head wider than its room, are cut at the line's end.
+		const line = `${pad}${glyph(state, theme, summary.unproven)} ${head}${meta ? sep : ""}${meta}`;
 		return [summary.quiet ? theme.fg("dim", stripVTControlCharacters(line)) : line];
 	});
 }
@@ -1075,40 +1086,34 @@ function wrapped(line: string, room: number): string[] {
 function indented(child: Component | string[], state: RowState, theme: Theme, context: Context): Component {
 	return lines((width) => {
 		const indent = `${" ".repeat(context.outputPad)}${theme.fg(state.failed ? "error" : "dim", "│")} `;
-		const room = Math.max(8, width - visibleWidth(indent) - context.outputPad);
+		const room = Math.max(1, width - visibleWidth(indent) - context.outputPad);
 		const rows = Array.isArray(child)
 			? child.flatMap((line) => (state.failed ? wrapped(line, room) : [truncateToWidth(line, room, "…")]))
 			: child.render(room).filter((line) => stripVTControlCharacters(line).trim());
-		// The minimum room can exceed a very narrow terminal: the finished line is cut to the terminal's width.
-		return rows.map((line) => truncateToWidth(indent + line, width, "…"));
+		return rows.map((line) => indent + line);
 	});
 }
 /** A component with the glyph in front of its first line, for a tool that draws its own call. */
 function glyphed(child: Component, state: RowState, theme: Theme, context: Context): Component {
 	return lines((width) => {
 		const pad = " ".repeat(context.outputPad);
-		const rows = child.render(Math.max(8, width - context.outputPad * 2 - 2));
-		return rows.map((line, index) =>
-			truncateToWidth(`${pad}${index === 0 ? glyph(state, theme) : " "} ${line}`, width, "…"),
-		);
+		const rows = child.render(Math.max(1, width - context.outputPad * 2 - 2));
+		return rows.map((line, index) => `${pad}${index === 0 ? glyph(state, theme) : " "} ${line}`);
 	});
 }
 /** Half of the shell Pi draws around a tool: the status background, with a blank line on the outer edge. */
 function piShell(child: Component, theme: Theme, context: Context, edge: "top" | "bottom"): Component {
-	return {
-		invalidate: () => child.invalidate(),
-		render(width) {
+	return lines(
+		(width) => {
 			const background = context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg";
 			const pad = " ".repeat(context.outputPad);
-			const paint = (line: string) =>
-				theme.bg(
-					background,
-					truncateToWidth(line, width, "…") + " ".repeat(Math.max(0, width - visibleWidth(line))),
-				);
+			// Cut before it is painted, so the background reaches the edge and no further.
+			const paint = (line: string) => theme.bg(background, truncateToWidth(line, width, "…", true));
 			const rows = child.render(Math.max(1, width - context.outputPad * 2)).map((line) => paint(pad + line));
 			return edge === "top" ? [paint(""), ...rows] : [...rows, paint("")];
 		},
-	};
+		() => child.invalidate(),
+	);
 }
 
 /**
@@ -1209,7 +1214,7 @@ function compactRenderers(
 							width,
 						),
 					);
-				const shell = framed ? piShell(full, theme, context, "top") : full;
+				const shell = framed ? piShell(full, theme, context, "top") : cut(full);
 				// With every row expanded, a heading shows at its own call.
 				return context.expanded ? shell : headed(shell, context.toolCallId);
 			}
@@ -1259,7 +1264,7 @@ function compactRenderers(
 							width,
 						),
 					);
-				return framed ? piShell(full, theme, context, "bottom") : full;
+				return framed ? piShell(full, theme, context, "bottom") : cut(full);
 			}
 			// Running output, and the result of a tool that draws its own, are Pi's lines without the box.
 			if (state.piResult && (options.isPartial || !summarize)) {

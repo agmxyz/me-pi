@@ -7,3 +7,4 @@
 - Tests that touch the file system, git, Pi settings, or spawned processes run inside `mkdtemp` fixtures with `HOME`, `TMPDIR`, and `PI_CODING_AGENT_DIR` pointed there; the real `~/.pi`, `~/.agents`, and this checkout's git state stay untouched. Pure in-memory tests need no fixture.
 - A guard change adds each bypass found while making it as a row of the must-ask table in `test/guard.test.ts`.
 - A contract change updates its tests and affected `docs/`, `skills/`, and `README.md` text in the same change.
+- A `render(width)` never returns a line wider than `width` and never gives a child more width than it got.

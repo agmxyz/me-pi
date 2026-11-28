@@ -440,3 +440,79 @@ test("line breaks inside a single line are flattened; previews skip code fences"
 	);
 	assert.deepEqual(draw(progress, 200), ["Workers", "🧑‍🍳 claude-haiku-5-5 @low turn 2 $0.0017 grep a b"]);
 });
+
+test("no delegate row draws a line wider than the terminal at widths 1 to 20", () => {
+	const status = { isPartial: false, isError: false };
+	const done = (runs, footer = `Total: ${long}`) => ({
+		details: { view: { stage: "Done", web: true, runs, footer } },
+	});
+	const runs = [
+		run({ web: true, output: `# ${long}\n\n- ${long}\n\n\`\`\`\n${long}\n\`\`\`` }),
+		run({ failure: long, persona: CHEF }),
+		run({ round2Failure: long, outDir: `/tmp/${long}`, files: ["a.md (3 B)"] }),
+		run({ done: false, persona: ELF, lastTool: long, activity: [long, "read"] }),
+	];
+	const progress = { details: { view: { stage: "Rebuttal", web: true, runs } } };
+	const plainText = { content: [{ type: "text", text: `${long}\n${"line\n".repeat(9)}` }] };
+	const blocked = { kept: [`BLOCKED: ${long}`], more: 3 };
+	const rows = {
+		call: renderCall(
+			{ role: "scout", task: long, web: true, rebuttal: true, output: true, runs: [{ model: long }] },
+			toolTheme,
+			status,
+		),
+		progress: renderResult({ content: [], ...progress }, { expanded: false, isPartial: true }, toolTheme, status),
+		"progress expanded": renderResult(
+			{ content: [], ...progress },
+			{ expanded: true, isPartial: true },
+			toolTheme,
+			status,
+		),
+		collapsed: renderResult({ content: [], ...done(runs) }, { expanded: false, isPartial: false }, toolTheme, status),
+		expanded: renderResult({ content: [], ...done(runs) }, { expanded: true, isPartial: false }, toolTheme, status),
+		"without a view": renderResult({ content: plainText.content }, { expanded: false, isPartial: false }, toolTheme),
+		"without a view expanded": renderResult(
+			{ content: plainText.content },
+			{ expanded: true, isPartial: false },
+			toolTheme,
+		),
+		handback: handback(
+			`Background delegate job bg3:\n\n${long}`,
+			{ ...done(runs).details, job: long },
+			false,
+			blocked,
+			2,
+		),
+		"handback expanded": handback("x", done(runs).details, true, blocked, 2),
+		"handback without a view": handback(
+			`Background delegate job bg4 failed:\n\n${plainText.content[0].text}`,
+			{},
+			false,
+			blocked,
+			2,
+		),
+		widget: activityWidget(
+			() => [
+				{
+					job: "bg12",
+					worker: 1,
+					workerCount: 2,
+					model: long,
+					thinking: "high",
+					startedAt: Date.now(),
+					lastTool: long,
+					stage: "Rebuttal",
+					persona: CHEF,
+				},
+			],
+			theme,
+		),
+	};
+	for (const [kind, component] of Object.entries(rows)) {
+		const over = [];
+		for (let width = 1; width <= 20; width++)
+			for (const line of component.render(width))
+				if (visibleWidth(line) > width) over.push(`${width}: ${strip(line)}`);
+		assert.deepEqual(over, [], kind);
+	}
+});
