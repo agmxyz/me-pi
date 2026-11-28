@@ -547,7 +547,7 @@ interface Run {
 }
 /** The widget above the editor: the live area while the agent works, the receipt once it stops. */
 const AREA = "compact-tools";
-/** The live area's height. It does not change while the agent works, so the editor below it stays in place. */
+/** The live area's height. It does not change between calls, so the editor below it stays in place. */
 const AREA_LINES = 3;
 const newRun = (): Run => ({
 	startedAt: Date.now(),
@@ -604,7 +604,8 @@ function receipt(run: Run, theme: Theme): string | undefined {
 /**
  * The live area: one line for each call the transcript does not show yet, newest last, at most three. Lines
  * left over show the end of the newest call's output, so a result can be read before its row is drawn. Blank
- * lines above keep the height fixed.
+ * lines above keep the height fixed, except while it has no line to show and a call is still running: that call's
+ * row is in the transcript, a `delegate` for minutes, so the area takes no line until the call ends.
  */
 function liveArea(run: Run, theme: Theme, cwd: string, width: number): string[] {
 	const rows: { head: string[]; call: Shown; context: Context; printed: boolean }[] = [];
@@ -632,6 +633,7 @@ function liveArea(run: Run, theme: Theme, cwd: string, width: number): string[] 
 		...rows.flatMap((row) => row.head),
 		...(newest && end.length > 0 ? indented(end, newest.call, theme, newest.context).render(width) : []),
 	];
+	if (drawn.length === 0 && [...run.shown.values()].some((call) => !call.result)) return [];
 	return [...Array(Math.max(0, AREA_LINES - drawn.length)).fill(""), ...drawn];
 }
 

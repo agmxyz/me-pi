@@ -477,7 +477,14 @@ test("a call made with one that shows at once shows with it, so no line is added
 		["", "● $ sleep 3", "", "✗ $ false · exit 1"],
 		"one still running takes its line at once, so none is added above the failure later",
 	);
-	assert.deepEqual(slot.lines(), ["", "", ""], "and is not in the live area as well");
+	assert.deepEqual(slot.lines(), [], "and is not in the live area as well, which takes no line while it runs");
+	handlers.tool_execution_end({
+		toolCallId: "call-0",
+		toolName: "bash",
+		result: { content: text("tick 1\ntick 2") },
+		isError: false,
+	});
+	assert.deepEqual(slot.lines(), ["", "", ""], "once it ends the area is back at its height for the next call");
 	handlers.agent_end({}, slot.ctx);
 	running.finish();
 	const lookup = session();
