@@ -192,7 +192,7 @@ As built (#191):
 
 - Blocked from `edit` and `write` under the repo and under `<repo>.worktrees/` except `.chief/notes/`.
 - Woken when a run ends, by a message that says only to read `status`. A wake is dropped if its session no longer holds the lease.
-- Reads reports as data. For a landing with a diff it gives the diff to one read-only worker and reads the findings.
+- Reads reports as data. For a landing with a diff it reads the coordinator's review findings, and gives the diff to one read-only worker only when the report shows a gap in that review.
 - Acts without the user only inside assigned work: review, a fix round, an answer from the brief, launching a queued task, accept.
 - Its guard state is the one its coordinators' runs start with ([Guard](#guard)).
 - Another interactive session started in the repo or a worktree sees one line naming the chief, and the task writing in that checkout if a run is live there.
@@ -215,7 +215,7 @@ As built (#190), in `extensions/chief.ts`, which the root package loads:
 
 ## The skill
 
-As built (#193): `skills/chief/SKILL.md` holds judgment only, in five sections: writing a brief, choosing a landing, reviewing a result through one read-only worker, what the chief does without the user and when it asks, and what only the user can do. It says that the chief runs no builds, tests, installs or merges. It names the script's commands and leaves every state, guard and option to the script and its refusals. `install.sh` does not link it, and it is not in the root package's skills: until the acceptance run (decision 26) the chief is not offered as a user skill. The extension's message at `/chief` names the file's path and tells the session to read it first; a session that does not is not detected.
+As built (#193): `skills/chief/SKILL.md` holds judgment only, in five sections: writing a brief, choosing a landing, reviewing a result (on the coordinator's own review, re-reviewed by one read-only worker only when the report shows a gap in it), what the chief does without the user and when it asks, and what only the user can do. It says that the chief runs no builds, tests, installs or merges. It names the script's commands and leaves every state, guard and option to the script and its refusals. `install.sh` does not link it, and it is not in the root package's skills: until the acceptance run (decision 26) the chief is not offered as a user skill. The extension's message at `/chief` names the file's path and tells the session to read it first; a session that does not is not detected.
 
 ## The contract
 
