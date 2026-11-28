@@ -1,5 +1,7 @@
 # Landing
 
+2026-11-28: [Slice 2](slice-2.md) supersedes conflicting landing decisions here; it is not yet built.
+
 On 2026-11-27 the Pi session first described a "core" versus "batch mode only" split. The same day it was replaced by a per-task landing policy, agreed with the agy agent ([round 5](sources/pe9-round5.md)). The "mode" wording is superseded.
 
 **Landing**: the per-task policy, fixed at launch, for how accepted work finishes.
