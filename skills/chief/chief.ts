@@ -830,7 +830,8 @@ type Places = ReturnType<typeof places>;
 
 const stateDir = (runner: Runner, cwd: string) => places(runner, cwd).dir;
 
-const runDirOf = (dir: string, task: string, run: number) => join(dir, "tasks", task, "runs", String(run));
+/** A run's directory under the state directory `dir`: its stream, report and exit evidence. */
+export const runDirOf = (dir: string, task: string, run: number) => join(dir, "tasks", task, "runs", String(run));
 
 /**
  * Takes the lock file at `path`, waiting up to `waitMs`, and returns its release. The lock is the operating
