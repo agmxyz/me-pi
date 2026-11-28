@@ -10,12 +10,14 @@ import {
 	realpathSync,
 	rmSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 
 // Real git and the real process table, in a temp dir: never the real ~/.pi or this checkout.
 const ROOT = realpathSync(mkdtempSync(join(tmpdir(), "chief-extension-test-")));
@@ -108,6 +110,11 @@ function session(
 	const sent: { message: any; options: any }[] = [];
 	const notes: { text: string; type: string }[] = [];
 	const calls: string[] = [];
+	/** The entries the extension appended to the session: it appends none. */
+	const entries: unknown[] = [];
+	/** The activity widget as it was last set, and how often it was asked to draw itself again. */
+	let widget: ((tui: any, theme: any) => { render(width: number): string[] }) | undefined;
+	let redraws = 0;
 	/** The dialogs the session opened, and what the user answers: `confirm`, and each `input` in turn. */
 	const dialogs: { kind: string; title: string; message?: string }[] = [];
 	const self = {
@@ -134,6 +141,9 @@ function session(
 		sendMessage: (message: any, options: any) => {
 			sent.push({ message, options });
 		},
+		appendEntry: (customType: string, data: unknown) => {
+			entries.push({ customType, data });
+		},
 		// Pi's own bus, which calls a listener before `emit` returns: the chief asks guard its state that way.
 		events: createEventBus(),
 	} as any;
@@ -157,6 +167,10 @@ function session(
 		isIdle: () => self.idle,
 		ui: {
 			notify: (text: string, type: string) => notes.push({ text, type }),
+			setWidget: (key: string, content: typeof widget) => {
+				assert.equal(key, "chief-activity");
+				widget = content;
+			},
 			confirm: async (title: string, message: string) => {
 				dialogs.push({ kind: "confirm", title, message });
 				return self.confirm();
@@ -186,6 +200,11 @@ function session(
 		sent,
 		notes,
 		calls,
+		entries,
+		/** The activity widget's lines at `width`, drawn as the TUI draws it; undefined while there is none. */
+		widget: (width = 200) =>
+			widget?.({ requestRender: () => redraws++ }, { fg: (_color: string, text: string) => text }).render(width),
+		redraws: () => redraws,
 		dialogs,
 		asUser,
 		/** The wakes sent: the messages that start a turn. */
@@ -1339,5 +1358,183 @@ test("a /guard on the lease could not record is tried again at every look, and u
 	a.fail = undefined;
 	await tick(t);
 	assert.equal(leaseOf(r.repo).unguarded, true);
+	await a.shutdown();
+});
+
+/** A stream line of a tool call, as a headless Pi run writes it. */
+const toolLine = (toolName: string, args: object) =>
+	`${JSON.stringify({ type: "tool_execution_start", toolCallId: "c", toolName, args })}\n`;
+
+/** The stream of a task's run in the chief's state directory, created as the wrapper creates it. */
+function stream(r: ReturnType<typeof repository>, task: string, run = 1) {
+	const dir = join(r.state, "tasks", task, "runs", String(run));
+	mkdirSync(dir, { recursive: true });
+	const path = join(dir, "stream.jsonl");
+	appendFileSync(path, "");
+	return { path, add: (text: string) => appendFileSync(path, text) };
+}
+
+test("the chief's widget shows one row per live task with its last tool, and follows the streams", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	assert.equal(a.widget(), undefined, "no live task, no widget");
+
+	// Two live runs, and tasks that are not live: one queued, two whose launch failed.
+	r.seed(...r.launch("alpha", r.repo, "main", LIVE), ...r.launch("beta", r.worktree, "wt", LIVE));
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	for (const id of ["f1", "f2"])
+		r.seed(...r.launch(id, join(r.repo, id), "main"), { type: "launch-failed", task: id, run: 1, detail: "x" });
+	const alpha = stream(r, "alpha");
+	alpha.add(toolLine("read", { path: "src/a.ts" }));
+	alpha.add('{"type":"message_update"}\n');
+	alpha.add(toolLine("bash", { command: "npm test" }));
+	stream(r, "beta");
+	await tick(t);
+	assert.deepEqual(a.widget(), [
+		"⏵ alpha  run 1 · 0s · bash npm test",
+		"⏵ beta  run 1 · 0s · no tool yet",
+		"2 failed · 1 queued",
+	]);
+
+	// What is appended is read at the next look; bytes with no tool call keep the last one.
+	alpha.add('{"type":"message_update"}\n');
+	await tick(t);
+	assert.match(a.widget()![0], / · bash npm test$/);
+	alpha.add(toolLine("edit", { path: "src/b.ts" }));
+	stream(r, "beta").add(toolLine("write", { path: "\u001b[31mred\u0007.md" }));
+	await tick(t);
+	assert.deepEqual(a.widget()!.slice(0, 2), [
+		"⏵ alpha  run 1 · 0s · edit src/b.ts",
+		"⏵ beta  run 1 · 0s · write red .md",
+	]);
+	assert.ok(a.redraws() > 0, "a look draws the widget again");
+
+	// A stream not written for a minute is quiet, by its mtime.
+	const old = new Date(Date.now() - 150_000);
+	utimesSync(alpha.path, old, old);
+	await tick(t);
+	assert.match(a.widget()![0], /^⏵ alpha {2}run 1 · 0s · edit src\/b\.ts · quiet 2m$/);
+	assert.doesNotMatch(a.widget()![1], /quiet/);
+
+	// Every row is cut to the terminal's width.
+	for (const line of a.widget(16)!) assert.ok(visibleWidth(line) <= 16, line);
+
+	// Runs end: the widget goes, and nothing of what it showed reached a message, a notification or an entry.
+	r.seed({ type: "launch-failed", task: "alpha", run: 1, detail: "x" });
+	await tick(t);
+	assert.deepEqual(a.widget(), ["⏵ beta  run 1 · 0s · write red .md", "3 failed · 1 queued"]);
+	r.seed({ type: "launch-failed", task: "beta", run: 1, detail: "x" });
+	await tick(t);
+	assert.equal(a.widget(), undefined);
+	assert.equal(a.wakes().length, 3, "f1 and f2 at one look, then alpha, then beta");
+	await a.shutdown();
+});
+
+test("the widget caps its rows, and a run it reads again starts from nothing", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	// Four runs at most are launching or running; two more are being stopped, and are live too.
+	for (const id of ["t5", "t6", "t1", "t2", "t3", "t4"]) {
+		r.seed(...r.launch(id, join(r.repo, id), "main", LIVE));
+		if (id === "t5" || id === "t6")
+			r.seed({ type: "run-started", task: id, run: 1, wrapper: LIVE, pi: LIVE }, { type: "cancel", task: id });
+	}
+	await tick(t);
+	assert.deepEqual(a.widget(), [
+		"⏵ t5  run 1 · no tool yet",
+		"⏵ t6  run 1 · no tool yet",
+		"⏵ t1  run 1 · no tool yet",
+		"⏵ t2  run 1 · no tool yet",
+		"+2 more",
+	]);
+	// A stream rewritten shorter than what was read is read again from its start.
+	const s = stream(r, "t5");
+	s.add(toolLine("bash", { command: "a long command that is longer" }));
+	await tick(t);
+	assert.match(a.widget()![0], /^⏵ t5 {2}run 1 · \d+s · bash a long command that is longer$/);
+	writeFileSync(s.path, '{"type":"message_update"}\n');
+	await tick(t);
+	assert.match(a.widget()![0], / · no tool yet$/);
+	await a.shutdown();
+	assert.equal(a.widget(), undefined, "shutdown removes the widget");
+});
+
+test("the widget reads a bounded tail of a stream, and no half-written line", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	r.seed(...r.launch("t", r.repo, "main", LIVE));
+	// A call before the last 8 MiB of the stream is not found at the first read: it shows as unknown.
+	const s = stream(r, "t");
+	s.add(toolLine("bash", { command: "early" }));
+	const filler = `${JSON.stringify({ type: "message_update", text: "x".repeat(1 << 20) })}\n`;
+	for (let i = 0; i < 9; i++) s.add(filler);
+	await tick(t);
+	assert.match(a.widget()![0], /^⏵ t {2}run 1 · \d+s · \?$/);
+
+	// A call whose line is half-written is read once its line is whole.
+	s.add(toolLine("read", { path: "x.ts" }).slice(0, 40));
+	await tick(t);
+	assert.match(a.widget()![0], / · \?$/);
+	s.add(toolLine("read", { path: "x.ts" }).slice(40));
+	await tick(t);
+	assert.match(a.widget()![0], / · read x\.ts$/);
+
+	// More than the cap appended with no call: the last call is kept, marked as maybe not the last.
+	for (let i = 0; i < 9; i++) s.add(filler);
+	await tick(t);
+	assert.match(a.widget()![0], / · \? read x\.ts$/);
+	await a.shutdown();
+});
+
+test("what a stream says goes to the widget only, and the wake stays as it was", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const MARKER = "MARKER-7f3c9";
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	r.seed(...r.launch("t", r.repo, "main", LIVE), ...r.launch("u", r.worktree, "wt", LIVE));
+	stream(r, "t").add(toolLine("bash", { command: `echo ${MARKER}` }));
+	stream(r, "u").add(toolLine(`tool${MARKER}`, { path: MARKER }));
+	await tick(t, 2);
+	assert.ok(a.widget()!.some((line) => line.includes(`echo ${MARKER}`)));
+	r.seed({ type: "launch-failed", task: "t", run: 1, detail: "x" });
+	await tick(t);
+	assert.equal(a.wakes().length, 1);
+	assert.equal(
+		a.wakes()[0].message.content,
+		`Read the chief's status: \`node ${join(import.meta.dirname, "..", "skills", "chief", "chief.ts")} --session a --generation 1 status\`.`,
+	);
+	await a.chief("drop zz");
+	await a.shutdown();
+	const said = JSON.stringify([a.sent, a.notes, a.entries]);
+	assert.doesNotMatch(said, new RegExp(MARKER));
+	assert.deepEqual(a.entries, []);
+});
+
+test("the widget goes when the lease is lost, and comes at the first look of a chief that reclaims", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	// A chief that was killed left its lease, and a run that is still live.
+	r.seed({ type: "lease-claimed", session: "old", generation: 1, holder: GONE });
+	r.seed(...r.launch("t", r.repo, "main", LIVE));
+	stream(r, "t").add(toolLine("bash", { command: "npm run check" }));
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.equal(a.widget(), undefined);
+	await tick(t);
+	assert.match(a.widget()![0], /^⏵ t {2}run 1 · \d+s · bash npm run check$/);
+
+	// The user took the lease over for another session.
+	r.seed({ type: "lease-claimed", session: "b", generation: 3, holder: LIVE, takeover: true });
+	await tick(t);
+	assert.equal(a.widget(), undefined);
+	assert.match(a.notes.at(-1)!.text, /no longer holds the chief lease/);
 	await a.shutdown();
 });

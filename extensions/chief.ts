@@ -9,10 +9,15 @@
 // guard after every `/guard on|off`, and recorded on the lease; this file holds no rule of guard's.
 // Everything the chief's state says or becomes is the script's (`skills/chief/chief.ts`): this calls it, with its
 // session and generation, and keeps no state of its own beyond what it last saw. Off outside the TUI.
+// While a run is live the chief's session shows a widget, one row per live task, with the last tool its coordinator
+// called, read from the run's stream at each look. That text is the widget's alone: it goes into no message,
+// notification or entry, so the wake says only to read `status`.
 import { execFile } from "node:child_process";
-import { join, relative } from "node:path";
+import { statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import { notStrictlyInside, realpathOr, writeTarget } from "../packages/pi-workers/extensions/delegate-fence.ts";
 import {
 	GUARD_QUERY_EVENT,
@@ -20,7 +25,8 @@ import {
 	type GuardQuery,
 	type GuardState,
 } from "../packages/pi-workers/extensions/guard.ts";
-import { type Caller, main, type StateView, systemRunner } from "../skills/chief/chief.ts";
+import { type Caller, main, runDirOf, type StateView, systemRunner } from "../skills/chief/chief.ts";
+import { readLastTool, sanitize, type ToolCall } from "./lib/pi-stream.ts";
 
 const KEY = "chief";
 const SCRIPT = fileURLToPath(new URL("../skills/chief/chief.ts", import.meta.url));
@@ -28,6 +34,13 @@ const SCRIPT = fileURLToPath(new URL("../skills/chief/chief.ts", import.meta.url
 const SKILL = fileURLToPath(new URL("../skills/chief/SKILL.md", import.meta.url));
 /** How often the chief looks for a run that ended. */
 const INTERVAL = 5_000;
+
+/** The widget of the coordinators' activity, its live rows before `+N more`, and when a stream is called quiet. */
+const ACTIVITY = "chief-activity";
+const MAX_ROWS = 4;
+const QUIET_MS = 60_000;
+/** How often the widget is drawn again, for its ages: it reads nothing. */
+const REDRAW_MS = 1_000;
 
 const USAGE =
 	"usage: /chief, or as the chief: /chief approve <task> | drop <task> | lift <task> | cleanup <task> | answer <task> <words>";
@@ -55,6 +68,81 @@ interface Held {
 }
 
 const onOff = ({ enabled }: GuardState) => (enabled ? "on" : "off");
+
+/**
+ * What the widget knows of a live task's run, read from its stream: display text only. `read` is where the next
+ * read starts (unset before the first); `tool` is kept when a read finds none, `stale` when a capped read may have
+ * passed a newer one, and `unknown` when a capped read found none and none is known.
+ */
+interface Activity {
+	run: number;
+	read?: number;
+	tool?: ToolCall & { stale?: boolean };
+	unknown?: boolean;
+	/** The stream's mtime, and the run directory's birth time; unset while there is none. */
+	written?: number;
+	since?: number;
+	error?: string;
+}
+
+/** Reads what the run's stream gained since the last read, as `watch` reads a watch's stream. */
+function follow(path: string, seen: Activity) {
+	try {
+		const { tool, next, skipped, rewritten } = readLastTool(path, seen.read);
+		if (rewritten) seen.tool = undefined;
+		if (tool) seen.tool = tool;
+		else if (skipped && seen.tool) seen.tool = { ...seen.tool, stale: true };
+		if (rewritten || seen.tool) seen.unknown = undefined;
+		if (skipped && !seen.tool) seen.unknown = true;
+		seen.read = next;
+		seen.written = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+		seen.error = undefined;
+	} catch (error) {
+		seen.error = sanitize((error as Error).message.split("\n")[0], 60);
+	}
+}
+
+/** The widget while it is shown: the TUI it was given, to draw it again, and the timer that does so for its ages. */
+interface Widget {
+	tui?: { requestRender(): void };
+	redraw: ReturnType<typeof setInterval>;
+}
+
+/** `45s`, `23m`, `2h41m`. */
+function age(ms: number): string {
+	const seconds = Math.max(0, Math.floor(ms / 1000));
+	if (seconds < 60) return `${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes}m`;
+	return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** One live task's row: `⏵ t  run 2 · 12m · bash npm test`, and `quiet 3m` when its stream has not grown for a minute. */
+function activityRow(task: StateView["tasks"][number], seen: Activity, now: number): string {
+	const tool = seen.error
+		? `? stream: ${seen.error}`
+		: seen.unknown
+			? "?"
+			: seen.tool
+				? [seen.tool.stale && "?", seen.tool.name, seen.tool.arg].filter(Boolean).join(" ")
+				: "no tool yet";
+	const quiet = seen.written !== undefined && now - seen.written >= QUIET_MS && `quiet ${age(now - seen.written)}`;
+	const since = seen.since !== undefined && age(now - seen.since);
+	return [`⏵ ${sanitize(task.id, 40)}  run ${task.run}`, since, tool, quiet].filter(Boolean).join(" · ");
+}
+
+/** The tasks that are not live, counted by state, in the states' alphabetical order: `1 asked · 2 reported`. */
+function others(tasks: StateView["tasks"]): string {
+	const counts = new Map<string, number>();
+	for (const task of tasks.filter((task) => !task.live)) {
+		const state = sanitize(task.state.replace(/\(.*$/, "").toLowerCase(), 20);
+		counts.set(state, (counts.get(state) ?? 0) + 1);
+	}
+	return [...counts]
+		.sort(([a], [b]) => a.localeCompare(b))
+		.map(([state, count]) => `${count} ${state}`)
+		.join(" · ");
+}
 
 /** A task's run, as the key of the runs seen past their deadline. */
 const runOf = (task: StateView["tasks"][number]) => `${task.id} ${task.run}`;
@@ -119,6 +207,64 @@ export function createChief({
 		let looking = false;
 		/** The last failure of a look shown to the user, so one that repeats at every look is shown once. */
 		let shown: string | undefined;
+		/** Per live task, what its run's stream showed; the tasks as the last look saw them; the widget while shown. */
+		const activity = new Map<string, Activity>();
+		let tasks: StateView["tasks"] = [];
+		let widget: Widget | undefined;
+
+		const activityLines = (now: number) => {
+			const live = tasks.filter((task) => task.live && activity.has(task.id));
+			const rows = live.slice(0, MAX_ROWS).map((task) => activityRow(task, activity.get(task.id)!, now));
+			const more = live.length > MAX_ROWS ? [`+${live.length - MAX_ROWS} more`] : [];
+			const rest = others(tasks);
+			return { rows, dim: [...more, ...(rest ? [rest] : [])] };
+		};
+
+		const hideActivity = () => {
+			activity.clear();
+			tasks = [];
+			if (!widget) return;
+			clearInterval(widget.redraw);
+			widget = undefined;
+			ui?.setWidget(ACTIVITY, undefined);
+		};
+
+		/** Reads each live task's stream from where the last look stopped, and shows the widget, or removes it. */
+		const showActivity = (view: StateView) => {
+			const live = view.tasks.filter((task) => task.live);
+			if (live.length === 0) return hideActivity();
+			for (const id of activity.keys()) if (!live.some((task) => task.id === id)) activity.delete(id);
+			// The state directory holds the notes area; the run's directory under it is the script's to name.
+			const dir = dirname(view.notes);
+			for (const task of live) {
+				let seen = activity.get(task.id);
+				if (seen?.run !== task.run) {
+					seen = { run: task.run };
+					activity.set(task.id, seen);
+				}
+				const runDir = runDirOf(dir, task.id, task.run);
+				seen.since ??= statSync(runDir, { throwIfNoEntry: false })?.birthtimeMs || undefined;
+				follow(join(runDir, "stream.jsonl"), seen);
+			}
+			tasks = view.tasks;
+			if (widget) return widget.tui?.requestRender();
+			const redraw = setInterval(() => widget?.tui?.requestRender(), REDRAW_MS);
+			redraw.unref();
+			const drawn: Widget = { redraw };
+			widget = drawn;
+			ui?.setWidget(ACTIVITY, (tui, theme) => {
+				drawn.tui = tui;
+				return {
+					invalidate() {},
+					render(width: number) {
+						const { rows, dim } = activityLines(Date.now());
+						return [...rows, ...dim.map((line) => theme.fg("dim", line))].map((line) =>
+							truncateToWidth(line, width, "…"),
+						);
+					},
+				};
+			});
+		};
 
 		/** The chief state of the repo `cwd` is in, or the script's refusal: `cwd` is in no git checkout. */
 		const state = (cwd: string): StateView | { refused: string } => {
@@ -168,6 +314,7 @@ export function createChief({
 			if (!view) {
 				held = undefined;
 				stopTimer();
+				hideActivity();
 				ui?.notify(
 					`chief: this session no longer holds the chief lease of ${chief.places.repo}; it is not woken and may edit again`,
 					"warning",
@@ -175,6 +322,7 @@ export function createChief({
 				return;
 			}
 			shown = undefined;
+			showActivity(view);
 			const news = view.tasks.filter(
 				(task) => task.ended > (chief.ended.get(task.id) ?? 0) || (task.overdue && !chief.overdue.has(runOf(task))),
 			);
@@ -438,6 +586,7 @@ export function createChief({
 		// The controlled exit. From a session that was displaced the script refuses it, and nothing is released.
 		pi.on("session_shutdown", () => {
 			stopTimer();
+			hideActivity();
 			ui = undefined;
 			if (!held) return;
 			const chief = held;
