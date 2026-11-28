@@ -221,6 +221,48 @@ test("ledger: reaching the hard cost cap on a continuing reply stops synchronous
 	assert.equal(final.result.failure, undefined);
 });
 
+test("ledger: with the cost cap off, no cost fact or stop at any cost; time limits still record", () => {
+	const budget = { ...BUDGET, limitCostUsd: null, hardCostCapUsd: null, toolCostCapUsd: null };
+	const { result, provenance, kills } = ledgerFor(
+		[
+			reply("working", { cost: 1_000_000, stopReason: "toolUse" }),
+			reply("", { cost: 1_000_000, stopReason: "error", errorMessage: "temporary provider failure" }),
+			{
+				type: "auto_retry_start",
+				attempt: 1,
+				maxAttempts: 3,
+				delayMs: 1,
+				errorMessage: "temporary provider failure",
+			},
+			reply("answer"),
+		],
+		{ budget },
+	);
+	assert.deepEqual(kills, []);
+	const facts = (p) => p.stopFacts.map((f) => [f.cause, f.resource]);
+	assert.deepEqual(facts(provenance), [["provider-retry-classified", "provider"]]);
+	assert.equal(result.failure, undefined);
+	assert.ok(result.usage.cost.total > 2_000_000, "the handback still reports cost");
+
+	const late = ledgerFor(
+		[
+			reply("", { cost: 1_000_000, stopReason: "error", errorMessage: "temporary provider failure" }),
+			{
+				type: "auto_retry_start",
+				attempt: 1,
+				maxAttempts: 3,
+				delayMs: 1,
+				errorMessage: "temporary provider failure",
+			},
+		],
+		{ budget: { ...budget, toolDeadline: Date.now() - 1 }, exit: 1 },
+	);
+	assert.deepEqual(facts(late.provenance), [
+		["provider-retry-classified", "provider"],
+		["wrap-up-limit", "tool-time"],
+	]);
+});
+
 test("ledger: close flushes an unclosed call as an unknown effect", () => {
 	const { provenance, result } = ledgerFor([start("unfinished", "bash", { command: "printf maybe-effect" })], {
 		exit: 1,

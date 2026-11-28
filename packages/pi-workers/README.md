@@ -45,7 +45,7 @@ The package also includes `guard`, which asks before risky bash, and `Skill`, wh
 
 - **Keep the main context focused.** A worker can search files or review a diff and return findings instead of filling the session with its process.
 - **One writer.** Only your session edits; workers read, research and review, so nothing writes behind your back.
-- **Limits by default.** Hard time limits (5 / 15 min for `scout` / `general`), a $5 cap on Pi's estimated cost per run, and at most four workers at once. Cost is checked after each reply, so the estimate can exceed $5; a final reply over the cap is kept.
+- **Limits by default.** Hard time limits (5 / 15 min for `scout` / `general`), a $5 cap on Pi's estimated cost per run (configurable, or off, with `costCapUsd` in `delegate.json`), and at most four workers at once. Cost is checked after each reply, so the estimate can exceed the cap; a final reply over the cap is kept.
 - **No blind retries.** Eligible infrastructure failures are retried on the same model only after a fully accounted-for, read-only attempt; unknown side effects aren't replayed. pi-workers never switches models on its own.
 
 ## Where it's weaker

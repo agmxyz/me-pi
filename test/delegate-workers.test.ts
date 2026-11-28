@@ -619,6 +619,44 @@ test("an infra retry gets the caps left after the first attempt's spend", { time
 	assert.match(text(capped), /^✗ stopped: cost cap \$[\d.]+ reached\n[\s\S]*\nPartial answer:\nstill going\n/);
 });
 
+test("a delegate.json costCapUsd is the hard cost cap", { timeout: 20000 }, async (t) => {
+	const config = { version: 3, scout: { models: [] }, worker: { models: [] }, costCapUsd: 12 };
+	const under = setup(t, {
+		config,
+		env: { FAKE_PI_MODE: "expensive", FAKE_PI_COST: "11" },
+		limits: { timeoutSecs: 1.5 },
+	});
+	assert.match(text(await run(under.tool, { role: "general", task: "x" })), /^✗ stopped: timeout after 1\.5s\n/);
+	const over = setup(t, { config, env: { FAKE_PI_MODE: "expensive", FAKE_PI_COST: "12" } });
+	assert.match(text(await run(over.tool, { role: "general", task: "x" })), /^✗ stopped: cost cap \$12 reached\n/);
+});
+
+test(
+	"with costCapUsd false, a costly worker runs to its time limit and an infra retry keeps the cap off",
+	{ timeout: 20000 },
+	async (t) => {
+		const config = { version: 3, scout: { models: [] }, worker: { models: [] }, costCapUsd: false };
+		const costly = await run(
+			setup(t, { config, env: { FAKE_PI_MODE: "expensive", FAKE_PI_COST: "1000000" }, limits: { timeoutSecs: 1.5 } })
+				.tool,
+			{ role: "general", task: "x" },
+		);
+		assert.match(text(costly), /^✗ stopped: timeout after 1\.5s\nPartial answer:\nstill going/);
+		const marker = scratch("retry-then-echo-budget-off-marker");
+		const echoed = await run(
+			setup(t, {
+				config,
+				env: { FAKE_PI_MODE: "retry-then-echo-budget", FAKE_PI_MARKER: marker },
+				limits: { infraRetryDelaysMs: [1] },
+			}).tool,
+			{ role: "scout", task: "x" },
+		);
+		assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 2, "two launches");
+		assert.equal(echoed.details.round1[0].infraRetries?.length, 1);
+		assert.equal(JSON.parse(text(echoed).split("\n")[0]).cost, null);
+	},
+);
+
 test("a non-scout timeout names that role's limit", { timeout: 20000 }, async (t) => {
 	const { tool } = setup(t, { env: { FAKE_PI_MODE: "hang" }, limits: { timeoutSecs: 1.5 } });
 	const res = await run(tool, { role: "general", task: "x" });

@@ -285,6 +285,28 @@ test("workers get a wrap-up budget: scout tool calls, 80% of the time limit and 
 	}
 });
 
+test("delegate.json costCapUsd sets every role's cost cap, or turns it off with false", async (t) => {
+	const base = { version: 3, scout: { models: [] }, worker: { models: [] } };
+	for (const [costCapUsd, cost] of [
+		[12, 9.6],
+		[false, null],
+	]) {
+		const { tool } = setup(t, { config: { ...base, costCapUsd }, env: { FAKE_PI_MODE: "echo-budget" } });
+		for (const [role, tools, secs] of [
+			["scout", 60, 300],
+			["general", null, 900],
+		]) {
+			const before = Date.now();
+			const budget = JSON.parse(text(await run(tool, { role, task: "x" })).split("\n")[0]);
+			// 0.8 × 12 is 9.600000000000001 in floating point.
+			if (cost === null) assert.equal(budget.cost, null, role);
+			else assert.ok(Math.abs(budget.cost - cost) < 1e-9, `${role}: ${budget.cost}`);
+			assert.equal(budget.tools, tools, role);
+			assert.ok(budget.deadline >= before + secs * 800 && budget.deadline <= Date.now() + secs * 800, role);
+		}
+	}
+});
+
 test("past the wrap-up budget, a worker's tool calls are blocked with an answer-now reason", async (t) => {
 	const far = Date.now() + 60_000;
 	const worker = (budget) => setup(t, { env: { ME_PI_RUN: "1", ME_PI_BUDGET: JSON.stringify(budget) } }).handlers;
@@ -335,6 +357,28 @@ test("past the wrap-up budget, a worker's tool calls are blocked with an answer-
 	for (let i = 0; i < 150; i++) assert.equal(await call(unbounded), undefined);
 	assert.throws(() => setup(t, { env: { ME_PI_RUN: "1", ME_PI_BUDGET: '{"tools":1}' } }), /invalid ME_PI_BUDGET/);
 	assert.throws(() => setup(t, { env: { ME_PI_RUN: "1", ME_PI_BUDGET: "" } }), /invalid ME_PI_BUDGET/);
+});
+
+test("with the cost cap off (cost: null), a worker is never blocked for cost but still for time and tool calls", async (t) => {
+	const far = Date.now() + 60_000;
+	const worker = (budget) => setup(t, { env: { ME_PI_RUN: "1", ME_PI_BUDGET: JSON.stringify(budget) } }).handlers;
+	const call = (h) => h.tool_call({ toolName: "read", input: { path: "README.md" } }, { cwd: REPO_ROOT });
+	const off = worker({ tools: null, deadline: far, cost: null });
+	await off.message_end({ message: { role: "assistant", usage: { cost: { total: 1_000_000 } } } });
+	for (let i = 0; i < 10; i++) assert.equal(await call(off), undefined);
+	const late = worker({ tools: null, deadline: Date.now() - 1, cost: null });
+	await late.message_end({ message: { role: "assistant", usage: { cost: { total: 1_000_000 } } } });
+	assert.match((await call(late)).reason, /budget reached \(time\)/);
+	const scout = worker({ tools: 1, deadline: far, cost: null });
+	assert.equal(await call(scout), undefined);
+	assert.match((await call(scout)).reason, /budget reached \(1 tool call\)/);
+	for (const cost of [undefined, "4", true, {}])
+		assert.throws(
+			() =>
+				setup(t, { env: { ME_PI_RUN: "1", ME_PI_BUDGET: JSON.stringify({ tools: null, deadline: far, cost }) } }),
+			/invalid ME_PI_BUDGET/,
+			String(cost),
+		);
 });
 
 test("workers write only inside their own output directory", async (t) => {

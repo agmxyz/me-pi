@@ -229,8 +229,8 @@ async function runWorker(
 	const secs = job.role === "scout" ? LIMITS.scoutTimeoutSecs : LIMITS.timeoutSecs;
 	const hardDeadline = start + secs * 1000;
 	const toolDeadline = start + LIMITS.wrapUpShare * secs * 1000;
-	const hardCostCap = LIMITS.costCapUsd;
-	const toolCostCap = LIMITS.wrapUpShare * hardCostCap;
+	const hardCostCap = job.costCapUsd === false ? null : (job.costCapUsd ?? LIMITS.costCapUsd);
+	const toolCostCap = hardCostCap === null ? null : LIMITS.wrapUpShare * hardCostCap;
 	let outDir: string | undefined;
 	if (job.output) {
 		try {
@@ -269,8 +269,8 @@ async function runWorker(
 		const spent = costOf(attempt.usage);
 		const next = await runAttempt((attempt.provenance?.length ?? 0) + 1, {
 			...budget,
-			hardCostCapUsd: budget.hardCostCapUsd - spent,
-			toolCostCapUsd: budget.toolCostCapUsd - spent,
+			hardCostCapUsd: budget.hardCostCapUsd === null ? null : budget.hardCostCapUsd - spent,
+			toolCostCapUsd: budget.toolCostCapUsd === null ? null : budget.toolCostCapUsd - spent,
 		});
 		attempt = mergeAttempts(attempt, next);
 	}
@@ -699,6 +699,7 @@ export default function (pi: ExtensionAPI) {
 					registry: ctx?.modelRegistry,
 				});
 				job.skills = set.readOnlySkills;
+				job.costCapUsd = set.costCapUsd;
 			} catch (err: any) {
 				return fail(err.message);
 			}
