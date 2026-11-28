@@ -169,7 +169,7 @@ function session(
 			notify: (text: string, type: string) => notes.push({ text, type }),
 			setWidget: (key: string, content: typeof widget, options?: object) => {
 				assert.equal(key, "chief-activity");
-				if (content) assert.deepEqual(options, { placement: "belowEditor" });
+				if (content) assert.deepEqual(options, { placement: "aboveEditor" });
 				widget = content;
 			},
 			confirm: async (title: string, message: string) => {

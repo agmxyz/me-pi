@@ -271,7 +271,7 @@ export function createChief({
 						},
 					};
 				},
-				{ placement: "belowEditor" },
+				{ placement: "aboveEditor" },
 			);
 		};
 
