@@ -21,11 +21,11 @@ import { GUARD_STOP_EVENT } from "./guard.ts";
 
 // --- Wrap-up budget (enforced inside workers) ------------------------------------------------------
 
-/** Tool-call, epoch-ms deadline, and USD cost gates; null tools means no attempt-count gate. */
+/** Tool-call, epoch-ms deadline, and USD cost gates; null tools means no attempt-count gate, null cost no cost gate. */
 export interface Budget {
 	tools: number | null;
 	deadline: number;
-	cost: number;
+	cost: number | null;
 }
 
 /** Parses ME_PI_BUDGET; undefined when unset. A malformed value throws: the worker must not run unbounded. */
@@ -37,8 +37,9 @@ export function parseBudget(raw: string | undefined): Budget | undefined {
 	} catch {
 		b = undefined;
 	}
-	const validTools = b?.tools === null || (typeof b?.tools === "number" && Number.isFinite(b.tools));
-	if (!validTools || ![b?.deadline, b?.cost].every((n) => typeof n === "number" && Number.isFinite(n)))
+	const finite = (n: unknown) => typeof n === "number" && Number.isFinite(n);
+	const nullOrFinite = (n: unknown) => n === null || finite(n);
+	if (!nullOrFinite(b?.tools) || !finite(b?.deadline) || !nullOrFinite(b?.cost))
 		throw new Error(`delegate: invalid ME_PI_BUDGET ${JSON.stringify(raw)}`);
 	return b;
 }
@@ -51,14 +52,14 @@ export function budgetSpent(budget: Budget, calls: number, cost: number, now = D
 	if (budget.tools !== null && calls > budget.tools)
 		return `${budget.tools} tool call${budget.tools === 1 ? "" : "s"}`;
 	if (now >= budget.deadline) return "time";
-	if (cost >= budget.cost) return `$${budget.cost.toFixed(2)} cost`;
+	if (budget.cost !== null && cost >= budget.cost) return `$${budget.cost.toFixed(2)} cost`;
 	return undefined;
 }
 
 function budgetResource(budget: Budget, calls: number, cost: number, now = Date.now()): StopResource | undefined {
 	if (budget.tools !== null && calls > budget.tools) return "tool-calls";
 	if (now >= budget.deadline) return "tool-time";
-	if (cost >= budget.cost) return "tool-cost";
+	if (budget.cost !== null && cost >= budget.cost) return "tool-cost";
 	return undefined;
 }
 
@@ -139,6 +140,8 @@ export interface Job extends Role {
 	jobId: string;
 	// Skills the worker may see and load; undefined means all.
 	skills?: string[];
+	// The configured per-worker hard cost cap in USD; false means off, undefined the default cap.
+	costCapUsd?: number | false;
 }
 
 export const ROLES: Record<string, Role> = {

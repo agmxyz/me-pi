@@ -234,7 +234,11 @@ export function renderHandback(
 			: [];
 		box.addChild(new Lines([...blocked.kept.map((l) => fg("warning", l)), ...more]));
 	}
-	return box;
+	// Pi's box keeps its padding on a terminal narrower than both sides of it: cut what it draws to the width.
+	return {
+		render: (width) => box.render(width).map((line) => truncateToWidth(line, Math.max(1, width), "...")),
+		invalidate: () => box.invalidate(),
+	};
 }
 
 export function renderResult(

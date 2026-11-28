@@ -412,6 +412,7 @@ function session() {
 			for (const row of rows) row.updateResult({ content: text(""), details: {}, isError: false }, false);
 		},
 		reply: (text: string) => says([{ type: "text", text }]),
+		rows: () => rows,
 		stop: () => handlers.agent_end({}, { hasUI: false }),
 		expand() {
 			for (const row of rows) row.setExpanded(true);
@@ -992,6 +993,7 @@ function widgetSlot() {
 	return {
 		ctx: { hasUI: true, cwd: ROOT, ui },
 		redraws: () => redraws,
+		render: (width: number): string[] => content?.render(width) ?? [],
 		lines: (): string[] | undefined =>
 			(Array.isArray(content) ? content : content?.render(60))?.map((line: string) =>
 				stripVTControlCharacters(line).trimEnd(),
@@ -1183,20 +1185,193 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	}
 });
 
-test("no row draws past a terminal narrower than its minimum room", () => {
-	const rows = [
-		rawRow(
-			"bash",
-			{ command: "make" },
-			{ content: text("Error: boom\n\nCommand exited with code 2"), isError: true },
-			{ width: 4 },
-		),
-		rawRow("bash", { command: "make" }, { content: text("step 1\nstep 2") }, { width: 4, partial: true }),
-		rawRow("Skill", { name: "tdd" }, { content: text("loaded") }, { width: 4 }),
+/**
+ * Every line a component draws at each width from 1 to 20 that is wider than that width, or a note that it
+ * draws nothing at width 20: a row that draws nothing proves nothing about its width.
+ */
+function overWide(render: (width: number) => string[]): string[] {
+	const found: string[] = render(20).length > 0 ? [] : ["draws nothing at width 20"];
+	for (let width = 1; width <= 20; width++)
+		for (const line of render(width))
+			if (visibleWidth(line) > width) found.push(`${width}: ${JSON.stringify(stripVTControlCharacters(line))}`);
+	return found;
+}
+/** A row as Pi's own row component draws it at a width, every line kept as drawn. */
+let sweepRows = 0;
+function drawnRow(name: string, args: any, result?: any, { expanded = false, partial = false } = {}) {
+	// An id of its own: the module's transcript, which earlier tests filled, has no call with it.
+	const component = new ToolExecutionComponent(
+		name,
+		`sweep-${sweepRows++}`,
+		args,
+		{},
+		resolver(name, () => PI[name]),
+		UI,
+		ROOT,
+	);
+	component.markExecutionStarted();
+	component.setArgsComplete();
+	if (result) component.updateResult({ details: {}, isError: false, ...result }, partial);
+	component.setExpanded(expanded);
+	return component;
+}
+
+test("no row kind draws a line wider than the terminal at widths 1 to 20", () => {
+	const long = `cd /srv/${"deep/".repeat(8)}app && npm run ${"build:".repeat(10)}all\nnpm test`;
+	const failure = {
+		content: text(`Error: ${"boom ".repeat(30)}\n${numbered(30)}\n\nCommand exited with code 2`),
+		isError: true,
+	};
+	const kinds: [string, string, any, any, { expanded?: boolean; partial?: boolean }?][] = [
+		["bash finished", "bash", { command: long }, { content: text(numbered(40)), durationMs: 4200 }],
+		["bash failed", "bash", { command: long }, failure],
+		["bash running", "bash", { command: long }, { content: text(numbered(5)) }, { partial: true }],
+		["bash expanded", "bash", { command: long }, { content: text(numbered(5)) }, { expanded: true }],
+		["bash failed expanded", "bash", { command: long }, failure, { expanded: true }],
+		[
+			"read",
+			"read",
+			{ path: join(ROOT, `${"dir/".repeat(10)}file.ts`), offset: 60, limit: 40 },
+			{ content: text(numbered(40)) },
+		],
+		[
+			"read failed",
+			"read",
+			{ path: "missing.ts" },
+			{ content: text("ENOENT: no such file or directory"), isError: true },
+		],
+		["read expanded", "read", { path: "a.ts" }, { content: text(numbered(5)) }, { expanded: true }],
+		[
+			"edit",
+			"edit",
+			{ path: `${"dir/".repeat(10)}a.ts`, edits: [] },
+			{ content: text("ok"), details: { diff: "-1 a\n+1 b" } },
+		],
+		[
+			"edit failed",
+			"edit",
+			{ path: "a.ts", edits: [{ oldText: "a", newText: "b" }] },
+			{ content: text("Could not find the text"), isError: true },
+		],
+		["write", "write", { path: `${"dir/".repeat(10)}a.ts`, content: numbered(9) }, { content: text("ok") }],
+		[
+			"write failed",
+			"write",
+			{ path: "a.ts", content: numbered(9) },
+			{ content: text(`EACCES: permission denied ${"x".repeat(40)}`), isError: true },
+		],
+		["write expanded", "write", { path: "a.ts", content: numbered(9) }, { content: text("ok") }, { expanded: true }],
+		["Skill", "Skill", { name: "tdd".repeat(10) }, { content: text("loaded") }],
+		["Skill failed", "Skill", { name: "tdd" }, { content: text("no such skill ".repeat(5)), isError: true }],
+		["Skill expanded", "Skill", { name: "tdd" }, { content: text("loaded") }, { expanded: true }],
+		["plain", "mcp__x__y", { key: "WEB-88".repeat(5) }, { content: text(numbered(3)) }],
+		["plain failed", "mcp__x__y", { key: "WEB-88" }, { content: text(numbered(30)), isError: true }],
 	];
-	for (const lines of rows)
-		assert.ok(
-			lines.every((line) => visibleWidth(line) <= 4),
-			JSON.stringify(lines),
+	for (const [kind, name, args, result, options] of kinds) {
+		const row = drawnRow(name, args, result, options);
+		assert.deepEqual(
+			overWide((width) => row.render(width)),
+			[],
+			kind,
 		);
+		if (options?.partial) row.updateResult({ details: {}, isError: false, ...result }, false);
+	}
+	// A row with a heading over it, drawn by a tool with its own shell, and a tool that draws its own row.
+	PI.sweepPlan = {
+		renderCall: () => ({ invalidate() {}, render: () => [`plan ${"2/5 ".repeat(10)}`] }),
+		renderResult: () => ({ invalidate() {}, render: () => [`step ${"three ".repeat(10)}`] }),
+	};
+	PI.sweepStep = {
+		renderShell: "self",
+		renderCall: (_args: any, _theme: any, context: any) => ({
+			invalidate() {},
+			render: () => (context.state.title ? [` ▸ ${context.state.title}`] : []),
+		}),
+		renderResult: (result: any, _options: any, _theme: any, context: any) => {
+			context.state.title = result.details?.title;
+			return { invalidate() {}, render: () => [] };
+		},
+	};
+	const s = session();
+	s.step([ran("ls", "a"), ["sweepStep", {}, { content: text("ok"), details: { title: "Find it ".repeat(5) } }]]);
+	s.step([ran("rg greet", "a"), ["sweepPlan", {}, { content: text("ok") }]]);
+	s.step([edited, ran("make", "Error: boom\n\nCommand exited with code 1", { isError: true })]);
+	s.step([
+		ran("make", "ok"),
+		ran("npm run lint", `Error: ${"lint ".repeat(20)}\n\nCommand exited with code 1`, { isError: true }),
+	]);
+	s.step([ran("true", "")]);
+	s.reply("done");
+	const narrow = s
+		.rows()
+		.flatMap((row: any) => row.render(20).map((line: string) => stripVTControlCharacters(line).trim()));
+	for (const line of [
+		"▸ Find it Find it …",
+		"⋮ 1 call, nothing …",
+		"✓ plan 2/5 2/5 2/5…",
+		"✗ $ make · exit 1 …",
+		"✗ $ npm r… · exit 1",
+		"│ Error: lint lint",
+	])
+		assert.ok(narrow.includes(line), `${line} in ${JSON.stringify(narrow)}`);
+	assert.deepEqual(
+		overWide((width) => s.rows().flatMap((row: any) => row.render(width))),
+		[],
+		"with headings",
+	);
+	s.expand();
+	assert.deepEqual(
+		overWide((width) => s.rows().flatMap((row: any) => row.render(width))),
+		[],
+		"every row expanded",
+	);
+	// Pi's own rendering, cut to the width, still takes a click and the focus it gives.
+	const focusable = {
+		invalidate() {},
+		render: () => ["mine"],
+		handleInput() {},
+		handleMouse: () => ({ handled: true, focus: true }),
+	};
+	const piEdit = PI.edit;
+	PI.edit = { ...piEdit, renderCall: () => focusable };
+	let clicked: any;
+	try {
+		const own = drawnRow("edit", { path: "a.ts" }, undefined, { expanded: true });
+		// Pi learns the row's height as it draws it, and then sends the click to the line under it.
+		assert.deepEqual(own.render(20).map(stripVTControlCharacters), ["", "mine"]);
+		clicked = own.handleMouse({
+			type: "click",
+			button: "left",
+			x: 2,
+			y: 1,
+			screenX: 2,
+			screenY: 1,
+			width: 20,
+			height: 3,
+		} as any);
+	} finally {
+		PI.edit = piEdit;
+	}
+	assert.equal(clicked?.focusTarget, focusable, "a click that takes focus gives it to Pi's component");
+	// The live area above the editor.
+	const slot = widgetSlot();
+	handlers.agent_start({}, slot.ctx);
+	handlers.tool_execution_start({ toolCallId: "w1", toolName: "read", args: { path: "a.ts" } }, slot.ctx);
+	handlers.tool_execution_end({
+		toolCallId: "w1",
+		toolName: "read",
+		result: { content: text("one") },
+		isError: false,
+	});
+	handlers.tool_execution_start({ toolCallId: "w2", toolName: "bash", args: { command: long } }, slot.ctx);
+	handlers.tool_execution_update({
+		toolCallId: "w2",
+		partialResult: { content: text(`${"out ".repeat(20)}\nstep 2`) },
+	});
+	assert.deepEqual(
+		overWide((width) => slot.render(width)),
+		[],
+		"the live area",
+	);
+	handlers.agent_end({}, slot.ctx);
 });

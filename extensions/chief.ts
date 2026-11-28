@@ -12,8 +12,8 @@
 // While a run is live the chief's session shows a widget, one row per live task, with the last tool its coordinator
 // called, read from the run's stream at each look. That text is the widget's alone: it goes into no message,
 // notification or entry, so the wake says only to read `status`.
-// While it holds the lease the session says so: the editor's top border reads `♛ chief · <repo> · gen <n>` and the
-// tasks counted by state, the footer shows the counts, and the message that makes it the chief is drawn as one line.
+// While it holds the lease the session says so: the editor's top border reads `🐙 chief · <repo> · gen <n>`, the
+// footer shows the tasks counted by state, and the message that makes it the chief is drawn as one line.
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
@@ -57,8 +57,10 @@ const INTERVAL = 5_000;
 const ACTIVITY = "chief-activity";
 const MAX_ROWS = 4;
 const QUIET_MS = 60_000;
-/** How often the widget is drawn again, for its ages: it reads nothing. */
-const REDRAW_MS = 1_000;
+/** How often the widget is drawn again, for its spinners and ages: it reads nothing. */
+const REDRAW_MS = 120;
+/** The frames of a live row's spinner, Pi's own; one is shown per `REDRAW_MS`. */
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const USAGE =
 	"usage: /chief, or as the chief: /chief approve <task> | drop <task> | lift <task> | cleanup <task> | answer <task> <words>";
@@ -127,7 +129,7 @@ function follow(runDir: string, seen: Activity) {
 	}
 }
 
-/** The widget while it is shown: the TUI it was given, to draw it again, and the timer that does so for its ages. */
+/** The widget while it is shown: the TUI it was given, to draw it again, and the timer that does so for its spinners and ages. */
 interface Widget {
 	tui?: { requestRender(): void };
 	redraw: ReturnType<typeof setInterval>;
@@ -142,8 +144,12 @@ function age(ms: number): string {
 	return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-/** One live task's row: `⏵ t  run 2 · 12m · bash npm test`, and `quiet 3m` when its stream has not grown for a minute. */
-function activityRow(task: StateView["tasks"][number], seen: Activity, now: number): string {
+/**
+ * One live task's row at `now`: `⠹ t  run 2 · 12m · bash npm test`, its spinner's frame chosen by the time. A row
+ * that is `quiet 3m` (its stream has not grown for a minute), whose stream cannot be read, or whose call is unknown
+ * shows a still `⏵`, so a stuck run does not look busy.
+ */
+export function activityRow(task: Pick<StateView["tasks"][number], "id" | "run">, seen: Activity, now: number): string {
 	const tool = seen.error
 		? `? stream: ${seen.error}`
 		: seen.unknown
@@ -153,7 +159,8 @@ function activityRow(task: StateView["tasks"][number], seen: Activity, now: numb
 				: "no tool yet";
 	const quiet = seen.written !== undefined && now - seen.written >= QUIET_MS && `quiet ${age(now - seen.written)}`;
 	const since = seen.since !== undefined && age(now - seen.since);
-	return [`⏵ ${sanitize(task.id, 40)}  run ${task.run}`, since, tool, quiet].filter(Boolean).join(" · ");
+	const glyph = quiet || seen.error || seen.unknown ? "⏵" : SPINNER[Math.floor(now / REDRAW_MS) % SPINNER.length];
+	return [`${glyph} ${sanitize(task.id, 40)}  run ${task.run}`, since, tool, quiet].filter(Boolean).join(" · ");
 }
 
 /** `tasks` counted by state, `ASKED(user)` as `asked`; a state no task is in has no count. */
@@ -176,36 +183,31 @@ const others = (tasks: StateView["tasks"]) =>
 const counts = (tasks: StateView["tasks"]) =>
 	joined(tally(tasks).sort(([a, x], [b, y]) => y - x || a.localeCompare(b)));
 
-/** What the editor's top border names while this session is the chief: the repo's folder, the generation, the counts. */
+/** What the editor's top border names while this session is the chief: the repo's folder and the generation. */
 export interface Badge {
 	name: string;
 	generation: number;
-	counts: string;
 }
 
-/** How the border's parts are coloured: the border's own colour, the label's and the counts'. */
+/** How the border's parts are coloured: the border's own colour and the label's. */
 export interface Paint {
 	border: (text: string) => string;
 	label: (text: string) => string;
-	counts: (text: string) => string;
 }
 
-const plain: Paint = { border: (text) => text, label: (text) => text, counts: (text) => text };
+const plain: Paint = { border: (text) => text, label: (text) => text };
 
 /**
- * The chief's part of the editor's top border, `room` columns wide: `─ ♛ chief · me-pi · gen 4 ─── 2 running ─`.
- * Too narrow a pane drops the counts first, then shortens the name; undefined when not even `…` for it fits.
+ * The chief's part of the editor's top border, `room` columns wide: `─ 🐙 chief · me-pi · gen 4 ─────`. Too narrow
+ * a pane shortens the name; undefined when not even `…` for it fits.
  */
-export function borderLabel({ name, generation, counts }: Badge, room: number, paint = plain): string | undefined {
-	const label = (shown: string) => ` ♛ chief · ${shown} · gen ${generation} `;
-	const gap = (left: string, right: string) => room - 2 - visibleWidth(left) - visibleWidth(right);
+export function borderLabel({ name, generation }: Badge, room: number, paint = plain): string | undefined {
+	const label = (shown: string) => ` 🐙 chief · ${shown} · gen ${generation} `;
+	const gap = (left: string) => room - 2 - visibleWidth(left);
 	let left = label(name);
-	let right = counts ? ` ${counts} ` : "";
-	if (gap(left, right) < 3) right = "";
-	for (let max = [...name].length - 1; gap(left, right) < 1 && max >= 1; max--) left = label(sanitize(name, max));
-	if (gap(left, right) < 1) return undefined;
-	const fill = paint.border("─".repeat(gap(left, right)));
-	return `${paint.border("─")}${paint.label(left)}${fill}${right && paint.counts(right)}${paint.border("─")}`;
+	for (let max = [...name].length - 1; gap(left) < 1 && max >= 1; max--) left = label(sanitize(name, max));
+	if (gap(left) < 1) return undefined;
+	return `${paint.border("─")}${paint.label(left)}${paint.border(`${"─".repeat(gap(left))}─`)}`;
 }
 
 /**
@@ -227,11 +229,10 @@ type Relabel = (line: string, border: (text: string) => string) => string;
 
 type EditorFactory = NonNullable<ReturnType<ExtensionUIContext["getEditorComponent"]>>;
 
-/** The editor while it says this session is the chief: its factory, the one it replaced, and the TUI it was given. */
+/** The editor while it says this session is the chief: its factory, and the one it replaced. */
 interface Badged {
 	factory: EditorFactory;
 	previous?: EditorFactory;
-	tui?: { requestRender(): void };
 }
 
 /** Pi's editor with the chief's label in its top border; Pi's own working spinner stays in that border. */
@@ -334,13 +335,11 @@ export function createChief({
 		const activity = new Map<string, Activity>();
 		let tasks: StateView["tasks"] = [];
 		let widget: Widget | undefined;
-		/** Every task as the last look saw it while this session held the lease, and the editor that says so. */
-		let lastTasks: StateView["tasks"] = [];
+		/** The editor that says this session is the chief. */
 		let badge: Badged | undefined;
 
 		/** The editor goes back to the one it was, unless another extension has replaced it since; the counts go. */
 		const hideBadge = () => {
-			lastTasks = [];
 			if (!badge) return;
 			const { factory, previous } = badge;
 			badge = undefined;
@@ -353,10 +352,9 @@ export function createChief({
 		 * extension set, and the counts in the footer. Called again, it shows the counts of `tasks`.
 		 */
 		const showBadge = (chief: Held, tasks: StateView["tasks"]) => {
-			lastTasks = tasks;
 			if (!ui) return;
-			ui.setStatus(KEY, ["♛ chief", counts(tasks)].filter(Boolean).join(" · "));
-			if (badge) return badge.tui?.requestRender();
+			ui.setStatus(KEY, ["🐙 chief", counts(tasks)].filter(Boolean).join(" · "));
+			if (badge) return;
 			const { theme } = ui;
 			const name = sanitize(basename(chief.places.repo), 40);
 			// An editor that wraps this one after it is restored keeps drawing it: it then draws no label.
@@ -365,14 +363,13 @@ export function createChief({
 					? line
 					: labelBorder(
 							line,
-							{ name, generation: chief.generation, counts: counts(lastTasks) },
-							{ border, label: (text) => theme.fg("accent", text), counts: (text) => theme.fg("muted", text) },
+							{ name, generation: chief.generation },
+							{ border, label: (text) => theme.fg("success", text) },
 						);
 			const previous = ui.getEditorComponent();
 			const drawn: Badged = {
 				previous,
 				factory: (tui, editorTheme, keybindings) => {
-					drawn.tui = tui;
 					if (!previous) return new ChiefEditor(tui, editorTheme, keybindings, label);
 					// An editor another extension set keeps all it does; only its top border is drawn over, in a copy
 					// of its lines, so none it keeps is changed.

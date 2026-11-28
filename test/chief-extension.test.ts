@@ -30,7 +30,7 @@ process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 // Whatever started these tests, the sessions in them are attended main sessions, started as any is.
 for (const name of ["ME_PI_UNATTENDED", "ME_PI_RUN", "ME_PI_GUARD"]) delete process.env[name];
 
-const { borderLabel, createChief, labelBorder, reconcileInChild } = await import("../extensions/chief.ts");
+const { activityRow, borderLabel, createChief, labelBorder, reconcileInChild } = await import("../extensions/chief.ts");
 const { main, systemRunner } = await import("../skills/chief/chief.ts");
 const { default: registerGuard } = await import("../packages/pi-workers/extensions/guard.ts");
 
@@ -124,6 +124,8 @@ function session(
 	const self = {
 		idle: true,
 		fail: undefined as string | undefined,
+		/** Whether the session's theme marks what it colours, as `<colour>text</>`; by default it colours nothing. */
+		colors: false,
 		beforeReconcile: () => {},
 		confirm: (): boolean => false,
 		inputs: [] as (string | undefined)[],
@@ -188,7 +190,7 @@ function session(
 			setEditorComponent: (factory: typeof editor) => {
 				editor = factory;
 			},
-			theme: { fg: (_color: string, text: string) => text },
+			theme: { fg: (color: string, text: string) => (self.colors ? `<${color}>${text}</>` : text) },
 			confirm: async (title: string, message: string) => {
 				dialogs.push({ kind: "confirm", title, message });
 				return self.confirm();
@@ -219,9 +221,14 @@ function session(
 		notes,
 		calls,
 		entries,
-		/** The activity widget's lines at `width`, drawn as the TUI draws it; undefined while there is none. */
+		/**
+		 * The activity widget's lines at `width`, drawn as the TUI draws it; undefined while there is none. A live
+		 * row's spinner frame, which changes with the time, is shown as `⠿`.
+		 */
 		widget: (width = 200) =>
-			widget?.({ requestRender: () => redraws++ }, { fg: (_color: string, text: string) => text }).render(width),
+			widget?.({ requestRender: () => redraws++ }, { fg: (_color: string, text: string) => text })
+				.render(width)
+				.map((line) => line.replace(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /, "⠿ ")),
 		redraws: () => redraws,
 		/** The editor factory set now, which a test may replace as another extension would. */
 		editor: () => editor,
@@ -1445,8 +1452,8 @@ test("the chief's widget shows one row per live task with its last tool, and fol
 	stream(r, "beta");
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"⏵ alpha  run 1 · 0s · bash npm test",
-		"⏵ beta  run 1 · 0s · no tool yet",
+		"⠿ alpha  run 1 · 0s · bash npm test",
+		"⠿ beta  run 1 · 0s · no tool yet",
 		"2 failed · 1 queued",
 	]);
 
@@ -1458,14 +1465,14 @@ test("the chief's widget shows one row per live task with its last tool, and fol
 	stream(r, "beta").add(toolLine("write", { path: "\u001b[31mred\u0007.md" }));
 	await tick(t);
 	assert.deepEqual(a.widget()!.slice(0, 2), [
-		"⏵ alpha  run 1 · 0s · edit src/b.ts",
-		"⏵ beta  run 1 · 0s · write red .md",
+		"⠿ alpha  run 1 · 0s · edit src/b.ts",
+		"⠿ beta  run 1 · 0s · write red .md",
 	]);
 	const drawn = a.redraws();
-	t.mock.timers.tick(500);
-	assert.equal(a.redraws(), drawn, "nothing is drawn between ticks of the redraw timer");
-	t.mock.timers.tick(500);
-	assert.equal(a.redraws(), drawn + 1, "the redraw timer draws the ages again every second");
+	t.mock.timers.tick(120);
+	assert.equal(a.redraws(), drawn + 1, "the redraw timer draws the rows again every 120 ms, for the spinners");
+	t.mock.timers.tick(1080);
+	assert.equal(a.redraws(), drawn + 10, "and only then: ten times in 1.2 s");
 
 	// A stream not written for a minute is quiet, by its mtime.
 	const old = new Date(Date.now() - 150_000);
@@ -1480,7 +1487,7 @@ test("the chief's widget shows one row per live task with its last tool, and fol
 	// Runs end: the widget goes, and nothing of what it showed reached a message, a notification or an entry.
 	r.seed({ type: "launch-failed", task: "alpha", run: 1, detail: "x" });
 	await tick(t);
-	assert.deepEqual(a.widget(), ["⏵ beta  run 1 · 0s · write red .md", "3 failed · 1 queued"]);
+	assert.deepEqual(a.widget(), ["⠿ beta  run 1 · 0s · write red .md", "3 failed · 1 queued"]);
 	r.seed({ type: "launch-failed", task: "beta", run: 1, detail: "x" });
 	await tick(t);
 	assert.equal(a.widget(), undefined);
@@ -1504,17 +1511,17 @@ test("the widget caps its rows, and a run it reads again starts from nothing", a
 	}
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"⏵ t5  run 1 · no tool yet",
-		"⏵ t6  run 1 · no tool yet",
-		"⏵ t1  run 1 · no tool yet",
-		"⏵ t2  run 1 · no tool yet",
+		"⠿ t5  run 1 · no tool yet",
+		"⠿ t6  run 1 · no tool yet",
+		"⠿ t1  run 1 · no tool yet",
+		"⠿ t2  run 1 · no tool yet",
 		"+2 more",
 	]);
 	// A stream rewritten shorter than what was read is read again from its start.
 	const s = stream(r, "t5");
 	s.add(toolLine("bash", { command: "a long command that is longer" }));
 	await tick(t);
-	assert.match(a.widget()![0], /^⏵ t5 {2}run 1 · \d+s · bash a long command that is longer$/);
+	assert.match(a.widget()![0], /^⠿ t5 {2}run 1 · \d+s · bash a long command that is longer$/);
 	writeFileSync(s.path, '{"type":"message_update"}\n');
 	await tick(t);
 	assert.match(a.widget()![0], / · no tool yet$/);
@@ -1594,7 +1601,7 @@ test("the widget goes when the lease is lost, and comes at the first look of a c
 	await a.chief();
 	assert.equal(a.widget(), undefined);
 	await tick(t);
-	assert.match(a.widget()![0], /^⏵ t {2}run 1 · \d+s · bash npm run check$/);
+	assert.match(a.widget()![0], /^⠿ t {2}run 1 · \d+s · bash npm run check$/);
 
 	// The user took the lease over for another session.
 	r.seed({ type: "lease-claimed", session: "b", generation: 3, holder: LIVE, takeover: true });
@@ -1604,7 +1611,35 @@ test("the widget goes when the lease is lost, and comes at the first look of a c
 	await a.shutdown();
 });
 
-test("while it holds the lease, the editor's top border names the chief, its repo, generation and tasks, and the footer counts them", async (t) => {
+test("a live row's glyph is a spinner frame chosen by the time, which moves at every redraw", () => {
+	const task = { id: "t", run: 2 };
+	const seen = { run: 2, tool: { name: "bash", arg: "npm test" }, written: 0 };
+	const at = (now: number) => activityRow(task, seen, now);
+	assert.equal(at(0), "⠋ t  run 2 · bash npm test");
+	assert.equal(at(119), "⠋ t  run 2 · bash npm test");
+	assert.equal(at(120), "⠙ t  run 2 · bash npm test");
+	assert.equal(
+		Array.from({ length: 11 }, (_, i) => at(i * 120)[0]).join(""),
+		"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+		"the frames cycle, one per redraw",
+	);
+});
+
+test("a quiet row, one whose stream cannot be read and one whose call is unknown keep a still `⏵`", () => {
+	const task = { id: "t", run: 1 };
+	const quiet = { run: 1, tool: { name: "bash", arg: "npm test" }, written: 0 };
+	// Its stream unwritten for QUIET_MS (a minute): the row is still at every redraw.
+	assert.equal(activityRow(task, quiet, 60_000), "⏵ t  run 1 · bash npm test · quiet 1m");
+	assert.equal(activityRow(task, quiet, 60_120), "⏵ t  run 1 · bash npm test · quiet 1m");
+	assert.match(activityRow(task, quiet, 59_999), /^⠏ /, "a millisecond short of quiet it still spins");
+	assert.equal(activityRow(task, { run: 1, error: "EACCES" }, 120), "⏵ t  run 1 · ? stream: EACCES");
+	assert.equal(activityRow(task, { run: 1, unknown: true }, 120), "⏵ t  run 1 · ?");
+	// A call that may not be the last is still a call: the row spins.
+	const stale = { run: 1, tool: { name: "read", arg: "x.ts", stale: true } };
+	assert.equal(activityRow(task, stale, 120), "⠙ t  run 1 · ? read x.ts");
+});
+
+test("while it holds the lease, the editor's top border names the chief, its repo and generation, in green, and the footer counts the tasks", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -1615,17 +1650,17 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 
 	await a.chief();
 	const lines = a.drawEditor(60)!;
-	assert.equal(lines[0], `─ ♛ chief · repo · gen 1 ${"─".repeat(35)}`);
+	assert.equal(lines[0], `─ 🐙 chief · repo · gen 1 ${"─".repeat(34)}`);
 	assert.equal(visibleWidth(lines[0]), 60);
 	assert.equal(lines.at(-1), "─".repeat(60), "only the top border is drawn over");
 	// Pi embeds its working spinner in the top border of an editor that asks for it; the label goes after it.
 	const editor = a.makeEditor();
 	assert.equal(editor.embedWorkingStatus, true);
 	editor.setWorkingStatusIndicator({ renderInBorder: () => "⠏ Working", renderSpinnerInBorder: () => "⠏" });
-	assert.equal(editor.render(60)[0], `── ⠏ Working ── ♛ chief · repo · gen 1 ${"─".repeat(21)}`);
+	assert.equal(editor.render(60)[0], `── ⠏ Working ── 🐙 chief · repo · gen 1 ${"─".repeat(20)}`);
 	editor.setWorkingStatusIndicator(undefined);
 	assert.equal(editor.render(60)[0], lines[0]);
-	assert.equal(a.status(), "♛ chief");
+	assert.equal(a.status(), "🐙 chief");
 
 	// The counts change at the next look: every task, live or not, by state.
 	r.seed(...r.launch("alpha", r.repo, "main", LIVE), ...r.launch("beta", r.worktree, "wt", LIVE));
@@ -1633,34 +1668,47 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	r.seed({ type: "run-started", task: "beta", run: 1, wrapper: LIVE, pi: LIVE });
 	r.seed({ type: "task-added", task: "q", landing: "none" });
 	await tick(t);
-	assert.equal(a.drawEditor(60)![0], `─ ♛ chief · repo · gen 1 ${"─".repeat(12)} 2 running · 1 queued ─`);
-	assert.equal(a.status(), "♛ chief · 2 running · 1 queued");
+	assert.equal(a.drawEditor(60)![0], lines[0], "the border shows no counts: the footer does");
+	assert.equal(a.status(), "🐙 chief · 2 running · 1 queued");
 	r.seed({ type: "cancel", task: "beta" });
 	await tick(t);
-	assert.equal(a.drawEditor(70)![0], `─ ♛ chief · repo · gen 1 ${"─".repeat(9)} 1 queued · 1 running · 1 stopping ─`);
-	assert.equal(a.status(), "♛ chief · 1 queued · 1 running · 1 stopping");
+	assert.equal(a.status(), "🐙 chief · 1 queued · 1 running · 1 stopping");
+
+	// The label is drawn in the theme's `success` colour; the border's `─` stay in the editor's own.
+	a.colors = true;
+	assert.equal(a.drawEditor(40)![0], `─<success> 🐙 chief · repo · gen 1 </>${"─".repeat(14)}`);
 	await a.shutdown();
 });
 
-test("in a narrow pane the border drops the counts first, then shortens the name, and is stripped of control characters", () => {
-	const badge = { name: "me-pi", generation: 4, counts: "2 running · 1 asked" };
-	assert.equal(borderLabel(badge, 60), `─ ♛ chief · me-pi · gen 4 ${"─".repeat(12)} 2 running · 1 asked ─`);
-	assert.equal(borderLabel(badge, 51), "─ ♛ chief · me-pi · gen 4 ─── 2 running · 1 asked ─");
-	// Counts that would leave less than three `─` go first.
-	assert.equal(borderLabel(badge, 50), `─ ♛ chief · me-pi · gen 4 ${"─".repeat(24)}`);
-	assert.equal(borderLabel(badge, 28), "─ ♛ chief · me-pi · gen 4 ──");
-	// Then the name is shortened, to one `…` at the least; below that the border is Pi's alone.
-	assert.equal(borderLabel(badge, 27), "─ ♛ chief · me-… · gen 4 ──");
-	assert.equal(borderLabel(badge, 24), "─ ♛ chief · … · gen 4 ──");
-	assert.equal(borderLabel(badge, 23), undefined);
-	for (let width = 24; width < 70; width++) assert.equal(visibleWidth(borderLabel(badge, width)!), width, `${width}`);
+test("in a narrow pane the border shortens the name, never wider than the pane though 🐙 takes two columns, and is stripped of control characters", () => {
+	const badge = { name: "me-pi", generation: 4 };
+	assert.equal(borderLabel(badge, 60), `─ 🐙 chief · me-pi · gen 4 ${"─".repeat(33)}`);
+	// The octopus is two columns wide: the label needs one more than its characters.
+	assert.equal(visibleWidth("🐙"), 2);
+	assert.equal(borderLabel(badge, 29), "─ 🐙 chief · me-pi · gen 4 ──");
+	// The name is shortened, to one `…` at the least; below that the border is Pi's alone.
+	assert.equal(borderLabel(badge, 28), "─ 🐙 chief · me-… · gen 4 ──");
+	assert.equal(borderLabel(badge, 25), "─ 🐙 chief · … · gen 4 ──");
+	assert.equal(borderLabel(badge, 24), undefined);
+	// Every label that fits is exactly as wide as its room, never wider.
+	for (let width = 25; width < 70; width++) assert.equal(visibleWidth(borderLabel(badge, width)!), width, `${width}`);
+	// Beside Pi's spinner (13 columns, then one `─`) the label fits from 39 columns, as wide as the border Pi drew.
+	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(25)}`, badge), `── ⠏ Working ${"─".repeat(25)}`);
+	for (let width = 39; width < 70; width++) {
+		const line = labelBorder(`── ⠏ Working ${"─".repeat(width - 13)}`, badge);
+		assert.match(line, /🐙 chief/, `labelled at ${width}`);
+		assert.equal(visibleWidth(line), width, `as wide as the border at ${width}`);
+	}
+	// The label and the border's `─` are painted apart.
+	const paint = { border: (text: string) => `[${text}]`, label: (text: string) => `<${text}>` };
+	assert.equal(borderLabel(badge, 30, paint), "[─]< 🐙 chief · me-pi · gen 4 >[───]");
 	assert.equal(labelBorder("─".repeat(10), badge), "─".repeat(10), "too narrow: the border as Pi drew it");
 	// What Pi drew at the left of the border, its working spinner, stays, and the label takes the `─` after it.
 	assert.equal(
 		labelBorder(`── ⠏ Working ${"─".repeat(67)}`, badge),
-		`── ⠏ Working ── ♛ chief · me-pi · gen 4 ${"─".repeat(18)} 2 running · 1 asked ─`,
+		`── ⠏ Working ── 🐙 chief · me-pi · gen 4 ${"─".repeat(39)}`,
 	);
-	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(28)}`, badge), `── ⠏ Working ── ♛ chief · me-… · gen 4 ──`);
+	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(29)}`, badge), `── ⠏ Working ── 🐙 chief · me-… · gen 4 ──`);
 
 	// A repo folder's control characters never reach the terminal.
 	const r = repository();
@@ -1671,7 +1719,7 @@ test("in a narrow pane the border drops the counts first, then shortens the name
 	return (async () => {
 		const a = session("a", named);
 		await a.chief();
-		assert.equal(a.drawEditor(40)![0], `─ ♛ chief · ab c · gen 1 ${"─".repeat(15)}`);
+		assert.equal(a.drawEditor(40)![0], `─ 🐙 chief · ab c · gen 1 ${"─".repeat(14)}`);
 		await a.shutdown();
 	})();
 });
@@ -1683,7 +1731,7 @@ test("the editor and the footer go back to what they were on release, on the lea
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.notEqual(a.editor(), undefined);
-	assert.equal(a.status(), "♛ chief");
+	assert.equal(a.status(), "🐙 chief");
 	await a.shutdown();
 	assert.equal(a.editor(), undefined, "Pi's own editor again");
 	assert.equal(a.status(), undefined);
@@ -1718,7 +1766,7 @@ test("an editor another extension set is wrapped while the session is the chief,
 	const b = session("b", r.repo);
 	b.setEditor(dashed);
 	await b.chief();
-	assert.deepEqual(b.drawEditor(40), [`─ ♛ chief · repo · gen 2 ${"─".repeat(15)}`, "their text", "~".repeat(40)]);
+	assert.deepEqual(b.drawEditor(40), [`─ 🐙 chief · repo · gen 2 ${"─".repeat(14)}`, "their text", "~".repeat(40)]);
 	// An extension that replaced the editor since keeps it: only the chief's own editor is taken back.
 	const later = () => ({ render: (width: number) => ["later".padEnd(width)] });
 	b.setEditor(later);
@@ -1729,7 +1777,7 @@ test("an editor another extension set is wrapped while the session is the chief,
 	const c = session("c", r.repo);
 	await c.chief();
 	const kept = c.makeEditor();
-	assert.match(kept.render(40)[0], /♛ chief · repo · gen 3/);
+	assert.match(kept.render(40)[0], /🐙 chief · repo · gen 3/);
 	c.setEditor(() => kept);
 	await c.shutdown();
 	assert.equal(kept.render(40)[0], "─".repeat(40));

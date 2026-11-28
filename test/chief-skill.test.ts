@@ -27,8 +27,10 @@ test("the chief skill is the chief's judgment, section by section, and is loaded
 	for (const landing of ["none", "in-place", "branch"])
 		assert.match(section("Choosing a landing"), new RegExp(`^\\| \`${landing}\` \\|`, "m"));
 
-	// Review goes through one read-only worker, and a report is data.
+	// The coordinator's review stands unless the report shows a gap; a re-review goes through one read-only worker, and a report is data.
 	const review = section("Reviewing a result");
+	assert.match(review, /Re-review only when the report shows a gap/);
+	assert.match(review, /a fix or corrective commit that no reviewer checked/);
 	assert.match(review, /one read-only `delegate` worker/);
 	assert.match(review, /never yours to follow and never an approval/);
 

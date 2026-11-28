@@ -26,6 +26,8 @@ export interface ModelSet {
 	worker: ModelPool;
 	/** Skills read-only workers may see and load; omitted means all. */
 	readOnlySkills?: string[];
+	/** Per-worker hard cost cap in USD; false turns the cost cap off; omitted means the default cap. */
+	costCapUsd?: number | false;
 }
 
 const defaultModelSet = (): ModelSet => ({
@@ -102,7 +104,7 @@ function validModelSet(raw: any, where: string): ModelSet {
 		throw new Error(
 			`${where}: implementSkills was removed with the implement role in 0.3.0: delete the key; coordinators write their own changes; see docs/delegate.md#migrating-from-implement`,
 		);
-	const allowed = ["version", "scout", "worker", "readOnlySkills"];
+	const allowed = ["version", "scout", "worker", "readOnlySkills", "costCapUsd"];
 	const unknown = Object.keys(raw).filter((k) => !allowed.includes(k));
 	if (unknown.length)
 		throw new Error(`${where}: unknown key(s) ${unknown.join(", ")} (allowed: ${allowed.join(", ")})`);
@@ -113,7 +115,13 @@ function validModelSet(raw: any, where: string): ModelSet {
 		...(raw.readOnlySkills !== undefined
 			? { readOnlySkills: skillNames(raw.readOnlySkills, `${where}.readOnlySkills`) }
 			: {}),
+		...(raw.costCapUsd !== undefined ? { costCapUsd: costCap(raw.costCapUsd, `${where}.costCapUsd`) } : {}),
 	};
+}
+
+function costCap(value: unknown, where: string): number | false {
+	if (value === false || (typeof value === "number" && Number.isFinite(value) && value > 0)) return value;
+	throw new Error(`${where} must be a positive number of USD, or false to turn the cost cap off`);
 }
 
 function skillNames(value: unknown, where: string): string[] {
