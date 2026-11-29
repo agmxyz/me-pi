@@ -34,6 +34,16 @@ Pi loads this checkout as a local path, so it runs whichever branch and working 
 
 In an interactive Pi session started in the repo you want to coordinate, type `/chief` to activate the chief. An unfinished `batch-chief` run prevents activation. Describe the work you want done; the chief prepares tasks and coordinates their runs. Ask the chief for status to see the recorded task states and what needs attention.
 
+The user may create `<repo>.worktrees/.chief/config.json`; the chief never writes it. `liveCap` is a positive integer (default `4`), and `setupCommand` is an optional shell command run in each new task worktree with `CHIEF_MAIN_CHECKOUT` set to the main checkout's path. The command inherits the chief process's environment and runs outside guard, so configure only commands you trust. It has a 15-minute timeout and must be safe to run twice: a failed or dirty setup retains the worktree and branch for a retry. The setup command's process group is killed after the timeout, and the launch is reported failed within seconds of it. The command is your own, from a config only you write, so the chief guards against a setup that hangs, not against one that hides; these risks are accepted: a descendant that leaves the group (a new session or process group) outlives the timeout; a supervisor killed on its own, or a launcher that dies during setup, leaves setup running, and it may still be writing when a retry starts; a reused process-group id could be signalled, which the supervisor narrows by signalling only before it has seen the group empty. Output goes to a task-state log, named in a failure. A missing file or key keeps the default. `status` shows non-default values.
+
+For this repo, to share the main checkout's dependencies without installing in each worktree, use this config (do not commit it):
+
+```json
+{"setupCommand":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules"}
+```
+
+This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Coordinators must not install, upgrade or remove dependencies through a prepared shared directory. For a manifest or lockfile change, first replace it with a real private copy and report that replacement.
+
 When a coordinator needs your decision, the chief explains the question. Answer in the chief session with `/chief answer <task> <words>`, replacing `<task>` and `<words>` with the task name and your answer.
 
 To inspect or continue an idle coordinator whose run started Pi, open another interactive terminal in the coordinated repo or one of its worktrees, with `pi` on `PATH`. Run `node /path/to/me-pi/skills/chief/chief.ts attach <task>`, replacing the me-pi checkout path and task name; the activation message gives the exact script path. The checkout must be available: another task cannot be running or attached there. While you are attached, no other run starts and no other task is accepted in that checkout. Tell the chief when you leave so it can read status again. If you changed the checkout, the chief may need your answer; a fix you committed there requires a further run, started with `/chief answer <task> <words>`, before acceptance.

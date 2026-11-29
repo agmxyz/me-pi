@@ -19,6 +19,98 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { main, type Result, type Runner, systemRunner, wrap } from "../skills/chief/chief.ts";
+import { ForgeUnavailable } from "../skills/chief/forge.ts";
+
+test("a chief files a pending request without creating an approval", () => {
+	const f = fixture();
+	f.add("t");
+	assert.equal(f.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed").code, 0);
+	const view = JSON.parse(f.raw("state").out);
+	assert.deepEqual(view.tasks[0].request, {
+		id: view.tasks[0].request.id,
+		action: "publish",
+		target: "artifact",
+		reason: "needed",
+	});
+	assert.ok(view.tasks[0].request.id);
+	assert.equal(
+		f.events().some((event) => event.type === "approval"),
+		false,
+	);
+	assert.equal(
+		f.raw("--session", "other", "--generation", "1", "request", "t", "--action=x", "--target=y", "--reason=z").code,
+		1,
+	);
+});
+
+test("only the user resolves the current request and stale choices record nothing", () => {
+	const f = fixture();
+	f.add("t");
+	const request = (action: string) =>
+		f.run("request", "t", `--action=${action}`, "--target=artifact", "--reason=needed");
+	request("old");
+	const old = JSON.parse(f.raw("state").out).tasks[0].request.id;
+	request("publish");
+	const current = JSON.parse(f.raw("state").out).tasks[0].request.id;
+	for (const choice of ["approve", "deny"]) {
+		assert.equal(f.run("resolve", "t", `--id=${current}`, `--choice=${choice}`).code, 1);
+		assert.equal(f.runAsUser("resolve", "t", `--id=${old}`, `--choice=${choice}`).code, 1);
+	}
+	assert.equal(
+		f.events().some((event) => event.type === "approval"),
+		false,
+	);
+	assert.equal(f.runAsUser("resolve", "t", `--id=${current}`, "--choice=approve", "--words=yes").code, 0);
+	const last = f.events().at(-1);
+	assert.deepEqual(
+		{ action: last.action, target: last.target, words: last.words },
+		{ action: "publish", target: "artifact", words: "yes" },
+	);
+	assert.equal(JSON.parse(f.raw("state").out).tasks[0].request, undefined);
+});
+
+test("status shows a pending request and its denial", () => {
+	const f = fixture();
+	f.add("t");
+	f.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed");
+	assert.match(f.run("status").out, /approval requested: action "publish" on target "artifact"/);
+	const id = JSON.parse(f.raw("state").out).tasks[0].request.id;
+	f.runAsUser("resolve", "t", `--id=${id}`, "--choice=deny");
+	assert.match(f.run("status").out, /denied: action "publish" on target "artifact"/);
+	f.run("request", "t", "--action=send", "--target=artifact", "--reason=changed");
+	assert.doesNotMatch(f.run("status").out, /denied:/);
+});
+
+test("request approval rejects an unsafe note without resolving it", () => {
+	const f = fixture();
+	f.add("t");
+	f.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed");
+	const id = JSON.parse(f.raw("state").out).tasks[0].request.id;
+	assert.equal(f.runAsUser("resolve", "t", `--id=${id}`, "--choice=approve", `--words=${"x".repeat(20001)}`).code, 1);
+	assert.equal(JSON.parse(f.raw("state").out).tasks[0].request.id, id);
+});
+
+test("the user can deny a request without a note", () => {
+	const f = fixture();
+	f.add("t");
+	f.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed");
+	const id = JSON.parse(f.raw("state").out).tasks[0].request.id;
+	assert.equal(f.runAsUser("resolve", "t", `--id=${id}`, "--choice=deny").code, 0);
+	assert.equal(JSON.parse(f.raw("state").out).tasks[0].request, undefined);
+	assert.equal(f.events().at(-1).choice, "deny");
+});
+
+test("accepting or dropping a task clears its pending request", async () => {
+	const accepted = await reportedAs("none");
+	accepted.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed");
+	assert.equal(accepted.run("accept", "t").code, 0);
+	assert.equal(JSON.parse(accepted.raw("state").out).tasks[0].request, undefined);
+	const dropped = fixture();
+	dropped.add("t");
+	dropped.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed");
+	assert.equal(dropped.runAsUser("drop", "t").code, 0);
+	assert.equal(JSON.parse(dropped.raw("state").out).tasks[0].request, undefined);
+});
 
 const ROOT = realpathSync(mkdtempSync(join(tmpdir(), "chief-test-")));
 process.env.HOME = ROOT;
@@ -89,6 +181,314 @@ if (script.children) {
 chmodSync(join(BIN, "pi"), 0o755);
 process.env.PATH = `${BIN}${delimiter}${process.env.PATH}`;
 
+test("config live cap overrides the default and is read for each command", () => {
+	const f = fixture();
+	launched(f, ["a", "b"]);
+	f.add("c");
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ liveCap: 1 }));
+	assert.match(f.run("status").out, /liveCap: 1/);
+	assert.match(f.run("launch", "c", "--model", "m").out, /at most 1 run at once/);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ liveCap: 3 }));
+	assert.equal(f.run("launch", "c", "--model", "m").code, 0);
+});
+
+test("config without liveCap retains the default capacity", () => {
+	const f = fixture();
+	launched(f, ["a", "b", "c", "d"]);
+	f.add("e");
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	assert.match(f.run("launch", "e", "--model", "m").out, /at most 4 run at once/);
+});
+
+test("config without setupCommand does not run setup", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "no-setup", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ liveCap: 2 }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		assert.notEqual(cmd, "sh");
+		return exec(cmd, args, options);
+	};
+	assert.equal(f.run("launch", "no-setup", "--model", "m").code, 0);
+});
+
+test("invalid config names the offending key and defaults are omitted from status", () => {
+	const f = fixture();
+	f.add("config");
+	assert.doesNotMatch(f.run("status").out, /liveCap|setupCommand/);
+	for (const [key, value] of [
+		["liveCap", 0],
+		["setupCommand", 42],
+	] as const) {
+		writeFileSync(join(f.state, "config.json"), JSON.stringify({ [key]: value }));
+		assert.match(f.run("status").out, new RegExp(key));
+	}
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ liveCap: 4 }));
+	assert.doesNotMatch(f.run("status").out, /liveCap/);
+});
+
+test("setup runs in the new worktree with the main checkout before the wrapper", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "setup", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	let called = false;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			assert.deepEqual(args, ["-c", "prepare"]);
+			assert.equal(options?.cwd, f.worktree("setup"));
+			assert.equal(options?.env?.CHIEF_MAIN_CHECKOUT, f.repo);
+			assert.equal(f.wrappers.length, 0);
+			called = true;
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	assert.equal(f.run("launch", "setup", "--model", "m").code, 0);
+	assert.equal(called, true);
+});
+
+test("setup does not hold the state lock while a user command runs", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "slow", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			assert.match(f.run("status").out, /slow: LAUNCHING/);
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	assert.equal(f.run("launch", "slow", "--model", "m").code, 0);
+});
+
+test("setup cannot switch the task worktree to another branch", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "switch", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			f.checkouts.set(f.worktree("switch"), { branch: "other", commit: "c0" });
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	assert.match(f.run("launch", "switch", "--model", "m").out, /branch/);
+	assert.equal(f.wrappers.length, 0);
+});
+
+test("a failed setup keeps its branch and worktree and a round runs setup again", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "retry", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	let attempts = 0;
+	f.runner.exec = (cmd, args, options) =>
+		cmd === "sh" ? { code: ++attempts === 1 ? 1 : 0, stdout: "", stderr: "failed" } : exec(cmd, args, options);
+	assert.match(f.run("launch", "retry", "--model", "m").out, /setup command failed/);
+	assert.equal(existsSync(f.worktree("retry")), true);
+	assert.equal(f.branches.has("retry"), true);
+	assert.equal(f.run("round", "retry").code, 0);
+	assert.equal(attempts, 2);
+});
+
+test("setup that leaves an untracked file fails and names it", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "dirty", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			f.checkouts.set(f.worktree("dirty"), { branch: "dirty", commit: "c0", changes: ["? unwanted.txt"] });
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	const failure = f.run("launch", "dirty", "--model", "m");
+	assert.match(failure.out, /unwanted\.txt/);
+	assert.match(failure.out, /setup-1\.log/);
+	assert.equal(f.wrappers.length, 0);
+	assert.match(f.run("round", "dirty").out, /unwanted\.txt/);
+});
+
+test("contract names task scratch and shared dependencies before the run", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "scratch", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) =>
+		cmd === "sh" ? { code: 0, stdout: "", stderr: "" } : exec(cmd, args, options);
+	assert.equal(f.run("launch", "scratch", "--model", "m").code, 0);
+	const scratch = join(f.state, "tasks", "scratch", "scratch");
+	assert.equal(statSync(scratch).isDirectory(), true);
+	const contract = readFileSync(join(f.state, "tasks", "scratch", "contract.md"), "utf8");
+	assert.ok(contract.includes(scratch));
+	assert.match(contract, /dependencies.*may be shared/i);
+	assert.match(contract, /private copy/i);
+	assert.doesNotMatch(contract, /npm|yarn|pnpm|pip(?!e)/);
+});
+
+test("repository ignore file ignores a dependency-directory symlink without local excludes", () => {
+	const dir = mkdtempSync(join(ROOT, "ignore-"));
+	assert.equal(spawnSync("git", ["init", "-q", dir]).status, 0);
+	writeFileSync(join(dir, ".gitignore"), readFileSync(join(import.meta.dirname, "../.gitignore")));
+	symlinkSync(dir, join(dir, "node_modules"));
+	const result = spawnSync("git", ["-c", "core.excludesFile=/dev/null", "check-ignore", "-v", "node_modules"], {
+		cwd: dir,
+		encoding: "utf8",
+	});
+	assert.equal(result.status, 0);
+	assert.match(result.stdout, /^\.gitignore:/);
+});
+
+function setupGitRepo(timeout?: number, path?: string) {
+	const g = gitRepo();
+	const git = (...args: string[]) => spawnSync("git", args, { cwd: g.repo, env: g.env, encoding: "utf8" });
+	assert.equal(
+		git("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "base").status,
+		0,
+	);
+	const runner: Runner = {
+		...systemRunner,
+		startWrapper: () => process.pid,
+		exec: (cmd, args, options) => {
+			if (cmd === "git") {
+				const out = spawnSync(cmd, args, { cwd: options?.cwd, env: g.env, encoding: "utf8" });
+				return { code: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
+			}
+			if (cmd !== "sh") return systemRunner.exec(cmd, args, options);
+			return systemRunner.exec(cmd, args, {
+				...options,
+				...(timeout === undefined ? {} : { timeout }),
+				...(path === undefined ? {} : { env: { ...options?.env, PATH: path } }),
+			});
+		},
+	};
+	assert.equal(main(["--session", "s", "claim"], runner, g.repo).code, 0);
+	const run = (...args: string[]) => main(["--session", "s", "--generation", "1", ...args], runner, g.repo);
+	return { ...g, git, run };
+}
+
+function assertProcessGone(pid: number) {
+	const out = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+	assert.ok(
+		out.status === 1 || (out.status === 0 && out.stdout.trim().startsWith("Z")),
+		`process ${pid} remains live or ps failed: ${out.stderr} ${out.stdout}`,
+	);
+}
+
+test("setup timeout kills its real process group and retains the branch and worktree", () => {
+	const g = setupGitRepo(300);
+	const { run } = g;
+	assert.equal(run("add", "timeout", "--landing", "branch", "--brief", g.brief).code, 0);
+	const pidfile = join(g.state, "child-pid");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; wait` }),
+	);
+	const result = run("launch", "timeout", "--model", "m");
+	assert.match(result.out, /setup command failed \(exit 124\)/);
+	const pid = Number(readFileSync(pidfile, "utf8"));
+	assertProcessGone(pid);
+	assert.equal(existsSync(join(`${g.repo}.worktrees`, "timeout")), true);
+	assert.equal(g.git("rev-parse", "--verify", "refs/heads/timeout").status, 0);
+});
+
+test("setup times out when its shell exits before a background child", () => {
+	const g = setupGitRepo(300);
+	const { run } = g;
+	assert.equal(run("add", "background", "--landing", "branch", "--brief", g.brief).code, 0);
+	const pidfile = join(g.state, "background-pid");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; exit 0` }),
+	);
+	assert.match(run("launch", "background", "--model", "m").out, /setup command failed \(exit 124\)/);
+	const pid = Number(readFileSync(pidfile, "utf8"));
+	assertProcessGone(pid);
+	assert.equal(existsSync(join(`${g.repo}.worktrees`, "background")), true);
+	assert.equal(g.git("rev-parse", "--verify", "refs/heads/background").status, 0);
+});
+
+test("setup fails in bounded time after its deadline when the group probe never answers", (t) => {
+	const bin = mkdtempSync(join(ROOT, "stalled-ps-"));
+	const holder = join(bin, "holder-pid");
+	const probe = join(bin, "probe-pid");
+	writeFileSync(
+		join(bin, "ps"),
+		`#!/bin/sh\nsleep 600 &\necho $! > '${holder}'\necho $$ > '${probe}'\nexec sleep 600\n`,
+	);
+	t.after(() => {
+		if (existsSync(holder)) systemRunner.kill(Number(readFileSync(holder, "utf8")), "SIGKILL");
+	});
+	chmodSync(join(bin, "ps"), 0o755);
+	const g = setupGitRepo(300, `${bin}${delimiter}${process.env.PATH}`);
+	const { run } = g;
+	assert.equal(run("add", "stalled", "--landing", "branch", "--brief", g.brief).code, 0);
+	const pidfile = join(g.state, "stalled-pid");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; wait` }),
+	);
+	const started = Date.now();
+	assert.match(run("launch", "stalled", "--model", "m").out, /setup command failed \(exit 124\)/);
+	assert.ok(Date.now() - started < 10_000, `setup took ${Date.now() - started} ms`);
+	assertProcessGone(Number(readFileSync(pidfile, "utf8")));
+	assert.equal(existsSync(join(`${g.repo}.worktrees`, "stalled")), true);
+	assert.equal(g.git("rev-parse", "--verify", "refs/heads/stalled").status, 0);
+	assertProcessGone(Number(readFileSync(probe, "utf8")));
+});
+
+test("real setup gets worktree cwd and main checkout environment and handles large output", () => {
+	const g = setupGitRepo();
+	const { run } = g;
+	assert.equal(run("add", "realsetup", "--landing", "branch", "--brief", g.brief).code, 0);
+	const evidence = join(g.state, "setup-evidence");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({
+			setupCommand: `printf '%s\\n%s\\n' "$PWD" "$CHIEF_MAIN_CHECKOUT" > '${evidence}'; head -c 1200000 /dev/zero`,
+		}),
+	);
+	assert.equal(run("launch", "realsetup", "--model", "m").code, 0);
+	assert.deepEqual(readFileSync(evidence, "utf8").trim().split("\n"), [
+		join(`${g.repo}.worktrees`, "realsetup"),
+		g.repo,
+	]);
+	assert.equal(statSync(join(g.state, "tasks", "realsetup", "setup-1.log")).size, 1200000);
+});
+
+test("a failing setup names its output file and quotes its bounded tail", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "output", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "fail" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			writeFileSync(options!.output!, `${"x".repeat(3000)}\nlast line`);
+			return { code: 4, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	const result = f.run("launch", "output", "--model", "m");
+	assert.match(result.out, /setup-1\.log/);
+	assert.match(result.out, /last line/);
+	assert.ok(result.out.length < 2200);
+});
+
+test("the setup guide documents this repo's setup command and that it must be safe to run twice", () => {
+	const guide = readFileSync(join(import.meta.dirname, "../docs/setup.md"), "utf8");
+	assert.ok(guide.includes(`ln -s \\"$CHIEF_MAIN_CHECKOUT/node_modules\\" node_modules`));
+	assert.match(guide, /must be safe to run twice/);
+});
+
+test("the chief skill leaves its config to the user", () => {
+	const skill = readFileSync(join(import.meta.dirname, "../skills/chief/SKILL.md"), "utf8");
+	assert.match(skill, /The config is the user's; never write it\./);
+});
+
 const BRIEF = "Goal: say hello.\nDone when: the report says hello.\nLanding: none.\nScope: nothing.\n";
 
 let fixtures = 0;
@@ -128,6 +528,7 @@ function fixture() {
 	const ignored = new Map<string, string[]>();
 	const failing: { add?: string; remove?: string; ignored?: string } = {};
 	const runner: Runner = {
+		forge: { branchRules: () => null, defaultBranch: () => null, pullRequest: () => null },
 		startWrapper(dir, task, run, checkout) {
 			wrappers.push({ dir, task, run, checkout });
 			procs.set(4242, { pgid: 4242, start: START });
@@ -392,6 +793,7 @@ test("state files, the run's stream and the report are readable only by the user
 		"tasks/private/runs/1/report.md",
 		"tasks/private/runs/1/stderr.log",
 		"tasks/private/runs/1/stream.jsonl",
+		"tasks/private/scratch",
 	]);
 	for (const [path, mode] of found) assert.equal(mode & 0o077, 0, `${path} is ${mode.toString(8)}`);
 	assert.equal(statSync(f.state).mode & 0o077, 0);
@@ -491,7 +893,7 @@ test("every command the task lifecycle does not allow is refused with the allowe
 	for (const [state, reach, allowed] of LIFECYCLE) {
 		const f = fixture();
 		f.seed({ type: "task-added", task: "t", landing: "none" }, ...reach.map((e) => ({ task: "t", ...e })));
-		assert.match(f.run("status").out, new RegExp(`^t: ${state.replace(/[()]/g, "\\$&")} `), state);
+		assert.match(f.run("status", "--all").out, new RegExp(`^t: ${state.replace(/[()]/g, "\\$&")} `), state);
 		const before = f.log();
 		for (const command of COMMANDS) {
 			if (allowed.includes(command)) continue;
@@ -533,7 +935,7 @@ test("every recorded event the task lifecycle does not allow is refused when the
 				...e,
 			}));
 			f.seed(...lines);
-			const result = f.run("status");
+			const result = f.run("status", "--all");
 			if (recorded.includes(type === "wrapper-started" ? "run-started" : type)) {
 				const after = MOVES[state]?.[type] ?? state;
 				assert.equal(result.out.split(" (")[0], `t: ${after}`, `${type} in ${state}`);
@@ -1552,7 +1954,7 @@ test("the contract carries the brief, what the landing requires, the report path
 		`Work in \`${f.repo}\`. The landing is \`none\`: there is nothing to integrate, and the result is your report. Leave the checkout as you found it`,
 		"None is recorded for this task.",
 		`Write your report to \`${report}\`. Its first line is exactly \`DONE\` or \`BLOCKED\`.`,
-		`- Write only in your checkout, \`${f.repo}\`.`,
+		`- Write only in your checkout, \`${f.repo}\`, your report, and your task scratch directory`,
 		"- When you changed files, get an independent review of the change before you report",
 		"- Do not use background delegate jobs",
 		"- `guard` may block a command of yours, and says so, with its reason, where the command's output would be. An approval above does not lift that. Do not run the command another way (another tool, a script, a worker, other wording): stop and report `BLOCKED` with the command and guard's reason, with any secret in them replaced by its variable name.",
@@ -2685,10 +3087,7 @@ test("a fifth task is refused while four are launching or running, whether it is
 
 	const bad = fixture();
 	launched(bad, ["a", "b", "c", "d", "e"]);
-	assert.match(
-		bad.run("status").out,
-		/events\.jsonl:10 holds an event the task lifecycle refuses: 4 tasks are launching/,
-	);
+	assert.match(bad.run("status").out, /e: LAUNCHING/);
 });
 
 test("a second launch on a checkout with a live run is refused, until that run is over", () => {
@@ -2828,7 +3227,7 @@ test("accept for `none` needs a clean tree, and records the accepted commit", as
 	assert.deepEqual(f.events().at(-1).found, AS, "the run's end records the checkout as the run left it");
 	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c0" });
 	assert.deepEqual(f.events().at(-1), { at: f.events().at(-1).at, type: "accept", task: "t", found: AS });
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: ACCEPTED (landing none, run 1, commit c0)" });
+	assert.deepEqual(f.run("status", "--all"), { code: 0, out: "t: ACCEPTED (landing none, run 1, commit c0)" });
 	for (const line of f.gits) assert.match(line, READS);
 });
 
@@ -2865,7 +3264,7 @@ test("accept for `in-place` needs a clean tree and a new commit on the recorded 
 	const f = await reportedAs("in-place", { commit: "c1" });
 	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c1" });
 	assert.deepEqual(f.events().at(-1).found, { branch: "main", commit: "c1", tree: "" });
-	assert.equal(f.run("status").out, "t: ACCEPTED (landing in-place, run 1, commit c1)");
+	assert.equal(f.run("status", "--all").out, "t: ACCEPTED (landing in-place, run 1, commit c1)");
 	assert.match(f.run("accept", "t").out, /^refused: task t is ACCEPTED: accept is not allowed/);
 });
 
@@ -3308,7 +3707,7 @@ test("in a real repository: a clean run is accepted at its commit, and a branch 
 			`is on branch elsewhere, not on ${branch}, the branch recorded for the task; nothing was reset or restored$`,
 		),
 	);
-	assert.match((await g.chief("status")).out, /\ntwo: ASKED\(user\) \(landing in-place, run 1\)\n/);
+	assert.match((await g.chief("status")).out, /^two: ASKED\(user\) \(landing in-place, run 1\)\n/);
 	assert.equal(git(g, "branch", "--show-current"), "elsewhere");
 });
 
@@ -4186,7 +4585,7 @@ test("drop is the user's, leaves nothing to do on the task, and is refused while
 		assert.equal(f.log(), before, state);
 		assert.deepEqual(f.runAsUser("drop", "t"), { code: 0, out: "task t: DROPPED" }, state);
 		assert.equal(f.events().at(-1).type, "drop");
-		assert.match(f.run("status").out, /^t: DROPPED /);
+		assert.match(f.run("status", "--all").out, /^t: DROPPED /);
 		assert.match(
 			f.runAsUser("drop", "t").out,
 			/^refused: task t is DROPPED: drop is not allowed; allowed commands: none$/,
@@ -4307,7 +4706,7 @@ test("launch for `branch` creates the worktree and the branch, and runs the coor
 		contract,
 	);
 	assert.match(contract, /only with a clean worktree and that branch ahead of its base/);
-	assert.equal(contract.includes(`- Write only in your checkout, \`${worktree}\`.`), true);
+	assert.equal(contract.includes(`- Write only in your checkout, \`${worktree}\`, your report`), true);
 	assert.equal(
 		f.run("status").out,
 		`t: LAUNCHING (landing branch, run 1)\n  worktree ${worktree}, on branch t made from c7`,
@@ -4539,14 +4938,18 @@ test("cleanup is the user's: it removes a clean worktree without force, keeps th
 		code: 0,
 		out: `task t: worktree ${done.worktree("t")} is removed, and branch t is kept`,
 	});
-	assert.equal(done.run("status").out, "t: ACCEPTED (landing branch, run 1, commit c1)");
+	assert.equal(done.run("status").out, "no unfinished tasks; --all lists 1 finished");
+	assert.match(
+		done.run("status", "--all").out,
+		/^t: ACCEPTED \(landing branch, run 1, commit c1\)\n {2}landed: unknown, /,
+	);
 	assert.equal(done.branches.has("t"), true);
 	neverForced(done);
 
 	const dropped = await branchReported();
 	assert.equal(dropped.runAsUser("drop", "t").code, 0);
 	assert.equal(dropped.runAsUser("cleanup", "t").code, 0);
-	assert.equal(dropped.run("status").out, "t: DROPPED (landing branch, run 1)");
+	assert.equal(dropped.run("status", "--all").out, "t: DROPPED (landing branch, run 1)");
 });
 
 test("cleanup refuses with untracked, ignored or changed files present, on another branch, and when the worktree cannot be read; nothing is removed", async () => {
@@ -4558,7 +4961,10 @@ test("cleanup refuses with untracked, ignored or changed files present, on anoth
 		],
 		[
 			"ignored",
-			(f, w) => f.ignored.set(w, ["# branch.oid c1", "! node_modules/", "! .env"]),
+			(f, w) => {
+				f.seed({ task: "t", ...attached }, { task: "t", type: "detach" });
+				f.ignored.set(w, ["# branch.oid c1", "! node_modules/", "! .env"]);
+			},
 			/which a removal would lose; nothing was removed\. `git status --ignored` lists:\n!! node_modules\/\n!! \.env$/,
 		],
 		[
@@ -4580,6 +4986,7 @@ test("cleanup refuses with untracked, ignored or changed files present, on anoth
 		[
 			"ignored files not listed",
 			(f) => {
+				f.seed({ task: "t", ...attached }, { task: "t", type: "detach" });
 				f.failing.ignored = "fatal: index";
 			},
 			/the ignored files of worktree .* could not be listed: fatal: index; nothing was removed$/,
@@ -4602,6 +5009,13 @@ test("cleanup refuses with untracked, ignored or changed files present, on anoth
 		);
 		neverForced(f);
 	}
+});
+
+test("cleanup does not list ignored files when nobody attached", async () => {
+	const f = await branchReported();
+	f.failing.ignored = "fatal: index";
+	assert.equal(f.runAsUser("cleanup", "t").code, 0);
+	assert.equal(existsSync(f.worktree("t")), false);
 });
 
 test("a removal git refuses is never forced: it is a refusal while the worktree is as it was, and a failure when it is not", async () => {
@@ -5413,4 +5827,310 @@ test("no run is reserved while a batch-chief run is unfinished, whoever was the 
 	assert.match(f.run("status").out, /^t: FAILED\(launch\) /);
 	cleared();
 	assert.equal(f.run("round", "t").code, 0);
+});
+
+for (const stage of ["add", "launch"] as const) {
+	for (const scenario of ["no forge", "PR-only", "unprotected", "offline"] as const) {
+		test(`in-place ${stage}: ${scenario}`, () => {
+			const f = fixture();
+			let calls = 0;
+			f.runner.forge = {
+				defaultBranch: () => null,
+				pullRequest: () => null,
+				branchRules: () => {
+					calls++;
+					if (stage === "launch" && calls === 1) return null;
+					if (scenario === "offline") throw new ForgeUnavailable("offline");
+					if (scenario === "no forge") return null;
+					return { prOnly: scenario === "PR-only", checks: [], upToDate: false };
+				},
+			};
+			const added = f.run("add", "t", "--landing", "in-place", "--brief", f.brief);
+			const result = stage === "add" ? added : f.run("launch", "t", "--model", "test/model");
+			if (scenario === "PR-only" || scenario === "offline") {
+				assert.notEqual(result.code, 0);
+				if (scenario === "PR-only")
+					assert.match(
+						result.out,
+						/branch main requires a PR; use the branch landing \(the pr landing is not built yet\)/,
+					);
+				else assert.match(result.out, /branch rules for main: offline; the token may lack permission/);
+				if (stage === "add") assert.equal(existsSync(join(f.state, "tasks/t")), false);
+				else assert.deepEqual(f.wrappers, []);
+			} else assert.equal(result.code, 0, result.out);
+		});
+	}
+}
+
+test("in-place launch refuses when the branch changes after the forge read", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "in-place", "--brief", f.brief).code, 0);
+	f.runner.forge = {
+		defaultBranch: () => null,
+		pullRequest: () => null,
+		branchRules: () => {
+			f.checkout({ branch: "other" });
+			return null;
+		},
+	};
+	const result = f.run("launch", "t", "--model", "test/model");
+	assert.notEqual(result.code, 0);
+	assert.match(result.out, /branch.*main.*other/);
+	assert.deepEqual(f.wrappers, []);
+});
+
+test("a forge command timeout refuses in-place without starting a task", () => {
+	const f = fixture();
+	f.runner.forge = undefined;
+	const original = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "git" && args[0] === "remote") {
+			assert.ok(options?.timeout && options.timeout < 15000);
+			return { code: 1, stdout: "", stderr: "timed out" };
+		}
+		return original(cmd, args, options);
+	};
+	const result = f.run("add", "t", "--landing", "in-place", "--brief", f.brief);
+	assert.notEqual(result.code, 0);
+	assert.match(result.out, /timed out/);
+	assert.equal(existsSync(join(f.state, "tasks/t")), false);
+});
+
+test("external command timeout terminates a hung process", () => {
+	const result = systemRunner.exec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeout: 100 });
+	assert.notEqual(result.code, 0);
+	assert.match(result.stderr, /ETIMEDOUT/);
+});
+
+test("external command timeout has a distinct exit code", () => {
+	const result = systemRunner.exec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeout: 100 });
+	assert.equal(result.code, 124);
+});
+
+test("a remote URL lookup timeout refuses in-place add", () => {
+	const f = fixture();
+	f.runner.forge = undefined;
+	const original = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin", stderr: "" };
+		if (cmd === "git" && args[0] === "config")
+			return systemRunner.exec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeout: 100 });
+		return original(cmd, args, options);
+	};
+	const result = f.run("add", "t", "--landing", "in-place", "--brief", f.brief);
+	assert.notEqual(result.code, 0);
+	assert.match(result.out, /ETIMEDOUT/);
+	assert.equal(existsSync(join(f.state, "tasks/t")), false);
+});
+
+test("the contract tells the coordinator to run the repo's check alone, with no pipe, and quote its exit code and result line", () => {
+	const f = fixture();
+	f.add("t");
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	const contract = readFileSync(join(f.state, "tasks/t/contract.md"), "utf8");
+	const rules = contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
+	assert.ok(
+		rules.includes(
+			"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
+		),
+		rules,
+	);
+});
+
+test("a round on an accepted task stays refused and records nothing", async () => {
+	const f = await reportedAs("none");
+	assert.equal(f.run("accept", "t").code, 0);
+	const before = f.log();
+	assert.deepEqual(f.run("round", "t"), {
+		code: 1,
+		out: "refused: task t is ACCEPTED: round is not allowed; allowed commands: none",
+	});
+	assert.equal(f.log(), before);
+	assert.deepEqual(f.wrappers, []);
+});
+
+function shown(g: ReturnType<typeof gitRepo>, ...lines: object[]) {
+	for (const line of lines)
+		appendFileSync(join(g.state, "events.jsonl"), `${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", ...line })}\n`);
+}
+
+const ranAs = (id: string, landing: string, ...after: object[]) => {
+	const as = landing === "branch" ? { branch: id, commit: "c0", tree: "" } : AS;
+	return [
+		{ type: "task-added", task: id, landing },
+		{ task: id, ...start, session: `${id}-1`, as },
+		...(landing === "branch" ? [{ task: id, type: "worktree-created", run: 1 }] : []),
+		{ task: id, ...started },
+		{ task: id, ...ended({ outcome: "reported" }), found: as },
+		...after.map((e) => ({ task: id, ...e })),
+	];
+};
+
+const acceptedAt = (commit: string, branch = "main") => ({ type: "accept", found: { branch, commit, tree: "" } });
+
+test("status: by default accepted and dropped tasks with no worktree are hidden, and `--all` shows them", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	assert.equal((await g.chief("status")).out, "no tasks");
+	shown(
+		g,
+		...ranAs("done", "in-place", acceptedAt("c1")),
+		{ type: "task-added", task: "gone", landing: "none" },
+		{ type: "drop", task: "gone" },
+		...ranAs("swept", "branch", acceptedAt("c1", "swept"), { type: "cleanup" }),
+	);
+	assert.deepEqual(await g.chief("status"), { code: 0, out: "no unfinished tasks; --all lists 3 finished" });
+	shown(g, { type: "task-added", task: "open", landing: "none" });
+	assert.deepEqual(await g.chief("status"), { code: 0, out: "open: QUEUED (landing none)" });
+	const all = await g.chief("status", "--all");
+	assert.equal(all.code, 0);
+	assert.deepEqual(
+		all.out.split("\n").filter((line) => !line.startsWith("  ")),
+		[
+			"done: ACCEPTED (landing in-place, run 1, commit c1)",
+			"gone: DROPPED (landing none)",
+			"swept: ACCEPTED (landing branch, run 1, commit c1)",
+			"open: QUEUED (landing none)",
+		],
+	);
+	assert.deepEqual(await g.chief("status", "--later"), {
+		code: 1,
+		out: "refused: status takes nothing or --all; usage: chief.ts status [--all]",
+	});
+});
+
+test("status: a finished task that still has its worktree is listed by default", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	shown(g, ...ranAs("kept", "branch", { type: "drop" }));
+	assert.deepEqual(await g.chief("status"), {
+		code: 0,
+		out: `kept: DROPPED (landing branch, run 1)\n  worktree /repo, on branch kept made from c0`,
+	});
+});
+
+test("status: tasks waiting on the user come first, then the rest in the order they were added", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	const failed = ended({ outcome: "failed", reason: "provider", detail: "quota" });
+	shown(
+		g,
+		{ type: "task-added", task: "queued", landing: "none" },
+		...ranAs("done", "none"),
+		...ranAs("asked", "none", { type: "escalate" }).map((e) =>
+			e.type === "run-ended" ? { ...e, outcome: "asked" } : e,
+		),
+		...ranAs("capped", "none").filter((e) => e.type !== "run-ended"),
+		{ task: "capped", ...failed },
+		{ task: "capped", type: "round", session: "capped-2", launcher: LAUNCHER },
+		{ task: "capped", ...started, run: 2 },
+		{ task: "capped", ...failed, run: 2 },
+	);
+	assert.deepEqual(
+		(await g.chief("status")).out.split("\n").filter((line) => !line.startsWith("  ")),
+		[
+			"asked: ASKED(user) (landing none, run 1)",
+			"capped: FAILED(provider) (landing none, run 2)",
+			"queued: QUEUED (landing none)",
+			"done: REPORTED (landing none, run 1)",
+		],
+	);
+});
+
+test("status: the approvals of a dropped or accepted task are not printed by default, and `--all` prints them", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	const approval = { type: "approval", action: "git clean", target: "the tmp directory", words: "yes" };
+	shown(g, ...ranAs("dropped", "branch", approval, { type: "drop" }), ...ranAs("open", "none", approval));
+	const approved = '  approved: action "git clean" on target "the tmp directory"';
+	assert.deepEqual((await g.chief("status")).out.split("\n"), [
+		"dropped: DROPPED (landing branch, run 1)",
+		"  worktree /repo, on branch dropped made from c0",
+		"open: REPORTED (landing none, run 1)",
+		approved,
+	]);
+	assert.deepEqual((await g.chief("status", "--all")).out.split("\n"), [
+		"dropped: DROPPED (landing branch, run 1)",
+		"  worktree /repo, on branch dropped made from c0",
+		approved,
+		"open: REPORTED (landing none, run 1)",
+		approved,
+	]);
+});
+
+test("in a real repository: an accepted `branch` task is landed once its patch is on the main checkout's branch under another commit, and not landed before", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	const branch = git(g, "branch", "--show-current");
+	assert.equal((await g.chief("add", "t", "--landing", "branch", "--brief", g.brief)).code, 0);
+	const worktree = join(realpathSync(`${g.repo}.worktrees`), "t");
+	const sh = `echo work > work.txt && git add work.txt && ${COMMIT} -m work`;
+	writeFileSync(join(g.fake, "script.json"), JSON.stringify({ stream: SETTLED, report: "DONE\n", exit: 0, sh }));
+	assert.equal((await g.chief("launch", "t", "--model", "m")).code, 0);
+	await g.reported("t");
+	const head = git(g, "rev-parse", "t");
+	assert.deepEqual(await g.chief("accept", "t"), { code: 0, out: `task t: ACCEPTED at commit ${head}` });
+	const accepted = `t: ACCEPTED (landing branch, run 1, commit ${head})`;
+	const made = `  worktree ${worktree}, on branch t made from ${git(g, "rev-parse", "HEAD")}`;
+
+	assert.deepEqual((await g.chief("status")).out.split("\n"), [accepted, made, `  not landed on branch ${branch}`]);
+	shown(g, { task: "t", type: "approval", action: "git clean", target: "the tmp directory", words: "yes" });
+	const approved = '  approved: action "git clean" on target "the tmp directory"';
+	assert.equal((await g.chief("status")).out.includes(approved), false);
+	assert.equal((await g.chief("status", "--all")).out.split("\n").at(-1), approved);
+	const events = readFileSync(join(g.state, "events.jsonl"), "utf8");
+
+	git(g, "commit", "-q", "--allow-empty", "-m", "elsewhere");
+	assert.deepEqual((await g.chief("status")).out.split("\n"), [accepted, made, `  not landed on branch ${branch}`]);
+	git(g, "merge", "-q", "--squash", "t");
+	git(g, "commit", "-q", "-m", "work, squashed");
+	const ancestor = spawnSync("git", ["merge-base", "--is-ancestor", head, "HEAD"], { cwd: g.repo, env: g.env });
+	assert.equal(ancestor.status, 1, "the accepted commit itself is not on the branch");
+	assert.deepEqual((await g.chief("status")).out.split("\n"), [accepted, made, `  landed on branch ${branch}`]);
+	assert.deepEqual((await g.chief("status", "--all")).out.split("\n"), [
+		accepted,
+		made,
+		`  landed on branch ${branch}`,
+		approved,
+	]);
+	assert.equal(git(g, "log", "-1", "--format=%s"), "work, squashed");
+	assert.equal(readFileSync(join(g.state, "events.jsonl"), "utf8"), events, "landed is computed, never recorded");
+});
+
+test("in a real repository: landed is unknown when git no longer has the accepted commit, or the main checkout is on no branch", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	const base = git(g, "rev-parse", "HEAD");
+	const main = git(g, "branch", "--show-current");
+	await g.chief("status");
+	git(g, "branch", "kept");
+	git(g, "checkout", "-q", "kept");
+	git(g, "commit", "-q", "--allow-empty", "-m", "work");
+	const real = git(g, "rev-parse", "HEAD");
+	git(g, "checkout", "-q", "-");
+	const lost = "1".repeat(40);
+	const branchTask = (id: string, commit: string) =>
+		ranAs(id, "branch", { type: "accept", found: { branch: id, commit, tree: "" } }, { type: "cleanup" }).map((e) =>
+			"as" in e || "found" in e
+				? JSON.parse(JSON.stringify(e).replaceAll('"commit":"c0"', `"commit":"${base}"`))
+				: e,
+		);
+	shown(g, ...branchTask("lost", lost), ...branchTask("kept", real));
+	const events = readFileSync(join(g.state, "events.jsonl"), "utf8");
+	const all = (await g.chief("status", "--all")).out.split("\n");
+	assert.equal(all[0], `lost: ACCEPTED (landing branch, run 1, commit ${lost})`);
+	assert.match(all[1], /^ {2}landed: unknown, git cannot tell: /);
+	assert.deepEqual(all.slice(2), [
+		`kept: ACCEPTED (landing branch, run 1, commit ${real})`,
+		`  not landed on branch ${main}`,
+	]);
+	git(g, "checkout", "-q", "--detach");
+	assert.equal(
+		(await g.chief("status", "--all")).out.split("\n")[3],
+		`  landed: unknown, the main checkout ${realpathSync(g.repo)} is on no branch git can name`,
+	);
+	assert.equal(readFileSync(join(g.state, "events.jsonl"), "utf8"), events, "status recorded nothing");
 });

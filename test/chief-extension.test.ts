@@ -96,6 +96,7 @@ function session(
 ) {
 	const handlers: Record<string, ((event: any, ctx: any) => unknown)[]> = {};
 	const commands: Record<string, { handler: (args: string, ctx: any) => Promise<void> }> = {};
+	const shortcuts: Record<string, { handler: (ctx: any) => Promise<void> }> = {};
 	const sent: { message: any; options: any }[] = [];
 	const notes: { text: string; type: string }[] = [];
 	const calls: string[] = [];
@@ -113,6 +114,11 @@ function session(
 		beforeReconcile: () => {},
 		confirm: (): boolean => false,
 		inputs: [] as (string | undefined)[],
+		keys: [] as string[],
+		boxes: [] as string[][],
+		frames: [] as string[][],
+		steps: [] as { key: string; width: number; rows: number; render?: boolean }[],
+		beforeKey: () => {},
 		model: { provider: "some-provider", id: "model-x" } as { provider: string; id: string } | undefined,
 	};
 	const asUser: string[][] = [];
@@ -122,6 +128,9 @@ function session(
 		on: (event: string, handler: any) => {
 			handlers[event] ??= [];
 			handlers[event].push(handler);
+		},
+		registerShortcut: (key: string, options: any) => {
+			shortcuts[key] = options;
 		},
 		registerCommand: (name: string, options: any) => {
 			commands[name] = options;
@@ -176,6 +185,32 @@ function session(
 				dialogs.push({ kind: "confirm", title, message });
 				return self.confirm();
 			},
+			custom: async (factory: any, options: any) =>
+				new Promise((resolve) => {
+					assert.deepEqual(options, { overlay: true, overlayOptions: { width: "100%", maxHeight: 5 } });
+					const terminal = { rows: 40, columns: 120 };
+					const component = factory(
+						{ terminal, requestRender() {} },
+						{},
+						{ matches: (data: string, key: string) => data === "\x1b" && key === "tui.select.cancel" },
+						resolve,
+					);
+					self.boxes.push(component.render(120));
+					self.beforeKey();
+					if (self.steps.length) {
+						for (const step of self.steps) {
+							terminal.rows = step.rows;
+							terminal.columns = step.width;
+							if (step.render !== false) {
+								const frame = component.render(step.width);
+								assert.ok(frame.length <= Math.min(5, step.rows), `${frame.length} lines in ${step.rows} rows`);
+								for (const line of frame) assert.ok(visibleWidth(line) <= step.width, line);
+								self.frames.push(frame);
+							}
+							component.handleInput(step.key);
+						}
+					} else component.handleInput(self.keys.shift() ?? "\x1b");
+				}),
 			input: async (title: string, message?: string) => {
 				dialogs.push({ kind: "input", title, message });
 				return self.inputs.shift();
@@ -193,6 +228,7 @@ function session(
 	};
 	return Object.assign(self, {
 		chief: (args = "") => commands.chief.handler(args, ctx),
+		shortcut: (key: string) => shortcuts[key].handler(ctx),
 		guard: (args = "") => commands.guard.handler(args, ctx),
 		start: () => fire("session_start", { reason: "startup" }),
 		shutdown: () => fire("session_shutdown", { reason: "quit" }),
@@ -370,7 +406,7 @@ test("the chief's lease is released when its session ends, and a lease left by a
 	await b.shutdown();
 });
 
-test("when a run ends the chief receives one message that says only to read status", async (t) => {
+test("when a run ends the chief receives one status wake with request guidance", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -386,9 +422,12 @@ test("when a run ends the chief receives one message that says only to read stat
 	assert.deepEqual(wakes[0].options, { triggerTurn: true });
 	const { content, customType, display } = wakes[0].message;
 	assert.deepEqual([customType, display], ["chief", true]);
-	assert.match(content, /^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\.$/);
+	assert.match(
+		content,
+		/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. For a protected action file `request <task> --action <action> --target <target> --reason <reason>`\.$/,
+	);
 	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
-	const said = /`node \S+ (.*)`/.exec(content)![1].split(" ");
+	const said = /`node \S+ ([^`]+)`/.exec(content)![1].split(" ");
 	assert.match(script(r.repo, ...said).out, /^t: FAILED\(launch\) \(landing none, run 1\)/);
 
 	await tick(t, 5);
@@ -924,6 +963,434 @@ test("a takeover confirmed for a holder that another session has replaced since 
 	await a.shutdown();
 });
 
+test("the pending request box shows stored data and Escape leaves it pending", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.equal(
+		script(
+			r.repo,
+			"--session",
+			"a",
+			"--generation",
+			"1",
+			"request",
+			"t",
+			"--action=publish",
+			"--target=artifact",
+			"--reason=needed",
+		).code,
+		0,
+	);
+	a.keys = ["\x1b"];
+	await a.chief("approve t");
+	assert.deepEqual(a.boxes[0], [
+		"chief: t wants approval",
+		'Action: "publish"',
+		'Target: "artifact"',
+		'Reason: "needed"',
+		"[a] Approve  [d] Deny  [n] Note  [Esc] Later",
+	]);
+	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request);
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	await a.shutdown();
+});
+
+test("a waiting request notifies once and the user opens the box to approve its stored target", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=artifact",
+		"--reason=needed",
+	);
+	a.keys = ["a"];
+	await tick(t);
+	assert.match(a.status()!, /1 approval waiting/);
+	assert.equal(a.boxes.length, 0);
+	assert.match(a.notes.at(-1)!.text, /t.*\/chief approve/);
+	await a.chief("approve");
+	assert.equal(a.boxes.length, 1);
+	const resolution = r.events().find((event) => event.type === "request-resolved");
+	assert.equal(resolution.action, "publish");
+	assert.equal(resolution.target, "artifact");
+	assert.equal(resolution.choice, "approve");
+	await a.shutdown();
+});
+
+test("unrendered pages and a resize cannot accept queued approval keys", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		`--target=${"x".repeat(100)}`,
+		"--reason=needed",
+	);
+	a.steps = [
+		{ key: " ", width: 20, rows: 3 },
+		...Array.from({ length: 30 }, () => ({ key: " ", width: 20, rows: 3, render: false })),
+		{ key: "a", width: 20, rows: 3, render: false },
+		{ key: "a", width: 120, rows: 40, render: false },
+		{ key: "a", width: 120, rows: 1 },
+		{ key: " ", width: 120, rows: 40 },
+		{ key: "a", width: 60, rows: 40, render: false },
+		{ key: "\x1b", width: 120, rows: 40 },
+	];
+	await a.chief("approve t");
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	await a.shutdown();
+});
+
+test("resizing a paged request resets review before approval", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		`--target=${"x".repeat(100)}`,
+		"--reason=needed",
+	);
+	a.steps = [
+		{ key: " ", width: 15, rows: 5 },
+		{ key: "a", width: 80, rows: 5 },
+		{ key: "\x1b", width: 80, rows: 5 },
+	];
+	await a.chief("approve t");
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	assert.match(a.frames[1][0], /chief: t wants approval/);
+	await a.shutdown();
+});
+
+test("a long request is paged to its end before one key approves exactly its stored action and target", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	const target = `${"x".repeat(300)} -important-end`;
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		`--target=${target}`,
+		"--reason=needed",
+	);
+	a.steps = [
+		{ key: "a", width: 120, rows: 40 },
+		{ key: " ", width: 120, rows: 40, render: false },
+		{ key: "a", width: 120, rows: 40 },
+	];
+	await a.chief("approve t");
+	assert.equal(a.frames[0].at(-1), "[space] More  [Esc] Later");
+	assert.equal(a.frames[1].at(-1), "[a] Approve  [d] Deny  [n] Note  [Esc] Later");
+	assert.equal(
+		a.frames.flatMap((frame) => frame.slice(0, -1)).join(""),
+		`chief: t wants approvalAction: "publish"Target: ${JSON.stringify(target)}Reason: "needed"`,
+	);
+	const resolution = r.events().find((event) => event.type === "request-resolved");
+	assert.deepEqual([resolution.choice, resolution.action, resolution.target], ["approve", "publish", target]);
+	await a.shutdown();
+});
+
+test("request pages preserve spaces and fit a short terminal", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	const target = "alpha  beta gamma  delta ".repeat(3).trim();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		`--target=${target}`,
+		"--reason=needed",
+	);
+	a.steps = [
+		...Array.from({ length: 20 }, () => ({ key: " ", width: 12, rows: 3 })),
+		{ key: "\x1b", width: 12, rows: 3 },
+	];
+	await a.chief("approve t");
+	for (const frame of a.frames) assert.ok(frame.length <= 3);
+	const pages = a.frames.flatMap((frame) => frame.slice(0, -1)).join("");
+	assert.ok(pages.includes(JSON.stringify(target)));
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	await a.shutdown();
+});
+
+test("a stale box redraws its replacement before accepting another key", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	const request = (action: string) =>
+		script(
+			r.repo,
+			"--session",
+			"a",
+			"--generation",
+			"1",
+			"request",
+			"t",
+			`--action=${action}`,
+			"--target=artifact",
+			"--reason=needed",
+		);
+	request("old");
+	a.beforeKey = () => {
+		a.beforeKey = () => {};
+		request("new");
+	};
+	a.keys = ["a", "\x1b"];
+	await a.chief("approve t");
+	assert.equal(a.boxes.length, 2);
+	assert.match(a.boxes[0].join(" "), /old/);
+	assert.match(a.boxes[1].join(" "), /new/);
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	await a.shutdown();
+});
+
+test("multiple waiting requests notify once each and never open a box", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" }, { type: "task-added", task: "u", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	for (const id of ["t", "u"])
+		script(
+			r.repo,
+			"--session",
+			"a",
+			"--generation",
+			"1",
+			"request",
+			id,
+			"--action=publish",
+			"--target=artifact",
+			"--reason=needed",
+		);
+	await tick(t, 4);
+	assert.equal(a.boxes.length, 0);
+	assert.match(a.status()!, / · 2 approvals waiting$/);
+	assert.equal(a.notes.filter((note) => note.text.includes("requests approval")).length, 2);
+	await a.shutdown();
+});
+
+test("approve without a task and the shortcut open the oldest pending request", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" }, { type: "task-added", task: "u", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	for (const id of ["u", "t"])
+		script(
+			r.repo,
+			"--session",
+			"a",
+			"--generation",
+			"1",
+			"request",
+			id,
+			"--action=publish",
+			"--target=artifact",
+			"--reason=needed",
+		);
+	a.keys = ["\x1b", "\x1b"];
+	let opened: Promise<void> | undefined;
+	a.beforeKey = () => {
+		a.beforeKey = () => {};
+		opened = a.shortcut("ctrl+alt+a");
+	};
+	await a.chief("approve");
+	await opened;
+	assert.equal(a.boxes.length, 1);
+	assert.equal(a.notes.at(-1)!.text, "another chief dialog is open");
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.boxes[0].join(""), /chief: u wants approval/);
+	assert.match(a.boxes[1].join(""), /chief: u wants approval/);
+	await a.shutdown();
+});
+
+test("the box escapes control, bidi and other non-ASCII characters of a request", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=\u202e\x1b[2J日本\nend",
+		"--reason=needed",
+	);
+	await a.chief("approve t");
+	assert.equal(a.boxes[0][2], 'Target: "\\u202e\\u001b[2J\\u65e5\\u672c\\nend"');
+	for (const line of a.boxes[0]) assert.match(line, /^[\x20-\x7e]*$/);
+	await a.shutdown();
+});
+
+test("the user can deny a request or approve it with a note", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	const request = () =>
+		script(
+			r.repo,
+			"--session",
+			"a",
+			"--generation",
+			"1",
+			"request",
+			"t",
+			"--action=publish",
+			"--target=artifact",
+			"--reason=needed",
+		);
+	request();
+	a.keys = ["d"];
+	await a.chief("approve t");
+	assert.equal(r.events().at(-1).choice, "deny");
+	request();
+	a.keys = ["n"];
+	a.inputs = ["my note"];
+	await a.chief("approve t");
+	assert.equal(r.events().at(-1).choice, "approve");
+	assert.equal(r.events().at(-1).words, "my note");
+	request();
+	const pending = r.events().length;
+	for (const note of ["", "   "]) {
+		a.keys = ["n"];
+		a.inputs = [note];
+		await a.chief("approve t");
+	}
+	assert.equal(r.events().length, pending);
+	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request);
+	await a.shutdown();
+});
+
+test("a box opened by a chief that loses its lease cannot record a choice", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=artifact",
+		"--reason=needed",
+	);
+	a.beforeKey = () => r.seed({ type: "lease-claimed", session: "b", generation: 2, holder: LIVE, takeover: true });
+	a.keys = ["a"];
+	await a.chief("approve t");
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	await a.shutdown();
+});
+
+test("activation and the skill tell the chief to file an approval request", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const activation = a.sent[0].message.content;
+	assert.match(activation, /request <task> --action/);
+	assert.doesNotMatch(activation, /\/chief approve/);
+	const skill = readFileSync(join(import.meta.dirname, "..", "skills", "chief", "SKILL.md"), "utf8");
+	assert.equal(skill.match(/request <task> --action <action> --target <target> --reason <reason>/g)?.length, 2);
+	assert.doesNotMatch(skill, /\/chief approve/);
+	await a.shutdown();
+});
+
+test("manual approval hints are not input values", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	a.inputs = ["operation", "target", "yes"];
+	await a.chief("approve t");
+	assert.equal(a.dialogs.length, 3);
+	for (const dialog of a.dialogs) {
+		assert.equal(dialog.message, undefined);
+		assert.match(dialog.title, /such as|your approval/);
+	}
+	await a.shutdown();
+});
+
 test("what only the user may do succeeds when the user types it after /chief, and is refused when the script is called any other way", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -952,7 +1419,11 @@ test("what only the user may do succeeds when the user types it after /chief, an
 	await a.chief("approve t");
 	assert.deepEqual(
 		a.dialogs.map((d) => [d.kind, d.title]),
-		["action", "target", "words"].map((part) => ["input", `Approve for task t: the ${part}`]),
+		[
+			["input", "Approve for task t: the action (one command or operation, such as `git branch -D`)"],
+			["input", "Approve for task t: the target (the one thing it acts on, such as `branch old-spike`)"],
+			["input", "Approve for task t: the words (your approval, in your own words)"],
+		],
 	);
 	assert.deepEqual(a.asUser, [[...as, ...approve]]);
 	const { at: _at, ...approval } = r.events().at(-1);
@@ -1002,7 +1473,9 @@ test("what only the user may do succeeds when the user types it after /chief, an
 	assert.match(a.notes.at(-1)!.text, /^\/chief answer: refused: task t is FAILED\(launch\): answer is not allowed/);
 
 	const calls = a.asUser.length;
-	for (const args of ["approve", "drop q now", "answer t", "claim --takeover 1", "accept t", "status"]) {
+	await a.chief("approve");
+	assert.equal(a.notes.at(-1)!.text, "no approval request is waiting");
+	for (const args of ["drop q now", "answer t", "claim --takeover 1", "accept t", "status"]) {
 		await a.chief(args);
 		assert.match(a.notes.at(-1)!.text, /^usage: \/chief, or as the chief: /, args);
 	}
@@ -1010,7 +1483,263 @@ test("what only the user may do succeeds when the user types it after /chief, an
 	await a.shutdown();
 });
 
-test("/chief cleanup, typed by the user, removes a task's worktree with real git: refused with untracked or ignored files, never forced, the branch kept", async (t) => {
+test("cleanup removes ignored dependency, build, symlink and env files while keeping the branch", async () => {
+	const r = repository();
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: "t", landing: "branch" },
+		{
+			type: "launch",
+			task: "t",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout: r.worktree,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "t", run: 1 },
+	);
+	const a = session("a", r.repo);
+	await a.chief();
+	writeFileSync(join(r.worktree, ".gitignore"), "node_modules/\ndist/\nlink\n.env\n");
+	git(r.worktree, "add", ".gitignore");
+	git(r.worktree, "commit", "-qm", "ignore outputs");
+	mkdirSync(join(r.worktree, "node_modules"));
+	mkdirSync(join(r.worktree, "dist"));
+	writeFileSync(join(r.worktree, "dist", "output"), "output");
+	symlinkSync("dist", join(r.worktree, "link"));
+	writeFileSync(join(r.worktree, ".env"), "local");
+	const head = git(r.repo, "rev-parse", "wt").trim();
+	await a.chief("cleanup t");
+	assert.equal(existsSync(r.worktree), false);
+	assert.equal(git(r.repo, "rev-parse", "wt").trim(), head);
+	await a.shutdown();
+});
+
+test("cleanup refuses and names a modified tracked file in a real worktree", async () => {
+	const r = repository();
+	writeFileSync(join(r.worktree, "tracked"), "before");
+	git(r.worktree, "add", "tracked");
+	git(r.worktree, "commit", "-qm", "tracked");
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: "t", landing: "branch" },
+		{
+			type: "launch",
+			task: "t",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout: r.worktree,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "t", run: 1 },
+	);
+	writeFileSync(join(r.worktree, "tracked"), "after");
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chief("cleanup t");
+	assert.match(a.notes.at(-1)!.text, /tracked/);
+	assert.equal(readFileSync(join(r.worktree, "tracked"), "utf8"), "after");
+	await a.shutdown();
+});
+
+test("cleanup after a user attached refuses and names an ignored file", async () => {
+	const r = repository();
+	writeFileSync(join(r.worktree, ".gitignore"), "cache\n");
+	git(r.worktree, "add", ".gitignore");
+	git(r.worktree, "commit", "-qm", "ignore cache");
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	const found = { branch: "wt", commit: git(r.worktree, "rev-parse", "HEAD").trim(), tree: "" };
+	r.seed(
+		{ type: "task-added", task: "t", landing: "branch" },
+		{
+			type: "launch",
+			task: "t",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout: r.worktree,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "t", run: 1 },
+		{ type: "run-started", task: "t", run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task: "t", run: 1, exit: 0, found, outcome: "reported" },
+		{ type: "attach", task: "t", holder: GONE, group: 42 },
+		{ type: "detach", task: "t" },
+	);
+	writeFileSync(join(r.worktree, "cache"), "user file");
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chief("cleanup t");
+	assert.match(a.notes.at(-1)!.text, /!! cache/);
+	assert.equal(existsSync(join(r.worktree, "cache")), true);
+	await a.shutdown();
+});
+
+test("cleanup protects ignored files after another task attached to the same worktree", async () => {
+	const r = repository();
+	writeFileSync(join(r.worktree, ".gitignore"), "cache\n");
+	git(r.worktree, "add", ".gitignore");
+	git(r.worktree, "commit", "-qm", "ignore cache");
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	const found = { branch: "wt", commit: git(r.worktree, "rev-parse", "HEAD").trim(), tree: "" };
+	r.seed(
+		{ type: "task-added", task: "owner", landing: "branch" },
+		{
+			type: "launch",
+			task: "owner",
+			run: 1,
+			session: "owner-1",
+			model: "m",
+			checkout: r.worktree,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "owner", run: 1 },
+		{ type: "launch-failed", task: "owner", run: 1, detail: "no pi", found },
+		{ type: "task-added", task: "guest", landing: "none" },
+		{
+			type: "launch",
+			task: "guest",
+			run: 1,
+			session: "guest-1",
+			model: "m",
+			checkout: r.worktree,
+			as: found,
+			launcher: GONE,
+		},
+		{ type: "run-started", task: "guest", run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task: "guest", run: 1, exit: 0, found, outcome: "reported" },
+		{ type: "attach", task: "guest", holder: GONE, group: 42 },
+		{ type: "detach", task: "guest" },
+	);
+	writeFileSync(join(r.worktree, "cache"), "user file");
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chief("cleanup owner");
+	assert.match(a.notes.at(-1)!.text, /!! cache/);
+	assert.equal(existsSync(join(r.worktree, "cache")), true);
+	await a.shutdown();
+});
+
+test("cleanup reports all refused tasks and rejects option-like task names", async () => {
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const result = main(
+		["--session", "a", "--generation", "1", "cleanup", "missing", "-bad"],
+		systemRunner,
+		r.repo,
+		"user",
+	);
+	assert.equal(result.code, 1);
+	assert.match(result.out, /task missing: refused:[\s\S]*task -bad: refused: task id "-bad"/);
+	await a.chief("cleanup missing -bad");
+	assert.equal(a.notes.at(-1)!.type, "error");
+	assert.match(a.notes.at(-1)!.text, /task missing:[\s\S]*task -bad:/);
+	await a.shutdown();
+});
+
+test("cleanup reports an unexpected task error and continues with later tasks", async () => {
+	const r = repository();
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	for (const [id, branch, checkout] of [
+		["one", "wt", r.worktree],
+		["two", "two", join(r.worktrees, "two")],
+		["three", "three", join(r.worktrees, "three")],
+	]) {
+		if (id !== "one") git(r.repo, "worktree", "add", "-q", "-b", branch, checkout);
+		r.seed(
+			{ type: "task-added", task: id, landing: "branch" },
+			{
+				type: "launch",
+				task: id,
+				run: 1,
+				session: `${id}-1`,
+				model: "m",
+				checkout,
+				as: { branch, commit, tree: "" },
+				launcher: GONE,
+			},
+			{ type: "worktree-created", task: id, run: 1 },
+		);
+	}
+	const a = session("a", r.repo);
+	await a.chief();
+	const runner = {
+		...systemRunner,
+		exec: (...args: Parameters<typeof systemRunner.exec>) => {
+			if (args[1][0] === "worktree" && args[1][1] === "remove" && args[1][2] === join(r.worktrees, "two"))
+				throw new Error("injected failure");
+			return systemRunner.exec(...args);
+		},
+	};
+	const result = main(
+		["--session", "a", "--generation", "1", "cleanup", "one", "two", "three"],
+		runner,
+		r.repo,
+		"user",
+	);
+	assert.equal(result.code, 2);
+	assert.match(result.out, /task one:[\s\S]*task two: error: injected failure[\s\S]*task three:/);
+	assert.equal(existsSync(r.worktree), false);
+	assert.equal(existsSync(join(r.worktrees, "two")), true);
+	assert.equal(existsSync(join(r.worktrees, "three")), false);
+	await a.shutdown();
+});
+
+test("/chief cleanup handles three worktrees and reports a refusal without stopping", async () => {
+	const r = repository();
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	for (const [id, branch, checkout] of [
+		["one", "wt", r.worktree],
+		["two", "two", join(r.worktrees, "two")],
+		["three", "three", join(r.worktrees, "three")],
+	]) {
+		if (id !== "one") git(r.repo, "worktree", "add", "-q", "-b", branch, checkout);
+		r.seed(
+			{ type: "task-added", task: id, landing: "branch" },
+			{
+				type: "launch",
+				task: id,
+				run: 1,
+				session: `${id}-1`,
+				model: "m",
+				checkout,
+				as: { branch, commit, tree: "" },
+				launcher: GONE,
+			},
+			{ type: "worktree-created", task: id, run: 1 },
+		);
+	}
+	writeFileSync(join(r.worktrees, "two", "notes"), "untracked");
+	const a = session("a", r.repo);
+	await a.chief();
+	const refused = main(
+		["--session", "a", "--generation", "1", "cleanup", "one", "two", "three"],
+		systemRunner,
+		r.repo,
+	);
+	assert.equal(refused.code, 1);
+	assert.equal(existsSync(r.worktree), true);
+	await a.chief("cleanup one two three");
+	assert.equal(a.notes.at(-1)!.type, "error");
+	assert.match(
+		a.sent.at(-1)!.message.content,
+		/The user typed `\/chief cleanup one two three`:[\s\S]*task one:[\s\S]*task two:[\s\S]*task three:/,
+	);
+	assert.equal(existsSync(r.worktree), false);
+	assert.equal(existsSync(join(r.worktrees, "two", "notes")), true);
+	assert.equal(existsSync(join(r.worktrees, "three")), false);
+	assert.match(a.notes.at(-1)!.text, /task one:[\s\S]*task two:[\s\S]*notes[\s\S]*task three:/);
+	await a.shutdown();
+});
+
+test("/chief cleanup, typed by the user, refuses untracked files and keeps the branch", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const commit = git(r.repo, "rev-parse", "HEAD").trim();
@@ -1052,15 +1781,11 @@ test("/chief cleanup, typed by the user, removes a task's worktree with real git
 	assert.equal(a.notes.at(-1)!.type, "error");
 	assert.match(
 		a.notes.at(-1)!.text,
-		/^\/chief cleanup: refused: worktree .* which a removal would lose; nothing was removed\. `git status --ignored` lists:\n\?\? notes\.txt\n!! cache\/$/,
+		/^\/chief cleanup: refused: worktree .* which a removal would lose; nothing was removed\. `git status --ignored` lists:\n\?\? notes\.txt$/,
 	);
-	rmSync(join(r.worktree, "notes.txt"));
-	await a.chief("cleanup t");
-	assert.match(a.notes.at(-1)!.text, /lists:\n!! cache\/$/);
 	assert.equal(readFileSync(join(r.worktree, "cache/big"), "utf8"), "x", "nothing was removed");
 	assert.deepEqual(types(), before);
-
-	rmSync(join(r.worktree, "cache"), { recursive: true });
+	rmSync(join(r.worktree, "notes.txt"));
 	await a.chief("cleanup t");
 	assert.deepEqual(a.asUser.at(-1), [...as, "cleanup", "t"]);
 	assert.deepEqual(a.notes.at(-1), {
@@ -1444,7 +2169,7 @@ test("what a stream says goes to the widget only, and the wake stays as it was",
 	assert.equal(a.wakes().length, 1);
 	assert.equal(
 		a.wakes()[0].message.content,
-		`Read the chief's status: \`node ${join(import.meta.dirname, "..", "skills", "chief", "chief.ts")} --session a --generation 1 status\`.`,
+		`Read the chief's status: \`node ${join(import.meta.dirname, "..", "skills", "chief", "chief.ts")} --session a --generation 1 status\`. For a protected action file \`request <task> --action <action> --target <target> --reason <reason>\`.`,
 	);
 	await a.chief("drop zz");
 	await a.shutdown();

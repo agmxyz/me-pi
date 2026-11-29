@@ -9,7 +9,7 @@ models.json
 .DS_Store
 
 # Root development dependencies
-node_modules/
+node_modules
 
 # Agent tool worktrees created inside the checkout
 .claude/
