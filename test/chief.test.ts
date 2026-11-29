@@ -8511,6 +8511,8 @@ test("a chief answer without a named source is refused, records nothing and star
 	const f = await ran("BLOCKED\nwhich greeting?\n");
 	mkdirSync(join(f.state, "notes"), { recursive: true });
 	writeFileSync(join(f.repo, "outside.md"), "x\n");
+	writeFileSync(join(f.repo, "..", "outside.md"), "x\n");
+	symlinkSync(join(f.repo, "outside.md"), join(f.state, "notes", "escape.md"));
 	const before = f.log();
 	const refusals: [argv: string[], refusal: RegExp][] = [
 		[
@@ -8533,8 +8535,14 @@ test("a chief answer without a named source is refused, records nothing and star
 		[sourced("say hello", "spec", "docs/missing.md"), /^refused: --ref "docs\/missing.md" names no file/],
 		[sourced("say hello", "notes", "missing.md"), /^refused: --ref "missing.md" names no file/],
 		[
-			sourced("say hello", "notes", "../../repo/outside.md"),
-			/^refused: --ref "..\/..\/repo\/outside.md" names no note: a note is a file under /,
+			sourced("say hello", "notes", "../../../repo/outside.md"),
+			/^refused: --ref "..\/..\/..\/repo\/outside.md" names no note: a note is a file under /,
+		],
+		[sourced("say hello", "repo", "../outside.md"), /^refused: --ref "..\/outside.md" names no file in the repo /],
+		[sourced("say hello", "spec", "/etc/hosts"), /^refused: --ref "\/etc\/hosts" names no file in the repo /],
+		[
+			sourced("say hello", "notes", "escape.md"),
+			/^refused: --ref "escape.md" names no note: a note is a file under /,
 		],
 		[
 			sourced("say hello", "issue", "the one about greetings"),

@@ -2295,10 +2295,10 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 			: "unknown";
 	const cap = config(at.dir).answerCap;
 	return start(at, runner, by, id, "answer", ({ task, session, launcher }) => {
-		const given = task.answers.length;
-		if (task.state === "ASKED(chief)" && given >= cap)
+		const count = task.answers.length;
+		if (task.state === "ASKED(chief)" && count >= cap)
 			throw new Refusal(
-				`the chief has answered task ${id} ${given} ${given === 1 ? "time" : "times"}, its cap (answerCap ${cap}): escalate the question to the user`,
+				`the chief has answered task ${id} ${count} ${count === 1 ? "time" : "times"}, its cap (answerCap ${cap}): escalate the question to the user`,
 			);
 		return { type: "answer", task: id, session, by: "chief", words: text, question, source, model, launcher };
 	});
@@ -2316,19 +2316,20 @@ function namedSource(kind: string | undefined, ref: string | undefined, at: Plac
 		);
 	carriable(ref, "the source's reference");
 	const issue = /^(?:[\w.-]+\/[\w.-]+)?#\d+$/.test(ref);
-	const file = (root: string) => {
-		const path = resolve(root, ref.replace(/:\d+(?:-\d+)?$/, ""));
+	const file = (root: string, what: string) => {
+		const top = realpathSync(root);
+		const path = resolve(top, ref.replace(/:\d+(?:-\d+)?$/, ""));
 		if (!existsSync(path)) throw new Refusal(`--ref ${JSON.stringify(ref)} names no file: ${path} does not exist`);
+		if (!realpathSync(path).startsWith(`${top}/`)) throw new Refusal(`--ref ${JSON.stringify(ref)} names no ${what}`);
 	};
 	if (known === "issue" && !issue)
 		throw new Refusal(`--ref ${JSON.stringify(ref)} names no issue: give it as #<n> or <owner>/<repo>#<n>`);
-	if (known === "repo" || (known === "spec" && !issue)) file(at.repo);
+	if (known === "repo" || (known === "spec" && !issue)) file(at.repo, `file in the repo ${at.repo}`);
 	if (known === "notes") {
 		const notes = join(at.dir, "notes");
-		const path = resolve(notes, ref.replace(/:\d+(?:-\d+)?$/, ""));
-		if (!path.startsWith(`${notes}/`))
-			throw new Refusal(`--ref ${JSON.stringify(ref)} names no note: a note is a file under ${notes}`);
-		file(notes);
+		if (!existsSync(notes))
+			throw new Refusal(`--ref ${JSON.stringify(ref)} names no note: there is no notes area ${notes}`);
+		file(notes, `note: a note is a file under ${notes}`);
 	}
 	return { kind: known, ref };
 }
@@ -3539,7 +3540,13 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 				...(all || !history(task) ? task.approvals : []).map(
 					(a) => `  approved: action ${JSON.stringify(a.action)} on target ${JSON.stringify(a.target)}`,
 				),
-				...(all || !history(task) ? answerLines(task.answers, settings.answerCap) : []),
+				...(all || !history(task) ? answerLines(task.answers, JSON.stringify) : []).flatMap(
+					({ head, asked, answered }, i) => [
+						`  chief answer ${i + 1} of ${settings.answerCap} (${head})`,
+						...(asked === undefined ? [] : [`    asked: ${asked}`]),
+						`    answered: ${answered}`,
+					],
+				),
 				...(unexplained.has(task.id) ? [`  ${blocked(task, unexplained.get(task.id)!)}`] : []),
 				...(stopping.has(task.id) ? [`  ${stopping.get(task.id)}`] : []),
 				...(task.attached ? [`  ${attachedLine(task)}`] : []),
@@ -3548,12 +3555,15 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	].join("\n");
 }
 
-function answerLines(answers: ChiefAnswer[], cap: number): string[] {
-	return answers.flatMap(({ run, question, words, source, model }, i) => [
-		`  chief answer ${i + 1} of ${cap} (run ${run}, model ${model === undefined || model === "unknown" ? "unknown" : JSON.stringify(model)}, source ${source ? `${source.kind} ${JSON.stringify(source.ref)}` : "not recorded"})`,
-		...(question === undefined ? [] : [`    asked: ${JSON.stringify(question)}`]),
-		`    answered: ${JSON.stringify(words)}`,
-	]);
+export function answerLines(
+	answers: ChiefAnswer[],
+	quote: (text: string) => string,
+): { head: string; asked?: string; answered: string }[] {
+	return answers.map(({ run, question, words, source, model }) => ({
+		head: `run ${run}, model ${model === undefined || model === "unknown" ? "unknown" : quote(model)}, source ${source ? `${source.kind} ${quote(source.ref)}` : "not recorded"}`,
+		...(question !== undefined && { asked: quote(question) }),
+		answered: quote(words),
+	}));
 }
 
 export interface StateView {
