@@ -38,7 +38,7 @@ const INTERVAL = 5_000;
 
 const ACTIVITY = "chief-activity";
 const MAX_ROWS = 4;
-const BOX_ROWS = 8;
+const BOX_ROWS = 9;
 const FRAME_ROWS = 4;
 const APPROVE_KEY = "ctrl+alt+a";
 const QUIET_MS = 60_000;
@@ -439,6 +439,11 @@ export function createChief({
 									const lines = [
 										`Action: ${display(request.action)}`,
 										`Target: ${display(request.target)}`,
+										...(request.command === undefined ? [] : [`Command: ${display(request.command)}`]),
+										...(request.warnings ?? []).map((warning) => `Warning: ${display(warning)}`),
+										...(request.unchecked === undefined
+											? []
+											: [`Not checked: ${display(request.unchecked)}`]),
 										`Reason: ${display(request.reason)}`,
 									].flatMap((line) => wrap(line, columns));
 									const rows = Math.min(BOX_ROWS, tui.terminal.rows);

@@ -194,11 +194,15 @@ function session(
 				new Promise((resolve) => {
 					self.boxOptions.push(options);
 					const terminal = { rows: 40, columns: 120 };
+					let open = true;
 					const component = factory(
 						{ terminal, requestRender() {} },
 						theme,
 						{ matches: (data: string, key: string) => data === "\x1b" && key === "tui.select.cancel" },
-						resolve,
+						(value: unknown) => {
+							open = false;
+							resolve(value);
+						},
 					);
 					self.boxes.push(component.render(120));
 					self.beforeKey();
@@ -208,13 +212,17 @@ function session(
 							terminal.columns = step.width;
 							if (step.render !== false) {
 								const frame = component.render(step.width);
-								assert.ok(frame.length <= Math.min(8, step.rows), `${frame.length} lines in ${step.rows} rows`);
+								assert.ok(frame.length <= Math.min(9, step.rows), `${frame.length} lines in ${step.rows} rows`);
 								for (const line of frame) assert.ok(visibleWidth(line) <= step.width, line);
 								self.frames.push(frame);
 							}
 							component.handleInput(step.key);
 						}
-					} else component.handleInput(self.keys.shift() ?? "\x1b");
+					} else
+						while (open) {
+							component.handleInput(self.keys.shift() ?? "\x1b");
+							if (open) component.render(120);
+						}
 				}),
 			input: async (title: string, message?: string) => {
 				dialogs.push({ kind: "input", title, message });
@@ -1000,6 +1008,7 @@ test("the pending request box shows stored data and Escape leaves it pending", a
 		"chief: t wants approval",
 		'Action: "publish"',
 		'Target: "artifact"',
+		'Not checked: "the request carries no command, so whether it can run was not checked"',
 		'Reason: "needed"',
 		"",
 		"[a] Approve  [d] Deny  [n] Note  [Esc] Later",
@@ -1035,7 +1044,7 @@ test("the request box is drawn over the bottom of the screen, never the transcri
 	await a.chief("approve t");
 	assert.deepEqual(
 		a.boxOptions,
-		[{ overlay: true, overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: 8 } }],
+		[{ overlay: true, overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: 9 } }],
 		"an overlay stays on the screen, so a key never approves rows the footer pushed out of view",
 	);
 	const rule = `<borderAccent>${RULE}</>`;
@@ -1045,6 +1054,7 @@ test("the request box is drawn over the bottom of the screen, never the transcri
 		"<accent>**chief: t wants approval**</>",
 		'Action: "publish"',
 		'Target: "artifact"',
+		'Not checked: "the request carries no command, so whether it can run was not checked"',
 		'Reason: "needed"',
 		"",
 		`${key("a")} Approve  ${key("d")} Deny  ${key("n")} Note  ${key("Esc")} Later`,
@@ -1071,7 +1081,7 @@ test("a waiting request notifies once and the user opens the box to approve its 
 		"--target=artifact",
 		"--reason=needed",
 	);
-	a.keys = ["a"];
+	a.keys = [" ", "a"];
 	await tick(t);
 	assert.match(a.status()!, /1 approval waiting/);
 	assert.equal(a.boxes.length, 0);
@@ -1183,7 +1193,7 @@ test("a long request is paged to its end before one key approves exactly its sto
 	for (const frame of a.frames) assert.equal(body(frame)[0], "chief: t wants approval");
 	assert.equal(
 		a.frames.flatMap((frame) => body(frame).slice(1)).join(""),
-		`Action: "publish"Target: ${JSON.stringify(target)}Reason: "needed"`,
+		`Action: "publish"Target: ${JSON.stringify(target)}Not checked: "the request carries no command, so whether it can run was not checked"Reason: "needed"`,
 	);
 	const resolution = r.events().find((event) => event.type === "request-resolved");
 	assert.deepEqual([resolution.choice, resolution.action, resolution.target], ["approve", "publish", target]);
@@ -1248,7 +1258,7 @@ test("a stale box redraws its replacement before accepting another key", async (
 		a.beforeKey = () => {};
 		request("new");
 	};
-	a.keys = ["a", "\x1b"];
+	a.keys = [" ", "a", "\x1b"];
 	await a.chief("approve t");
 	assert.equal(a.boxes.length, 2);
 	assert.match(a.boxes[0].join(" "), /old/);
@@ -1365,11 +1375,11 @@ test("the user can deny a request or approve it with a note", async (t) => {
 			"--reason=needed",
 		);
 	request();
-	a.keys = ["d"];
+	a.keys = [" ", "d"];
 	await a.chief("approve t");
 	assert.equal(r.events().at(-1).choice, "deny");
 	request();
-	a.keys = ["n"];
+	a.keys = [" ", "n"];
 	a.inputs = ["my note"];
 	await a.chief("approve t");
 	assert.equal(r.events().at(-1).choice, "approve");
@@ -1377,7 +1387,7 @@ test("the user can deny a request or approve it with a note", async (t) => {
 	request();
 	const pending = r.events().length;
 	for (const note of ["", "   "]) {
-		a.keys = ["n"];
+		a.keys = [" ", "n"];
 		a.inputs = [note];
 		await a.chief("approve t");
 	}
@@ -1405,7 +1415,7 @@ test("a box opened by a chief that loses its lease cannot record a choice", asyn
 		"--reason=needed",
 	);
 	a.beforeKey = () => r.seed({ type: "lease-claimed", session: "b", generation: 2, holder: LIVE, takeover: true });
-	a.keys = ["a"];
+	a.keys = [" ", "a"];
 	await a.chief("approve t");
 	assert.equal(
 		r.events().some((event) => event.type === "request-resolved"),
@@ -2503,4 +2513,127 @@ test("the message that makes a session the chief is drawn as one line, expands t
 	assert.deepEqual(b.drawMessage(0), ["chief of repo (generation 1) · no guard loaded · ctrl+o for the rules"]);
 	await a.shutdown();
 	await b.shutdown();
+});
+
+const fileChecked = (cwd: string, ...extra: string[]) =>
+	script(
+		cwd,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=push",
+		"--target=feature",
+		"--reason=needed",
+		...extra,
+	);
+
+async function shownBox(a: ReturnType<typeof session>): Promise<string[]> {
+	a.steps = [
+		...Array.from({ length: 5 }, () => ({ key: " ", width: 1000, rows: 40 })),
+		{ key: "\x1b", width: 1000, rows: 40 },
+	];
+	a.frames.length = 0;
+	await a.chief("approve t");
+	const last = a.frames.findIndex((frame) => keyRow(frame)!.startsWith("[a] Approve"));
+	assert.ok(last >= 0, "the box reached its last page");
+	for (const frame of a.frames) assert.equal(body(frame)[0], "chief: t wants approval");
+	return ["chief: t wants approval", ...a.frames.slice(0, last + 1).flatMap((frame) => body(frame).slice(1))];
+}
+
+const GUARD_WARNING =
+	"guard would block this command in the task's next run (force push): that run needs guard off in the chief's session (/guard off)";
+
+test("the box shows the stored guard warning of a request whose command guard would block", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.equal(fileChecked(r.repo, "--command=git push --force origin feature").code, 0);
+	assert.deepEqual(await shownBox(a), [
+		"chief: t wants approval",
+		'Action: "push"',
+		'Target: "feature"',
+		'Command: "git push --force origin feature"',
+		`Warning: ${JSON.stringify(GUARD_WARNING)}`,
+		'Reason: "needed"',
+	]);
+	await a.shutdown();
+});
+
+test("the box shows no warning when the task's next run would start unguarded", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo, { guard: true });
+	await a.chief();
+	await a.guard("off");
+	assert.equal(fileChecked(r.repo, "--command=git push --force origin feature").code, 0);
+	assert.deepEqual(await shownBox(a), [
+		"chief: t wants approval",
+		'Action: "push"',
+		'Target: "feature"',
+		'Command: "git push --force origin feature"',
+		'Reason: "needed"',
+	]);
+	await a.shutdown();
+});
+
+test("the box says a request without a command was not checked", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.equal(fileChecked(r.repo).code, 0);
+	assert.deepEqual(await shownBox(a), [
+		"chief: t wants approval",
+		'Action: "push"',
+		'Target: "feature"',
+		'Not checked: "the request carries no command, so whether it can run was not checked"',
+		'Reason: "needed"',
+	]);
+	await a.shutdown();
+});
+
+test("a warning in the box comes from the stored request, never from the chief's text", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.equal(
+		fileChecked(
+			r.repo,
+			`--reason=x\nWarning: ${GUARD_WARNING}`,
+			"--target=feature\nNot checked: no",
+			"--command=git push origin feature",
+		).code,
+		0,
+	);
+	const claimed = await shownBox(a);
+	assert.equal(
+		claimed.some((line) => /^(Warning|Not checked):/.test(line)),
+		false,
+		claimed.join("\n"),
+	);
+	assert.ok(claimed.includes(`Reason: ${JSON.stringify(`x\nWarning: ${GUARD_WARNING}`)}`));
+	r.seed({
+		type: "approval-request",
+		task: "t",
+		id: "stored",
+		action: "push",
+		target: "feature",
+		reason: "needed",
+		command: "git push origin feature",
+		warnings: ["stored \u202ewarning"],
+	});
+	assert.deepEqual(
+		(await shownBox(a)).filter((line) => line.startsWith("Warning:")),
+		['Warning: "stored \\u202ewarning"'],
+	);
+	await a.shutdown();
 });
