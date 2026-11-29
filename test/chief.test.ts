@@ -7764,3 +7764,44 @@ test("automatic cleanup accepts a dropped base retained only by a remote-trackin
 	assert.equal(r.gitIn(r.repo, "rev-parse", "refs/remotes/origin/main"), tip);
 	assert.equal(r.remoteTip("main"), tip);
 });
+
+test(
+	"the user's cleanup records a worktree that automatic cleanup removed while keeping its branch",
+	{ timeout: 5000 },
+	(t) => {
+		const r = mergedForCleanup(undefined, true);
+		const exec = r.runner.exec;
+		let gained: string | undefined;
+		r.runner.exec = (cmd, args, opts) => {
+			const result = exec(cmd, args, opts);
+			if (cmd === "git" && args[0] === "worktree" && args[1] === "remove" && result.code === 0) {
+				const tree = r.gitIn(r.repo, "rev-parse", `${r.head}^{tree}`);
+				gained = r.gitIn(r.repo, "commit-tree", tree, "-p", r.head, "-m", "raced");
+				r.gitIn(r.repo, "update-ref", "refs/heads/t", gained, r.head);
+			}
+			return result;
+		};
+		assert.match(cleanupStatus(r, t), /local branch was kept/);
+		r.runner.exec = exec;
+		const cleaned = userCommand(r, "cleanup", "t");
+		assert.deepEqual(cleaned, {
+			code: 0,
+			out: `task t: worktree ${r.checkout} is removed, and branch t is kept`,
+		});
+		assert.doesNotMatch(r.run("status").out, /^t:/m);
+		assert.equal(localTip(r), gained);
+	},
+);
+
+test("the chief's own call to the user's cleanup command is refused", { timeout: 5000 }, () => {
+	const r = emptyForCleanup();
+	r.gitIn(r.checkout, "commit", "-q", "--allow-empty", "-m", "keep");
+	const tip = localTip(r);
+	assert.equal(userCommand(r, "drop", "t").code, 0);
+	assert.deepEqual(r.run("cleanup", "t"), {
+		code: 1,
+		out: "refused: removing a worktree is taken only from the user's own command or dialog; the user types `/chief cleanup <task>`",
+	});
+	assert.equal(existsSync(r.checkout), true);
+	assert.equal(localTip(r), tip);
+});

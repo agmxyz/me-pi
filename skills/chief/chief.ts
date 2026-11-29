@@ -2460,8 +2460,14 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 		const { checkout, branch } = task as Required<Task>;
 		const release = lockCleanup(dir, runner, tasks, task);
 		try {
-			const now = removableCheckout(runner, checkout, branch, attachedCheckouts);
-			removeWorktree(runner, repo, checkout, now.at);
+			const gone =
+				task.autoCleanup === "started" &&
+				!lstatSync(checkout, { throwIfNoEntry: false }) &&
+				!cleanupWorktrees(runner, repo).some((entry) => entry[0] === `worktree ${checkout}`);
+			if (!gone) {
+				const now = removableCheckout(runner, checkout, branch, attachedCheckouts);
+				removeWorktree(runner, repo, checkout, now.at);
+			}
 		} finally {
 			release();
 		}
