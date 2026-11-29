@@ -89,6 +89,11 @@ if (script.children) {
 chmodSync(join(BIN, "pi"), 0o755);
 process.env.PATH = `${BIN}${delimiter}${process.env.PATH}`;
 
+test("the chief skill leaves its config to the user", () => {
+	const skill = readFileSync(join(import.meta.dirname, "../skills/chief/SKILL.md"), "utf8");
+	assert.match(skill, /The config is the user's; never write it\./);
+});
+
 const BRIEF = "Goal: say hello.\nDone when: the report says hello.\nLanding: none.\nScope: nothing.\n";
 
 let fixtures = 0;
