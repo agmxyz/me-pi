@@ -55,7 +55,7 @@ export interface Forge {
 export class ForgeUnavailable extends Error {}
 
 export const githubRepo = (url: string): string | null =>
-	/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
+	/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
 		url,
 	)?.[1] ?? null;
 

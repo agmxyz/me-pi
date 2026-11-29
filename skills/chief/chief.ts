@@ -2817,7 +2817,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				current.mergeIntent?.id !== intent?.id
 			)
 				throw new Refusal(`task ${id} changed while reading the forge; see status`);
-			if (originMoved(current, runner, repo))
+			if (gate.originPin !== undefined && originMoved(current, runner, repo))
 				throw new Refusal(`origin changed since gate for task ${id}; no merge was attempted`);
 			const local = !intent && current.mergeApproval ? look(runner, current.checkout!) : undefined;
 			if (typeof local === "string") throw new Refusal(`cannot verify the gated checkout for task ${id}`);
