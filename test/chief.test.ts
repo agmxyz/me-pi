@@ -6296,7 +6296,10 @@ test("a push request reads the branches of every push the shell would run, and n
 		"sudo git push origin four",
 		"env X=1 git push origin five",
 		"git push origin six 2>&1 # seven",
+		'git commit -m "$(cat msg)" && echo "done; git push origin eight"',
+		'git commit -m "`cat msg`" && echo "done; git push origin nine"',
+		'echo "$( (git push origin ten) )"; echo "x; git push origin eleven"',
 	])
 		assert.equal(checkedRequest(f, `--command=${command}`).code, 0, command);
-	assert.deepEqual(read, ["one", "two", "three", "four", "five", "six"]);
+	assert.deepEqual(read, ["one", "two", "three", "four", "five", "six", "ten"]);
 });

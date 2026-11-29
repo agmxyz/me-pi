@@ -1806,6 +1806,7 @@ function shellCommands(command: string): string[][] {
 	let quote: string | undefined;
 	let escaped = false;
 	let comment = false;
+	const outer: { quote: string | undefined; closer: string; depth: number }[] = [];
 	const end = () => {
 		if (word !== undefined) commands.at(-1)!.push(word);
 		word = undefined;
@@ -1826,8 +1827,15 @@ function shellCommands(command: string): string[][] {
 			word = (word ?? "") + char;
 			escaped = false;
 		} else if (char === "\\" && quote !== "'") escaped = true;
-		else if (quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
+		else if (
+			(char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
+			(char === ")" && quote === undefined && outer.at(-1)?.closer === ")" && outer.at(-1)!.depth === 0)
+		) {
+			quote = outer.pop()!.quote;
+			split();
+		} else if (quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
 			if (char === "$") i++;
+			outer.push({ quote, closer: char === "$" ? ")" : "`", depth: 0 });
 			quote = undefined;
 			split();
 		} else if (quote) {
@@ -1837,8 +1845,11 @@ function shellCommands(command: string): string[][] {
 			quote = char;
 			word ??= "";
 		} else if (char === "#" && word === undefined) comment = true;
-		else if (/[;&|\n()]/.test(char)) split();
-		else if (/\s/.test(char)) end();
+		else if (/[;&|\n()]/.test(char)) {
+			const frame = outer.at(-1);
+			if (frame?.closer === ")") frame.depth += char === "(" ? 1 : char === ")" ? -1 : 0;
+			split();
+		} else if (/\s/.test(char)) end();
 		else word = (word ?? "") + char;
 	}
 	end();
