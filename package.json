@@ -10,7 +10,7 @@
   ],
   "type": "module",
   "scripts": {
-    "check": "npm run lint && npm run typecheck && npm test && ./test/install.test.sh && git --no-pager diff --check HEAD",
+    "check": "npm run lint && npm run comments && npm run typecheck && npm test && ./test/install.test.sh && git --no-pager diff --check HEAD",
     "lint": "biome check --error-on-warnings .",
     "fix": "biome check --error-on-warnings --write .",
     "typecheck": "tsc --noEmit",
@@ -48,6 +48,7 @@
     "@biomejs/biome": "2.3.5",
     "@earendil-works/pi-coding-agent": "1.5.0",
     "@types/node": "22.19.19",
+    "oxc-parser": "0.160.0",
     "typescript": "7.0.2"
   },
   "engines": {
