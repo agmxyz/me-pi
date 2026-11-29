@@ -174,6 +174,7 @@ interface Task {
 	state: State;
 	approvals: Approval[];
 	request?: ApprovalRequest;
+	requestOrder?: number;
 	denial?: { action: string; target: string };
 	reason?: FailReason;
 	detail?: string;
@@ -538,6 +539,7 @@ const UNFENCED = undefined;
 
 interface Log {
 	tasks: Map<string, Task>;
+	requestCount: number;
 	lease?: Lease;
 }
 
@@ -603,6 +605,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			throw new Refusal(`a request for task ${e.task} must name an id, an action, a target and a reason`);
 		if (task.state === "ACCEPTED" || task.state === "DROPPED") throw new Refusal(`task ${e.task} is ${task.state}`);
 		task.request = { id: e.id, action: e.action, target: e.target, reason: e.reason };
+		task.requestOrder = ++log.requestCount;
 		delete task.denial;
 		return;
 	}
@@ -715,7 +718,7 @@ function mend(dir: string): void {
 }
 
 function replay(dir: string): Log {
-	const log: Log = { tasks: new Map<string, Task>() };
+	const log: Log = { tasks: new Map<string, Task>(), requestCount: 0 };
 	const path = join(dir, "events.jsonl");
 	if (!existsSync(path)) return log;
 	readFileSync(path, "utf8")
@@ -1877,6 +1880,7 @@ export interface StateView {
 		overdue: boolean;
 		writing: boolean;
 		request?: ApprovalRequest;
+		requestOrder?: number;
 	}[];
 }
 
@@ -1914,7 +1918,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 				live,
 				overdue: overdue(task, now),
 				writing: live && task.checkout === here,
-				...(task.request && { request: task.request }),
+				...(task.request && { request: task.request, requestOrder: task.requestOrder }),
 			};
 		}),
 	};

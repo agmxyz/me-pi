@@ -19,7 +19,6 @@ import {
 	type TUI,
 	truncateToWidth,
 	visibleWidth,
-	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { notStrictlyInside, realpathOr, writeTarget } from "../packages/pi-workers/extensions/delegate-fence.ts";
 import {
@@ -251,7 +250,7 @@ export function createChief({
 		let looking = false;
 		let shown: string | undefined;
 		let dialogOpen = false;
-		const prompted = new Set<string>();
+		const notified = new Set<string>();
 		const activity = new Map<string, Activity>();
 		let tasks: StateView["tasks"] = [];
 		let widget: Widget | undefined;
@@ -267,9 +266,10 @@ export function createChief({
 
 		const showBadge = (chief: Held, tasks: StateView["tasks"]) => {
 			if (!ui) return;
+			const waiting = tasks.filter((task) => task.request).length;
 			ui.setStatus(
 				KEY,
-				["🐙 chief", counts(tasks), tasks.some((task) => task.request) ? "approval waiting" : ""]
+				["🐙 chief", counts(tasks), waiting ? `${waiting} ${waiting === 1 ? "approval" : "approvals"} waiting` : ""]
 					.filter(Boolean)
 					.join(" · "),
 			);
@@ -385,26 +385,39 @@ export function createChief({
 				let current: StateView["tasks"][number] | undefined = task;
 				while (current?.request && held === chief) {
 					const request = current.request;
-					prompted.add(request.id);
 					const choice = await dialogs.custom<"approve" | "deny" | "note" | undefined>(
 						(tui, _theme, keys, done) => {
 							let offset = 0;
 							let total = 0;
 							let page = 1;
+							let previousWidth = 0;
+							let previousRows = 0;
+							let previousColumns = 0;
+							let rendered = false;
 							const display = (value: string) =>
 								JSON.stringify(value).replace(
-									/\p{Cf}/gu,
+									/[\u007f-\uffff]/g,
 									(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
 								);
 							return {
 								render: (width) => {
+									if (width !== previousWidth || tui.terminal.rows !== previousRows) offset = 0;
+									previousWidth = width;
+									previousRows = tui.terminal.rows;
+									previousColumns = tui.terminal.columns;
+									rendered = true;
+									const columns = Math.max(1, width);
 									const lines = [
 										`chief: ${current!.id} wants approval`,
 										`Action: ${display(request.action)}`,
 										`Target: ${display(request.target)}`,
 										`Reason: ${display(request.reason)}`,
-									].flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width)));
-									page = Math.max(1, tui.terminal.rows - 3);
+									].flatMap((line) =>
+										Array.from({ length: Math.ceil(line.length / columns) }, (_, i) =>
+											line.slice(i * columns, (i + 1) * columns),
+										),
+									);
+									page = Math.max(1, Math.min(4, tui.terminal.rows - 1));
 									total = lines.length;
 									return [
 										...lines.slice(offset, offset + page),
@@ -419,18 +432,27 @@ export function createChief({
 								},
 								handleInput: (data) => {
 									if (keys.matches(data, "tui.select.cancel")) done(undefined);
+									else if (
+										!rendered ||
+										tui.terminal.rows !== previousRows ||
+										tui.terminal.columns !== previousColumns
+									)
+										return;
 									else if (offset + page < total) {
 										if (data === " ") {
 											offset += page;
+											rendered = false;
 											tui.requestRender();
 										}
-									} else if (data === "a") done("approve");
+									} else if (tui.terminal.rows < 2) return;
+									else if (data === "a") done("approve");
 									else if (data === "d") done("deny");
 									else if (data === "n") done("note");
 								},
 								invalidate() {},
 							};
 						},
+						{ overlay: true, overlayOptions: { width: "100%", maxHeight: 5 } },
 					);
 					if (!choice || held !== chief) return;
 					const note = choice === "note" ? await dialogs.input("Approval note") : "";
@@ -490,9 +512,15 @@ export function createChief({
 			wake(chief, view);
 			showActivity(view);
 			showBadge(chief, view.tasks);
-			const waiting = view.tasks.find((task) => task.request && !prompted.has(task.request.id));
-			if (waiting && ui && !dialogOpen && chief.isIdle() && !ui.getEditorText())
-				void requestBox(chief, waiting, ui).catch((error) => ui?.notify(String(error), "error"));
+			for (const task of view.tasks) {
+				if (task.request && !notified.has(task.request.id)) {
+					notified.add(task.request.id);
+					ui?.notify(
+						`task ${task.id} requests approval; type /chief approve ${task.id} or press ctrl+alt+a`,
+						"info",
+					);
+				}
+			}
 		};
 
 		const wake = (chief: Held, view: StateView) => {
@@ -612,6 +640,20 @@ export function createChief({
 			return USAGE;
 		};
 
+		const openOldest = async (dialogs: ExtensionUIContext) => {
+			if (!held) return dialogs.notify("this session is not the chief", "warning");
+			const chief = held;
+			const pending = heldBy(chief)
+				?.tasks.filter((task) => task.request)
+				.sort((a, b) => a.requestOrder! - b.requestOrder!)[0];
+			if (!pending) return dialogs.notify("no approval request is waiting", "info");
+			return requestBox(chief, pending, dialogs);
+		};
+		pi.registerShortcut("ctrl+alt+a", {
+			description: "Open the oldest chief approval request",
+			handler: (ctx) => openOldest(ctx.ui),
+		});
+
 		pi.registerCommand(KEY, {
 			description: "Make this session the chief of this repo; as the chief: approve, drop, lift, cleanup, answer",
 			handler: async (args, ctx) => {
@@ -620,6 +662,7 @@ export function createChief({
 					if (!held) return ctx.ui.notify(`this session is not the chief: type /chief first; ${USAGE}`, "warning");
 					const chief = held;
 					const [verb, id, ...rest] = args.trim().split(/\s+/);
+					if (verb === "approve" && !id) return openOldest(ctx.ui);
 					const pending =
 						verb === "approve" && rest.length === 0
 							? heldBy(chief)?.tasks.find((task) => task.id === id && task.request)
