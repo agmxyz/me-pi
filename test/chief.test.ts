@@ -7678,6 +7678,10 @@ test("status records no hand merge that lacks the checkout's later or uncommitte
 	r.gitIn(r.checkout, "commit", "-q", "-m", "later change");
 	assert.match(r.run("status").out, /not confirmed to hold the checkout's work; not recorded/);
 	assert.deepEqual(r.events(), before);
+	r.gitIn(r.checkout, "switch", "-q", "-c", "elsewhere", r.head);
+	assert.match(r.run("status").out, /not confirmed to hold the checkout's work; not recorded/);
+	assert.deepEqual(r.events(), before);
+	r.gitIn(r.checkout, "switch", "-q", "t");
 	r.gitIn(r.checkout, "reset", "-q", "--hard", r.head);
 	assert.match(r.run("status").out, /^t: MERGED /m);
 });

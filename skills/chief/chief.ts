@@ -2833,15 +2833,7 @@ function recordHandMerge(
 ): Task {
 	const { number, pr } = remote;
 	const mergeCommit = pr.mergeCommit;
-	if (
-		pr.state !== "MERGED" ||
-		!mergeCommit ||
-		!pr.base ||
-		pr.isCrossRepository !== false ||
-		pr.headBranch !== task.pr!.head ||
-		(!task.mergeIntent && !task.gated && !(Date.parse(pr.mergedAt ?? "") > Date.parse(task.addedAt)))
-	)
-		return task;
+	if (!mergeCommit || !handMergeOf(task, pr)) return task;
 	return commit(dir, runner, by, (tasks) => {
 		const current = tasks.get(task.id)!;
 		if (
@@ -2861,10 +2853,21 @@ function recordHandMerge(
 	}).get(task.id)!;
 }
 
+function handMergeOf(task: Task, pr: PullRequest): boolean {
+	return (
+		pr.state === "MERGED" &&
+		!!pr.mergeCommit &&
+		!!pr.base &&
+		pr.isCrossRepository === false &&
+		pr.headBranch === task.pr!.head &&
+		(!!task.mergeIntent || !!task.gated || Date.parse(pr.mergedAt ?? "") > Date.parse(task.addedAt))
+	);
+}
+
 function checkoutMerged(runner: Runner, task: Task, head: string): boolean {
 	if (task.checkout === undefined) return true;
 	const found = look(runner, task.checkout);
-	if (typeof found === "string" || found.at.tree !== "") return false;
+	if (typeof found === "string" || found.at.tree !== "" || found.at.branch !== task.branch) return false;
 	const { commit } = found.at;
 	return (
 		commit === head ||
@@ -2913,7 +2916,7 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 	if (remote?.pr.state === "MERGED" && !FINISHED.includes(task.state)) {
 		task = recordHandMerge(dir, runner, by, task, remote);
 		if (task.handMerge) return { task, line: handMergeLine(task.handMerge) };
-		if (IDLE.includes(task.state) && remote.pr.mergeCommit && !checkoutMerged(runner, task, remote.pr.head))
+		if (IDLE.includes(task.state) && handMergeOf(task, remote.pr) && !checkoutMerged(runner, task, remote.pr.head))
 			return {
 				task,
 				line: `PR #${remote.number}: merged at ${remote.pr.head}, not confirmed to hold the checkout's work; not recorded`,
