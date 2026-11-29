@@ -29,7 +29,7 @@ import {
 } from "../../packages/pi-workers/extensions/delegate-env.ts";
 import { classify } from "../../packages/pi-workers/extensions/guard.ts";
 import { unfinishedRun } from "../batch-chief/batch.ts";
-import { type Forge, ForgeUnavailable, githubForge, shellWord } from "./forge.ts";
+import { type BranchRules, type Forge, ForgeUnavailable, githubForge, type PullRequest, shellWord } from "./forge.ts";
 
 export interface Result {
 	code: number;
@@ -78,6 +78,7 @@ type State =
 	| "ASKED(chief)"
 	| "ASKED(user)"
 	| "REPORTED"
+	| "GATED"
 	| "FAILED"
 	| "ATTACHED"
 	| "ACCEPTED"
@@ -141,11 +142,21 @@ type LifecycleEvent = { at: string; task: string } & (
 	| { type: "cancel"; others?: Identity[] }
 	| { type: "stopped"; found?: Checkout }
 	| { type: "checkout-changed"; detail: string; found?: Checkout }
+	| { type: "gate"; gate: GateEvidence }
+	| { type: "head-moved" }
+	| { type: "gate-ci-failed"; gate: GateEvidence }
 	| { type: "accept"; found: Checkout }
 	| { type: "attach"; holder: Identity; group: number }
 	| { type: "detach"; detail?: string; found?: Checkout }
 	| { type: "escalate" | "drop" | "cap-lifted" | "cleanup" }
 );
+
+interface GateEvidence {
+	pr: number;
+	head: string;
+	review: string;
+	facts: string[];
+}
 
 interface Brought {
 	what: "the chief's message" | "the chief's answer" | "the user's answer";
@@ -211,6 +222,7 @@ interface Task {
 	startedRun: number;
 	endedRun: number;
 	failures: number;
+	gateFailed?: true;
 	answered: boolean;
 	asking: boolean;
 	brought?: Brought;
@@ -225,6 +237,7 @@ interface Task {
 	left?: Checkout;
 	finding?: { shown?: Checkout };
 	accepted?: string;
+	gated?: GateEvidence;
 	broken?: string;
 	launcher?: Identity;
 	wrapper?: Identity;
@@ -239,7 +252,7 @@ interface Task {
 const nextSession = (task: Task) =>
 	task.session === undefined || task.broken ? `${task.id}-${task.run + 1}` : task.session;
 
-const IDLE: State[] = ["QUEUED", "ASKED(chief)", "ASKED(user)", "REPORTED", "FAILED"];
+const IDLE: State[] = ["QUEUED", "ASKED(chief)", "ASKED(user)", "REPORTED", "GATED", "FAILED"];
 
 const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	launch: ["QUEUED"],
@@ -252,25 +265,33 @@ const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	stopped: ["STOPPING"],
 	answer: ["ASKED(chief)", "ASKED(user)"],
 	escalate: ["ASKED(chief)"],
-	round: ["REPORTED", "FAILED"],
+	round: ["REPORTED", "GATED", "FAILED"],
 	attach: IDLE,
 	detach: ["ATTACHED"],
-	accept: ["REPORTED"],
+	accept: ["REPORTED", "GATED"],
+	gate: ["REPORTED"],
+	"head-moved": ["GATED"],
+	"gate-ci-failed": ["REPORTED"],
 	drop: IDLE,
 	"cap-lifted": ["FAILED"],
-	cleanup: ["ASKED(chief)", "ASKED(user)", "REPORTED", "FAILED", "ACCEPTED", "DROPPED"],
-	"checkout-changed": ["REPORTED", "FAILED", "ASKED(chief)", "ASKED(user)"],
+	cleanup: ["ASKED(chief)", "ASKED(user)", "REPORTED", "GATED", "FAILED", "ACCEPTED", "DROPPED"],
+	"checkout-changed": ["REPORTED", "GATED", "FAILED", "ASKED(chief)", "ASKED(user)"],
 };
 
-const COMMAND_EVENTS = ["launch", "cancel", "answer", "escalate", "round", "attach", "accept", "drop"] as const;
+const COMMAND_EVENTS = ["launch", "cancel", "answer", "escalate", "round", "attach", "accept", "gate", "drop"] as const;
 
 const label = (task: Task) => (task.state === "FAILED" ? `FAILED(${task.reason})` : task.state);
 
 const asked = (type: LifecycleEvent["type"]) => (type === "cap-lifted" ? "lift" : type);
 
 function guard(task: Task, type: LifecycleEvent["type"]): void {
+	if (type === "gate" && !task.pr) throw new Refusal(`gate is only for pr tasks, not landing ${task.landing}`);
+	if (type === "accept" && task.pr) throw new Refusal(notAccepted(task));
 	if (ACCEPTS[type].includes(task.state)) return;
-	const allowed = COMMAND_EVENTS.filter((command) => ACCEPTS[command].includes(task.state));
+	const allowed = COMMAND_EVENTS.filter(
+		(command) =>
+			ACCEPTS[command].includes(task.state) && (command !== "gate" || task.pr) && (command !== "accept" || !task.pr),
+	);
 	throw new Refusal(
 		`task ${task.id} is ${label(task)}: ${asked(type)} is not allowed; allowed commands: ${allowed.join(", ") || "none"}`,
 	);
@@ -283,6 +304,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 	if ("run" in e && e.run !== (e.type === "launch" ? task.run + 1 : task.run))
 		throw new Refusal(`task ${task.id} is at run ${task.run}: ${e.type} names run ${e.run}`);
 	const become = (state: State, reason?: FailReason, detail?: string) => {
+		if (state !== "GATED" && state !== "ATTACHED") delete task.gated;
 		task.state = state;
 		task.reason = reason;
 		task.detail = detail;
@@ -387,7 +409,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 		case "run-ended":
 			task.endedRun = e.run;
 			leave(e.found);
-			task.failures = e.outcome === "failed" ? task.failures + 1 : 0;
+			if (e.outcome === "failed") task.failures += 1;
+			else if (!task.gateFailed) task.failures = 0;
 			if (e.outcome === "failed") {
 				become("FAILED", e.reason, e.detail);
 				switched();
@@ -423,6 +446,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 					`task ${task.id} has FAILED ${task.failures} runs in a row, and the cap is ${FAILURE_CAP}: there is nothing to lift, and a round may start`,
 				);
 			task.failures = 0;
+			delete task.gateFailed;
 			break;
 		case "escalate":
 			become("ASKED(user)");
@@ -445,6 +469,25 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (typeof e.detail !== "string" || e.detail.trim() === "")
 				throw new Refusal(`the detach of task ${task.id} must say what was found, when it found anything`);
 			ask(e.detail, e.found === undefined ? undefined : named(e.found, "the checkout as found"));
+			break;
+		}
+		case "head-moved":
+			become("REPORTED");
+			break;
+		case "gate-ci-failed":
+		case "gate": {
+			if (!task.pr) throw new Refusal(`gate is only for pr tasks, not landing ${task.landing}`);
+			reviewLine(e.gate.review);
+			if (e.type === "gate-ci-failed") {
+				task.failures += 1;
+				task.gateFailed = true;
+				become("FAILED", "ci", `the gate found failed CI on PR #${e.gate.pr} at ${e.gate.head}`);
+			} else {
+				task.failures = 0;
+				delete task.gateFailed;
+				task.gated = e.gate;
+				become("GATED");
+			}
 			break;
 		}
 		case "accept": {
@@ -765,7 +808,7 @@ function places(runner: Runner, cwd: string) {
 
 type Places = ReturnType<typeof places>;
 
-function config(dir: string): { liveCap: number; ciFixCap: number; setupCommand?: string } {
+function config(dir: string): { liveCap: number; ciFixCap: number; setupCommand?: string; titlePattern?: RegExp } {
 	const path = join(dir, "config.json");
 	if (!existsSync(path)) return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP };
 	let value: unknown;
@@ -778,14 +821,26 @@ function config(dir: string): { liveCap: number; ciFixCap: number; setupCommand?
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Refusal("config.json must be an object");
 	const entries = value as Record<string, unknown>;
 	for (const key of Object.keys(entries))
-		if (key !== "liveCap" && key !== "ciFixCap" && key !== "setupCommand")
+		if (key !== "liveCap" && key !== "ciFixCap" && key !== "setupCommand" && key !== "titlePattern")
 			throw new Refusal(`config.json: unknown key ${key}`);
 	for (const key of ["liveCap", "ciFixCap"])
 		if (entries[key] !== undefined && (!Number.isSafeInteger(entries[key]) || Number(entries[key]) < 1))
 			throw new Refusal(`config.json: ${key} must be a positive integer`);
 	if (entries.setupCommand !== undefined && (typeof entries.setupCommand !== "string" || !entries.setupCommand.trim()))
 		throw new Refusal("config.json: setupCommand must be a non-empty string");
+	let titlePattern: RegExp | undefined;
+	if (entries.titlePattern !== undefined) {
+		if (typeof entries.titlePattern !== "string" || !entries.titlePattern.trim())
+			throw new Refusal("config.json: titlePattern must be a non-empty string");
+		try {
+			titlePattern = new RegExp(entries.titlePattern);
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+			throw new Refusal("config.json: titlePattern must be a valid regular expression");
+		}
+	}
 	return {
+		titlePattern,
 		liveCap: (entries.liveCap as number | undefined) ?? LIVE_CAP,
 		ciFixCap: (entries.ciFixCap as number | undefined) ?? CI_FIX_CAP,
 		setupCommand: entries.setupCommand as string | undefined,
@@ -1933,8 +1988,10 @@ function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 		carriable(message, `the message at ${given.message}`);
 	}
 	return start(at, runner, by, id, "round", ({ task, session, launcher }) => {
-		if (task.state === "REPORTED" && message === undefined)
-			throw new Refusal(`task ${id} is REPORTED: a round on it needs --message <file> saying what the run is to do`);
+		if ((task.state === "REPORTED" || task.state === "GATED") && message === undefined)
+			throw new Refusal(
+				`task ${id} is ${task.state}: a round on it needs --message <file> saying what the run is to do`,
+			);
 		return { type: "round", task: id, session, launcher, ...(message === undefined ? {} : { message }) };
 	});
 }
@@ -2288,6 +2345,179 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 	return `task ${id}: worktree ${task.checkout} is removed, and branch ${task.branch} is kept${moved}`;
 }
 
+function reviewLine(text: string | undefined): string {
+	if (typeof text !== "string" || !text.trim() || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text))
+		throw new Refusal("--review must be one non-empty line with no control characters");
+	carriable(text, "the chief's review");
+	return text.trim();
+}
+
+function readForge<T>(read: () => T): T | undefined {
+	try {
+		return read();
+	} catch (error) {
+		if (!(error instanceof ForgeUnavailable)) throw error;
+		return undefined;
+	}
+}
+
+function taskPullRequest(
+	forge: Forge,
+	repo: string,
+	head: string,
+	options: { pinned?: number; sources?: boolean; attempts?: boolean },
+) {
+	const { pinned, ...reads } = options;
+	const number = pinned ?? readForge(() => forge.findPullRequest(repo, head));
+	const pr = number != null ? readForge(() => forge.pullRequest(repo, number, reads)) : undefined;
+	return number != null && pr ? { number, pr } : undefined;
+}
+
+type Check = PullRequest["checks"][number];
+
+function checkResult(check: Check): "passed" | "failed" | "pending" | "not passed" {
+	if (check.status !== "COMPLETED" || check.conclusion === null) return "pending";
+	if (check.conclusion === "SUCCESS") return "passed";
+	if (["NEUTRAL", "SKIPPED"].includes(check.conclusion)) return "not passed";
+	return "failed";
+}
+
+function assessCi(checks: Check[], rules: BranchRules | null | undefined) {
+	const requirements = (rules?.checks ?? []).flatMap<{ name: string; appId?: number }>((name) => {
+		const pinned = rules?.checkSources?.filter((source) => source.name === name);
+		return pinned?.length ? pinned : [{ name }];
+	});
+	const matches = (check: Check, requirement: (typeof requirements)[number]) =>
+		check.name === requirement.name && (requirement.appId === undefined || check.appId === requirement.appId);
+	const missing = requirements.filter((requirement) => !checks.some((check) => matches(check, requirement)));
+	const verdicts = checks.map((check) => ({
+		check,
+		result: checkResult(check),
+		relevant: requirements.length === 0 || requirements.some((requirement) => matches(check, requirement)),
+	}));
+	const relevant = verdicts.filter((verdict) => verdict.relevant).map((verdict) => verdict.result);
+	const red = relevant.includes("failed");
+	const status = !rules
+		? "unknown"
+		: red
+			? "failed"
+			: missing.length || relevant.includes("pending")
+				? "pending"
+				: relevant.includes("passed") &&
+						(requirements.length === 0 || relevant.every((result) => result === "passed"))
+					? "passed"
+					: "not passed";
+	return {
+		verdicts,
+		missing,
+		status,
+		requiredRed: !!rules && requirements.length > 0 && red,
+		hasRequirements: requirements.length > 0,
+	};
+}
+
+function closingLines(body: string): Set<number> {
+	const issues = new Set<number>();
+	let fence: string | undefined;
+	const keyword = String.raw`(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]+#(\d+)`;
+	const closing = new RegExp(`^ {0,3}${keyword}(?:[ \t]*,[ \t]*(?:and[ \t]+)?${keyword})*[ \t]*$`, "i");
+	const mentions = new RegExp(keyword, "gi");
+	for (const line of body.replace(/<!--[\s\S]*?(?:-->|$)/g, "\n").split(/\r?\n/)) {
+		const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+		if (marker) {
+			if (!fence) fence = marker[1];
+			else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+		}
+		if (fence) continue;
+		if (closing.test(line)) for (const closes of line.matchAll(mentions)) issues.add(Number(closes[1]));
+	}
+	return issues;
+}
+
+function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
+	const { task: id, given } = parse(argv, {}, "gate <task> --review <line>", ["review"]);
+	const review = reviewLine(given.review);
+	const { repo, dir } = places(runner, cwd);
+	const initial = request(dir, runner, by, id, "gate");
+	const { base, head, issues } = initial.pr!;
+	const forge = forgeOf(runner);
+	const rules = readForge(() => forge.branchRules(repo, base));
+	const remote = taskPullRequest(forge, repo, head, { sources: !!rules?.checkSources?.length });
+	const pr = remote?.pr;
+	const defaultBranch = issues.length > 0 ? readForge(() => forge.defaultBranch(repo)) : undefined;
+	const facts: string[] = [];
+	let passed = true;
+	const fact = (ok: boolean, text: string) => {
+		facts.push(`${ok ? "PASS" : "FAIL"} ${text}`);
+		passed &&= ok;
+	};
+	const task = commit(dir, runner, by, (tasks) => {
+		const current = tasks.get(id)!;
+		guard(current, "gate");
+		if (current.run !== initial.run || current.worktree !== initial.worktree)
+			throw new Refusal(`task ${id} changed while reading the forge; see status`);
+		free(tasks, current, current.checkout);
+		const found = look(runner, current.checkout!);
+		const at = typeof found === "string" ? undefined : found.at;
+		fact(at?.tree === "", `worktree clean: ${at ? (at.tree ? "dirty" : "clean") : "unknown"}`);
+		fact(
+			at?.branch === head,
+			`worktree branch: ${JSON.stringify(at?.branch ?? "unknown")}, expected ${JSON.stringify(head)}`,
+		);
+		const exactHead = pr !== undefined && at?.commit === pr.head;
+		const prOpen = pr?.state === "OPEN";
+		const prBaseMatches = pr?.base === base;
+		const prBranchMatches = pr?.headBranch === head && pr.isCrossRepository === false;
+		fact(exactHead, `head: ${at?.commit ?? "unknown"}, PR ${pr?.head ?? "unknown"}`);
+		fact(prOpen, `PR ${remote ? `#${remote.number}` : "unknown"} open: ${pr?.state ?? "unknown"}`);
+		fact(prBaseMatches, `PR base: ${JSON.stringify(pr?.base ?? "unknown")}, expected ${JSON.stringify(base)}`);
+		fact(
+			prBranchMatches,
+			`PR head branch: ${JSON.stringify(pr?.headBranch ?? "unknown")}${pr?.isCrossRepository ? " (fork)" : ""}, expected ${JSON.stringify(head)}`,
+		);
+		fact(pr?.mergeable === "MERGEABLE", `PR mergeable: ${pr?.mergeable ?? "unknown"}`);
+		const { titlePattern } = config(dir);
+		if (titlePattern)
+			fact(
+				!!pr && titlePattern.test(pr.title),
+				`PR title: ${JSON.stringify(pr?.title ?? "unknown")}, expected /${titlePattern.source}/`,
+			);
+		if (!defaultBranch || defaultBranch === base) {
+			const closed = closingLines(pr?.body ?? "");
+			for (const issue of issues)
+				fact(
+					!!defaultBranch && closed.has(issue),
+					`body closes #${issue}${defaultBranch ? "" : ": default branch unknown"}`,
+				);
+		}
+		const ci = assessCi(pr?.checks ?? [], pr?.checkSourcesUnknown ? undefined : rules);
+		for (const { check, result, relevant } of ci.verdicts) {
+			const text = `check ${check.name}: ${result} on attempt ${check.attempt ?? "unknown"}`;
+			if (relevant && (ci.hasRequirements || result !== "not passed")) fact(result === "passed", text);
+			else facts.push(`INFO ${text} (not required)`);
+		}
+		for (const { name, appId } of ci.missing)
+			fact(false, `check ${name}: missing${appId === undefined ? "" : ` (app ${appId})`}`);
+		fact(
+			ci.status === "passed",
+			`CI passed on the PR head${!rules ? ": base rules unknown" : pr?.checkSourcesUnknown ? ": check sources unknown" : ""}`,
+		);
+		const failedCi = ci.requiredRed && exactHead && at?.branch === head && prOpen && prBaseMatches && prBranchMatches;
+		return remote && (passed || failedCi)
+			? {
+					type: passed ? "gate" : "gate-ci-failed",
+					task: id,
+					gate: { pr: remote.number, head: remote.pr.head, review, facts },
+				}
+			: undefined;
+	}).get(id)!;
+	if (!passed) {
+		const failed = task.state === "FAILED" ? `; task is now ${label(task)}` : "";
+		throw new Refusal(`gate for task ${id} did not pass${failed}\n${facts.join("\n")}`);
+	}
+	return [`task ${id}: GATED at ${task.gated!.head}`, ...facts].join("\n");
+}
+
 function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id } = parse(argv, {}, "accept <task>");
 	const dir = stateDir(runner, cwd);
@@ -2296,7 +2526,6 @@ function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	const task = commit(dir, runner, by, (tasks) => {
 		const task = tasks.get(id)!;
 		guard(task, "accept");
-		if (task.landing === "pr") throw new Refusal(notAccepted(task));
 		free(tasks, task, task.checkout);
 		const now = look(runner, task.checkout!);
 		moved = changed(task, now);
@@ -2340,6 +2569,39 @@ function landedLine(runner: Runner, repo: string, task: Task): string {
 const prLine = ({ base, head, issues }: PrFields) =>
 	`base ${base}, head branch ${head}, ${issues.length ? `issues ${issues.map((n) => `#${n}`).join(", ")}` : "no issues"}`;
 
+function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Task) {
+	const gated = task.state === "GATED" ? task.gated : undefined;
+	const forge = forgeOf(runner);
+	const { base, head } = task.pr!;
+	const rules = readForge(() => forge.branchRules(repo, base));
+	const remote = taskPullRequest(forge, repo, head, {
+		pinned: gated?.pr,
+		sources: !!rules?.checkSources?.length,
+		attempts: false,
+	});
+	if (gated) {
+		const updated = commit(dir, runner, by, (tasks) => {
+			const current = tasks.get(task.id)!;
+			if (
+				current.state !== "GATED" ||
+				current.run !== task.run ||
+				current.gated?.head !== gated.head ||
+				current.gated.pr !== gated.pr
+			)
+				return undefined;
+			const found = look(runner, current.checkout!);
+			const localMoved = typeof found !== "string" && found.at.commit !== gated.head;
+			const remoteMoved = remote !== undefined && remote.pr.head !== gated.head;
+			if (localMoved || remoteMoved) return { type: "head-moved", task: task.id };
+			return undefined;
+		});
+		task = updated.get(task.id)!;
+	}
+	if (!remote) return { task, line: "PR unknown: CI unknown; mergeability unknown" };
+	const { status: ci } = assessCi(remote.pr.checks, remote.pr.checkSourcesUnknown ? undefined : rules);
+	return { task, line: `PR #${remote.number}: CI ${ci}; mergeability ${remote.pr.mergeable}` };
+}
+
 function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	if (argv.length > 1 || (argv.length === 1 && argv[0] !== "--all"))
 		throw new Refusal("status takes nothing or --all; usage: chief.ts status [--all]");
@@ -2351,20 +2613,23 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		...(settings.liveCap === LIVE_CAP ? [] : [`liveCap: ${settings.liveCap}`]),
 		...(settings.ciFixCap === CI_FIX_CAP ? [] : [`ciFixCap: ${settings.ciFixCap}`]),
 		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
+		...(settings.titlePattern === undefined ? [] : [`titlePattern: ${settings.titlePattern.source}`]),
 	];
 	if (tasks.size === 0) return [...settingsLines, "no tasks"].join("\n");
 	const now = runner.now();
 	const history = (task: Task) => FINISHED.includes(task.state);
-	const listed = [...tasks.values()].filter((task) => all || !history(task) || task.worktree === "made");
+	const listed = [...tasks.values()]
+		.filter((task) => all || !history(task) || task.worktree === "made")
+		.map((task) => (task.pr ? prStatus(dir, runner, repo, by, task) : { task, line: undefined }));
 	if (listed.length === 0)
 		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
 		...settingsLines,
 		...listed
-			.sort((a, b) => Number(waitsOnUser(b)) - Number(waitsOnUser(a)))
-			.flatMap((task) => [
-				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted ? `, commit ${task.accepted}` : ""})`,
-				...(task.pr ? [`  ${prLine(task.pr)}`] : []),
+			.sort((a, b) => Number(waitsOnUser(b.task)) - Number(waitsOnUser(a.task)))
+			.flatMap(({ task, line }) => [
+				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
+				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
 				...(overdue(task, now) ? [`  ${late(task)}`] : []),
 				...(task.worktree === "made"
 					? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]
@@ -2610,6 +2875,7 @@ const COMMANDS: Record<string, Command> = {
 	answer,
 	escalate,
 	accept,
+	gate,
 	base,
 	request: fileRequest,
 	resolve: resolveRequest,

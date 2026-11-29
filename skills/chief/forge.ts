@@ -1,10 +1,14 @@
 export interface BranchRules {
 	prOnly: boolean;
 	checks: string[];
+	checkSources?: { name: string; appId: number }[];
 	upToDate: boolean;
 }
 
 export interface PullRequest {
+	title: string;
+	isCrossRepository: boolean;
+	checkSourcesUnknown?: true;
 	state: string;
 	head: string;
 	headBranch: string;
@@ -13,7 +17,7 @@ export interface PullRequest {
 	body: string;
 	files: string[];
 	mergeCommit: string | null;
-	checks: { name: string; status: string; conclusion: string | null; attempt: number | null }[];
+	checks: { name: string; status: string; conclusion: string | null; attempt: number | null; appId?: number }[];
 }
 
 export interface DeliveryCommands {
@@ -34,7 +38,12 @@ export interface Forge {
 	deliveryCommands(checkout: string, remote: string, base: string, head: string): DeliveryCommands | null;
 	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
-	pullRequest(checkout: string, number: number): PullRequest | null;
+	findPullRequest(checkout: string, head: string): number | null;
+	pullRequest(
+		checkout: string,
+		number: number,
+		options?: { sources?: boolean; attempts?: boolean },
+	): PullRequest | null;
 }
 
 export class ForgeUnavailable extends Error {}
@@ -102,7 +111,7 @@ export function githubForge(run: Exec): Forge {
 					type: string;
 					parameters?: {
 						strict_required_status_checks_policy?: boolean;
-						required_status_checks?: { context: string }[];
+						required_status_checks?: { context: string; integration_id?: number }[];
 					};
 				}[]
 			>(cwd, ["api", `repos/${name}/rules/branches/${encodeURIComponent(branch)}`]);
@@ -112,7 +121,11 @@ export function githubForge(run: Exec): Forge {
 			});
 			let classic: {
 				required_pull_request_reviews: unknown;
-				required_status_checks: { strict: boolean; contexts: string[] } | null;
+				required_status_checks: {
+					strict: boolean;
+					contexts: string[];
+					checks?: { context: string; app_id: number | null }[];
+				} | null;
 			} | null = null;
 			if (protection.code === 0) classic = JSON.parse(protection.stdout);
 			else if (
@@ -120,6 +133,20 @@ export function githubForge(run: Exec): Forge {
 				!protection.stderr.includes("Branch not found")
 			)
 				throw new ForgeUnavailable(protection.stderr.trim());
+			const sources = [
+				...checks.flatMap((rule) =>
+					(rule.parameters?.required_status_checks ?? []).map(({ context, integration_id }) => ({
+						name: context,
+						appId: integration_id,
+					})),
+				),
+				...(classic?.required_status_checks?.checks ?? []).map(({ context, app_id }) => ({
+					name: context,
+					appId: app_id ?? undefined,
+				})),
+			].filter(
+				(source): source is { name: string; appId: number } => typeof source.appId === "number" && source.appId > 0,
+			);
 			return {
 				prOnly:
 					rules.some((rule) => rule.type === "pull_request") || classic?.required_pull_request_reviews != null,
@@ -129,17 +156,42 @@ export function githubForge(run: Exec): Forge {
 							(rule.parameters?.required_status_checks ?? []).map((check) => check.context),
 						),
 						...(classic?.required_status_checks?.contexts ?? []),
+						...(classic?.required_status_checks?.checks ?? []).map((check) => check.context),
 					]),
 				],
+				...(sources.length ? { checkSources: sources } : {}),
 				upToDate:
 					checks.some((rule) => rule.parameters?.strict_required_status_checks_policy === true) ||
 					classic?.required_status_checks?.strict === true,
 			};
 		},
-		pullRequest(cwd: string, number: number): PullRequest | null {
+		findPullRequest(cwd, head) {
+			const name = remoteRepo(cwd, "origin");
+			if (!name) return null;
+			const candidates = json<{ number: number; state: string; isCrossRepository: boolean }[]>(cwd, [
+				"pr",
+				"list",
+				"--repo",
+				name,
+				"--head",
+				head,
+				"--state",
+				"all",
+				"--limit",
+				"100",
+				"--json",
+				"number,state,isCrossRepository",
+			]).filter((pr) => !pr.isCrossRepository);
+			const open = candidates.filter((pr) => pr.state === "OPEN");
+			if (open.length > 1) throw new ForgeUnavailable(`multiple open pull requests for ${head}`);
+			return open[0]?.number ?? candidates[0]?.number ?? null;
+		},
+		pullRequest(cwd, number, { sources = false, attempts = true } = {}) {
 			const name = repo(cwd);
 			if (!name) return null;
 			const pr = json<{
+				title: string;
+				isCrossRepository: boolean;
 				state: string;
 				headRefOid: string;
 				headRefName: string;
@@ -165,8 +217,31 @@ export function githubForge(run: Exec): Forge {
 				"--repo",
 				name,
 				"--json",
-				"state,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,body,files,mergeCommit",
+				"state,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,body,files,mergeCommit,title,isCrossRepository",
 			]);
+			type CheckRun = {
+				name: string;
+				details_url: string | null;
+				status: string;
+				conclusion: string | null;
+				app: { id: number } | null;
+			};
+			let runs: CheckRun[] = [];
+			let checkSourcesUnknown: true | undefined;
+			if (sources) {
+				try {
+					const pages = json<{ check_runs: CheckRun[] }[]>(cwd, [
+						"api",
+						"--paginate",
+						"--slurp",
+						`repos/${name}/commits/${pr.headRefOid}/check-runs?per_page=100`,
+					]);
+					runs = pages.flatMap((page) => page.check_runs);
+				} catch (error) {
+					if (!(error instanceof ForgeUnavailable)) throw error;
+					checkSourcesUnknown = true;
+				}
+			}
 			const checks = pr.statusCheckRollup.map((check) => {
 				if (check.__typename === "StatusContext")
 					return {
@@ -175,13 +250,48 @@ export function githubForge(run: Exec): Forge {
 						conclusion: ["PENDING", "EXPECTED"].includes(check.state) ? null : check.state,
 						attempt: null,
 					};
-				const run = /\/actions\/runs\/(\d+)/.exec(check.detailsUrl ?? "")?.[1];
-				const attempt = run
-					? json<{ run_attempt: number }>(cwd, ["api", `repos/${name}/actions/runs/${run}`]).run_attempt
-					: null;
-				return { name: check.name, status: check.status, conclusion: check.conclusion, attempt };
+				const actions = `https://github.com/${name}/actions/runs/`;
+				const details = check.detailsUrl ?? "";
+				const path =
+					details.slice(0, actions.length).toLowerCase() === actions.toLowerCase()
+						? details.slice(actions.length)
+						: "";
+				const job = /^\d+\/job\/(\d+)(?:[/?#]|$)/.exec(path)?.[1];
+				let attempt: number | null = null;
+				if (attempts && path) {
+					const stated = /^\d+\/attempts\/(\d+)(?:[/?#]|$)/.exec(path)?.[1];
+					if (stated) attempt = Number(stated);
+					else if (job) {
+						try {
+							attempt = json<{ run_attempt: number }>(cwd, [
+								"api",
+								`repos/${name}/actions/jobs/${job}`,
+							]).run_attempt;
+						} catch (error) {
+							if (!(error instanceof ForgeUnavailable)) throw error;
+						}
+					}
+				}
+				const matching = runs.filter((run) => run.name === check.name && (run.details_url ?? "") === details);
+				const sameResult = matching.some(
+					(run) =>
+						run.status.toUpperCase() === check.status &&
+						(run.conclusion?.toUpperCase() ?? null) === (check.conclusion || null),
+				);
+				const ids = new Set(matching.map((run) => run.app?.id));
+				const appId = sameResult && ids.size === 1 ? matching[0].app?.id : undefined;
+				return {
+					name: check.name,
+					status: check.status,
+					conclusion: check.conclusion,
+					attempt,
+					...(appId === undefined ? {} : { appId }),
+				};
 			});
 			return {
+				title: pr.title,
+				isCrossRepository: pr.isCrossRepository,
+				...(checkSourcesUnknown && { checkSourcesUnknown }),
 				state: pr.state,
 				head: pr.headRefOid,
 				headBranch: pr.headRefName,
