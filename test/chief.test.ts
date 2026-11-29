@@ -327,7 +327,7 @@ test("contract names task scratch and shared dependencies before the run", () =>
 	assert.ok(contract.includes(scratch));
 	assert.match(contract, /dependencies.*may be shared/i);
 	assert.match(contract, /private copy/i);
-	assert.doesNotMatch(contract, /\b(npm|yarn|pnpm|pip)\b/);
+	assert.doesNotMatch(contract, /npm|yarn|pnpm|pip(?!e)/);
 });
 
 test("repository ignore file ignores a dependency-directory symlink without local excludes", () => {
