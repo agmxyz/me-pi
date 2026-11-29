@@ -5,7 +5,7 @@ me-pi coordinates bounded specialist work while retaining responsibility for dec
 ## Language
 
 **Chief**:
-The one agent a user talks to for a project; it splits work into tasks, launches one coordinator per task, watches them, and holds the user's approvals.
+The one agent a user talks to for a project; it splits work into tasks, launches one coordinator per task, watches them, holds the user's approvals, and merges task pull requests into spec branches.
 _Avoid_: Supervisor, chief of staff, manager
 
 **Coordinator**:
@@ -41,11 +41,11 @@ _Avoid_: Turn, attempt (a retry is a new run)
 A further run the chief starts on a task that has already reported, asked, or failed: a fix, a review, an update, an answer, or a retry.
 
 **Landing**:
-The per-task policy, fixed when the task starts, for how accepted work finishes: nothing to integrate, a commit in place, a branch kept for a later local merge, or a pull request.
+The per-task policy, fixed when the task starts, for how accepted work finishes: nothing to integrate, a commit in place, a branch kept for a later local merge, or a pull request, and, for a pull request, its base.
 _Avoid_: Finish mode, task mode, batch mode, PR mode
 
 **PR delivery**:
-The landing in which acceptance is replaced by a gate on one exact commit of a pull request, followed by a merge the user approves or a decision to leave it open.
+The landing in which a coordinator takes a pull request to green, the gate replaces acceptance, and the merge is the chief's into a spec branch and the user's into `main`.
 _Avoid_: Batch mode, PR mode
 
 **Chief lease**:
@@ -54,9 +54,31 @@ _Avoid_: Chief lock (a lease can be taken over, and one left by a session that e
 
 **Task approval**:
 The user's recorded words authorising one protected action on one target for one task.
+_Avoid_: Standing approval
 
-**Standing approval**:
-The user's recorded words authorising, for the whole repo until withdrawn, ordinary pushes of a task's own branch and opening its pull request; nothing else can be standing.
+**Base**:
+The branch a task's pull request targets, fixed when the task starts.
+_Avoid_: Target branch
+
+**Spec branch**:
+A base other than `main` that collects the pull requests of one spec's tasks before a single pull request takes it to `main`.
+_Avoid_: Integration branch, feature branch
+
+**Gate**:
+The check on one exact commit of a pull request that it is clean, mergeable and green, plus the chief's judgment of its review.
+_Avoid_: Accept for a PR task
+
+**Request**:
+The chief's recorded proposal that the user approve one protected action on one target; it approves nothing.
+_Avoid_: Approval
+
+**Landed**:
+A task's work is on its base.
+_Avoid_: Merged for a task with no pull request, done
+
+**Forge**:
+The service that hosts the repo's pull requests and CI.
+_Avoid_: GitHub when any forge is meant
 
 **Attach**:
 The user opening a coordinator's session themselves while no run is live; the chief starts no round on that task until the user leaves.

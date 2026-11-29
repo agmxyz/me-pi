@@ -1,5 +1,7 @@
 # Open decisions
 
+2026-11-28: [Slice 2](slice-2.md) records the later settled decisions and what remains open.
+
 As of 2026-11-27 these were the user's to decide, planned for a grill session.
 
 1. How a session becomes chief (command, flag, automatic) and what "promote a coordinator to chief" means.
