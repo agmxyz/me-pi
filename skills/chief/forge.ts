@@ -3,6 +3,7 @@ export interface BranchRules {
 	checks: string[];
 	checkSources?: { name: string; appId: number }[];
 	upToDate: boolean;
+	mergeMethods?: MergeMethod[];
 }
 
 export interface PullRequest {
@@ -34,7 +35,12 @@ export interface DeliveryCommands {
 export const shellWord = (word: string) =>
 	/^[a-zA-Z0-9_./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 
+export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
+export type MergeMethod = (typeof MERGE_METHODS)[number];
+
 export interface Forge {
+	mergeMethods?(checkout: string): MergeMethod[] | null;
+	mergePullRequest?(checkout: string, number: number, head: string, method: MergeMethod): "rejected" | undefined;
 	deliveryCommands(checkout: string, remote: string, base: string, head: string): DeliveryCommands | null;
 	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
@@ -55,7 +61,17 @@ type Exec = (
 ) => { code: number; stdout: string; stderr: string };
 
 export function githubForge(run: Exec): Forge {
-	const exec: Exec = (cmd, args, options) => run(cmd, args, { ...options, timeout: 5000 });
+	const exec: Exec = (cmd, args, options) =>
+		run(
+			cmd,
+			cmd === "gh" && args[0] === "api" && !args.includes("--hostname")
+				? [...args, "--hostname", "github.com"]
+				: args,
+			{
+				...options,
+				timeout: 5000,
+			},
+		);
 	function remoteRepo(cwd: string, name: string): string | null {
 		const remote = exec("git", ["config", "--get", `remote.${name}.url`], { cwd });
 		if (remote.code === 1 && !remote.stderr.trim()) return null;
@@ -77,10 +93,18 @@ export function githubForge(run: Exec): Forge {
 		}
 		return null;
 	}
+	function parseJson<T>(stdout: string): T {
+		try {
+			return JSON.parse(stdout) as T;
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+			throw new ForgeUnavailable("gh returned malformed JSON");
+		}
+	}
 	function json<T>(cwd: string, args: string[]): T {
 		const result = exec("gh", args, { cwd });
 		if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
-		return JSON.parse(result.stdout) as T;
+		return parseJson<T>(result.stdout);
 	}
 	return {
 		deliveryCommands(cwd, remote, base, head) {
@@ -101,7 +125,9 @@ export function githubForge(run: Exec): Forge {
 		},
 		defaultBranch(cwd: string): string | null {
 			const name = repo(cwd);
-			return name ? json<{ default_branch: string }>(cwd, ["api", `repos/${name}`]).default_branch : null;
+			return name
+				? (json<{ default_branch?: string } | null>(cwd, ["api", `repos/${name}`])?.default_branch ?? null)
+				: null;
 		},
 		branchRules(cwd: string, branch: string): BranchRules | null {
 			const name = repo(cwd);
@@ -115,20 +141,27 @@ export function githubForge(run: Exec): Forge {
 					};
 				}[]
 			>(cwd, ["api", `repos/${name}/rules/branches/${encodeURIComponent(branch)}`]);
+			if (!Array.isArray(rules) || rules.some((rule) => typeof rule?.type !== "string"))
+				throw new ForgeUnavailable("gh returned invalid branch rules");
 			const checks = rules.filter((rule) => rule.type === "required_status_checks");
 			const protection = exec("gh", ["api", `repos/${name}/branches/${encodeURIComponent(branch)}/protection`], {
 				cwd,
 			});
 			let classic: {
+				url: string;
 				required_pull_request_reviews: unknown;
+				required_linear_history?: { enabled: boolean };
 				required_status_checks: {
 					strict: boolean;
 					contexts: string[];
 					checks?: { context: string; app_id: number | null }[];
 				} | null;
 			} | null = null;
-			if (protection.code === 0) classic = JSON.parse(protection.stdout);
-			else if (
+			if (protection.code === 0) {
+				classic = parseJson(protection.stdout);
+				if (typeof classic?.url !== "string" || !classic.url)
+					throw new ForgeUnavailable("gh returned invalid branch protection");
+			} else if (
 				!protection.stderr.includes("Branch not protected") &&
 				!protection.stderr.includes("Branch not found")
 			)
@@ -147,9 +180,14 @@ export function githubForge(run: Exec): Forge {
 			].filter(
 				(source): source is { name: string; appId: number } => typeof source.appId === "number" && source.appId > 0,
 			);
+			const linear =
+				rules.some((rule) => rule.type === "required_linear_history") ||
+				classic?.required_linear_history?.enabled === true;
 			return {
+				...(linear && { mergeMethods: MERGE_METHODS.filter((method) => method !== "merge") }),
 				prOnly:
-					rules.some((rule) => rule.type === "pull_request") || classic?.required_pull_request_reviews != null,
+					rules.some((rule) => rule.type === "pull_request" || rule.type === "merge_queue") ||
+					classic?.required_pull_request_reviews != null,
 				checks: [
 					...new Set([
 						...checks.flatMap((rule) =>
@@ -165,6 +203,46 @@ export function githubForge(run: Exec): Forge {
 					classic?.required_status_checks?.strict === true,
 			};
 		},
+		mergeMethods(cwd) {
+			const name = repo(cwd);
+			if (!name) return null;
+			const settings = json<{
+				allow_merge_commit?: boolean;
+				allow_squash_merge?: boolean;
+				allow_rebase_merge?: boolean;
+			}>(cwd, ["api", `repos/${name}`]);
+			const enabled = {
+				merge: settings?.allow_merge_commit,
+				squash: settings?.allow_squash_merge,
+				rebase: settings?.allow_rebase_merge,
+			};
+			if (MERGE_METHODS.some((method) => typeof enabled[method] !== "boolean")) return null;
+			return MERGE_METHODS.filter((method) => enabled[method]);
+		},
+		mergePullRequest(cwd, number, head, method) {
+			const name = repo(cwd);
+			if (!name) throw new ForgeUnavailable("repository unknown");
+			const result = exec(
+				"gh",
+				[
+					"api",
+					"--hostname",
+					"github.com",
+					"--include",
+					"--method",
+					"PUT",
+					`repos/${name}/pulls/${number}/merge`,
+					"-f",
+					`sha=${head}`,
+					"-f",
+					`merge_method=${method}`,
+				],
+				{ cwd },
+			);
+			if (result.code === 1 && /^HTTP\/\S+ (403|404|405|409|422)(?:\s|$)/.test(result.stdout)) return "rejected";
+			if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
+			return undefined;
+		},
 		findPullRequest(cwd, head) {
 			const name = remoteRepo(cwd, "origin");
 			if (!name) return null;
@@ -172,7 +250,7 @@ export function githubForge(run: Exec): Forge {
 				"pr",
 				"list",
 				"--repo",
-				name,
+				`github.com/${name}`,
 				"--head",
 				head,
 				"--state",
@@ -215,10 +293,23 @@ export function githubForge(run: Exec): Forge {
 				"view",
 				String(number),
 				"--repo",
-				name,
+				`github.com/${name}`,
 				"--json",
 				"state,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,body,files,mergeCommit,title,isCrossRepository",
 			]);
+			if (
+				!pr ||
+				![pr.state, pr.headRefOid, pr.headRefName, pr.baseRefName, pr.mergeable].every(
+					(field) => typeof field === "string" && !!field,
+				) ||
+				typeof pr.isCrossRepository !== "boolean" ||
+				typeof pr.title !== "string" ||
+				typeof pr.body !== "string" ||
+				!Array.isArray(pr.files) ||
+				!Array.isArray(pr.statusCheckRollup) ||
+				(pr.mergeCommit !== null && typeof pr.mergeCommit?.oid !== "string")
+			)
+				throw new ForgeUnavailable("gh returned invalid pull request evidence");
 			type CheckRun = {
 				name: string;
 				details_url: string | null;
