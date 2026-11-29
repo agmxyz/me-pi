@@ -42,6 +42,7 @@ export type MergeMethod = (typeof MERGE_METHODS)[number];
 export interface Forge {
 	mergeMethods?(checkout: string): MergeMethod[] | null;
 	mergePullRequest?(checkout: string, number: number, head: string, method: MergeMethod): "rejected" | undefined;
+	updateBranch?(checkout: string, number: number, head: string): "rejected" | undefined;
 	deliveryCommands(checkout: string, remote: string, base: string, head: string): DeliveryCommands | null;
 	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
@@ -107,6 +108,27 @@ export function githubForge(run: Exec): Forge {
 		const result = exec("gh", args, { cwd });
 		if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
 		return parseJson<T>(result.stdout);
+	}
+	function pinnedPut(cwd: string, path: string, fields: string[]): "rejected" | undefined {
+		const name = repo(cwd);
+		if (!name) throw new ForgeUnavailable("repository unknown");
+		const result = exec(
+			"gh",
+			[
+				"api",
+				"--hostname",
+				"github.com",
+				"--include",
+				"--method",
+				"PUT",
+				`repos/${name}/${path}`,
+				...fields.flatMap((field) => ["-f", field]),
+			],
+			{ cwd },
+		);
+		if (result.code === 1 && /^HTTP\/\S+ (403|404|405|409|422)(?:\s|$)/.test(result.stdout)) return "rejected";
+		if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
+		return undefined;
 	}
 	return {
 		deliveryCommands(cwd, remote, base, head) {
@@ -222,28 +244,10 @@ export function githubForge(run: Exec): Forge {
 			return MERGE_METHODS.filter((method) => enabled[method]);
 		},
 		mergePullRequest(cwd, number, head, method) {
-			const name = repo(cwd);
-			if (!name) throw new ForgeUnavailable("repository unknown");
-			const result = exec(
-				"gh",
-				[
-					"api",
-					"--hostname",
-					"github.com",
-					"--include",
-					"--method",
-					"PUT",
-					`repos/${name}/pulls/${number}/merge`,
-					"-f",
-					`sha=${head}`,
-					"-f",
-					`merge_method=${method}`,
-				],
-				{ cwd },
-			);
-			if (result.code === 1 && /^HTTP\/\S+ (403|404|405|409|422)(?:\s|$)/.test(result.stdout)) return "rejected";
-			if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
-			return undefined;
+			return pinnedPut(cwd, `pulls/${number}/merge`, [`sha=${head}`, `merge_method=${method}`]);
+		},
+		updateBranch(cwd, number, head) {
+			return pinnedPut(cwd, `pulls/${number}/update-branch`, [`expected_head_sha=${head}`]);
 		},
 		findPullRequest(cwd, head, { unique = false } = {}) {
 			const name = remoteRepo(cwd, "origin");
