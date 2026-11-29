@@ -116,6 +116,7 @@ function session(
 		keys: [] as string[],
 		boxes: [] as string[][],
 		beforeKey: () => {},
+		editorText: "",
 		model: { provider: "some-provider", id: "model-x" } as { provider: string; id: string } | undefined,
 	};
 	const asUser: string[][] = [];
@@ -170,6 +171,7 @@ function session(
 				if (text === undefined) statuses.delete(key);
 				else statuses.set(key, text);
 			},
+			getEditorText: () => self.editorText,
 			getEditorComponent: () => editor,
 			setEditorComponent: (factory: typeof editor) => {
 				editor = factory;
@@ -182,7 +184,7 @@ function session(
 			custom: async (factory: any) =>
 				new Promise((resolve) => {
 					const component = factory(
-						{},
+						{ terminal: { rows: 40 }, requestRender() {} },
 						{},
 						{ matches: (data: string, key: string) => data === "\x1b" && key === "tui.select.cancel" },
 						resolve,
@@ -1002,6 +1004,57 @@ test("the chief automatically displays a waiting request and a key approves only
 	assert.equal(resolution.action, "publish");
 	assert.equal(resolution.target, "artifact");
 	assert.equal(resolution.choice, "approve");
+	await a.shutdown();
+});
+
+test("a waiting request does not interrupt text being typed in the editor", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	a.editorText = "a";
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=artifact",
+		"--reason=needed",
+	);
+	await tick(t);
+	assert.equal(a.boxes.length, 0);
+	a.editorText = "";
+	await tick(t);
+	assert.equal(a.boxes.length, 1);
+	await a.shutdown();
+});
+
+test("the box shows the full long request instead of truncating its target", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	const target = `${"x".repeat(130)}-important-end`;
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		`--target=${target}`,
+		"--reason=needed",
+	);
+	await a.chief("approve t");
+	assert.match(a.boxes[0].join(""), /important-end/);
 	await a.shutdown();
 });
 

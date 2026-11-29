@@ -76,6 +76,17 @@ test("status shows a pending request and its denial", () => {
 	const id = JSON.parse(f.raw("state").out).tasks[0].request.id;
 	f.runAsUser("resolve", "t", `--id=${id}`, "--choice=deny");
 	assert.match(f.run("status").out, /denied: action "publish" on target "artifact"/);
+	f.run("request", "t", "--action=send", "--target=artifact", "--reason=changed");
+	assert.doesNotMatch(f.run("status").out, /denied:/);
+});
+
+test("request approval rejects an unsafe note without resolving it", () => {
+	const f = fixture();
+	f.add("t");
+	f.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed");
+	const id = JSON.parse(f.raw("state").out).tasks[0].request.id;
+	assert.equal(f.runAsUser("resolve", "t", `--id=${id}`, "--choice=approve", `--words=${"x".repeat(20001)}`).code, 1);
+	assert.equal(JSON.parse(f.raw("state").out).tasks[0].request.id, id);
 });
 
 test("the user can deny a request without a note", () => {

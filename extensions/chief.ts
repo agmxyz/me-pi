@@ -19,6 +19,7 @@ import {
 	type TUI,
 	truncateToWidth,
 	visibleWidth,
+	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { notStrictlyInside, realpathOr, writeTarget } from "../packages/pi-workers/extensions/delegate-fence.ts";
 import {
@@ -386,23 +387,50 @@ export function createChief({
 					const request = current.request;
 					prompted.add(request.id);
 					const choice = await dialogs.custom<"approve" | "deny" | "note" | undefined>(
-						(_tui, _theme, keys, done) => ({
-							render: (width) =>
-								[
-									`Approval request for ${sanitize(current!.id, 80)}`,
-									`Action: ${sanitize(request.action, 500)}`,
-									`Target: ${sanitize(request.target, 500)}`,
-									`Reason: ${sanitize(request.reason, 500)}`,
-									"[a] Approve  [d] Deny  [n] Approve with note  [Esc] Later",
-								].map((line) => truncateToWidth(line, width, "…")),
-							handleInput: (data) => {
-								if (data === "a") done("approve");
-								else if (data === "d") done("deny");
-								else if (data === "n") done("note");
-								else if (keys.matches(data, "tui.select.cancel")) done(undefined);
-							},
-							invalidate() {},
-						}),
+						(tui, _theme, keys, done) => {
+							let offset = 0;
+							let total = 0;
+							let page = 1;
+							const display = (value: string) =>
+								JSON.stringify(value).replace(
+									/\p{Cf}/gu,
+									(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+								);
+							return {
+								render: (width) => {
+									const lines = [
+										`chief: ${current!.id} wants approval`,
+										`Action: ${display(request.action)}`,
+										`Target: ${display(request.target)}`,
+										`Reason: ${display(request.reason)}`,
+									].flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width)));
+									page = Math.max(1, tui.terminal.rows - 3);
+									total = lines.length;
+									return [
+										...lines.slice(offset, offset + page),
+										truncateToWidth(
+											offset + page < total
+												? "[space] More  [Esc] Later"
+												: "[a] Approve  [d] Deny  [n] Note  [Esc] Later",
+											width,
+											"…",
+										),
+									];
+								},
+								handleInput: (data) => {
+									if (keys.matches(data, "tui.select.cancel")) done(undefined);
+									else if (offset + page < total) {
+										if (data === " ") {
+											offset += page;
+											tui.requestRender();
+										}
+									} else if (data === "a") done("approve");
+									else if (data === "d") done("deny");
+									else if (data === "n") done("note");
+								},
+								invalidate() {},
+							};
+						},
 					);
 					if (!choice || held !== chief) return;
 					const note = choice === "note" ? await dialogs.input("Approval note") : "";
@@ -463,7 +491,7 @@ export function createChief({
 			showActivity(view);
 			showBadge(chief, view.tasks);
 			const waiting = view.tasks.find((task) => task.request && !prompted.has(task.request.id));
-			if (waiting && ui && !dialogOpen)
+			if (waiting && ui && !dialogOpen && chief.isIdle() && !ui.getEditorText())
 				void requestBox(chief, waiting, ui).catch((error) => ui?.notify(String(error), "error"));
 		};
 
@@ -597,7 +625,14 @@ export function createChief({
 							? heldBy(chief)?.tasks.find((task) => task.id === id && task.request)
 							: undefined;
 					if (pending) return requestBox(chief, pending, ctx.ui);
-					const argv = await typed(args.trim(), ctx.ui);
+					if (dialogOpen) return ctx.ui.notify("another chief dialog is open", "warning");
+					dialogOpen = true;
+					let argv: string[] | string;
+					try {
+						argv = await typed(args.trim(), ctx.ui);
+					} finally {
+						dialogOpen = false;
+					}
 					if (typeof argv === "string") return ctx.ui.notify(argv, "warning");
 					if (chief.unrecorded) recordGuard(chief, chief.unrecorded, "again");
 					if (chief.unrecorded?.enabled && argv[0] === "answer")

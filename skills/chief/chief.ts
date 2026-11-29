@@ -603,6 +603,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			throw new Refusal(`a request for task ${e.task} must name an id, an action, a target and a reason`);
 		if (task.state === "ACCEPTED" || task.state === "DROPPED") throw new Refusal(`task ${e.task} is ${task.state}`);
 		task.request = { id: e.id, action: e.action, target: e.target, reason: e.reason };
+		delete task.denial;
 		return;
 	}
 	if (e.type === "request-resolved") {
@@ -616,9 +617,17 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			typeof e.words !== "string"
 		)
 			throw new Refusal(`request ${e.id} is no longer pending for task ${e.task}`);
-		if (e.choice === "approve")
-			task.approvals.push({ action: pending.action, target: pending.target, words: e.words });
-		else task.denial = { action: pending.action, target: pending.target };
+		if (e.choice === "approve") {
+			carriable(e.words, "the approval's words");
+			foldApproval(task, {
+				type: "approval",
+				task: e.task,
+				at: e.at,
+				action: pending.action,
+				target: pending.target,
+				words: e.words,
+			});
+		} else task.denial = { action: pending.action, target: pending.target };
 		delete task.request;
 		return;
 	}
@@ -1637,6 +1646,10 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 	);
 	if (values.choice !== "approve" && values.choice !== "deny") throw new Refusal("the choice is approve or deny");
 	const choice = values.choice;
+	const words =
+		values.words === undefined ? (choice === "approve" ? "approved in the dialog" : "") : values.words.trim();
+	carriable(words, "the approval's words");
+	if (choice === "approve" && !words) throw new Refusal("an approval note cannot be empty");
 	const dir = stateDir(runner, cwd);
 	commit(dir, runner, by, (tasks) => {
 		const pending = tasks.get(task)?.request;
@@ -1649,7 +1662,7 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 			choice,
 			action: pending.action,
 			target: pending.target,
-			words: values.words ?? (choice === "approve" ? "approved in the dialog" : ""),
+			words,
 		};
 	});
 	return `task ${task}: request ${choice === "approve" ? "approved" : "denied"}`;
