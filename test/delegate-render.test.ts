@@ -4,13 +4,11 @@ import test from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
-// Pi sets up its theme before any tool renders; the Markdown theme needs it.
 initTheme(undefined, false);
 
 const { activityWidget, pickPersona, progressLines, renderCall, renderHandback, renderResult, SKIN_TONES } =
 	await import("../packages/pi-workers/extensions/delegate-render.ts");
 
-// Colours as real ANSI codes, so width checks measure only visible text.
 const theme = { fg: (_color, text) => `\x1b[31m${text}\x1b[39m`, bold: (text) => `\x1b[1m${text}\x1b[22m` };
 const bgAnsi = { toolPendingBg: "\x1b[44m", toolSuccessBg: "\x1b[42m", toolErrorBg: "\x1b[41m" };
 const toolTheme = {
@@ -36,7 +34,6 @@ const run = (over = {}) => ({
 	...over,
 });
 const long = "x".repeat(300);
-// A random source that returns these values in turn.
 const seq =
 	(...values) =>
 	() =>
@@ -157,7 +154,6 @@ test("the call preview is one line: role, models with thinking, badges, the task
 		"delegate general claude-haiku-5-5@low, claude-sonnet-5-5 [web, rebuttal, output] Find the bug",
 	]);
 	assert.deepEqual(draw(renderCall({ role: "scout", task: "x" }, theme), 200), ["delegate scout default x"]);
-	// Arguments still streaming in.
 	assert.deepEqual(draw(renderCall({}, theme), 200), ["delegate general default ..."]);
 	for (const width of [10, 40]) assertFits(renderCall({ task: long, runs: [{ model: long }] }, theme), width);
 });
@@ -326,7 +322,6 @@ test("an expanded result shows each answer as Markdown, its problem, and its fil
 	assert.match(text, /Findings/);
 	assert.ok(text.includes("x".repeat(40)), "the long answer is wrapped, not cut");
 	assert.match(text, /round 2 failed: rate limited \(round-1 answer kept\)/);
-	// The long directory path wraps instead of being cut.
 	assert.ok(text.replace(/\s/g, "").includes(`Filesin/tmp/${long}:nonewritten`), text);
 	assert.match(text, /Round-1 answers:/);
 	for (const width of [20, 60]) assertFits(result, width);
@@ -346,7 +341,6 @@ test("a background handback collapses to its job line and one line per run; expa
 		["delegate job bg3", "✓ claude-haiku-5-5 @low $0.0017 6s Findings", "Total: $0.0017."],
 	);
 	assertFits(collapsed, 12);
-	// Indented like a tool result; details name the job, and win over the content's first line.
 	assert.deepEqual(
 		draw(handback(text, { view, job: "bg7", failed: true }, false, none, 2), 200).map((l) => l.trimEnd()),
 		["  delegate job bg7 failed", "  ✓ claude-haiku-5-5 @low $0.0017 6s Findings", "  Total: $0.0017."],
@@ -369,7 +363,6 @@ test("a collapsed handback keeps the BLOCKED lines it is given, counts the rest,
 		["BLOCKED: step 2: no access", `BLOCKED: step 3: ${"x".repeat(40)}...`, "… 2 more BLOCKED lines"],
 	);
 	assertFits(collapsed, 20);
-	// Expanded, the answer itself shows each BLOCKED line once, as Markdown, with no warning lines added.
 	const warn = { ...theme, fg: (color, text) => (color === "warning" ? `<w>${text}</w>` : text) };
 	const lines = renderHandback("x", { view }, blocked, { expanded: true, outputPad: 0 }, warn).render(60).map(strip);
 	assert.equal(lines.filter((l) => l.includes("BLOCKED: step 2: no access")).length, 1);
@@ -509,7 +502,6 @@ test("no delegate row draws a line wider than the terminal at widths 1 to 20", (
 		),
 	};
 	for (const [kind, component] of Object.entries(rows)) {
-		// A row that draws nothing proves nothing about its width.
 		const over = component.render(20).length > 0 ? [] : ["draws nothing at width 20"];
 		for (let width = 1; width <= 20; width++)
 			for (const line of component.render(width))

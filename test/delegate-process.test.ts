@@ -11,7 +11,6 @@ interface Run {
 	proc: ReturnType<typeof startWorkerProcess>;
 }
 
-/** Runs an inline node script as the worker. */
 function run(script: string, opts: Partial<WorkerProcessOptions> = {}): Run {
 	const records: Record<string, any>[] = [];
 	const malformed: string[] = [];

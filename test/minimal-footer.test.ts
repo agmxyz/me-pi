@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-// The footer reads Pi settings: keep HOME, TMPDIR and the agent dir in a temp dir, never the real ~/.pi.
 const ROOT = mkdtempSync(join(tmpdir(), "footer-test-"));
 process.env.HOME = ROOT;
 process.env.TMPDIR = ROOT;
@@ -47,11 +46,9 @@ test("the footer shows (auto) on Pi's default and (auto N%) when an override app
 	const settings = { compaction: { modelOverrides: { "anthropic/claude-opus-5-5": { reserveTokens: 500_000 } } } };
 	const { footer, ctx } = mountFooter(settings, OPUS, plainData);
 	assert.match(footer.render(120)[0], /12\.5%\/1\.0M \(auto 50%\) +claude-opus-5-5/);
-	// A model switch mid-session re-reads the label for the new model.
 	ctx.model = { ...OPUS, id: "other", contextWindow: 200_000 };
 	assert.match(footer.render(120)[0], /12\.5%\/200k \(auto\) +other/);
 	assert.match(mountFooter({}, OPUS, plainData).footer.render(120)[0], /\(auto\) +claude/);
-	// The settings menu's auto-compact toggle changes the session's settings without a reload.
 	const live: any = {};
 	const toggled = mountFooter(live, OPUS, plainData).footer;
 	assert.match(toggled.render(120)[0], /\(auto\)/);

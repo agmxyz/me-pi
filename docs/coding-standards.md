@@ -8,3 +8,4 @@
 - A guard change adds each bypass found while making it as a row of the must-ask table in `test/guard.test.ts`.
 - A contract change updates its tests and affected `docs/`, `skills/`, and `README.md` text in the same change.
 - A `render(width)` never returns a line wider than `width` and never gives a child more width than it got.
+- Code carries no comments: `npm run comments` fails on a new one in the files `scripts/comment-ratchet.ts` lists. Say it in a name or a test; record a non-obvious decision as an ADR in `docs/adr/`, and file an issue for a known gap. `comment-baseline.json` holds each file's allowed count and only goes down (`npm run comments:update`).

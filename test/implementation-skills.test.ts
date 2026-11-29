@@ -23,7 +23,6 @@ function assertCoordinatorSkill(source) {
 	assert.match(source, /^name: implement-me-pi$/m);
 	assert.match(source, /^disable-model-invocation: true$/m);
 	assert.doesNotMatch(source, /role="implement"|role: "implement"|implement worker/);
-	// The steps and rules of the variant that won the synthetic A/B (draft B: 18/18 solvable, s5 3/3 blocked).
 	const steps = [...source.matchAll(/^## (\d)\. (.+)$/gm)].map((m) => m[2]);
 	assert.deepEqual(steps, [
 		"Ground (four facts, then go)",
@@ -34,7 +33,6 @@ function assertCoordinatorSkill(source) {
 	assert.match(source, /only writer: you edit, run the check, and commit yourself/);
 	assert.match(source, /`scout` or `general` only for read-only help/);
 
-	// Unattended runs: nobody answers, so the coordinator rules on open choices and keeps going until the goal holds.
 	assert.match(source, /Asking, proposing, or waiting ends the run with nothing delivered/);
 	assert.match(source, /take the reading that satisfies every stated criterion, record `Ruling:/);
 	assert.match(source, /In an interactive session, ask the user instead/);
@@ -44,19 +42,16 @@ function assertCoordinatorSkill(source) {
 	assert.match(exits, /two quoted criteria that no implementation can satisfy together/);
 	assert.match(exits, /a guard-denied action with no other route/);
 	assert.match(exits, /an environment impasse shown with commands and output, after at least one real attempt/);
-	// A chief's contract has stop conditions of its own (a brief's `Stop if:`, a second failed job, CI stuck queued).
 	assert.match(exits, /\(4\) a stop condition your contract names itself/);
 	assert.match(exits, /Nothing else stops the run/);
 	assert.match(source, /Do not judge the task's size first; start/);
 
-	// The goal predicate: all three parts, so the loop cannot end on less.
 	const goal = source.slice(source.indexOf("**Goal.**"), source.indexOf("**BLOCKED, the closed list.**"));
 	assert.match(goal, /the exact check passes on `HEAD`/);
 	assert.match(goal, /`HEAD` is committed with a clean tree/);
 	assert.match(goal, /every acceptance criterion has evidence/);
 	assert.doesNotMatch(source, /propose a split|do not start a part of it/);
 
-	// Verification: the exact check on a committed tree, an early first green commit, the review point as a SHA.
 	const ground = sectionBetween(source, "## 1. ", "## 2. ");
 	assert.match(ground, /fixed review point as a SHA \(never a moving `HEAD`\)/);
 	assert.match(ground, /run the exact check once on the untouched tree/);
@@ -69,7 +64,6 @@ function assertCoordinatorSkill(source) {
 	assert.match(loop, /Your first green commit should come early/);
 	assert.match(loop, /Load `tdd` only when the task or repository requires test-first work/);
 
-	// Review stays mandatory after the goal holds, and a review gap never blocks committed, green work.
 	const review = sectionBetween(source, "## 3. ", "## 4. ");
 	assert.match(review, /load `code-review` with `Skill`/);
 	assert.match(review, /\*\*Standards\*\* and \*\*Spec\*\* axes in parallel with read-only reviewers/);
@@ -98,7 +92,6 @@ test("the coordinator skill writes its own change and keeps full review with one
 	assert.match(recovery, /report BLOCKED with the evidence/);
 	assert.match(recovery, /A guard-denied action stays denied/);
 	assert.match(recovery, /fresh passing check on committed work and the review \[the gate\]/);
-	// The guide defers unattended stopping to the skill's closed list instead of restating a rule that conflicts with it.
 	assert.match(recovery, /stops only for its closed list of reasons/);
 	assert.doesNotMatch(delegateGuide, /continuation|attempt allowance|WIP/i);
 	const migration = delegateGuide.slice(delegateGuide.indexOf("## Migrating from implement"));

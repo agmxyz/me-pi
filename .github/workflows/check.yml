@@ -20,11 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux only by choice: macOS is covered by local runs of the same check.
         os: [ubuntu-latest]
         node: ["22.19"]
     steps:
-      # Depth 1 still gives a HEAD for `git diff --check HEAD`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -33,5 +31,4 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      # Same gate as AGENTS.md; the steps live in package.json.
       - run: npm run check --prefix extensions

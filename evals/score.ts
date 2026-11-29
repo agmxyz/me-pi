@@ -1,20 +1,15 @@
-/** Scores a coordinator's Pi session log (JSONL) against a routing scenario's expectations. */
-
 export interface Call {
 	turn: number;
 	name: string;
 	args: any;
-	/** Absent when the session ended before the tool returned. */
 	result?: { text: string; isError: boolean; details?: any };
 }
 
 export interface Transcript {
 	turns: { prompt: string; replies: string[] }[];
 	calls: Call[];
-	/** Pi-estimated spend; an estimate, not the provider's counter. */
 	coordinatorCost: number;
 	workerCost: number;
-	/** Coordinator turns that ended on a provider error. */
 	errors: string[];
 }
 
@@ -51,22 +46,11 @@ export function parseSession(jsonl: string): Transcript {
 }
 
 export interface SessionSpend {
-	/** Pi-estimated coordinator spend: the sum of the coordinator's own `usage.cost.total`. */
 	coordinator: number;
-	/** Pi-estimated worker spend: the sum of `details.view.runs[].cost` over every finished delegate job, each counted once. */
 	worker: number;
 	total: number;
-	/**
-	 * Delegate calls (by tool-call id) and background jobs (`bgN`) that started but whose result never reached the log,
-	 * because they were still running or were killed at shutdown; their spend is missing from `worker`.
-	 */
 	pending: string[];
-	/** Whether `pending` is non-empty, so `worker` and `total` are lower bounds. */
 	partial: boolean;
-	/**
-	 * Per role (`general` when the call names none): delegate calls made, and the worker cost and run time
-	 * (`details.view.runs[].ms`) of those that finished.
-	 */
 	byRole: Record<string, { calls: number; cost: number; ms: number }>;
 }
 
@@ -74,15 +58,8 @@ const viewSum = (details: any, key: "cost" | "ms"): number =>
 	(details?.view?.runs ?? []).reduce((sum: number, r: any) => sum + (Number(r?.[key]) || 0), 0);
 const plainText = (content: any): string => (typeof content === "string" ? content : textOf(content));
 
-/** The complete lines of a session log that Pi may still be writing: everything up to the last newline. */
 export const completeLines = (jsonl: string): string => jsonl.slice(0, jsonl.lastIndexOf("\n") + 1);
 
-/**
- * Sums coordinator and worker cost from a coordinator session. Delegate results carry no `usage`; the cost is in the
- * view: on the `delegate` toolResult for a foreground call, and on the later `custom_message` (customType `delegate`)
- * for a background job, which is matched to its call through the job id (`Started background job bgN`). A job
- * killed at shutdown never delivers its message, so its spend is unknown: it is listed in `pending`.
- */
 export function sessionSpend(jsonl: string): SessionSpend {
 	const spend: SessionSpend = { coordinator: 0, worker: 0, total: 0, pending: [], partial: false, byRole: {} };
 	const roleOfCall = new Map<string, string>();
@@ -145,11 +122,9 @@ export interface DelegateMatch {
 	background?: boolean;
 	rebuttal?: boolean;
 	minRuns?: number;
-	/** Whether any run names a model or a thinking level. */
 	named?: boolean;
 }
 
-/** One expectation; exactly one key besides `id`. Counts are `n` or `[min, max]`. */
 export type Assertion = { id: string } & (
 	| { skill: string }
 	| { delegate: DelegateMatch; count: number | [number, number] }

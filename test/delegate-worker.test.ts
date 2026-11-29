@@ -25,10 +25,8 @@ const scoped = () => {
 test("scopeWorkerPrompt keeps exactly the sections each worker kind may use from the real GLOBAL_AGENTS.md", () => {
 	const all = headings(POLICY);
 	const coordinatorOnly = all.filter((h) => h.includes("(coordinator only)"));
-	// A renamed marker would make the filter keep the section silently.
 	assert.ok(coordinatorOnly.includes("## Approval (coordinator only)"));
 	assert.ok(coordinatorOnly.includes("## Remote approval (coordinator only)"));
-	// The policy names coordinators only: no section is scoped to the implement role (removed in #158).
 	assert.deepEqual(
 		all.filter((h) => h.includes("implement")),
 		[],

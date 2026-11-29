@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Hermetic install regression test: all HOME/package writes stay under /tmp.
-# Usage: test/install.test.sh
 set -euo pipefail
 
 TESTS_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,15 +6,12 @@ SOURCE_REPO="$(cd "$TESTS_DIR/.." && pwd -P)"
 TMP="$(mktemp -d /tmp/install-test.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
-# Fixture Git operations must not load the user's signing policy or hooks.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 FIXTURE="$TMP/rig"
 mkdir -p "$FIXTURE"
 FIXTURE="$(cd "$FIXTURE" && pwd -P)"
-# Test the candidate working tree, not the previous commit; deleted tracked
-# files stay absent. Untracked user files are not installer-owned resources.
 python3 - "$SOURCE_REPO" "$FIXTURE" <<'PY'
 import os
 import shutil
@@ -39,6 +34,8 @@ for relative in (
     "skills/implement-me-pi/SKILL.md",
     ".agents/skills/pi-live-test/SKILL.md",
     ".agents/skills/pi-live-test/pi-live.sh",
+    ".agents/skills/delete-comment/SKILL.md",
+    ".agents/skills/delete-comment/CLASSIFY.md",
     "skills/ticket-readiness/SKILL.md",
     "skills/ticket-readiness/RUBRIC.md",
     "skills/batch-chief/SKILL.md",
@@ -175,7 +172,7 @@ TEST_PATH="$FAKE_BIN:$PATH"
 checks=0
 fails=0
 INSTALL_RC=0
-check() { # <description> <command...>
+check() {
   local description="$1" output
   shift
   checks=$((checks + 1))
@@ -197,7 +194,7 @@ assert_skill_links() {
     assert_link "$agent_dir/skills/batch-chief" "$repo_root/skills/batch-chief"
 }
 SKILL_LOADER_RUN=0
-run_skill_loader() { # <home> <agent dir> <mode> <project...>; disable package installation/network while probing resource discovery.
+run_skill_loader() {
   local home="$1" agent_dir="$2" mode="$3" project settings="$2/settings.json" backup status=0
   shift 3
   SKILL_LOADER_RUN=$((SKILL_LOADER_RUN + 1))
@@ -233,7 +230,7 @@ assert_file_text() { printf '%s\n' "$2" | cmp -s - "$1"; }
 assert_files_differ() { ! cmp -s "$1" "$2"; }
 assert_file_lacks_text() { ! grep -Fq -- "$2" "$1"; }
 
-run_installer() { # <temporary HOME> <output file>
+run_installer() {
   local home="$1" output="$2"
   if (cd "$TMP" && HOME="$home" \
     PATH="$TEST_PATH" \
@@ -247,7 +244,7 @@ run_installer() { # <temporary HOME> <output file>
   fi
 }
 
-expect_installer() { # <description> <expected rc> <temporary HOME> <output file>
+expect_installer() {
   local description="$1" expected="$2"
   run_installer "$3" "$4"
   check "$description (exit $expected)" test "$INSTALL_RC" -eq "$expected"
@@ -397,7 +394,6 @@ check "handoff example copied" cmp -s "$PI_AGENT/extensions/handoff.ts" "$FAKE_R
 check "RTK setup invoked with Pi agent" grep -Fxq "init --global --agent pi" "$RTK_LOG"
 check "npm fallback not invoked" test ! -e "$NPM_MARKER"
 
-# Add machine-owned state before the idempotent reinstall.
 node - "$PI_AGENT/settings.json" <<'NODE'
 const fs = require("node:fs");
 const settingsPath = process.argv[2];
@@ -437,8 +433,6 @@ check "repeat preserves existing Anthropic auth package" assert_package_source_r
 check "Pi and RTK stubs invoked without auth extension changes" assert_invocation_logs
 check "npm fallback remains unused" test ! -e "$NPM_MARKER"
 
-# A failing root registration is not rolled back: the policy and skill pointers created before
-# `pi install` remain, later steps do not run, and pre-existing user state stays untouched.
 HOME_PARTIAL="$TMP/home-partial-registration"
 PARTIAL_AGENT="$HOME_PARTIAL/.pi/agent"
 PARTIAL_SETTINGS="$PARTIAL_AGENT/settings.json"
@@ -483,8 +477,6 @@ check "failed registration preserves external extension" assert_file_text "$PART
 check "failed registration preserves external skill" assert_file_text "$HOME_PARTIAL/.agents/skills/external-skill/SKILL.md" 'external skill sentinel'
 check "failed registration leaves npm fallback unused" test ! -e "$NPM_MARKER"
 
-# A failure after the root registration has mutated settings is not rolled back either: the completed
-# registration remains, later steps do not run, and pre-existing user state stays untouched.
 HOME_POST_WRITE="$TMP/home-post-write-registration"
 POST_WRITE_AGENT="$HOME_POST_WRITE/.pi/agent"
 POST_WRITE_SETTINGS="$POST_WRITE_AGENT/settings.json"
@@ -535,8 +527,6 @@ check "post-registration failure preserves external extension" assert_file_text 
 check "post-registration failure preserves external skill" assert_file_text "$HOME_POST_WRITE/.agents/skills/external-skill/SKILL.md" 'external skill sentinel'
 check "post-registration failure leaves npm fallback unused" test ! -e "$NPM_MARKER"
 
-# The installer checks literal destination paths, not every discovered skill's frontmatter name.
-# A renamed pilot under .agents/skills passes path preflight but must remain a visible real-loader collision.
 HOME_RENAMED="$TMP/home-renamed-pilot"
 RENAMED_AGENT="$HOME_RENAMED/.pi/agent"
 RENAMED_PILOT="$HOME_RENAMED/.agents/skills/implement-me-pi.pilot-bak"
@@ -554,7 +544,6 @@ check "renamed pilot still yields a real-loader collision from two projects" ass
 check "renamed pilot source remains intact" assert_file_text "$RENAMED_PILOT/SKILL.md" "$RENAMED_PILOT_CONTENT"
 check "renamed pilot supporting files remain intact" test -f "$RENAMED_PILOT/references/plan.md" -a -f "$RENAMED_PILOT/scripts/verify.sh"
 
-# An already-correct policy link is accepted without blocking package setup.
 HOME_PRELINK="$TMP/home-prelink"
 PRELINK_AGENT="$HOME_PRELINK/.pi/agent"
 mkdir -p "$PRELINK_AGENT"
@@ -566,7 +555,6 @@ check "existing correct global AGENTS link remains valid" assert_link "$PRELINK_
 check "existing correct global AGENTS link registers packages" assert_packages_registered "$PRELINK_AGENT/settings.json" "$FIXTURE"
 check "existing correct global AGENTS link permits normal Pi and RTK setup" assert_single_install_logs
 
-# Absent or failing RTK setup is a non-fatal fallback: the install completes and reports it.
 HOME_NO_RTK="$TMP/home-no-rtk"
 mkdir -p "$HOME_NO_RTK"
 NO_RTK_BIN="$TMP/no-rtk-bin"
@@ -586,7 +574,6 @@ check "absent RTK still prints Done" grep -Fq "Done. Next steps" "$TMP/no-rtk.ou
 check "absent RTK still registers packages" assert_packages_registered "$HOME_NO_RTK/.pi/agent/settings.json" "$FIXTURE"
 check "absent RTK invokes no RTK setup" test ! -s "$RTK_LOG"
 
-# A failing RTK init warns but does not abort the install or roll back registration.
 HOME_RTK_FAIL="$TMP/home-rtk-fail"
 mkdir -p "$HOME_RTK_FAIL"
 RTK_FAIL_BIN="$TMP/rtk-fail-bin"
@@ -610,7 +597,6 @@ check "failing RTK init still prints Done" grep -Fq "Done. Next steps" "$TMP/rtk
 check "failing RTK init still registers packages" assert_packages_registered "$HOME_RTK_FAIL/.pi/agent/settings.json" "$FIXTURE"
 check "failing RTK init is invoked once with the Pi agent" test "$(grep -Fxc "init --global --agent pi" "$RTK_LOG")" -eq 1
 
-# Upgrade a previous extensions-directory registration, including a filtered object.
 HOME_UPGRADE="$TMP/home-upgrade"
 UPGRADE_AGENT="$HOME_UPGRADE/.pi/agent"
 mkdir -p "$UPGRADE_AGENT"
@@ -650,7 +636,6 @@ printf '%s\n' \
 check "repeat upgrade invokes no auth extension install or removal" cmp -s "$TMP/expected-upgrade-pi.log" "$PI_LOG"
 check "upgrade never invokes npm fallback" test ! -e "$NPM_MARKER"
 
-# Missing pi must fail before any link is created.
 HOME_NOPI="$TMP/home-no-pi"
 mkdir -p "$HOME_NOPI"
 cp "$PI_LOG" "$TMP/pi-before-no-pi.log"
@@ -669,7 +654,6 @@ check "missing pi creates no live directories" test ! -e "$HOME_NOPI/.pi"
 check "refusal invokes no package install" cmp -s "$TMP/pi-before-no-pi.log" "$PI_LOG"
 check "no network-capable npm invocation" test ! -e "$NPM_MARKER"
 
-# A policy collision fails before creating extensions/settings or invoking Pi/RTK.
 : > "$PI_LOG"
 : > "$RTK_LOG"
 sentinel='user global AGENTS sentinel'
@@ -698,7 +682,6 @@ for kind in file link; do
 done
 check "shared-document collision checks invoke no network npm" test ! -e "$NPM_MARKER"
 
-# Skill file, link, and name collisions refuse the entire install before mutation.
 for kind in skill-file skill-link pilot-name; do
   HOME_SKILL_COLLISION="$TMP/home-skill-$kind"
   COLLISION_AGENT="$HOME_SKILL_COLLISION/.pi/agent"
@@ -750,12 +733,10 @@ for kind in skill-file skill-link pilot-name; do
 done
 check "skill collision preflight invokes no network npm" test ! -e "$NPM_MARKER"
 
-# A Pi upgrade changes the bundled example: the copy is kept and the drift reported with the fix.
 printf '%s\n' '// upgraded Pi handoff' > "$FAKE_ROOT/examples/extensions/handoff.ts"
 printf '%s\n' '// locally edited handoff' > "$PI_AGENT/extensions/handoff.ts"
 expect_installer "install after a Pi example changed succeeds" 0 "$HOME_FRESH" "$TMP/drift.out"
 check "changed example left unchanged" assert_file_text "$PI_AGENT/extensions/handoff.ts" '// locally edited handoff'
-# The source path is resolved (/tmp may become /private/tmp), so match its resolved form.
 check "changed example reported with the update command" grep -Fq "handoff.ts differs from the installed Pi example (Pi upgrade or local edits); left unchanged. To update: cp $(printf '%q %q' "$(realpath "$FAKE_ROOT")/examples/extensions/handoff.ts" "$PI_AGENT/extensions/handoff.ts")" "$TMP/drift.out"
 check "unchanged example reported as matching" grep -Fq "interactive-shell.ts matches the installed Pi example" "$TMP/drift.out"
 

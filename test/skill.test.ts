@@ -17,7 +17,6 @@ function skillFile(name, frontmatter, body) {
 	return { name, description: `${name} skill`, filePath, baseDir: dir, disableModelInvocation: false };
 }
 
-// Register against a fake Pi; `start(skills)` fires before_agent_start with Pi's discovered skills.
 function setup() {
 	let tool: any;
 	const handlers = {};

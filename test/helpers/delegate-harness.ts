@@ -1,6 +1,3 @@
-// Shared fake-pi harness and setup helpers for the delegate test files.
-// Each test file imports this in its own process, so TEST_HOME, FAKE_BIN and env snapshots are per file.
-// Scratch space for the fake pi binary, configs, and pid files; also the isolated HOME (see test-home.ts).
 import { TEST_HOME } from "./test-home.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -45,7 +42,6 @@ const { registerDelegateCommand } = await import("../../packages/pi-workers/exte
 
 const DEFAULT_LIMITS = { ...LIMITS };
 
-// A failing lifecycle test can leave a worker running, which would keep this process alive.
 after(() => {
 	for (const pid of globalThis[Symbol.for("me-pi.delegate.groups")] ?? []) {
 		try {
@@ -63,12 +59,10 @@ const LUNA = "openai-codex/gpt-6-luna";
 
 const COPILOT = "github-copilot/claude-sonnet-5-5";
 
-// A v3 pool giving every model the same thinking level.
 const pool = (models: string[], thinking: string) => ({
 	models: models.map((model) => ({ model, thinking })),
 	thinking,
 });
-// Scouts get every model at low; workers start with `workerFirst` (default: the last model) at max.
 const modelSet = (models: string[], workerFirst = models.at(-1)) => ({
 	version: 3,
 	scout: pool(models, "low"),
@@ -132,7 +126,6 @@ function registryFixture({
 	};
 }
 
-// Fake pi: reads the prompt from stdin, echoes how it was invoked; FAKE_PI_MODE drives failures.
 const FAKE_BIN = join(TEST_HOME, "fake-pi.mjs");
 writeFileSync(
 	FAKE_BIN,
@@ -402,10 +395,8 @@ function applyEnv(vars) {
 	}
 }
 
-// Multiple setups in one test share one original environment snapshot.
 const setupEnvironments = new WeakMap();
 
-// Sets env vars and limits for one test and restores them afterwards.
 function setup(t, { env = {}, config, limits = {}, keepHistory = false, withGuard = false } = {}) {
 	const vars = {
 		PI_BIN: FAKE_BIN,
@@ -415,7 +406,6 @@ function setup(t, { env = {}, config, limits = {}, keepHistory = false, withGuar
 		ME_PI_SKILLS: undefined,
 		ME_PI_DELEGATE_JOB_ID: undefined,
 		ME_PI_DELEGATE_ATTEMPT: undefined,
-		// The coordinator's opt-in status (an eval-style session sets them): off unless a test asks.
 		ME_PI_STATUS_LOG: undefined,
 		ME_PI_SPEND_BUDGET_USD: undefined,
 		TMPDIR: TEST_HOME,
@@ -440,7 +430,6 @@ function setup(t, { env = {}, config, limits = {}, keepHistory = false, withGuar
 		if (!Object.hasOwn(saved, k)) saved[k] = process.env[k];
 	}
 	applyEnv(vars);
-	// Same-model infra retries are off unless a test asks for them: other tests classify the first attempt.
 	Object.assign(LIMITS, { infraRetryDelaysMs: [] }, limits);
 	const tools = {};
 	const handlers = {};
@@ -487,7 +476,6 @@ function setup(t, { env = {}, config, limits = {}, keepHistory = false, withGuar
 			};
 		},
 	};
-	// The call history survives reloads on globalThis; each test starts empty unless it simulates a reload.
 	if (!keepHistory) {
 		globalThis[Symbol.for("me-pi.delegate.history")] = [];
 		globalThis[Symbol.for("me-pi.delegate.job-count")] = 0;
@@ -566,7 +554,6 @@ const POLICY = [
 	"- never read keys",
 ].join("\n");
 
-// A tool context that records status-line writes (delegate sets none).
 const bgCtx = () => {
 	const statuses = [];
 	return { ctx: { ...CTX, ui: { setStatus: (key, value) => statuses.push([key, value]) } }, statuses };

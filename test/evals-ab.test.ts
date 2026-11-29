@@ -67,7 +67,6 @@ test("sessionSpend sums coordinator usage, and foreground results and background
 		result("c4", "Started background job bg2 (sol).", { background: "bg2" }),
 		background("bg2", view(2)),
 		background("bg1", view(0.125)),
-		// A replayed message for a job already counted adds nothing.
 		background("bg1", view(0.125)),
 	);
 	const spend = sessionSpend(log);
@@ -172,7 +171,6 @@ test("finalState: an attempt the machine slept through is incomplete, so --resum
 		note: "suspended",
 	});
 	assert.deepEqual(finalState({ ...base, state: "completed", suspendedMs: 0 }), { state: "completed", note: "" });
-	// An account stop still wins: it needs the user whether or not the machine slept.
 	assert.deepEqual(finalState({ ...base, state: "completed", statusLog: "STOPPED: account", suspendedMs: 5_000 }), {
 		state: "incomplete",
 		note: "account",
@@ -207,7 +205,6 @@ test("the coordinator command carries no GitHub token, refuses git's ssh transpo
 		);
 		for (const pair of ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=protocol.ssh.allow", "GIT_CONFIG_VALUE_0=never"])
 			assert.ok(cmd.includes(pair), pair);
-		// A target's tests may assert GIT_SSH_COMMAND is unset (piops does for local clones).
 		assert.equal(
 			cmd.some((a) => a.startsWith("GIT_SSH_COMMAND=")),
 			false,
@@ -223,7 +220,6 @@ test("the coordinator command carries no GitHub token, refuses git's ssh transpo
 	}
 });
 
-/** A temp root with HOME, TMPDIR, and PI_CODING_AGENT_DIR pointed into it, as a sandbox root would be. */
 function scratch(t: any) {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "evals-sweep-")));
 	const saved = {
@@ -250,7 +246,6 @@ const exited = (child: ReturnType<typeof spawn>) =>
 
 test("sweepProcesses kills a detached process whose argv names the root, and returns the count", async (t) => {
 	const root = scratch(t);
-	// Detached like a delegate worker: its own process group, so killing the tmux session would not reach it.
 	const child = spawn("sleep", ["300"], { argv0: join(root, "worker"), detached: true, stdio: "ignore" });
 	t.after(() => child.kill("SIGKILL"));
 	const gone = exited(child);
@@ -319,7 +314,6 @@ test("sweepProcesses finds a detached process by its working directory alone, as
 	const root = scratch(t);
 	const work = join(root, "worktree");
 	mkdirSync(work);
-	// Neither argv nor a listed pid names the root: only the cwd ties it to the attempt.
 	const child = spawn("sleep", ["300"], { cwd: work, detached: true, stdio: "ignore" });
 	t.after(() => child.kill("SIGKILL"));
 	const gone = exited(child);
@@ -341,7 +335,6 @@ test("sweepProcesses sweeps every marker, as a sandbox's root and its separate T
 	});
 	const gone = Promise.all([exited(a), exited(b)]);
 	await new Promise((r) => setTimeout(r, 200));
-	// `tmp` is separate from `root` for the cwd match: nothing outside it counts.
 	assert.deepEqual(await processesWith(tmp), [b.pid]);
 	assert.equal(await sweepProcesses([join(root, "a"), tmp], [], { graceMs: 200, termMs: 2_000, pollMs: 50 }), 2);
 	assert.deepEqual(await gone, ["SIGTERM", "SIGTERM"]);
@@ -439,7 +432,6 @@ test("tick counts a gap over 60 s between watchdog ticks as suspended and moves 
 	const start = { last: 0, deadline: 120_000, suspendedMs: 0 };
 	const awake = tick(start, 20_000);
 	assert.deepEqual(awake, { last: 20_000, deadline: 120_000, suspendedMs: 0 });
-	// A tick 60 s late is still active time.
 	assert.deepEqual(tick(awake, 80_000), { last: 80_000, deadline: 120_000, suspendedMs: 0 });
 	const slept = tick(awake, 20_000 + 3_600_000);
 	assert.deepEqual(slept, { last: 3_620_000, deadline: 3_720_000, suspendedMs: 3_600_000 });
@@ -483,12 +475,10 @@ test("summaryTable counts green and accepted apart, per task and arm, with a tot
 	const lines = summaryTable(
 		[
 			record(),
-			// Green but a WIP HEAD: not accepted.
 			record({ n: 2, headIsWip: true, accepted: false }),
 			record({ arm: "B", accepted: false, checkFresh: { exit: 1, timedOut: false } }),
 			record({ task: "t2", accepted: true }),
 			record({ task: "t2", arm: "B", n: 1, state: "timeout", accepted: false }),
-			// A resumed attempt replaces the record before it.
 			record({ task: "t2", arm: "B", n: 1, accepted: true, cost: { source: "pi-estimate", total: 2 } }),
 			record({ task: "other" }),
 		],
@@ -520,7 +510,6 @@ test("summaryTable groups by coordinator and arm, counts pass, and adds an overa
 		[
 			record({ pass: true }),
 			record({ arm: "B", pass: false }),
-			// Same task, arm, and n under the other coordinator: its own attempt, not a re-run.
 			record({ coordinator: C2, pass: true }),
 			record({ coordinator: C2, arm: "B", pass: true }),
 			record({ coordinator: { ...C2, model: "other" } }),
@@ -572,7 +561,6 @@ const BASE_POOL: Pool = {
 };
 
 test("each coordinator of a matrix gets a pool with scout and worker on its own model, keeping the skills", () => {
-	// delegate accepts only low or off for scout, so scout runs the coordinator's model at low.
 	assert.deepEqual(poolFor(BASE_POOL, C1), {
 		...BASE_POOL,
 		scout: { models: [{ model: "p/m1", thinking: "low" }] },
@@ -713,10 +701,8 @@ test("attemptQueue interleaves n, then coordinator, then task, then arm, and res
 		"m2-t2-A2",
 		"m2-t2-B2",
 	]);
-	// A settled attempt of one coordinator does not settle the same (task, arm, n) of the other.
 	const done = [{ task: "t1", coordinator: C1, arm: "A", n: 1, state: "completed" }];
 	assert.deepEqual(ids(attemptQueue(tasks, ["A"], 1, done)), ["m1-t2-A1", "m2-t1-A1", "m2-t2-A1"]);
-	// A task runs only with its own coordinators; coordinators go in order of first appearance.
 	assert.deepEqual(ids(attemptQueue([{ id: "t1", coordinators: [C2] }, tasks[1]], ["A"], 1)), [
 		"m2-t1-A1",
 		"m2-t2-A1",

@@ -25,10 +25,6 @@ function frontmatterLines(source) {
 	return end === -1 ? undefined : lines.slice(1, end);
 }
 
-/**
- * Returns every `url:` value on every frontmatter line, at any nesting and in block or flow style, so a layout
- * this line-wise scan does not model is still checked (fails closed) instead of reading as "no credits".
- */
 function creditUrls(lines) {
 	const urlValue = /(?:^|[\s{,])["']?url["']?:[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s,}\]]*))/g;
 	return lines.flatMap((line) => [...line.matchAll(urlValue)].map((match) => match[1] ?? match[2] ?? match[3]));
@@ -44,7 +40,6 @@ function relativeLinks(source) {
 	return links;
 }
 
-/** Returns one message per mechanical wiring problem across every skill directory under `skillsDir`. */
 function validateSkills(skillsDir) {
 	const problems = [];
 	for (const skill of readdirSync(skillsDir)) {

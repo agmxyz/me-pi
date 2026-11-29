@@ -6,17 +6,13 @@ export const HOME = homedir();
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-// --- Model pools ----------------------------------------------------------------------------------
-
 export interface ModelEntry {
 	model: string;
 	thinking: string;
 }
 
 export interface ModelPool {
-	/** The first entry is the role default; every entry sets the thinking level when a run names that model. */
 	models: ModelEntry[];
-	/** Thinking for models without an entry (the session model when the pool is empty); omitted means the main session's level. */
 	thinking?: string;
 }
 
@@ -24,9 +20,7 @@ export interface ModelSet {
 	version: 3;
 	scout: ModelPool;
 	worker: ModelPool;
-	/** Skills read-only workers may see and load; omitted means all. */
 	readOnlySkills?: string[];
-	/** Per-worker hard cost cap in USD; false turns the cost cap off; omitted means the default cap. */
 	costCapUsd?: number | false;
 }
 
@@ -40,7 +34,6 @@ export function configPath(): string {
 	return process.env.ME_PI_DELEGATE_CONFIG || join(HOME, ".pi", "agent", "delegate.json");
 }
 
-/** A missing file means both pools use the main session's model and thinking. */
 export function loadModelSet(path = configPath()): ModelSet {
 	if (!existsSync(path)) return defaultModelSet();
 	const where = `delegate config ${path}`;
@@ -137,12 +130,10 @@ export interface RunSpec {
 }
 
 export interface ResolvedRun {
-	/** An undefined model means Pi's session model. */
 	model?: string;
 	thinking: string;
 }
 
-/** Scouts use low/off; all other roles use the selected model's configured thinking level. */
 export function resolveRun(
 	role: string,
 	run: RunSpec,
@@ -153,7 +144,6 @@ export function resolveRun(
 	const scout = role === "scout";
 	const poolName = scout ? "scout" : "worker";
 	const pool = set[poolName];
-	// Models without an entry: the pool's level, else the main session's.
 	const unlisted = () => {
 		const thinking = run.thinking ?? pool.thinking ?? sessionThinking;
 		if (!thinking)
@@ -202,11 +192,9 @@ interface CatalogModel {
 	id: string;
 }
 
-/** The part of Pi's ModelRegistry that model-reference resolution reads. */
 export interface ModelRefRegistry {
 	getAll(): readonly CatalogModel[];
 	getAvailable(): readonly CatalogModel[];
-	/** Pi's provider-level auth check; older Pi lacks it. */
 	hasConfiguredAuth?(model: CatalogModel): boolean;
 }
 
@@ -220,17 +208,12 @@ export const isModelRefRegistry = (value: unknown): value is ModelRefRegistry =>
 	typeof (value as ModelRefRegistry).getAll === "function" &&
 	typeof (value as ModelRefRegistry).getAvailable === "function";
 
-/**
- * Resolve `provider/id` or a bare id like Pi's `--model` without fuzzy matching or thinking suffixes.
- * Mirrors pi-coding-agent dist/core/model-resolver.js `splitProviderPrefix` + `selectReference`.
- */
 export function resolveModelRef(ref: string, registry: ModelRefRegistry): ModelRefResolution {
 	const text = ref.trim();
 	const all = registry.getAll();
 	const available = registry.getAvailable();
 	if (!Array.isArray(all) || !Array.isArray(available))
 		throw new Error("Pi's model registry returned an invalid model list");
-	// Pi breaks ties by provider-level configured auth (model-resolver.js `hasConfiguredAuth`).
 	const authed = (m: CatalogModel) =>
 		typeof registry.hasConfiguredAuth === "function"
 			? registry.hasConfiguredAuth(m) === true
@@ -270,7 +253,6 @@ export function resolveModelRef(ref: string, registry: ModelRefRegistry): ModelR
 	return { status: "ambiguous", candidates: candidates.map((m) => `${m.provider}/${m.id}`) };
 }
 
-/** Validate unlisted explicit models without inspecting or returning credential material. */
 export function validateOneOffModel(ref: string, registry: unknown): void {
 	if (!isModelRefRegistry(registry))
 		throw new Error(`cannot validate model ${JSON.stringify(ref)}: Pi's model registry lacks catalog/auth lookup`);
@@ -294,11 +276,6 @@ function unresolvedMessage(
 		: `unknown model ${JSON.stringify(ref)}${where}: no provider/id or model id match in Pi's catalog`;
 }
 
-/**
- * Canonical `provider/id` for a configured or one-off ref, so workers and retry correlation agree with Pi.
- * Without a registry, or for an unknown ref (Pi may still accept a custom id or `:thinking` suffix), the ref
- * passes through unchanged; an ambiguous ref fails as it would in Pi.
- */
 export function canonicalModel(ref: string, registry: unknown): string {
 	if (!isModelRefRegistry(registry)) return ref;
 	const result = resolveModelRef(ref, registry);

@@ -1,12 +1,3 @@
-// Watch: background work the model started (a sweep, a long build) shows as one footer status line, and the
-// model is woken once when it ends. The model registers the work with the `watch` tool: the pid of the wrapper
-// shell, and optionally a progress file (one line per finished item), an item total, and an exit file the
-// wrapper writes `$?` to. A 30 s timer checks the process table (no tokens); a pid that is gone or was reused
-// (its start time changed) has ended. Watches live in session entries, so they survive /reload and resume.
-// It runs only `ps -o lstart= -p <pid>`, reads only sizes, mtimes, newline counts, one integer and a stream's
-// tail, and never signals a process. Off outside the TUI, including delegate workers: no tool, no timer. With a
-// `stream` (a Pi JSON event stream the run writes), the footer also shows the run's last tool call, read from a
-// bounded tail; that text goes to the footer only, never into a message or an entry. Design: docs/watch/design.md.
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -20,18 +11,14 @@ const MAX_LABEL = 24;
 const INTERVAL_MS = 30_000;
 const PS_TIMEOUT_MS = 2_000;
 
-/** What `ps` says about a pid: alive with its start time, gone, or not known (ps failed or timed out). */
 export type Ps = { lstart: string } | "gone" | { error: string };
-/** One check of a watch: the process table, and the exit file's integer when it holds one. */
 export type Observation = { ps: Ps; exit?: number };
-/** Where a check leaves a watch; `misses` counts checks in a row that found the pid gone with no exit status. */
 export type Assessment =
 	| { state: "running"; misses: number }
 	| { state: "finished"; exit: number }
 	| { state: "died" }
 	| { state: "unknown"; reason: string; misses: number };
 
-/** A watch as stored in its session entry. An ended one holds its end; `notified` is set before the wake. */
 type Watch = {
 	label: string;
 	pid: number;
@@ -48,11 +35,6 @@ type Watch = {
 	notified?: boolean;
 };
 type Dropped = { label: string; dropped: true };
-/**
- * What only this session's checks know, never stored: the miss count, whether the first miss came from the
- * check on session_start (the work ended while no Pi watched), an unknown reason, the progress read, and the
- * stream's last tool call (its text is taken from the stream, so it never leaves the footer).
- */
 type Live = {
 	misses: number;
 	missedAtStart?: boolean;
@@ -60,30 +42,21 @@ type Live = {
 	count?: number;
 	mtime?: number;
 	progressError?: string;
-	/** `seenAt` is unset when the call's age is unknown; `stale` when a newer call may have gone unread. */
 	tool?: ToolCall & { seenAt?: number; stale?: boolean };
-	/** A capped read found no call and none is known: there may be one before the bytes read. */
 	toolUnknown?: boolean;
 	streamRead?: number;
 	streamError?: string;
 };
 
-/** The rule for a watch's next state from one check; the only place that decides running, finished or died. */
 export function assess(watch: { lstart: string; misses: number }, observation: Observation): Assessment {
 	const { ps, exit } = observation;
 	if (typeof ps === "object" && "error" in ps) return { state: "unknown", reason: ps.error, misses: watch.misses };
 	if (ps !== "gone" && ps.lstart === watch.lstart) return { state: "running", misses: 0 };
-	// The wrapper writes its exit file before it exits, so a gone pid with one finished, even on the second check.
 	if (exit !== undefined) return { state: "finished", exit };
-	// One miss can be the moment between the job's exit and the wrapper's `echo $? > exit`.
 	const misses = watch.misses + 1;
 	return misses >= 2 ? { state: "died" } : { state: "running", misses };
 }
 
-/**
- * `ps -o lstart= -p <pid>` with fixed argv, no shell, the C locale, UTC (so a Pi restored under another TZ
- * reads the same start time) and a 2 s timeout. Exit 1 with no output is a gone pid.
- */
 export function runPs(pid: number): Promise<Ps> {
 	return new Promise((done) => {
 		execFile(
@@ -102,7 +75,6 @@ export function runPs(pid: number): Promise<Ps> {
 	});
 }
 
-/** The integer the wrapper wrote, or undefined when there is no file yet or it holds no integer. */
 function readExit(path: string): number | undefined {
 	let text: string;
 	try {
@@ -114,7 +86,6 @@ function readExit(path: string): number | undefined {
 	return /^-?\d+$/.test(text.trim()) ? Number(text.trim()) : undefined;
 }
 
-/** The progress file's newline count and mtime; undefined until the file exists. Its content is never kept. */
 function readProgress(path: string): { count: number; mtime: number } | undefined {
 	let bytes: Buffer;
 	let mtime: number;
@@ -130,12 +101,10 @@ function readProgress(path: string): { count: number; mtime: number } | undefine
 	return { count, mtime };
 }
 
-/** A label without ANSI codes, control characters or newlines, capped at 24. */
 export function sanitizeLabel(label: string): string {
 	return sanitize(label, MAX_LABEL, "");
 }
 
-/** `45s`, `23m`, `2h41m`. */
 export function duration(ms: number): string {
 	const seconds = Math.max(0, Math.floor(ms / 1000));
 	if (seconds < 60) return `${seconds}s`;
@@ -149,7 +118,6 @@ const ended = (watch: Watch) => watch.state !== "running";
 const items = (count: number | undefined, total: number | undefined) =>
 	count === undefined ? undefined : total === undefined ? `${count}` : `${count}/${total}`;
 
-/** One watch's part of the footer line. */
 function fragment(watch: Watch, live: Live, now: number): string {
 	const done = items(watch.count ?? live.count, watch.total);
 	if (watch.state === "finished") {
@@ -183,7 +151,6 @@ function fragment(watch: Watch, live: Live, now: number): string {
 		.join(" · ");
 }
 
-/** The message that wakes the model: `[watch] sweep finished: exit 0, 24/24 items, 3h02m (progress: run/record.jsonl)`. */
 function wakeText(watch: Watch): string {
 	const what = watch.state === "finished" ? `finished: exit ${watch.exit}` : "died: no exit status";
 	const done = items(watch.count, watch.total);
@@ -202,16 +169,13 @@ function parseEntry(value: unknown): Watch | Dropped | undefined {
 	return data as Watch;
 }
 
-/** The extension, with `ps` and the check interval injectable for tests. */
 export function createWatch({ ps = runPs, interval = INTERVAL_MS } = {}) {
 	return (pi: ExtensionAPI) => {
-		// Label → watch, in registration order. Rebuilt from session entries on every session_start.
 		let watches = new Map<string, { watch: Watch; live: Live }>();
 		let ui: ExtensionContext["ui"] | undefined;
 		let cwd = process.cwd();
 		let timer: NodeJS.Timeout | undefined;
 		let pending = false;
-		// Bumped on shutdown, so a check still awaiting `ps` from the old session does nothing when it returns.
 		let generation = 0;
 
 		const render = () => {
@@ -227,7 +191,6 @@ export function createWatch({ ps = runPs, interval = INTERVAL_MS } = {}) {
 			clearInterval(timer);
 			timer = undefined;
 		};
-		// The timer runs only while some watch is running.
 		const syncTimer = () => {
 			const running = [...watches.values()].some(({ watch }) => !ended(watch));
 			if (!running) return stopTimer();
@@ -236,10 +199,6 @@ export function createWatch({ ps = runPs, interval = INTERVAL_MS } = {}) {
 			timer.unref();
 		};
 
-		// Read what the stream gained since the last check. Bytes with no tool call keep the last one seen. A call
-		// found in appended bytes is dated from now; one found by the first read (at registration, after /reload)
-		// may be of any age, so it shows none. After a capped read with no call, a newer one may have gone unread:
-		// the last one stays, marked `?`, without an age. A rewritten stream is read as if for the first time.
 		const readStream = (watch: Watch, live: Live) => {
 			if (!watch.stream) return;
 			try {
@@ -258,7 +217,6 @@ export function createWatch({ ps = runPs, interval = INTERVAL_MS } = {}) {
 		};
 
 		const observe = async (watch: Watch, live: Live): Promise<Assessment> => {
-			// An unreadable progress file is shown, but never keeps the check from seeing the end.
 			if (watch.progress) {
 				try {
 					const progress = readProgress(watch.progress);
@@ -275,8 +233,6 @@ export function createWatch({ ps = runPs, interval = INTERVAL_MS } = {}) {
 			return assess({ lstart: watch.lstart, misses: live.misses }, { ps: result, exit });
 		};
 
-		// Check every running watch once. An end found while live wakes the model; one found on session_start
-		// (it ended while no Pi watched) is only added to the session, for the model to read on the next prompt.
 		const check = async (live: boolean) => {
 			if (pending) return;
 			pending = true;
@@ -295,7 +251,6 @@ export function createWatch({ ps = runPs, interval = INTERVAL_MS } = {}) {
 						};
 					}
 					if (at !== generation) return;
-					// Dropped or replaced while `ps` ran: the result is for a watch that is gone.
 					if (watches.get(label) !== entry) continue;
 					if (result.state === "running" || result.state === "unknown") {
 						if (entry.live.misses === 0 && result.misses === 1) entry.live.missedAtStart = !live;
@@ -312,10 +267,8 @@ export function createWatch({ ps = runPs, interval = INTERVAL_MS } = {}) {
 						notified: true,
 					};
 					entry.watch = watch;
-					// Marked notified before the wake, so a restore never wakes the model a second time.
 					pi.appendEntry(KEY, watch);
 					const message = { customType: KEY, content: wakeText(watch), display: true };
-					// A death confirmed by the timer whose first miss was on session_start also ended unwatched.
 					const wake = live && !(result.state === "died" && entry.live.missedAtStart);
 					if (wake) await pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" });
 					else await pi.sendMessage(message);
@@ -395,7 +348,6 @@ export function createWatch({ ps = runPs, interval = INTERVAL_MS } = {}) {
 					};
 					room();
 					const exitFile = params.exitFile === undefined ? undefined : resolve(cwd, params.exitFile);
-					// An exit file left by an earlier run would read as this run's clean finish.
 					if (exitFile && existsSync(exitFile))
 						throw new Error(
 							`watch: exit file ${params.exitFile} already exists; remove it before the run starts`,
@@ -403,7 +355,6 @@ export function createWatch({ ps = runPs, interval = INTERVAL_MS } = {}) {
 					const found = await ps(params.pid);
 					if (found === "gone") throw new Error(`watch: pid ${params.pid} is not running`);
 					if ("error" in found) throw new Error(`watch: could not check pid ${params.pid} (${found.error})`);
-					// A parallel `watch` call may have taken the label or the last slot while `ps` ran.
 					room();
 					const watch: Watch = {
 						label,
@@ -446,7 +397,6 @@ export function createWatch({ ps = runPs, interval = INTERVAL_MS } = {}) {
 			syncTimer();
 		});
 
-		// An ended watch leaves the footer on the user's next prompt after its message.
 		pi.on("message_start", (event) => {
 			if (!ui || event.message.role !== "user") return;
 			const done = [...watches.values()].filter(({ watch }) => ended(watch) && watch.notified);

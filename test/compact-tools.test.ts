@@ -5,12 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { stripVTControlCharacters } from "node:util";
 
-// Pi's theme and renderers read the agent dir: keep HOME, TMPDIR and the agent dir in a temp dir, never the real ~/.pi.
 const ROOT = mkdtempSync(join(tmpdir(), "compact-tools-test-"));
 process.env.HOME = ROOT;
 process.env.TMPDIR = ROOT;
 process.env.PI_CODING_AGENT_DIR = join(ROOT, "agent");
-// Pi inverts a diff's changed words through chalk, which emits no styles when the output is not a terminal.
 process.env.FORCE_COLOR = "3";
 process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 
@@ -42,7 +40,6 @@ const PI: Record<string, any> = {
 	edit: createEditToolDefinition(ROOT),
 	write: createWriteToolDefinition(ROOT),
 	read: createReadToolDefinition(ROOT),
-	// A tool with a call renderer and no result renderer, like `Skill`.
 	Skill: { name: "Skill" },
 };
 const numbered = (count: number) => Array.from({ length: count }, (_, i) => `line ${i + 1}`).join("\n");
@@ -50,7 +47,6 @@ const text = (value: string) => [{ type: "text", text: value }];
 
 const UI = { requestRender() {} } as any;
 
-/** A tool row as the transcript draws it, through Pi's own row component: non-empty lines. */
 function rawRow(
 	name: string,
 	args: any,
@@ -74,12 +70,10 @@ function rawRow(
 		.render(width)
 		.map((line: string) => stripVTControlCharacters(line).trimEnd())
 		.filter((line: string) => line.trim());
-	// Pi redraws a running row every second; settling it stops that timer so the test process can exit.
 	if (partial) component.updateResult({ details: {}, isError: false, ...result }, false);
 	return lines;
 }
 
-/** The same row without its left margin and the bar in front of output lines. */
 function row(...args: Parameters<typeof rawRow>): string[] {
 	return rawRow(...args).map((line) => line.replace(/^\s*│ ?/, "").trim());
 }
@@ -370,7 +364,6 @@ test("a tool that draws its own row keeps its lines, behind the glyph and withou
 
 const IDLE = { isIdle: () => true, sessionManager: { getBranch: () => [] } };
 
-/** A transcript as Pi builds it: each step is one assistant message, with optional text before its calls. */
 function session() {
 	handlers.session_start({}, IDLE);
 	handlers.message_start({ message: { role: "user" } });
@@ -404,10 +397,8 @@ function session() {
 				rows.push(component);
 			});
 		},
-		/** A running call prints: Pi gives the row a partial result. */
 		print: (index: number, output: string) =>
 			rows[index].updateResult({ content: text(output), details: {}, isError: false }, true),
-		/** Ends every row still running, which stops the timer Pi keeps for it. */
 		finish() {
 			for (const row of rows) row.updateResult({ content: text(""), details: {}, isError: false }, false);
 		},
@@ -417,7 +408,6 @@ function session() {
 		expand() {
 			for (const row of rows) row.setExpanded(true);
 		},
-		/** Every row's lines, blank ones included, without the bar. */
 		screen: () =>
 			rows.flatMap((row) =>
 				row.render(80).map((line: string) =>
@@ -497,7 +487,6 @@ test("a call made with one that shows at once shows with it, so no line is added
 		["", "✓ $ ls · 1 line", "✗ $ false · exit 1", "✓ $ make · 1 line"],
 		"a call that changes nothing keeps the line it was drawn with",
 	);
-	// `plan` draws its own row here, and draws it as soon as it is called.
 	const own = session();
 	own.step([ran("ls", "a"), ["plan", {}, { content: text("ok") }]]);
 	const drawn = ["", "✓ $ ls · 1 line", "", "✓ plan 2/5", "step three"];
@@ -523,8 +512,6 @@ test("a call made with one that shows at once shows with it, so no line is added
 });
 
 test("a heading drawn by a tool with its own shell stands above the first row of its message", () => {
-	// As the `plan` tool draws a step it started: one line for the call, none for the result. The line comes
-	// from what the result left in the row's state, so the call has nothing to draw until the result is in.
 	PI.step = {
 		renderShell: "self",
 		renderCall: (_args: any, _theme: any, context: any) => ({
@@ -978,7 +965,6 @@ test("a row a tool with its own shell drew counts by its lines, so a failure abo
 	}
 });
 
-/** A stand-in for Pi's widget slot: `lines()` is what the slot shows at 60 columns. */
 function widgetSlot() {
 	const theme = { fg: (_role: string, value: string) => value, bold: (value: string) => value };
 	let content: any;
@@ -1045,7 +1031,6 @@ test("while the agent works, three lines above the editor show its last calls an
 		["", " ✓ $ make · 3 lines · 12.3s", " ✓ read a.ts · 2 lines"],
 		"a failure and an edit are in the transcript once they end",
 	);
-	// The next message starts: the transcript now has the rows of the step before it.
 	const calls = ["1", "2", "3", "4"].map((id) => ({ type: "toolCall", id, name: "bash", arguments: {} }));
 	const next = { type: "toolCall", id: "5", name: "bash", arguments: { command: "git status" } };
 	handlers.session_start({}, IDLE);
@@ -1185,10 +1170,6 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	}
 });
 
-/**
- * Every line a component draws at each width from 1 to 20 that is wider than that width, or a note that it
- * draws nothing at width 20: a row that draws nothing proves nothing about its width.
- */
 function overWide(render: (width: number) => string[]): string[] {
 	const found: string[] = render(20).length > 0 ? [] : ["draws nothing at width 20"];
 	for (let width = 1; width <= 20; width++)
@@ -1196,10 +1177,8 @@ function overWide(render: (width: number) => string[]): string[] {
 			if (visibleWidth(line) > width) found.push(`${width}: ${JSON.stringify(stripVTControlCharacters(line))}`);
 	return found;
 }
-/** A row as Pi's own row component draws it at a width, every line kept as drawn. */
 let sweepRows = 0;
 function drawnRow(name: string, args: any, result?: any, { expanded = false, partial = false } = {}) {
-	// An id of its own: the module's transcript, which earlier tests filled, has no call with it.
 	const component = new ToolExecutionComponent(
 		name,
 		`sweep-${sweepRows++}`,
@@ -1276,7 +1255,6 @@ test("no row kind draws a line wider than the terminal at widths 1 to 20", () =>
 		);
 		if (options?.partial) row.updateResult({ details: {}, isError: false, ...result }, false);
 	}
-	// A row with a heading over it, drawn by a tool with its own shell, and a tool that draws its own row.
 	PI.sweepPlan = {
 		renderCall: () => ({ invalidate() {}, render: () => [`plan ${"2/5 ".repeat(10)}`] }),
 		renderResult: () => ({ invalidate() {}, render: () => [`step ${"three ".repeat(10)}`] }),
@@ -1325,7 +1303,6 @@ test("no row kind draws a line wider than the terminal at widths 1 to 20", () =>
 		[],
 		"every row expanded",
 	);
-	// Pi's own rendering, cut to the width, still takes a click and the focus it gives.
 	const focusable = {
 		invalidate() {},
 		render: () => ["mine"],
@@ -1337,7 +1314,6 @@ test("no row kind draws a line wider than the terminal at widths 1 to 20", () =>
 	let clicked: any;
 	try {
 		const own = drawnRow("edit", { path: "a.ts" }, undefined, { expanded: true });
-		// Pi learns the row's height as it draws it, and then sends the click to the line under it.
 		assert.deepEqual(own.render(20).map(stripVTControlCharacters), ["", "mine"]);
 		clicked = own.handleMouse({
 			type: "click",
@@ -1353,7 +1329,6 @@ test("no row kind draws a line wider than the terminal at widths 1 to 20", () =>
 		PI.edit = piEdit;
 	}
 	assert.equal(clicked?.focusTarget, focusable, "a click that takes focus gives it to Pi's component");
-	// The live area above the editor.
 	const slot = widgetSlot();
 	handlers.agent_start({}, slot.ctx);
 	handlers.tool_execution_start({ toolCallId: "w1", toolName: "read", args: { path: "a.ts" } }, slot.ctx);

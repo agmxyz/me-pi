@@ -221,7 +221,6 @@ test("workers cannot name secret paths in read, grep, find, or ls", async (t) =>
 	const home = homedir();
 	const dir = mkdtempSync(join(TEST_HOME, "secrets-"));
 	writeFileSync(join(dir, "notes.txt"), "x");
-	// Both targets are missing under the test HOME (only links in TEST_HOME are created): a dangling link must still be blocked by where it points.
 	symlinkSync(join(home, ".ssh", "id_ed25519"), join(dir, "innocent-link"));
 	symlinkSync(join(home, ".ssh", "me-pi-test-nonexistent-key"), join(dir, "plain-link"));
 	symlinkSync("plain-link", join(dir, "relative-link"));
@@ -298,7 +297,6 @@ test("delegate.json costCapUsd sets every role's cost cap, or turns it off with 
 		]) {
 			const before = Date.now();
 			const budget = JSON.parse(text(await run(tool, { role, task: "x" })).split("\n")[0]);
-			// 0.8 × 12 is 9.600000000000001 in floating point.
 			if (cost === null) assert.equal(budget.cost, null, role);
 			else assert.ok(Math.abs(budget.cost - cost) < 1e-9, `${role}: ${budget.cost}`);
 			assert.equal(budget.tools, tools, role);
@@ -320,13 +318,11 @@ test("past the wrap-up budget, a worker's tool calls are blocked with an answer-
 		over.reason,
 		"Blocked: budget reached (2 tool calls). Stop using tools; give your final answer now, and list what is unverified.",
 	);
-	// Three ignored blocks are allowed; the fourth also terminates the run.
 	assert.deepEqual(
 		[over.terminate, (await call(counted)).terminate, (await call(counted)).terminate],
 		[false, false, false],
 	);
 	assert.equal((await call(counted)).terminate, true);
-	// The budget check comes first: an over-budget call to a secret path gets the budget reason.
 	const spentFirst = worker({ tools: 0, deadline: far, cost: 1 });
 	const secret = await spentFirst.tool_call({ toolName: "read", input: { path: ".env" } }, { cwd: REPO_ROOT });
 	assert.match(secret.reason, /budget reached/);
@@ -402,23 +398,18 @@ test("workers write only inside their own output directory", async (t) => {
 	for (const input of [{ path: join(out, "a.md") }, { path: `@${out}/new/dir/b.md` }, { path: join(out, "..x.md") }]) {
 		assert.equal(writeBlockedIn("write", input, cwd, out), undefined, `${JSON.stringify(input)} should pass`);
 	}
-	// Pi expands these to $HOME and a file URL, so they are refused even where they would resolve inside.
 	assert.match(writeBlockedIn("write", { path: "~/x.md" }, out, out), /use an absolute path inside/);
 	assert.match(writeBlockedIn("write", { path: "file:x.md" }, out, out), /use an absolute path inside/);
-	// A dangling symlink inside: the write would follow it out.
 	symlinkSync(join(cwd, "made-by-write.md"), join(out, "dangling.md"));
 	assert.match(writeBlockedIn("write", { path: join(out, "dangling.md") }, cwd, out), /cannot be resolved/);
-	// Pi writes `a<NBSP>b/x.md` to `a b/x.md`; a symlink named with the NBSP must not decide the check.
 	mkdirSync(join(cwd, "a b"));
 	symlinkSync(out, join(cwd, "a\u00A0b"));
 	assert.match(writeBlockedIn("write", { path: join(cwd, "a\u00A0b/x.md") }, cwd, out), /is outside/);
-	// A relative path resolves against the project: the reason says where it went and where to write.
 	const rel = writeBlockedIn("write", { path: "notes/x.md" }, cwd, out);
 	assert.ok(rel.startsWith("notes/x.md resolves to "), rel);
 	assert.ok(rel.endsWith(`, outside ${out}; write to ${join(out, "notes/x.md")} instead`), rel);
 	assert.doesNotMatch(writeBlockedIn("write", { path: "../x.md" }, cwd, out), /write to/);
 	assert.doesNotMatch(writeBlockedIn("write", { path: "." }, cwd, out), /write to/);
-	// A suggestion through a symlink that leaves the directory is still blocked when followed.
 	symlinkSync(cwd, join(out, "linked"));
 	const viaLink = writeBlockedIn("write", { path: "linked/x.md" }, cwd, out);
 	assert.ok(viaLink.endsWith(`; write to ${join(out, "linked/x.md")} instead`), viaLink);
@@ -448,7 +439,6 @@ test("past the wrap-up budget, an output worker can still write into its output 
 	const outside = await hook({ toolName: "write", input: { path: join(cwd, "x.md") } }, { cwd });
 	assert.match(outside.reason, /budget reached/);
 	assert.equal(outside.terminate, false);
-	// The allowed write counted toward the allowance, so the fourth over-budget call terminates.
 	for (const [toolName, input, terminate] of [
 		["read", { path: join(out, "a.md") }, false],
 		["bash", { command: "ls" }, true],
@@ -457,7 +447,6 @@ test("past the wrap-up budget, an output worker can still write into its output 
 		assert.match(blocked.reason, /budget reached/, toolName);
 		assert.equal(blocked.terminate, terminate, toolName);
 	}
-	// Once the allowance is gone, a later in-directory write is blocked and terminates too.
 	const last = await hook(inside, { cwd });
 	assert.match(last.reason, /budget reached/);
 	assert.equal(last.terminate, true);
@@ -521,7 +510,6 @@ test("output: a failed round-2 run lists its own directory", async (t) => {
 		text(res),
 		/round 2 failed: exit 1: task-specific error in round 2\nFiles in \S+: none written\nRound-1 answer:/,
 	);
-	// The TUI view names the failed round-2 run's directory too, and the rounds do not repeat the answers.
 	assert.match(
 		res.details.view.runs[1].round2Failure,
 		/^exit 1: task-specific error in round 2; Files in \S+: none written$/,

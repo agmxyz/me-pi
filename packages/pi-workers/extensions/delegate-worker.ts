@@ -19,16 +19,12 @@ import {
 } from "./delegate-provenance.ts";
 import { GUARD_STOP_EVENT } from "./guard.ts";
 
-// --- Wrap-up budget (enforced inside workers) ------------------------------------------------------
-
-/** Tool-call, epoch-ms deadline, and USD cost gates; null tools means no attempt-count gate, null cost no cost gate. */
 export interface Budget {
 	tools: number | null;
 	deadline: number;
 	cost: number | null;
 }
 
-/** Parses ME_PI_BUDGET; undefined when unset. A malformed value throws: the worker must not run unbounded. */
 export function parseBudget(raw: string | undefined): Budget | undefined {
 	if (raw === undefined) return undefined;
 	let b: any;
@@ -44,10 +40,8 @@ export function parseBudget(raw: string | undefined): Budget | undefined {
 	return b;
 }
 
-// Budget blocks a worker may ignore before its run is terminated.
 const MAX_BLOCKED_OVER_BUDGET = 3;
 
-/** Which budget a worker has used up before its next tool call, if any. */
 export function budgetSpent(budget: Budget, calls: number, cost: number, now = Date.now()): string | undefined {
 	if (budget.tools !== null && calls > budget.tools)
 		return `${budget.tools} tool call${budget.tools === 1 ? "" : "s"}`;
@@ -63,15 +57,9 @@ function budgetResource(budget: Budget, calls: number, cost: number, now = Date.
 	return undefined;
 }
 
-// --- Launch (coordinator side) and environment (worker side) ---------------------------------------
-
-// `Skill` is extensions/skill.ts; web tools are pi-web-access's. Names not installed are ignored by pi.
 export const LOCAL_TOOLS = "read,grep,find,ls,Skill";
-// Only a call that sets `web: true` gets the network: a worker reading an untrusted
-// diff or page with both local reads and web tools could be steered into sending file contents out.
 export const WEB_TOOLS = `${LOCAL_TOOLS},web_search,fetch_content,get_search_content`;
 
-/** One attempt's launch inputs: the model and thinking, the output directory, its index, and its wrap-up budget. */
 export interface WorkerAttempt {
 	run: { model?: string; thinking: string };
 	outDir: string | undefined;
@@ -79,11 +67,8 @@ export interface WorkerAttempt {
 	budget: Budget;
 }
 
-// The coordinator's opt-in supervisor status (see `coordinatorStatus` in delegate.ts): a worker, and the commands it
-// runs, must not log to it or count against it.
 const COORDINATOR_ONLY_ENV = ["ME_PI_STATUS_LOG", "ME_PI_SPEND_BUDGET_USD"];
 
-/** The pi arguments and environment the coordinator spawns a worker with; `base` is the coordinator's env. */
 export function workerLaunch(
 	job: Job,
 	{ run, outDir, attemptIndex, budget }: WorkerAttempt,
@@ -106,17 +91,13 @@ export function workerLaunch(
 	return { args, env };
 }
 
-/** What a worker's hooks read from the environment the coordinator set. */
 export interface WorkerEnv {
 	outputDir: string | undefined;
-	// Skills the worker may see; undefined means all.
 	skills: string[] | undefined;
-	// Undefined unless the job id and attempt are valid (see workerIdentity).
 	identity: { jobId: string; attempt: number } | undefined;
 	budget: Budget | undefined;
 }
 
-/** Reads the worker protocol; a malformed ME_PI_BUDGET throws (see parseBudget). */
 export function readWorkerEnv(env: NodeJS.ProcessEnv = process.env): WorkerEnv {
 	const skills = env[ENV_SKILLS];
 	return {
@@ -127,8 +108,6 @@ export function readWorkerEnv(env: NodeJS.ProcessEnv = process.env): WorkerEnv {
 	};
 }
 
-// --- Roles and contract ---------------------------------------------------------------------------
-
 export interface Role {
 	answer?: string;
 }
@@ -138,9 +117,7 @@ export interface Job extends Role {
 	web: boolean;
 	output: boolean;
 	jobId: string;
-	// Skills the worker may see and load; undefined means all.
 	skills?: string[];
-	// The configured per-worker hard cost cap in USD; false means off, undefined the default cap.
 	costCapUsd?: number | false;
 }
 
@@ -152,18 +129,14 @@ export const ROLES: Record<string, Role> = {
 };
 export const ROLE_NAMES = Object.keys(ROLES);
 
-// Lines every worker gets; the role's own lines go after the first one. Only the web clauses depend on web tools,
-// and scopeWorkerPrompt may drop SUBAGENT_LINE.
 const CONTRACT_INTRO =
 	"You are an isolated delegated worker: you see only this task, not the coordinator's chat, and nobody can answer questions.";
-// Absolute because the global policy that points here is loaded in other repos.
 export const RECOVERY_POINTER = `Recovery rules: ${fileURLToPath(new URL("../docs/delegate.md", import.meta.url))}#coordinator-recovery`;
 
 const MAX_BLOCKED = 3;
 const BLOCKED_LINE_CAP = 200;
 const BLOCKED_LINE = /^(?:[-*]\s+)?BLOCKED:/;
 
-/** The contract's `BLOCKED: <step>: <reason>` lines, list items included, trimmed. */
 export function blockedLines(text: string): string[] {
 	return text
 		.split("\n")
@@ -171,7 +144,6 @@ export function blockedLines(text: string): string[] {
 		.filter((l) => BLOCKED_LINE.test(l));
 }
 
-/** What a handback shows of its BLOCKED lines: the first few, each cut to a line, and how many it left out. */
 function capBlocked(lines: string[]): { kept: string[]; more: number } {
 	return {
 		kept: lines.slice(0, MAX_BLOCKED).map((l) => l.slice(0, BLOCKED_LINE_CAP)),
@@ -182,13 +154,11 @@ function capBlocked(lines: string[]): { kept: string[]; more: number } {
 const CUT_BLOCKED = (n: number) => `+${n} more BLOCKED in the full answer`;
 const CUT_BLOCKED_LINE = /^\+(\d+) more BLOCKED in the full answer$/;
 
-/** The BLOCKED lines a trimmed answer keeps from its cut middle, and a count line for the rest; empty when none. */
 export function formatCutBlocked(cut: string[]): string {
 	const { kept, more } = capBlocked(cut);
 	return [...kept, ...(more ? [CUT_BLOCKED(more)] : [])].map((l) => `${l}\n`).join("");
 }
 
-/** A handback's BLOCKED lines as shown collapsed: the first few, and how many more, counting those a trim cut away. */
 export function handbackBlocked(text: string): { kept: string[]; more: number } {
 	const lines = text.split("\n").map((l) => l.trim());
 	const cut = lines.reduce((n, l) => n + Number(CUT_BLOCKED_LINE.exec(l)?.[1] ?? 0), 0);
@@ -196,8 +166,6 @@ export function handbackBlocked(text: string): { kept: string[]; more: number } 
 	return { ...shown, more: shown.more + cut };
 }
 
-// Only for repos whose instructions demand subagents: scopeWorkerPrompt drops it when the worker has no
-// context files or skills.
 export const SUBAGENT_LINE =
 	"- You are the delegated subagent: repo instructions to delegate work to subagents are satisfied by this run; do the delegated task yourself, within your tools, and never list missing sub-agents as BLOCKED.";
 const contract = (roleLines: string[], { web }: { web: boolean }) =>
@@ -210,7 +178,6 @@ const contract = (roleLines: string[], { web }: { web: boolean }) =>
 		"- Your final answer enters another agent's limited context: only what the task asks for, under ~300 words unless it says otherwise. Put findings first and your assumptions and what you left unverified last.",
 	].join("\n");
 
-/** A read-only worker's contract; `web` says whether it has the web tools. */
 export const workerContract = (web: boolean) =>
 	contract(
 		[
@@ -220,8 +187,6 @@ export const workerContract = (web: boolean) =>
 		{ web },
 	);
 
-// Without an answer format (general, unless the call sets one), the task sets the format.
-// With an output directory, the worker may also write there; its answer lists the files, not their contents.
 export const workerSystemPrompt = ({ role, answer, web }: Job, outDir?: string) =>
 	`${workerContract(web)}\nRole: ${role}.${answer ? ` Final answer format: ${answer}` : ""}${
 		outDir
@@ -229,20 +194,11 @@ export const workerSystemPrompt = ({ role, answer, web }: Job, outDir?: string) 
 			: ""
 	}`;
 
-// Policy sections a worker skips, marked in their `## ` heading; a section runs to the next `## ` heading.
 const policySection = (marker: string) =>
 	new RegExp(`^## [^\\n]*\\(${marker}\\)[^\\n]*\\n(?:(?!## )[^\\n]*(?:\\n|$))*`, "gm");
 const COORDINATOR_ONLY = policySection("coordinator only");
-// The writer-policy marker before 0.3.0; still dropped, so a policy file that kept it reaches workers as before.
-// Remove once no supported GLOBAL_AGENTS.md uses it (docs/delegate.md, Migrating from implement).
 const LEGACY_WRITER_ONLY = policySection("coordinator and implement only");
 
-/**
- * Drops from a worker's prompt what it cannot use: coordinator-only policy, skills outside `skills`
- * (undefined keeps all), and the subagent line
- * when no context file or skill is left to ask for subagents. Mutates `options` in place, so the `Skill`
- * tool, which holds the same skills array, serves only what the prompt lists.
- */
 export function scopeWorkerPrompt(
 	options: { contextFiles?: { content: string }[]; skills?: { name: string }[]; appendSystemPrompt?: string },
 	{ skills }: { skills?: string[] },
@@ -260,13 +216,8 @@ export function scopeWorkerPrompt(
 			.join("\n");
 }
 
-/** The USD cost a Pi usage object reports; 0 when it has none. */
 export const costOf = (usage: Record<string, any>): number => usage.cost?.total ?? 0;
 
-/**
- * Workers never get the tool, so delegation cannot nest; they only get the wrap-up budget, the secret-path
- * block, and the output-directory write block.
- */
 export function registerWorker(pi: ExtensionAPI): void {
 	const { budget, identity, skills, outputDir } = readWorkerEnv();
 	let calls = 0;
@@ -307,8 +258,6 @@ export function registerWorker(pi: ExtensionAPI): void {
 		const msg = event.message as any;
 		if (msg?.role === "assistant") cost += costOf(msg.usage ?? {});
 	});
-	// Blocked tool calls are finalized as immediate errors: Pi emits tool_execution_end but skips
-	// afterToolCall/tool_result. Annotate that supported end event so the parent can correlate denial.
 	pi.on("tool_execution_end", (event) => {
 		const facts = pendingStopFacts.get(event.toolCallId);
 		if (!facts?.length) return;
@@ -338,7 +287,6 @@ export function registerWorker(pi: ExtensionAPI): void {
 		const nextCall = ++calls;
 		const spent = budget && budgetSpent(budget, nextCall, cost);
 		if (spent) {
-			// An output worker's final write into its own directory still goes through, within the same allowance.
 			const outputWrite =
 				event.toolName === "write" &&
 				!secretPathIn(event.toolName, event.input, ctx.cwd) &&

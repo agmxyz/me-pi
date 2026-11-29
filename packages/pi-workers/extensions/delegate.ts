@@ -1,10 +1,3 @@
-/**
- * delegate — runs read-only child Pi workers for token-heavy work (code search, web research, and reviews).
- *
- * Workers run as `pi --mode json -p` child processes with role-scoped tools, model pools,
- * and internal guardrails (secret-path read blocks, write directory fencing, and wrap-up budgets).
- */
-
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -60,35 +53,24 @@ import {
 	workerLaunch,
 } from "./delegate-worker.ts";
 
-/** Per-worker limits; exported so tests can shorten them. The cost cap is checked after each reply. */
 export const LIMITS = {
 	scoutTimeoutSecs: 300,
 	timeoutSecs: 900,
 	costCapUsd: 5,
 	exitGraceMs: 1000,
-	// Wrap-up budget, enforced inside the worker: past it, tool calls are blocked so the model answers
-	// before a hard limit kills it without one.
 	scoutToolCalls: 60,
 	wrapUpShare: 0.8,
-	// Same-model retries of an infra failure that had no effects, one per delay; they share the job's limits.
 	infraRetryDelaysMs: [15_000, 60_000],
 };
 const MAX_RUNS = 4;
 const HISTORY_SIZE = 20;
-// One answer's share of a rebuttal prompt.
 const ANSWER_CAP = 12 * 1024;
-// What a read-only answer may put in the main context; the head carries findings, the tail the caveats.
 const HANDBACK_CEILING = 4 * 1024;
 const HANDBACK_TAIL = 600;
-// A call's `answer` replaces the role's answer format; the cap keeps it a format, not a second task.
 const MAX_FORMAT = 400;
 
 const MAX_LISTED = 50;
 
-/**
- * The files a worker wrote into its output directory, as `name (bytes B)`, at most MAX_LISTED. Names
- * come from the worker: one with control characters is quoted so it cannot add lines to the result.
- */
 function listOutput(dir: string): string[] {
 	const files = (readdirSync(dir, { recursive: true }) as string[])
 		.filter((name) => statSync(join(dir, name)).isFile())
@@ -114,12 +96,8 @@ function initialActivity(
 	}));
 }
 
-// --- Worker process -------------------------------------------------------------------------------
-
 const HISTORY_KEY = Symbol.for("me-pi.delegate.history");
-// Background job ids (bg<n>) count here, across /reload, so ids never repeat within one Pi process.
 const JOB_COUNT_KEY = Symbol.for("me-pi.delegate.job-count");
-// The abort reason of a session shutdown (/reload, /new, /resume, /fork, handoff, exit).
 const SESSION_ENDED = "session ended";
 function piCommand(args: string[]): { command: string; args: string[] } {
 	if (process.env.PI_BIN) return { command: process.env.PI_BIN, args };
@@ -174,7 +152,6 @@ function runWorkerAttempt(
 			args: argv,
 			env: launch.env,
 			cwd,
-			// The prompt goes on stdin: no argv size limit, and a leading "-" or "@" is not parsed as an option.
 			stdin: prompt,
 			exitGraceMs: LIMITS.exitGraceMs,
 			onRecord: (event) => ledger.record(event),
@@ -207,7 +184,6 @@ function runWorkerAttempt(
 			() => ledger.stop(`timeout after ${budget.limitSecs}s`, ledger.parentFact("hard-timeout", "hard-time")),
 			timeoutMs,
 		);
-		// A session shutdown aborts with SESSION_ENDED; /delegate cancel and the turn's abort are a cancel.
 		const onAbort = () =>
 			ledger.stop(
 				signal.reason === SESSION_ENDED ? "session ended" : "cancelled",
@@ -234,7 +210,7 @@ async function runWorker(
 	let outDir: string | undefined;
 	if (job.output) {
 		try {
-			outDir = mkdtempSync(join(tmpdir(), "me-pi-delegate-out-")); // Mode 0700.
+			outDir = mkdtempSync(join(tmpdir(), "me-pi-delegate-out-"));
 		} catch (err: any) {
 			return {
 				requested: { model: run.model, thinking: run.thinking },
@@ -292,13 +268,11 @@ function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<boolean> {
 	});
 }
 
-// --- Result formatting ----------------------------------------------------------------------------
-
 function cap(text: string, bytes: number): string {
 	const buf = Buffer.from(text, "utf8");
 	if (buf.length <= bytes) return text;
 	let end = bytes;
-	while (end > 0 && (buf[end] & 0xc0) === 0x80) end--; // Never split a UTF-8 character.
+	while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
 	return `${buf.subarray(0, end).toString("utf8")}\n[answer truncated at ${bytes} bytes]`;
 }
 
@@ -306,7 +280,6 @@ const modelName = (r: RunResult) => r.requested.model ?? r.model ?? "session mod
 const label = (r: RunResult) =>
 	`[${modelName(r).split("/").pop()} @${r.requested.thinking}${r.web ? " web" : ""} $${costOf(r.usage).toFixed(4)} ${Math.round(r.ms / 1000)}s]`;
 
-// Full texts the main session may need but should not carry: truncated answers and round-1 answers.
 let savedCount = 0;
 export function saveFull(text: string): string {
 	try {
@@ -320,13 +293,11 @@ export function saveFull(text: string): string {
 	}
 }
 
-// The paths only: the main session copies or reads the drafts it needs.
 const filesLine = (r: RunResult) =>
 	r.outDir ? `\nFiles in ${r.outDir}: ${r.files?.length ? r.files.join(", ") : "none written"}` : "";
 
 const withoutOutput = ({ output: _output, ...rest }: RunResult) => rest;
 
-/** A run as the TUI shows it; `r` may be a run that has not reported yet. */
 function runView(
 	r: Pick<RunResult, "requested" | "web"> & Partial<RunResult>,
 	done: boolean,
@@ -352,7 +323,6 @@ function runView(
 	};
 }
 
-/** Cuts an answer past `HANDBACK_CEILING` to its head and tail, keeping the BLOCKED lines it cut (see `formatCutBlocked`) and a path to the rest. */
 function trimMiddle(answer: string): string {
 	const buf = Buffer.from(answer, "utf8");
 	if (buf.length <= HANDBACK_CEILING) return answer;
@@ -383,8 +353,6 @@ function rebuttalPrompt(task: string, own: RunResult, others: RunResult[]): stri
 		.join("\n\n");
 	return `Task:\n${task}\n\n## Round 2 (rebuttal)\nYou already answered this task in round 1. Your round-1 answer:\n\n${cap(own.output.trim(), ANSWER_CAP)}${filesLine(own)}\n\nOther workers answered the same task independently:\n\n${answers}\n\nCheck their evidence against yours with your tools where needed. Keep, revise, or retract each of your claims and point out errors in theirs. Carry forward every objection, yours or theirs, that is still open. Final answer in the format your system prompt or the task sets, then \`Changed: yes|no\` with the reason and, for each change, what changed and why.`;
 }
-
-// --- Tool -----------------------------------------------------------------------------------------
 
 function buildSchema() {
 	const model = {
@@ -461,18 +429,11 @@ export const PROMPT_GUIDELINES = [
 	"Set `background: true` for work that takes minutes while you keep going with the user; tell them the job id; do not wait, poll, or repeat the call.",
 ];
 
-/** The error for a call that still uses the removed `implement` role or its `check` parameter. */
 export const IMPLEMENT_REMOVED =
 	"the implement role and its `check` parameter were removed in @agmxyz/pi-workers 0.3.0: make the change yourself (the coordinator writes, checks, and commits), using scout or general for read-only help; see docs/delegate.md#migrating-from-implement";
 
 const SPEND_WARN_SHARE = 0.8;
 
-/**
- * Opt-in status for an external supervisor, which cannot see the coordinator's pane: `ME_PI_STATUS_LOG` gets one
- * line when a coordinator turn ends on a provider error (after Pi's own retries), and `ME_PI_SPEND_BUDGET_USD` warns,
- * there and in the UI, when the session's estimated spend (coordinator turns plus delegate workers) passes 80% and
- * then 100% of it. Pi-reported cost is an estimate, not the provider's counter. Returns the worker-spend sink.
- */
 function coordinatorStatus(pi: ExtensionAPI): (cost: number) => void {
 	const path = process.env.ME_PI_STATUS_LOG;
 	const budget = Number(process.env.ME_PI_SPEND_BUDGET_USD);
@@ -518,8 +479,6 @@ function coordinatorStatus(pi: ExtensionAPI): (cost: number) => void {
 }
 
 export default function (pi: ExtensionAPI) {
-	// Workers never get the tool, so delegation cannot nest; they only get the wrap-up budget, the secret-path
-	// block, and the output-directory write block.
 	if (isWorkerProcess()) {
 		registerWorker(pi);
 		return;
@@ -527,7 +486,6 @@ export default function (pi: ExtensionAPI) {
 	const addSpend = coordinatorStatus(pi);
 	let shutdown = new AbortController();
 	const running = new Set<Promise<unknown>>();
-	// For /delegate status: calls running now, and the last HISTORY_SIZE finished calls.
 	const active = new Map<string, ActiveCall>();
 	let activeCallCount = 0;
 	const ACTIVITY_WIDGET_KEY = "delegate-activity";
@@ -579,7 +537,6 @@ export default function (pi: ExtensionAPI) {
 		}
 		activityTui?.requestRender();
 	};
-	// Background jobs by id, for /delegate cancel and session shutdown.
 	const jobs = new Map<string, AbortController>();
 	const cancel = (id: string) => {
 		const job = jobs.get(id);
@@ -587,17 +544,14 @@ export default function (pi: ExtensionAPI) {
 		job.abort();
 		return `Cancelling background job ${id}.`;
 	};
-	// Shared by reloaded instances, like the worker groups, so /reload keeps it.
 	const shared = globalThis as any;
 	shared[HISTORY_KEY] ??= [];
 	const history: CallRecord[] = shared[HISTORY_KEY];
 	registerDelegateCommand(pi, { configPath, loadModelSet: () => loadModelSet(), history, active, cancel });
-	// Pi offers no hook before /reload or exit, so those still end background jobs unasked.
 	const confirmEndingJobs = async (ctx: any) => {
 		if (!jobs.size || !ctx?.hasUI) return;
 		const ids = [...jobs.keys()].join(", ");
 		const one = jobs.size === 1;
-		// No comes first so a reflexive Enter keeps the jobs; Escape keeps them too.
 		const end = `Yes, end ${one ? "it" : "them"}`;
 		const choice = await ctx.ui.select(
 			`${ids} still running in the background; leaving this session ends ${one ? "it" : "them"}.`,
@@ -630,7 +584,6 @@ export default function (pi: ExtensionAPI) {
 		renderCall: (args, theme, context) => renderCall(args, theme, context),
 		renderResult: (result, options, theme, context) => renderResult(result as any, options, theme, context),
 		parameters: buildSchema() as any,
-		// Pi validates arguments against the schema before execute, which knows neither the role nor `check`.
 		prepareArguments: (args: any) => {
 			if (args?.role === "implement" || args?.check !== undefined) throw new Error(IMPLEMENT_REMOVED);
 			return args;
@@ -659,7 +612,6 @@ export default function (pi: ExtensionAPI) {
 			if (output !== undefined && typeof output !== "boolean") return fail("output must be true or false");
 			if (background !== undefined && typeof background !== "boolean")
 				return fail("background must be true or false");
-			// A print or JSON run exits when its reply ends, which ends the job before its answer can arrive.
 			if (background && (ctx?.mode === "print" || ctx?.mode === "json"))
 				return fail(
 					`background: true is refused in ${ctx.mode} mode: the run exits when its reply ends, so the job's answer would be lost. Run it in the foreground: call delegate again without background and wait for the answer.`,
@@ -704,7 +656,6 @@ export default function (pi: ExtensionAPI) {
 				return fail(err.message);
 			}
 			const models = resolved.map((r) => r.model ?? "session model");
-			// Picked once per worker: progress, the widget, and the rebuttal round all reuse it.
 			const personas = resolved.map(() => pickPersona(role));
 			const busy = [...active.values()].reduce((sum, a) => sum + a.models.length, 0);
 			if (busy + resolved.length > MAX_RUNS)
@@ -712,7 +663,6 @@ export default function (pi: ExtensionAPI) {
 					`${busy} worker(s) already running; at most ${MAX_RUNS} run at once. Wait for a background answer or stop one with /delegate cancel <id>.`,
 				);
 			const callKey = `delegate-call-${++activeCallCount}`;
-			// The session this call belongs to: its shutdown stops the call and drops a background answer.
 			const ended = shutdown.signal;
 			const prompt = `Task:\n${task}`;
 			const call = async (
@@ -801,7 +751,6 @@ export default function (pi: ExtensionAPI) {
 						resolved,
 						personas,
 					);
-					// The runs to report, in request order; a failed round-2 run keeps its round-1 answer.
 					let shown: { run: RunResult; failedRound2?: RunResult }[] = round1.map((run) => ({ run }));
 					let round2: RunResult[] = [];
 					let note = "";
@@ -819,7 +768,6 @@ export default function (pi: ExtensionAPI) {
 									ok.filter((o) => o !== r),
 								),
 							);
-							// Each rebuttal remains on the same selected model and thinking level.
 							round2 = await round(
 								"Rebuttal",
 								prompts,
@@ -872,13 +820,11 @@ export default function (pi: ExtensionAPI) {
 						content: [
 							{ type: "text" as const, text: [...sections, footer.trim()].filter(Boolean).join("\n\n---\n\n") },
 						],
-						// The answers are in the view and the content; the rounds keep the rest for debugging.
 						details: {
 							round1: round1.map(withoutOutput),
 							round2: round2.map(withoutOutput),
 							view,
 						},
-						// A worker that died before its first reply reported no usage; Pi reads cost.total from any usage it is given.
 						...(usage.cost && { usage: usage as any }),
 						isError: failed,
 					};
@@ -892,23 +838,19 @@ export default function (pi: ExtensionAPI) {
 				return call(callKey, signal, onUpdate);
 			}
 
-			// The turn's abort does not stop a background job; /delegate cancel and session shutdown do.
 			shared[JOB_COUNT_KEY] = (shared[JOB_COUNT_KEY] ?? 0) + 1;
 			const id = `bg${shared[JOB_COUNT_KEY]}`;
 			const controller = new AbortController();
 			jobs.set(id, controller);
 			const deliver = (text: string, details: unknown, isError: boolean) => {
-				// After shutdown the session that asked is gone; its answer has nowhere to go.
 				if (ended.aborted) return;
 				pi.sendMessage(
 					{
 						customType: "delegate",
 						content: `Background delegate job ${id}${isError ? " failed" : ""}:\n\n${text}`,
 						display: true,
-						// The renderer's job line reads these; evals/score.ts reads the view.
 						details: { ...(details as object), job: id, failed: isError },
 					},
-					// A cancelled job reports without starting a turn: the user stopped it.
 					{ triggerTurn: !controller.signal.aborted, deliverAs: "followUp" },
 				);
 			};

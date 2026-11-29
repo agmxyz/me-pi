@@ -6,7 +6,6 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-// Watches read and write files and spawn processes: keep HOME, TMPDIR and the agent dir in a temp dir.
 const ROOT = mkdtempSync(join(tmpdir(), "watch-test-"));
 process.env.HOME = ROOT;
 process.env.TMPDIR = ROOT;
@@ -21,7 +20,6 @@ const INTERVAL = 1000;
 let dirs = 0;
 const fresh = () => mkdtempSync(join(ROOT, `case-${dirs++}-`));
 
-// A fake process table: `table.set(pid, lstart | "gone" | { error })`; a pid not in it is gone.
 function fakePs() {
 	const table = new Map<number, Ps>();
 	const calls: number[] = [];
@@ -32,7 +30,6 @@ function fakePs() {
 	return { table, calls, ps };
 }
 
-// Register against a fake Pi. `branch` is the session's entries; `appendEntry` adds to it, as Pi does.
 function setup({ mode = "tui", branch = [] as any[], ps = fakePs().ps, cwd = fresh() } = {}) {
 	let tool: any;
 	const handlers: Record<string, ((event: any, ctx: any) => unknown)[]> = {};
@@ -75,7 +72,6 @@ function setup({ mode = "tui", branch = [] as any[], ps = fakePs().ps, cwd = fre
 	};
 }
 
-// Let a tick's pending `ps` and file reads settle.
 const settle = async () => {
 	for (let i = 0; i < 5; i++) await new Promise((done) => setImmediate(done));
 };
@@ -130,13 +126,11 @@ test("duration and label: short forms, and a label loses ANSI codes and newlines
 	assert.equal(sanitizeLabel("a\u001b(Bb\u001b"), "ab", "a charset switch and a lone ESC");
 });
 
-// A real wrapper as the design's launcher writes it: its pid file, a progress file, and `$?` into the exit file.
 async function wrapper(dir: string, body: string) {
 	const child = spawn("sh", ["-c", `echo $$ > pid; ${body}; echo $? > exit`], { cwd: dir, stdio: "ignore" });
 	for (let i = 0; i < 100 && !existsSync(join(dir, "pid")); i++) await sleep(10);
 	return { child, pid: Number(readFileSync(join(dir, "pid"), "utf8")) };
 }
-// The real `ps`, counting finished calls: `checked(n)` waits until n calls have returned and the check settled.
 function realPs() {
 	let finished = 0;
 	const ps = async (pid: number) => {
@@ -300,7 +294,6 @@ test("a ps failure shows the watch as unchecked, and an unreadable progress file
 	table.set(2, { lstart: START });
 	await s.watch({ label: "a", pid: 1, progress: "dir-not-file" });
 	await s.watch({ label: "b", pid: 2 });
-	// Reading a directory as the progress file throws EISDIR.
 	mkdirSync(join(dir, "dir-not-file"));
 	table.set(2, { error: "ps: operation not permitted" });
 	t.mock.timers.tick(INTERVAL);
@@ -327,7 +320,6 @@ test("a death whose first miss was on session_start adds its message without sta
 	table.set(42, { lstart: START });
 	await s.watch({ label: "sweep", pid: 42 });
 	await s.fire("session_shutdown");
-	// The machine rebooted and the pid was reused: another start time.
 	table.set(42, { lstart: "Fri Nov 27 09:00:00 2026" });
 	const again = setup({ ps, branch: s.branch });
 	await again.start("resume");
@@ -532,7 +524,6 @@ test("the footer sanitises labels and puts ended watches first", async (t) => {
 	assert.match(s.footer() ?? "", /^✓ sweep exit 0 · \d+s {2}⏵ build now · \d+s$/);
 });
 
-// A Pi JSON event stream as `pi -p --mode json` writes it: one event per line.
 const toolStart = (id: string, toolName: string, args: Record<string, unknown>) =>
 	`${JSON.stringify({ type: "tool_execution_start", toolCallId: id, toolName, args })}\n`;
 const delta = (text: string) =>
@@ -630,27 +621,22 @@ test("a stream shows the last tool and its age in the footer, and changes at the
 	t.mock.timers.tick(INTERVAL);
 	await settle();
 	assert.match(s.footer() ?? "", /^⏵ t181 · read docs\/watch\/design\.md \d+s ago · \d+s$/);
-	// A new call followed by more than a megabyte of deltas within one check is still found.
 	appendFileSync(stream, toolStart("2", "bash", { command: "npm run check" }) + delta("d".repeat(3 * MiB)));
 	t.mock.timers.tick(INTERVAL);
 	await settle();
 	assert.match(s.footer() ?? "", /^⏵ t181 · bash npm run check \d+s ago · \d+s$/);
-	// Deltas with no tool call and a half-written line keep the last call seen.
 	appendFileSync(stream, `${delta("e".repeat(1000))}{"type":"message_upd`);
 	t.mock.timers.tick(INTERVAL);
 	await settle();
 	assert.match(s.footer() ?? "", /^⏵ t181 · bash npm run check \d+s ago · \d+s$/);
-	// More was appended than one read takes, with no call in it: a newer call may be unread, so no age.
 	appendFileSync(stream, `ate"}\n${delta("f".repeat(STREAM_MAX_READ + 10))}`);
 	t.mock.timers.tick(INTERVAL);
 	await settle();
 	assert.match(s.footer() ?? "", /^⏵ t181 · \? bash npm run check · \d+s$/);
-	// A rewritten (shorter) stream drops the old call and is read as new.
 	writeFileSync(stream, delta("fresh run"));
 	t.mock.timers.tick(INTERVAL);
 	await settle();
 	assert.match(s.footer() ?? "", /^⏵ t181 · \d+s$/);
-	// A removed stream drops it too; a call in a new file seen after that is dated from the check that read it.
 	appendFileSync(stream, toolStart("3", "grep", { path: "src" }));
 	t.mock.timers.tick(INTERVAL);
 	await settle();
@@ -663,7 +649,6 @@ test("a stream shows the last tool and its age in the footer, and changes at the
 	t.mock.timers.tick(INTERVAL);
 	await settle();
 	assert.match(s.footer() ?? "", /^⏵ t181 · ls \. \d+s ago · \d+s$/);
-	// A shorter replacement read in one check may hold a call of any age: no age.
 	writeFileSync(stream, toolStart("", "rg", { path: "y" }));
 	t.mock.timers.tick(INTERVAL);
 	await settle();
@@ -726,7 +711,6 @@ test("after /reload and /tree a watch with a stream shows the last tool again, w
 	assert.match(again.footer() ?? "", /^⏵ t181 · edit x\.ts · \d+s$/);
 	await again.fire("session_tree");
 	assert.match(again.footer() ?? "", /^⏵ t181 · edit x\.ts · \d+s$/);
-	// A call before the last read's cap is not found after /reload; the footer says it does not know.
 	appendFileSync(join(dir, "stream.jsonl"), delta("d".repeat(STREAM_MAX_READ)));
 	await again.fire("session_shutdown");
 	const third = setup({ ps, branch: s.branch, cwd: dir });

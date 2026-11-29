@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 const root = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const workers = JSON.parse(readFileSync(new URL("../packages/pi-workers/package.json", import.meta.url), "utf8"));
 const workerExtensions = ["extensions/delegate.ts", "extensions/guard.ts", "extensions/skill.ts"];
-// Rig-only extensions: the root package loads them; pi-workers does not publish them.
 const rigExtensions = [
 	"extensions/steps.ts",
 	"extensions/watch.ts",

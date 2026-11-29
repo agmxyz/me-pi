@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-// The command writes Pi settings: keep HOME, TMPDIR and the agent dir in a temp dir, never the real ~/.pi.
 const ROOT = mkdtempSync(join(tmpdir(), "autocompact-test-"));
 const AGENT = join(ROOT, "agent");
 const PROJECT = join(ROOT, "project");
@@ -35,7 +34,6 @@ function reset(global?: object, project?: object) {
 	if (project) writeFileSync(PROJECT_FILE, JSON.stringify(project));
 }
 const readGlobal = () => JSON.parse(readFileSync(GLOBAL, "utf8"));
-// The session's settings as Pi loaded them at startup: a snapshot, not re-read from disk.
 const sessionSettings = () => SettingsManager.create(PROJECT, AGENT).getSettings();
 
 async function run(
@@ -107,7 +105,6 @@ test("a threshold under the 60,000-token floor is refused with the reason", asyn
 	const result = await run("40", { model: { provider: "local", id: "small", contextWindow: 128_000 } });
 	assert.match(result.text, /Not set: 40% of local\/small's 128,000-token window is 51,200 tokens, under the 60,000/);
 	assert.deepEqual(readGlobal(), { theme: "dark" });
-	// 50% of the same window is 64,000 tokens, over the floor.
 	assert.match(
 		(await run("50", { model: { provider: "local", id: "small", contextWindow: 128_000 } })).text,
 		/Saved 50%/,
@@ -174,13 +171,11 @@ test("when idle, the reload is offered with No first, and runs only on Yes", asy
 	assert.equal(accepted.reloads, 1);
 	assert.match(accepted.text, /Saved 50%[\s\S]*Reloading to make it active\.$/);
 	assert.doesNotMatch(accepted.text, /Not active yet/);
-	// Saved earlier but declined: asking again offers the reload again.
 	const again = await run("50", { settings: {} });
 	assert.match(again.text, /^50% for anthropic\/claude-opus was already saved in .*\.\n/);
 	assert.doesNotMatch(again.text, /already at/);
 	assert.match(again.text, /Not active yet: this session still compacts at 98%/);
 	assert.equal(again.selects.length, 1);
-	// A bare /autocompact only reports.
 	assert.deepEqual((await run("")).selects, []);
 	const failed = await run("auto", {
 		choose: "Yes, reload now",
@@ -272,7 +267,6 @@ test("a reserve not below the window is described as compacting on every turn", 
 		result.text,
 		/compacts on every turn \(its reserve of 1,500,000 tokens is not below its 1,000,000-token window\), from compaction\.reserveTokens/,
 	);
-	// No negative number or "0% (above" in the reply; the settings path is left out, since its random temp suffix can hold "-<digit>".
 	assert.doesNotMatch(result.text.replaceAll(ROOT, "<root>"), /-\d|0% \(above/);
 	assert.equal(compactionLabel({ compaction: { reserveTokens: 1_500_000 } }, OPUS), "auto every turn");
 	assert.equal(compactionLabel({ compaction: { reserveTokens: 1_000_000 } }, OPUS), "auto every turn");
@@ -290,7 +284,6 @@ test("the write fails loudly when Pi's lock does not run the update, and writes 
 	await assert.rejects(writeGlobalReserve(manager, KEY, 500_000), /settings lock returned without running the update/);
 	manager.storage = {};
 	await assert.rejects(writeGlobalReserve(manager, KEY, 500_000), /no settings storage to lock/);
-	// An async lock is awaited, so its result is reported, not lost.
 	let written: string | undefined;
 	manager.storage = {
 		withLock: async (_scope: string, fn: (current: string | undefined) => string | undefined) => {

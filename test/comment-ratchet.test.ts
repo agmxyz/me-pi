@@ -56,6 +56,22 @@ test("deleteComments deletes only the comments it is given", () => {
 	assert.equal(commentsIn("a.ts", stripped).length, 3);
 });
 
+test("deleteComments keeps tokens apart, keeps CRLF endings, and handles a last line with no newline", () => {
+	const strip = (source: string) => deleteComments(source, commentsIn("a.ts", source));
+	assert.equal(strip("const a = typeof/* x */b;\n"), "const a = typeof b;\n");
+	assert.equal(strip("const a = 1; // x\r\n// y\r\nconst b = 2;\r\n"), "const a = 1;\r\nconst b = 2;\r\n");
+	assert.equal(strip("const a = 1;\n// last"), "const a = 1;\n");
+	assert.equal(strip("const a = 1; /* x */ /* y */\n"), "const a = 1;\n");
+});
+
+test("commentsIn reports offsets that slice the source after non-ASCII text", () => {
+	const source = "const a = '\u00e9\u{1F600}'; // caf\u00e9\n";
+	const [comment] = commentsIn("a.ts", source);
+	assert.equal(source.slice(comment!.start, comment!.end), "// caf\u00e9");
+	assert.equal(comment!.text, "// caf\u00e9");
+	assert.equal(deleteComments(source, [comment!]), "const a = '\u00e9\u{1F600}';\n");
+});
+
 test("violations reports a file above its baseline, a new file with comments, and a baseline above the count", () => {
 	const counts = countByFile(commentsIn("grew.ts", "// a\n// b\n").concat(commentsIn("new.ts", "// a\n")));
 	const problems = violations(

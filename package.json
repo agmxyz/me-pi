@@ -13,6 +13,8 @@
     "check": "npm run lint && npm run comments && npm run typecheck && npm test && ./test/install.test.sh && git --no-pager diff --check HEAD",
     "lint": "biome check --error-on-warnings .",
     "fix": "biome check --error-on-warnings --write .",
+    "comments": "node scripts/comment-ratchet.ts check",
+    "comments:update": "node scripts/comment-ratchet.ts update",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts"
   },

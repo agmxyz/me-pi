@@ -120,7 +120,6 @@ test("timer retries after coordinator returns when dialog closes", () => {
 	assert.deepEqual(timerDecision(base), { action: "send", misses: 0, tries: 1, late: false });
 });
 
-// Every effect goes through a fake runner; files live under a temp dir, never the real ~/.pi or this checkout.
 const ROOT = mkdtempSync(join(tmpdir(), "batch-chief-test-"));
 process.env.HOME = ROOT;
 process.env.TMPDIR = ROOT;
@@ -140,10 +139,6 @@ const RULES = JSON.stringify([
 
 let fixtures = 0;
 
-/**
- * A run fixture: a repo directory, a fake runner for git, gh and the clock, and the run's files. `entry` is the
- * helper's `main`, or that of a copy of the skill directory.
- */
 function fixture(entry = main) {
 	const dir = join(ROOT, `f${fixtures++}`);
 	const repo = join(dir, "repo");
@@ -154,7 +149,6 @@ function fixture(entry = main) {
 	const state = {
 		rules: ok(RULES) as Result,
 		prs: {} as Record<string, object>,
-		/** Per-command-line answers that win over the defaults below. */
 		exec: {} as Record<string, Result | (() => Result)>,
 		timers: [] as { dir: string; ticket: string; deadline: string }[],
 		timerPid: 99999999,
@@ -179,7 +173,6 @@ function fixture(entry = main) {
 			if (line === "git status --porcelain") return ok("");
 			if (args[0] === "--version") return ok(`${cmd} 1.0\n`);
 			if (line === "gh api repos/{owner}/{repo}/rules/branches/main") return state.rules;
-			// origin's base is where the main checkout is, and no other remote branch is left.
 			if (line === "git ls-remote origin refs/heads/main") return ok(`${SHA}\trefs/heads/main\n`);
 			if (/^git ls-remote origin refs\/heads\/\S+$/.test(line)) return ok("");
 			const view = /^gh pr view (\S+) --json /.exec(line);
@@ -234,7 +227,6 @@ function fixture(entry = main) {
 			"--deadline",
 			"20",
 		);
-	/** Appends an event the way `gate` or `merge` would, so rows can start GATED without those commands. */
 	const append = (event: object) => appendFileSync(join(runDir(), "events.jsonl"), `${JSON.stringify(event)}\n`);
 	return { dir, repo, run, runDir, events, at, brief, report, preflight, launch, append, calls, state, runner };
 }
@@ -251,7 +243,6 @@ function assertRefused(result: { code: number; out: string }, ...parts: string[]
 	for (const part of parts) assert.ok(result.out.includes(part), `${JSON.stringify(result.out)} lacks ${part}`);
 }
 
-/** The status line of row `n`, e.g. `#5 RUNNING(task)`. */
 function rowLine(f: Fixture, n: number | string) {
 	const out = assertOk(f.run("status"));
 	const line = out.split("\n").find((l) => l.startsWith(`#${n} `));
@@ -259,7 +250,6 @@ function rowLine(f: Fixture, n: number | string) {
 	return line;
 }
 
-/** Launches #5, reports it DONE at 10:05 and gates it at HEAD via an appended `gate` event. */
 function gated(f: Fixture, ...preflightExtra: string[]) {
 	assertOk(f.preflight("5,6", ...preflightExtra));
 	assertOk(f.launch(5));
@@ -1058,13 +1048,9 @@ test("an invalid or repeated row id is refused", () => {
 	}
 });
 
-// ---------------------------------------------------------------------------------------------------------------
-// Effect commands: gate, merge, prompt, cleanup.
-
 const PASSED = [{ __typename: "CheckRun", name: "check", status: "COMPLETED", conclusion: "SUCCESS" }];
 const ok = (stdout = ""): Result => ({ code: 0, stdout, stderr: "" });
 
-/** A PR for #5 that passes every fetched fact of the gate at HEAD. */
 function goodPr(over: object = {}) {
 	return {
 		number: 12,
@@ -1081,7 +1067,6 @@ function goodPr(over: object = {}) {
 	};
 }
 
-/** Launches #5 and reports it DONE; its worktree is clean and its tip is HEAD. */
 function reported(f: Fixture) {
 	assertOk(f.preflight());
 	assertOk(f.launch(5));
@@ -1160,7 +1145,6 @@ test("gate on a label row skips the closing-keyword check and says so", () => {
 	assert.match(rowLine(f, "release"), new RegExp(`^#release GATED\\(${HEAD}\\)`));
 });
 
-/** A gated #5 with a merge approval in the user's words. */
 function approvedGated(f: Fixture, ...preflightExtra: string[]) {
 	gated(f, ...preflightExtra);
 	f.state.prs["feat/t5"] = goodPr();
@@ -1276,7 +1260,6 @@ test("merge records no MERGED when GitHub does not say merged, and refuses to re
 	assert.deepEqual(mergeCalls(f), [MERGE_CALL]);
 });
 
-/** Pane `w1:p<n>` runs Pi (or only a shell when not live) and shows `screen`. */
 function pane(f: Fixture, n: number, live: boolean, screen = "> ") {
 	const id = `w1:p${n}`;
 	const procs = live ? [{ argv0: "pi", name: "node", pid: 4242 }] : [{ argv0: "-zsh", name: "zsh", pid: 41 }];
@@ -1329,13 +1312,9 @@ test("prompt is refused on a dead pane", () => {
 	assert.ok(!f.calls.some((c) => c.startsWith("herdr agent prompt")));
 });
 
-// ---------------------------------------------------------------------------------------------------------------
-// The coordinator contract, written by `contract` from CONTRACT.md.
-
 const SKILL_DIR = join(import.meta.dirname, "../skills/batch-chief");
 const CONTRACT_SOURCE = readFileSync(join(SKILL_DIR, "CONTRACT.md"), "utf8");
 
-/** The backticked `<...>` tokens in the first column of CONTRACT.md's table headed `| <first> |`. */
 function tablePlaceholders(source: string, first = "Placeholder"): string[] {
 	const lines = source.split("\n");
 	const start = lines.findIndex((l) => l.startsWith(`| ${first} |`));
@@ -1347,7 +1326,6 @@ function tablePlaceholders(source: string, first = "Placeholder"): string[] {
 
 const CONTRACT_ARGS = ["--lenses", "code-review Standards and Spec", "--skill", "implement-me-pi", "--setup", "npm ci"];
 
-/** Records a push approval for #5 in the user's words, launches #5, and answers its worktree's merge-base. */
 function contractable(f: Fixture) {
 	assertOk(f.preflight());
 	f.at("10:01");
@@ -1412,7 +1390,6 @@ test("contract keeps local writes bounded and external writes conditional on rec
 	const task = written.split("\n## Task\n")[1].split("\n## Authorised")[0];
 	const authorised = written.split("\n## Authorised (by the user, in the chief session)\n")[1].split("\n## Rules")[0];
 	const rules = written.split("\n## Rules for this run\n")[1].split("\n## Sequence\n")[0];
-	// Regression evidence for the boundary, not a substitute for H judgement of Task/Authorised/Rules together.
 	assert.ok(
 		task.includes(
 			"External writes are permitted only where explicitly covered by recorded user approvals in the Authorised section.",
@@ -1458,7 +1435,6 @@ test("contract keeps local writes bounded and external writes conditional on rec
 });
 
 test("contract names its stop conditions as BLOCKED reasons for the coordinator skill's closed list", () => {
-	// implement-me-pi stops only for its closed list; reason (4) is a stop condition the contract names itself.
 	assert.match(CONTRACT_SOURCE, /its stop conditions below count as BLOCKED reasons/);
 	assert.match(CONTRACT_SOURCE, /ground, loop until the check is green on a committed tree, review, report/);
 	assert.doesNotMatch(CONTRACT_SOURCE, /step 1 would ask|implement, commit, reconcile/);
@@ -1650,7 +1626,6 @@ test("contract is written only between launch and the row's next event, and rewr
 	assert.ok(readFileSync(path, "utf8").includes("with every lens: evolvability."));
 });
 
-/** A fixture whose helper is a copy of batch.ts beside `source` as its CONTRACT.md. */
 async function withContract(source: string) {
 	assert.notEqual(source, CONTRACT_SOURCE, "the copy changes nothing");
 	const copy = mkdtempSync(join(ROOT, "skill-copy-"));
@@ -1804,10 +1779,6 @@ test("SKILL.md step 4 writes a live check's result into the PR body before or af
 	);
 });
 
-/**
- * A MERGED #5 and a launched, then DROPPED #6, each with a worktree on disk and a pane that runs Pi
- * until `/quit` is sent. Clears the recorded calls.
- */
 function cleanable(f: Fixture, ...preflightExtra: string[]) {
 	approvedGated(f, ...preflightExtra);
 	assertOk(f.launch(6));
@@ -1885,9 +1856,6 @@ test("cleanup leaves a dirty worktree and lists it, and removes a clean one with
 	assert.doesNotMatch(out, /Resources left:[\s\S]*#6 worktree/);
 });
 
-// ---------------------------------------------------------------------------------------------------------------
-// Review fixes.
-
 test("status lists gate on a REPORTED row and merge on a GATED row, and neither elsewhere", () => {
 	const f = fixture();
 	assertOk(f.preflight());
@@ -1954,7 +1922,6 @@ test("cleanup of a row whose pane is already gone removes the worktree and close
 	const out = assertOk(f.run("cleanup"));
 	const effects = f.calls.filter((c) => EFFECT.test(c));
 	assert.deepEqual(
-		// The random temp root can hold "t5" and would let #6's calls in (#170), so it is left out.
 		effects.filter((c) => {
 			const bare = c.replaceAll(ROOT, "<root>");
 			return bare.includes(r5.id) || bare.includes("t5");
@@ -2058,7 +2025,6 @@ test("a report whose Status line is still the template placeholder is not a repo
 
 test("SKILL.md marks a coordinator's pane unattended before it starts Pi there, and CONTRACT.md quotes guard's refusal", async () => {
 	const skill = readFileSync(join(import.meta.dirname, "../skills/batch-chief/SKILL.md"), "utf8");
-	// The status log path is the one `status` reads (statusLogPath in batch.ts).
 	const exported = skill.indexOf(
 		'herdr pane run <pane> "export ME_PI_UNATTENDED=1 ME_PI_STATUS_LOG=<run dir>/status-<n>.log"',
 	);
@@ -2086,7 +2052,6 @@ test("SKILL.md marks a coordinator's pane unattended before it starts Pi there, 
 		else process.env.ME_PI_UNATTENDED = before;
 	}
 	assert.equal(result?.block, true, "guard did not refuse in an unattended session");
-	// CONTRACT.md quotes the refusal up to its first sentence's end, with the risk elided.
 	const refusal = result!.reason!.replace(/^Blocked \([^)]*\)/, "Blocked (...)");
 	const quoted = refusal.slice(0, refusal.indexOf(". "));
 	assert.ok(quoted.startsWith("Blocked (...): "), refusal);
@@ -2099,9 +2064,6 @@ test("SKILL.md marks a coordinator's pane unattended before it starts Pi there, 
 		/such a refusal is reported .*never retried or rerouted through another tool, worker or path/,
 	);
 });
-
-// ---------------------------------------------------------------------------------------------------------------
-// The current run pointer and format versions.
 
 const currentPointer = (f: Fixture) => join(`${f.repo}.worktrees`, ".batch", "current");
 
@@ -2153,7 +2115,6 @@ test("cleanup --dry-run never removes current", () => {
 	assert.ok(existsSync(currentPointer(f)), "dry run removed current");
 });
 
-/** Rewrites the current run's preflight to `version` and replaces its later events with `rest`. */
 function otherVersion(f: Fixture, version: number, rest: object[]) {
 	const path = join(f.runDir(), "events.jsonl");
 	const [first] = f.events();
@@ -2297,7 +2258,6 @@ test("a cleanup whose current pointer cannot be removed still returns its output
 	const f = fixture();
 	const [, r6] = cleanable(f);
 	f.state.exec["git rev-parse --verify --quiet refs/heads/feat/t6"] = { code: 1, stdout: "", stderr: "" };
-	// The last effect turns current into a directory, which unlink refuses whoever runs the test.
 	f.state.exec[`herdr pane close ${r6.id}`] = () => {
 		rmSync(currentPointer(f));
 		mkdirSync(currentPointer(f));
@@ -2312,7 +2272,6 @@ test("a cleanup whose current pointer cannot be removed still returns its output
 	assert.ok(existsSync(currentPointer(f)));
 });
 
-/** Makes the frozen `fixtures/batch-chief/<name>.jsonl` the current run `golden-<name>`; returns its text and batch dir. */
 function goldenRun(f: Fixture, name: string) {
 	const golden = readFileSync(join(import.meta.dirname, `fixtures/batch-chief/${name}.jsonl`), "utf8");
 	const batch = join(`${f.repo}.worktrees`, ".batch");
@@ -2356,8 +2315,6 @@ test("golden: a frozen version-1 events.jsonl rebuilds to the same rows", () => 
 	assert.ok(ledger.includes("`/golden/repo`, base `main` at `1111111111111111111111111111111111111111`"), ledger);
 });
 
-// Generated once by running preflight --live, launch, report, an appended gate, approve --question, live --result and
-// merge through this file's fake runner, with the fixture dir replaced by /golden; frozen since.
 test("golden: a frozen version-2 events.jsonl with live checks rebuilds to the same rows", () => {
 	const f = fixture();
 	const { golden, batch } = goldenRun(f, "v2-events");
@@ -2397,10 +2354,6 @@ test("a version-1 run has no live check: live commands refuse and record nothing
 	assert.equal(readFileSync(join(batch, "golden-v1-events", "events.jsonl"), "utf8"), golden);
 });
 
-// ---------------------------------------------------------------------------------------------------------------
-// Cleanup of the run's scratch and live clones, and what it lists for the user.
-
-/** A `cleanable` fixture whose #6 branch is already gone, so cleanup leaves no resource and the run can end. */
 function finishable(...preflightExtra: string[]) {
 	const f = fixture();
 	const rows = cleanable(f, ...preflightExtra);
@@ -2408,7 +2361,6 @@ function finishable(...preflightExtra: string[]) {
 	return Object.assign(f, { rows });
 }
 
-/** Writes `text` at `path`, creating its directories. */
 function put(path: string, text = "x") {
 	mkdirSync(join(path, ".."), { recursive: true });
 	writeFileSync(path, text);
@@ -2546,7 +2498,6 @@ test("cleanup that cannot read scratch after the coordinators quit reports the p
 	const [, r6] = f.rows;
 	const dir = f.runDir();
 	put(join(dir, "scratch", "5", "notes.txt"));
-	// The last effect of the last row: from here on the run directory cannot be searched.
 	f.state.exec[`herdr pane close ${r6.id}`] = () => {
 		chmodSync(dir, 0o600);
 		return ok();
@@ -2614,12 +2565,8 @@ test("CONTRACT.md puts all scratch in <scratch>, a placeholder of the table, and
 	assert.match(contract, /## Scratch paths left\n- <path outside `<scratch>`>, or none/);
 });
 
-// ---------------------------------------------------------------------------------------------------------------
-// Live checks: declared at preflight, run by the chief from a clone, recorded against the gated SHA.
-
 const LIVE_PASS = ["live", "5", "--result", "pass", "--evidence", "curl showed the new header"];
 
-/** The status lines under row `n`, up to the next row. */
 function rowDetails(f: Fixture, n: number | string) {
 	const lines = assertOk(f.run("status")).split("\n");
 	const at = lines.findIndex((l) => l.startsWith(`#${n} `));
@@ -2831,13 +2778,9 @@ test("preflight writes version 2, reads a finished version-1 run, and refuses a 
 	assertRefused(owing.preflight(), "still owes a live check: #5", "batch.ts live 5 --result");
 });
 
-// ---------------------------------------------------------------------------------------------------------------
-// The chief and `batch-chief` never supervise one repo together (#193).
-
 const CHIEF_SCRIPT = join(import.meta.dirname, "../skills/chief/chief.ts");
 const CHIEF_STATE = `${process.execPath} ${CHIEF_SCRIPT} state`;
 
-/** Writes a chief log beside the fixture's repo: one task per entry, with the events that follow its `task-added`. */
 function chiefLog(f: Fixture, tasks: Record<string, object[]>) {
 	const dir = join(`${f.repo}.worktrees`, ".chief");
 	mkdirSync(dir, { recursive: true });
@@ -2847,7 +2790,6 @@ function chiefLog(f: Fixture, tasks: Record<string, object[]>) {
 	writeFileSync(join(dir, "events.jsonl"), lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
 }
 
-/** The chief's own script reads its log, in a real git checkout: what `preflight` asks is what `state` answers. */
 function withRealChief(f: Fixture) {
 	spawnSync("git", ["init", "-q", "-b", "main", f.repo]);
 	f.state.exec[CHIEF_STATE] = () => {
@@ -2883,10 +2825,8 @@ const chiefStarted = {
 test("preflight is refused while a chief task has a run that is not over, with no chief lease held", () => {
 	const reaches: [state: string, events: (repo: string) => object[]][] = [
 		["LAUNCHING", (repo) => [chiefLaunch(repo)]],
-		// Its processes are gone and nothing recorded its end: no session is the chief to reconcile it.
 		["RUNNING", (repo) => [chiefLaunch(repo), chiefStarted]],
 		["STOPPING", (repo) => [chiefLaunch(repo), chiefStarted, { type: "cancel" }]],
-		// A run whose wrapper is a process that is running.
 		["RUNNING", (repo) => [chiefLaunch(repo), { ...chiefStarted, wrapper: THIS_PROCESS }]],
 	];
 	for (const [state, events] of reaches) {
@@ -2903,7 +2843,6 @@ test("preflight is refused while a chief task has a run that is not over, with n
 });
 
 test("preflight is taken when the chief has no state, or no task with a run that is not over", () => {
-	// No chief state: the chief's script is not asked.
 	const none = fixture();
 	assertOk(none.preflight());
 	assert.ok(!none.calls.includes(CHIEF_STATE));
@@ -2921,7 +2860,6 @@ test("preflight is refused when the chief's state is there and cannot be read, n
 	chiefLog(f, { t: [] });
 	const log = join(`${f.repo}.worktrees`, ".chief", "events.jsonl");
 	const unread = `refused: the repo has chief state (${log}), and whether a chief task has a live run could not be read: `;
-	// The script is missing (a copy of this skill alone), fails, or answers something else.
 	assertRefused(f.preflight(), `${unread}fake runner: unexpected ${CHIEF_STATE}`);
 	f.state.exec[CHIEF_STATE] = { code: 2, stdout: "error: events.jsonl:2 holds an event\n", stderr: "" };
 	assertRefused(f.preflight(), `${unread}error: events.jsonl:2 holds an event`);
@@ -2940,13 +2878,11 @@ test("a chief run reserved while preflight was reading the rules is seen once th
 		withRealChief(f);
 		const pointer = join(`${f.repo}.worktrees`, ".batch", "current");
 		if (earlier) {
-			// A finished run before it: its pointer is put back.
 			assertOk(f.preflight("9"));
 			assertOk(f.run("event", "9", "drop", "--user", "drop it"));
 			f.at("10:30");
 		}
 		const before = earlier ? readFileSync(pointer, "utf8") : undefined;
-		// The chief's log has no state when preflight first looks, and a launch by the time it has asked GitHub.
 		f.state.exec["gh api repos/{owner}/{repo}/rules/branches/main"] = () => {
 			chiefLog(f, { busy: [chiefLaunch(f.repo)] });
 			return f.state.rules;
@@ -2966,7 +2902,6 @@ test("cleanup clears only its own run's pointer: one a preflight has made anothe
 	assertOk(f.preflight("9"));
 	assertOk(f.run("event", "9", "drop", "--user", "drop it"));
 	const pointer = join(`${f.repo}.worktrees`, ".batch", "current");
-	// Another run becomes the current one while this cleanup is looking at what its own left.
 	f.state.exec["git ls-remote origin refs/heads/main"] = () => {
 		writeFileSync(pointer, "a-later-run\n");
 		return { code: 0, stdout: `${SHA}\trefs/heads/main\n`, stderr: "" };

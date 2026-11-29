@@ -1,8 +1,3 @@
-/**
- * Manual A/B eval: real implementation tasks, each run by a coordinator with the `implement` worker (arm A) and by one
- * that edits directly (arm B), each in a fresh isolated Pi. Outcomes are measured from the worktree, not the agent's
- * report. Real model calls and real spend; never part of `npm run check`. See evals/ab/README.md.
- */
 import { execFileSync, spawn } from "node:child_process";
 import {
 	appendFileSync,
@@ -57,7 +52,6 @@ import { completeLines, sessionSpend } from "./score.ts";
 
 const HERE = dirname(new URL(import.meta.url).pathname);
 const WATCH_MS = 20_000;
-/** A coordinator that has written no session log this long after its prompt would leave the cap blind. */
 const NO_LOG_MS = 3 * 60_000;
 
 const { values: opt } = parseArgs({
@@ -99,9 +93,7 @@ const timeoutMs = positive("timeout-min", opt["timeout-min"]!) * 60_000;
 if (!opt["dry-run"] && !opt.auth)
 	throw new Error("--auth <eval auth.json> is required for a real run; use --dry-run without one");
 
-/** Synthetic targets (fixture plus the task's base overlay), built once per sweep and removed at the end. */
 const targets = mkdtempSync(join(tmpdir(), "me-pi-ab-targets-"));
-// A fixed identity and no user config, so the target's first commit, the attempts' base, is the same every sweep.
 const targetEnv = {
 	HOME: targets,
 	PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -135,7 +127,6 @@ const taskIds = tasks.map((t) => t.id);
 const dup = taskIds.find((id, i) => taskIds.indexOf(id) !== i);
 if (dup) throw new Error(`--task: task id ${dup} given twice`);
 const taskById = new Map(tasks.map((t) => [t.id, t]));
-// A matrix task's pool keeps these skills; scout and worker become the attempt's coordinator.
 const basePool = JSON.parse(readFileSync(join(HERE, "pools", "codex.json"), "utf8")) as Pool;
 const seats = new Map(tasks.map((t) => [t.id, seatsOf(t, basePool)]));
 const seatOf = (task: Task, c: Coordinator) =>
@@ -160,7 +151,6 @@ const out = resolve(
 		),
 );
 const artifacts = out.replace(/\.jsonl$/, "");
-// pi-live.sh reads its settle timeout from the env it inherits; the runner's own timer stops Pi at the same bound.
 process.env.PI_LIVE_TIMEOUT = String(Math.ceil(timeoutMs / 1000));
 
 const git = (cwd: string, env: Record<string, string>, ...args: string[]) =>
@@ -173,10 +163,8 @@ interface ShellResult {
 	tail: string;
 }
 
-/** Process groups of running setup and check commands, killed on SIGINT/SIGTERM. */
 const shells = new Set<number>();
 
-/** Runs one shell command asynchronously (parallel attempts keep their watchdogs ticking), killed at `limitMs`. */
 function shell(command: string, cwd: string, env: Record<string, string>, limitMs: number): Promise<ShellResult> {
 	const started = Date.now();
 	return new Promise((done, fail) => {
@@ -202,18 +190,11 @@ function shell(command: string, cwd: string, env: Record<string, string>, limitM
 	});
 }
 
-/** Every sandbox made, for socket and root cleanup. */
 const roots: Sandbox[] = [];
 
-/** Started Pi targets not yet halted, by sandbox root: each entry stops its target and sweeps its processes. */
 const live = new Map<string, () => Promise<number>>();
-/** Roots where a process survived SIGKILL: never deleted under it. */
 const survived = new Set<string>();
 
-/**
- * Starts the coordinator and registers its halt, so a stop from any path (cap, timeout, end, error, signal) ends the
- * same way: kill the tmux session, then sweep every process of the attempt, including detached delegate workers.
- */
 async function startTarget(sandbox: Sandbox, cwd: string, cmd: string[]) {
 	const target = (await piLive(sandbox, "start", cwd, "--", ...cmd)).stdout.trim();
 	const pid = await panePid(sandbox, target).catch(async (err) => {
@@ -243,16 +224,13 @@ async function startTarget(sandbox: Sandbox, cwd: string, cmd: string[]) {
 	return { target, halt };
 }
 
-/** Halts every started target, kills running setup and check commands, then removes sockets and (unless --keep) roots. */
 async function cleanup() {
 	const halts = await Promise.allSettled([...live.values()].map((halt) => halt()));
 	for (const h of halts) if (h.status === "rejected") console.error(`⚠ halt failed: ${(h.reason as Error).message}`);
 	for (const pid of shells)
 		try {
 			process.kill(-pid, "SIGKILL");
-		} catch {
-			// Already exited.
-		}
+		} catch {}
 	for (const s of roots) rmSync(socketOf(s), { force: true });
 	rmSync(targets, { recursive: true, force: true });
 	for (const s of roots)
@@ -295,12 +273,10 @@ interface Attempt {
 	status: string;
 }
 
-/** Clones the target at its base with no remote, creates the branch, runs setup, and writes the brief and contract. */
 async function prepare(task: Task, coordinator: Coordinator, arm: Arm, n: number): Promise<Attempt> {
 	const seat = seatOf(task, coordinator);
 	const sandbox = sandboxFor(seat, arm);
 	roots.push(sandbox);
-	// A matrix task's attempts name their coordinator, so their artifact directories do not collide.
 	const id = task.coordinators
 		? `${task.id}-${coordinator.model}@${coordinator.thinking}-${arm}${n}`
 		: `${task.id}-${arm}${n}`;
@@ -334,8 +310,6 @@ async function prepare(task: Task, coordinator: Coordinator, arm: Arm, n: number
 	return a;
 }
 
-// The target is a remote-less clone the coordinator works in, so its project resources (e.g. `.agents/skills`) load as in
-// the live rig, where the user trusts the repo; without this, Pi stops at the project-trust prompt nobody answers.
 const coordinatorCommand = (a: Attempt) => [
 	...piCommand(pi, a.sandbox, coordinatorEnv(a.status, cap), a.sessions),
 	"--approve",
@@ -376,7 +350,6 @@ function numstat(cwd: string, env: Record<string, string>, from: string, to: str
 	return { files: rows.length, insertions: sum(0), deletions: sum(1) };
 }
 
-/** Runs `setup` then the check in `cwd`; a failed setup command is reported instead of the check. */
 async function setupAndCheck(a: Attempt, cwd: string) {
 	for (const command of a.task.setup) {
 		const r = await shell(command, cwd, a.sandbox.env, timeoutMs);
@@ -385,10 +358,6 @@ async function setupAndCheck(a: Attempt, cwd: string) {
 	return shell(a.task.check, cwd, a.sandbox.env, timeoutMs);
 }
 
-/**
- * Re-runs the check on the final HEAD twice: in the worktree as the agent left it, and in a fresh remote-less clone of
- * HEAD after `setup`, so ignored build output the agent left behind cannot make it pass.
- */
 async function recheck(a: Attempt, head: string) {
 	const inWorktree = await shell(a.task.check, a.worktree, a.sandbox.env, timeoutMs);
 	const fresh = join(a.dir, "fresh");
@@ -396,10 +365,6 @@ async function recheck(a: Attempt, head: string) {
 	return { inWorktree, fresh: await setupAndCheck(a, fresh), hidden: await hiddenTests(a, fresh) };
 }
 
-/**
- * A synthetic task's hidden tests, copied into the fresh clone's `test/` only now that every process of the attempt
- * has exited, and run alone with `node --test`.
- */
 async function hiddenTests(a: Attempt, fresh: string) {
 	if (!a.task.synth) return undefined;
 	const hidden = join(a.task.synth.dir, "hidden");
@@ -422,16 +387,11 @@ function diffVsReference(a: Attempt, head: string) {
 	try {
 		git(a.worktree, env, "cat-file", "-e", `${task.reference}^{commit}`);
 	} catch {
-		// Fetched only after the session, so the agent never saw the known-good result.
 		git(a.worktree, env, "fetch", "--quiet", "--no-tags", task.repo, task.reference);
 	}
 	return numstat(a.worktree, env, task.reference, head);
 }
 
-/**
- * pi-live's settle can return during a pause (a follow-up turn from a background job may still come), so the
- * attempt ends only once neither the screen nor the session log has changed for three watchdog intervals.
- */
 async function quiet(a: Attempt, target: string, stopped: () => boolean) {
 	let last = "";
 	for (let still = 0; still < 3 && !stopped(); ) {
@@ -456,7 +416,6 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 		[state, note] = [why, detail];
 		void halt?.().catch(() => {});
 	};
-	// The timeout counts active time: a tick that finds the machine slept moves the deadline by the gap.
 	const watchdog = setInterval(() => {
 		clock = tick(clock, Date.now());
 		if (Date.now() >= clock.deadline) stop("timeout", `${timeoutMs / 60_000} min`);
@@ -465,7 +424,6 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 			if (askedAt !== undefined && Date.now() - askedAt >= NO_LOG_MS) stop("incomplete", "no session log");
 			return;
 		}
-		// Pi is still writing the log: a half-written last line would throw here, outside any cleanup.
 		const { total } = sessionSpend(completeLines(log));
 		if (total >= cap) stop("capped", `$${total.toFixed(2)} ≥ cap $${cap}`);
 	}, WATCH_MS);
@@ -473,7 +431,6 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 	try {
 		const t = await startTarget(a.sandbox, a.worktree, coordinatorCommand(a));
 		halt = t.halt;
-		// The deadline may have passed while Pi started; nothing halted it then.
 		if (state !== "completed") throw new Error(note);
 		askedAt = Date.now();
 		await piLive(a.sandbox, "ask", t.target, promptOf(a.arm, a.contract));
@@ -487,7 +444,6 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 		}
 	} finally {
 		clearInterval(watchdog);
-		// Nothing of the attempt may run past here: an implement worker's shutdown WIP commit would race the measurement.
 		if (halt) orphansKilled = await halt();
 	}
 	const wallMs = Date.now() - started;
@@ -513,7 +469,6 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 	writeFileSync(join(dir, "diff.patch"), patch ? `${patch}\n` : "", { mode: 0o600 });
 	const reportExists = existsSync(a.report);
 	if (reportExists) copyFileSync(a.report, join(dir, "report.md"));
-	// Kept so a run can be audited afterwards, e.g. for a read of the live checkout's evals/synth by absolute path.
 	if (log) writeFileSync(join(dir, "session.jsonl"), log, { mode: 0o600 });
 	const ignoredLeftovers = git(a.worktree, env, "clean", "-ndX").split("\n").filter(Boolean).length;
 	const check = await recheck(a, head);
@@ -601,10 +556,8 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 }
 
 const before = liveSnapshot(realHome);
-/** Stops the `caffeinate` started by `main`, if any. */
 let wake: (() => boolean) | undefined;
 let cleaned: Promise<void> | undefined;
-/** Runs once, from the normal end or a signal: nothing is removed until every started target is halted. */
 function finish() {
 	cleaned ??= (async () => {
 		await cleanup();
@@ -617,7 +570,6 @@ function finish() {
 	return cleaned;
 }
 
-// `finally` does not run when a signal ends the process, so a signal halts every started target first.
 for (const [sig, code] of [
 	["SIGINT", 130],
 	["SIGTERM", 143],
@@ -633,10 +585,6 @@ for (const [sig, code] of [
 		);
 	});
 
-/**
- * The records already in the `--resume` file; a line that is not a record with task, coordinator, arm, n, and state is
- * an error.
- */
 function resumed(file: string): SummaryRecord[] {
 	if (!existsSync(file)) throw new Error(`--resume: no such file ${file}`);
 	return readFileSync(file, "utf8")
@@ -656,11 +604,6 @@ function resumed(file: string): SummaryRecord[] {
 		});
 }
 
-/**
- * Keeps the Mac awake (`caffeinate -i -s`) while the runner lives: `-w` ends it with this process, and `finish` kills
- * it. `-s` also blocks system sleep, but only on AC power; on battery a closed lid still sleeps the Mac, and an attempt
- * that sleeps is recorded `incomplete` (`suspended`). Without caffeinate the run goes on the same way.
- */
 function stayAwake(): (() => boolean) | undefined {
 	try {
 		execFileSync("sh", ["-c", "command -v caffeinate"], { stdio: "ignore" });
@@ -685,8 +628,6 @@ async function main() {
 			return;
 		}
 		const prior = opt.resume ? resumed(out) : [];
-		// Interleave coordinators, tasks, and arms (c1 t1 A1, c1 t1 B1, c1 t2 A1, …, c2 t1 A1, …, c1 t1 A2…) so provider
-		// drift hits each alike.
 		const queue = attemptQueue(
 			tasks.map((t) => ({ id: t.id, coordinators: seats.get(t.id)!.map((s) => s.coordinator) })),
 			arms,
@@ -703,7 +644,6 @@ async function main() {
 				const task = taskById.get(q.task)!;
 				try {
 					const a = await prepare(task, q.coordinator, q.arm, q.n);
-					// One serial check per provider refreshes the shared eval login before parallel attempts could race to rotate it.
 					const provider = q.coordinator.provider;
 					if (!authChecked.has(provider))
 						authChecked.set(
@@ -724,7 +664,6 @@ async function main() {
 					);
 					if (record.note === "account") stopped = "account error";
 				} catch (err) {
-					// No new attempt starts; the ones running finish and are recorded.
 					stopped ||= `error in ${task.id} ${coordinatorLabel(q.coordinator)} ${q.arm}${q.n}`;
 					throw err;
 				}

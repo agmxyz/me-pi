@@ -1,5 +1,3 @@
-// /delegate command: status (default), models config path, and cancel <id>.
-
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { isModelRefRegistry, type ModelSet, resolveModelRef } from "./delegate-config.ts";
 import { type Persona, shortModel as short } from "./delegate-render.ts";
@@ -40,7 +38,6 @@ export interface CommandDeps {
 	cancel: (id: string) => string;
 }
 
-// Tools that other extensions add; without them workers lose skills or the web.
 const DEPENDENCIES = [
 	["Skill", "pi-workers' extensions/skill.ts"],
 	["web_search", "pi-web-access"],

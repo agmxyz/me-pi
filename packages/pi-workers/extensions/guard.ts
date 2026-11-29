@@ -1,22 +1,3 @@
-/**
- * Safety net for irreversible bash commands (force push, main push, history rewrites, resets, discards, recursive rm).
- * With a UI it asks for confirmation; without one (print mode), or in an unattended session (`ME_PI_UNATTENDED=1`), it
- * blocks. Plain history rewrites only block in delegate workers; ones that run a command (`rebase -x`, an editor
- * override, a `filter-branch` command filter or `--setup`) ask in every session (see `classify`). So do git options and env that run a command (`-c alias.x=…`,
- * `--upload-pack`, `submodule foreach`, `GIT_SSH_COMMAND`, `GIT_PAGER`, `git config core.pager …`).
- * `/guard on|off` toggles it for the current session, except that an unattended session refuses `off`. A session
- * starts on, unless whoever launched it set `ME_PI_GUARD=off`: it then starts off and blocks nothing, unattended or
- * not, until `/guard on` (after which an unattended session cannot turn it off again). A delegate worker always
- * starts on.
- * How a command starts another Pi is not looked at: one started with `ME_PI_GUARD=off`, like one started with
- * `--no-extensions`, has no guard, and neither command is asked about.
- * Other extensions read the session's state from here: `GUARD_QUERY_EVENT` asks for it, and `GUARD_STATE_EVENT` says
- * it after every `/guard on|off`.
- * A recursive rm asks unless every target is a plain relative path, a build directory, or a temp entry.
- * This is the only rule for local git and rm safety. It's a pattern match, not a parser: it sees bash only, and
- * misses commands it can't read (interpreter code, a non-recursive rm).
- */
-
 import { spawnSync } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
@@ -31,18 +12,12 @@ import {
 
 export const GUARD_STOP_EVENT = "me-pi:guard-stop";
 
-/** Whether guard is on in this session. */
 export interface GuardState {
 	enabled: boolean;
 }
 
-/** Emitted on `pi.events` with a `GuardState` after every `/guard on` or `/guard off`, whether or not it changed anything. */
 export const GUARD_STATE_EVENT = "me-pi:guard-state";
 
-/**
- * Emitted on `pi.events` by an extension that wants the session's guard state, with a `GuardQuery`: guard calls it
- * before `emit` returns. A session whose settings do not load guard never calls it.
- */
 export const GUARD_QUERY_EVENT = "me-pi:guard-query";
 export type GuardQuery = (state: GuardState) => void;
 
@@ -56,47 +31,21 @@ export interface GuardStopEvent {
 	effect: "denied";
 }
 
-// Shell options accepted by shell `-c` command-position recognition.
 const SHELL_OPTION = String.raw`(?:--(?:[\w-]+(?:=\S*)?)?|-\w+)`;
-// A command position: start of line/command, after `;`, `&`, `|`, `(`, `{`, `` ` ``, `$(`, a shell keyword
-// (`then`, `do`, `else`), a wrapper with its options (`env -i`, `xargs -0`, `sudo`, `nohup`, `time`, `exec`,
-// `rtk [proxy]`, `command`), `eval`, `find -exec`, or a shell's `-c` (`bash -lc`, `zsh -c`), plus optional
-// `NAME=value` or `NAME+=value` prefixes and a directory path (`/usr/bin/git`). Keeps mentions such as
-// `grep 'git push'` from matching.
 const AT_COMMAND = String.raw`(?:^|[;&|(){\x60\n]|\$\(\s*|\b(?:then|do|else)\s+|\b(?:rtk(?:\s+proxy)?|env|command|sudo|xargs|nohup|time|exec)(?:\s+-\S+)*\s+|\beval\s+["']?|\s-exec(?:dir)?\s+|\b(?:ba|z|da|k)?sh\s+(?:${SHELL_OPTION}\s+)*-\w*c\w*\s+["']?)\s*(?:[A-Za-z_]\w*\+?=(?:"[^"]*"|'[^']*'|\S*)\s+)*(?:[\w.~-]*\/)*`;
-// `git` global options (`-C dir`, `-c k=v`, `-c k='a b'`, `--git-dir=...`, `--exec-path dir`) before the subcommand.
 const GIT_GLOBALS = String.raw`(?:\s+(?:-[Cc]\s+(?:[^\s"']|"[^"]*"|'[^']*')+|--(?:git-dir|work-tree|namespace|super-prefix|exec-path)(?:=\S*|\s+(?:"[^"]*"|'[^']*'|\S+))|--?[\w-]+(?:=\S*)?))*`;
-// Rest of the same command: steps over redirects that contain `&` or `|` (`2>&1`, `>&2`, `&>`, `&>>`, `>|`), so words
-// after them are still read. Stops at `;`, `&&`, `||`, `|`, `|&`, a lone `&`, and newline.
 const ARGS = String.raw`(?:[<>]&|&>|>\||[^;&|\n])*`;
 
-// Lookaheads, so a command nested in another one's arguments (`git log "$(git push ...)"`) is found too.
 const GIT_COMMAND = new RegExp(`(?=${AT_COMMAND}git(${GIT_GLOBALS})\\s+([\\w-]+)(${ARGS}))`, "g");
 const RM_COMMAND = new RegExp(`(?=${AT_COMMAND}rm(?![\\w-])(${ARGS}))`, "g");
-// A quoted commit message (`-m "..."`, `-am '...'`, `--message=...`) is text, unless it runs a command.
 const MESSAGE_ARG = /(\s(?:-[A-Za-z]*m\s*|--message(?:=|\s+)))("(?:[^"\\]|\\.)*"|'[^']*')/g;
-// `cd` at a command position: a bare push may then target another repository's branch.
 const CD = new RegExp(`${AT_COMMAND}(?:cd|pushd)(?![\\w-])`);
-// Build directories and named entries inside temp directories that recursive `rm` may remove without
-// asking (`./dist`, `/tmp/x`, `${TMPDIR:?}/x`). Never a temp root or a glob in it (`/tmp/*`), and never
-// bare `$TMPDIR/…`, which becomes `/…` when TMPDIR is unset.
-// A named entry, then optionally a path inside it (`/tmp/x/*` is fine; `/tmp/x*` is not).
 const TEMP_ENTRY = String.raw`[^/*?\s]+(?:/\S*)?$`;
 const DISPOSABLE = new RegExp(
 	String.raw`^(?:(?:\./)?(?:node_modules|dist|build|out|target|coverage|\.cache|\.next|\.turbo|tmp)(?:/|$)|(?:/private)?/tmp/${TEMP_ENTRY}|/var/folders/[^/*?\s]+/[^/*?\s]+/[^/*?\s]+/${TEMP_ENTRY}|\$\{TMPDIR:\?\}/${TEMP_ENTRY})`,
 );
-// A plain relative path (`src`, `./packages/x/dist/`) that recursive `rm` may also remove without asking, since git
-// holds its committed state: no hidden or `..` segment, glob, expansion, `~`, or absolute path. Only in a command that
-// can't run it elsewhere: plain by the `${TMPDIR:?}` rule below (`c${U}d ~`, a sourced heredoc, `sudo -D/`) and with no
-// directory change, other host or session, or hidden targets (`cd`, `env -C`, `find -execdir`, `ssh`, `tmux`, `xargs`).
 const RELATIVE = /^(?:\.\/)?[A-Za-z0-9_][\w.-]*(?:\/[A-Za-z0-9_][\w.-]*)*\/?$/;
 const CHANGES_DIR = /(?<![\w-])(?:cd|pushd|popd|xargs|ssh|tmux|screen|chroot)(?![\w-])|chdir|execdir|\s-C\b/;
-// `${TMPDIR:?}` is the session's temp dir only if the command can't rebind TMPDIR first (`TMPDIR=/ rm …`,
-// `export TMPDIR=/;`, `sudo`, `z=TMP; z+=DIR=/; ((z))`, `bash -c '…'` reading rc files). Fail closed: outside those
-// expansions, the command must be plain characters (no expansion, assignment, arithmetic, brace, glob, escape, or single
-// quote), never spell `TMP` or `DIR` once quotes are dropped (`TMP""DIR`), and call nothing that changes the environment
-// or writes a variable, at any position, including `.` at a command start unless a path continues it (`.>/dev/null v`
-// sources). A false prompt is fine; a miss is not.
 const TMPDIR_REF = `\${TMPDIR:?}`;
 const NOT_PLAIN = /[^\w\s/.,:@%+&|;>"-]/;
 const REBINDS_ENV =
@@ -107,17 +56,9 @@ function tmpdirMayChange(command: string): boolean {
 	return NOT_PLAIN.test(rest) || REBINDS_ENV.test(rest.replace(/["']/g, ""));
 }
 
-// Push options whose value is a separate word, so it is not mistaken for the remote or a refspec.
 const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
 export const PROTECTED_BRANCHES: ReadonlySet<string> = new Set(["main", "master"]);
 
-/**
- * git's words, without redirects (`2>&1`, `>/dev/null`, `&> log`, and the file after a bare operator): a redirect is not
- * a remote or refspec (`git push origin 2>&1` pushes the current branch, #93). A word with a glued redirect
- * (`origin>log`, `--force&>log`) keeps the part before it. With quotes or escapes in the arguments, a glued `<>&|`
- * can't be told from a quoted one (`"a>b:main"`), so the whole words are a second reading; callers judge each and
- * take the riskiest.
- */
 function gitReadings(args: string): string[][] {
 	const raw = args.split(/\s+/).filter(Boolean);
 	const cut = raw.flatMap((w, i) => {
@@ -130,7 +71,6 @@ function gitReadings(args: string): string[][] {
 	return readings;
 }
 
-// Arguments as words, without quotes, parentheses, and backticks (`"main"`, `main)`).
 function wordsOf(args: string): string[] {
 	return args
 		.split(/\s+/)
@@ -138,19 +78,15 @@ function wordsOf(args: string): string[] {
 		.filter(Boolean);
 }
 
-// `-f`, `--force`, or a short-option cluster containing the letter (`-fd`).
 function hasShort(words: string[], letter: string, long?: string): boolean {
 	return words.some((w) => (long !== undefined && w === long) || new RegExp(`^-[A-Za-z]*${letter}[A-Za-z]*$`).test(w));
 }
 
-// `git push [opts] [remote] [refspec...]`: a refspec's destination is after `:`; with no refspec
-// (or `HEAD`) the current branch is pushed, which is unknown when the command changes directory.
 function pushRisk(words: string[], currentBranch: () => string | undefined, elsewhere: boolean): string | undefined {
 	if (hasShort(words, "f", "--force") || words.some((w) => w.startsWith("--force-") || /^\+/.test(w)))
 		return "force push";
 	if (words.includes("--all") || words.includes("--mirror")) return "push to main/master";
 	const positional = words.filter((w, i) => !w.startsWith("-") && !PUSH_VALUE_OPTIONS.has(words[i - 1]));
-	// `--repo` names the remote, so every positional word is a refspec.
 	const hasRepo = words.some((w, i) => w.startsWith("--repo=") || (w === "--repo" && i < words.length - 1));
 	const refspecs = hasRepo ? positional : positional.slice(1);
 	const targets = refspecs.length ? refspecs.map((r) => r.split(":").pop() ?? "") : ["HEAD"];
@@ -162,29 +98,15 @@ function pushRisk(words: string[], currentBranch: () => string | undefined, else
 	return protectedTarget ? "push to main/master" : undefined;
 }
 
-// Anywhere in the command, since `GIT_COMMAND` doesn't capture env prefixes: an editor variable assignment
-// (`X=… git`, `env X=…`, `export X=…`) or a `core.editor`/`sequence.editor` config (`-c`, `--config-env`).
 const EDITOR_OVERRIDE = /(?<![\w-])(?:GIT_SEQUENCE_EDITOR|GIT_EDITOR|VISUAL|EDITOR)\+?=|(?:core|sequence)\.editor/i;
-// `filter-branch` options that run a command (the filters and `--setup`); `--subdirectory-filter` doesn't.
 const COMMAND_FILTER = /^--(?:(?:tree|index|msg|env|commit|parent|tag-name)-filter|setup)(?:=|$)/;
-// `rebase --exec` or a unique prefix git accepts (`--ex`, `--exe`); `-x cmd`, glued `-xcmd`, or a short cluster
-// holding x (`-ix`). A cluster where x is another option's glued value matches too, so it fails closed (asks).
 const REBASE_EXEC = /^(?:--ex(?:ec?)?(?:=|$)|-[A-Za-z]*x)/;
-// Options that resume or stop a rebase in progress.
 const REBASE_RESUME = ["--abort", "--continue", "--skip", "--quit"];
-// Env that makes git run a command, anywhere in the command (`X=… git`, `env X=…`, `export X=…`); `GIT_CONFIG_*` can set
-// any config key, `GIT_TEMPLATE_DIR` installs hooks, and `LESSOPEN`/`LESSCLOSE` run through the default `less` pager.
-// `GIT_CONFIG_NOSYSTEM` doesn't match.
 const EXEC_ENV =
 	/(?<![\w-])(GIT_SSH(?:_COMMAND)?|(?:GIT|SSH)_ASKPASS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_EXEC_PATH|GIT_TEMPLATE_DIR|LESS(?:OPEN|CLOSE)|GIT_CONFIG(?:_COUNT|_(?:KEY|VALUE)_\d+|_PARAMETERS|_GLOBAL|_SYSTEM)?)\+?=/;
-// An editor variable assignment (`GIT_EDITOR=…`), case-sensitive, so a `core.editor` key or `editor=` text doesn't match;
-// `-c core.editor=…` and `git config core.editor …` are config writes.
 const EDITOR_ENV = /(?<![\w.-])(?:GIT_SEQUENCE_EDITOR|GIT_EDITOR|VISUAL|EDITOR)\+?=/;
-// A pager set to anything but `cat` or empty (`GIT_PAGER=cat`, `PAGER=''` stay quiet); `+=` appends to an unknown value.
 const PAGER_ENV = /(?<![\w-])((?:GIT_)?PAGER)(?:\+=|=(?!(?:cat|'cat'|"cat"|''|"")?(?:[\s;&|)\x60]|$)))/;
-// `--config-env` reads any config value from the environment.
 const CONFIG_ENV = /(?<![\w-])--config-env(?![\w-])/;
-// Config keys that never run a command, for `git -c` and `git config` writes; `*` is one section or subkey segment.
 const SAFE_CONFIG_KEYS = [
 	"user.*",
 	"color.*",
@@ -205,21 +127,13 @@ const SAFE_CONFIG_KEY = new RegExp(
 	`^(?:${SAFE_CONFIG_KEYS.map((k) => k.replaceAll(".", "\\.").replaceAll("*", "[^.]+")).join("|")})$`,
 	"i",
 );
-// A pager key: it runs its value, except `cat` or empty.
 const PAGER_KEY = /^(?:core\.pager|pager\.[^.]+)$/i;
-// A `-c key=value` global option (`-c user.name='a b'`, `-c 'k=v'`).
 const CONFIG_OPTION = /(?:^|\s)-c\s+((?:[^\s"']|"[^"]*"|'[^']*')+)/g;
-// A `git clone` config option: `-c k=v`, glued or in a short cluster (`-ck=v`, `-qc k=v`), or `--config` or a prefix of it,
-// with `=` or a space (`--config=k=v`, `--conf k=v`). A cluster where c is another option's glued value fails closed.
 const CLONE_CONFIG_OPTION =
 	/(?:^|\s)(?:-[abd-zA-Z]*c\s*|--c(?:o(?:n(?:f(?:i(?:g)?)?)?)?)?(?:=|\s+))((?:[^\s"']|"[^"]*"|'[^']*')+)/g;
-// `--exec-path` with a value runs git's commands from there; alone, it prints the path.
 const EXEC_PATH = /(?:^|\s)--exec-path(?:=|\s+[^\s;&|])/;
-// `git config` options that take the next word as their value.
 const CONFIG_VALUE_OPTIONS = new Set(["-f", "--file", "--blob", "--type", "--default", "--comment", "--value"]);
-// `git config` forms that only read.
 const CONFIG_READS = new Set(["--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--show-scope"]);
-// `git config` forms that read, remove, or edit by hand; `CONFIG_READS` lists the other reads.
 const CONFIG_NO_SET = new Set([
 	"--unset",
 	"--unset-all",
@@ -232,14 +146,11 @@ const CONFIG_NO_SET = new Set([
 ]);
 const CONFIG_NO_SET_SUBCOMMANDS = new Set(["get", "list", "unset", "remove-section", "edit"]);
 
-// Whether setting `key` to `value` may make git run a command: any key off the safe list, except a pager set to `cat`
-// or empty.
 function configMayRun(key: string, value: string): boolean {
 	if (SAFE_CONFIG_KEY.test(key)) return false;
 	return !(PAGER_KEY.test(key) && (value === "cat" || value === ""));
 }
 
-// Config options (`CONFIG_OPTION` or `CLONE_CONFIG_OPTION` matches) in `text`; a key without `=` is set to true.
 function configOptionRisk(text: string, options: RegExp): string | undefined {
 	for (const [, option] of text.matchAll(options)) {
 		const [key, ...value] = option.replace(/["']/g, "").split("=");
@@ -248,13 +159,10 @@ function configOptionRisk(text: string, options: RegExp): string | undefined {
 	return undefined;
 }
 
-// Global options that run a command: `-c` off the safe keys, or `--exec-path` with a value.
 function globalsRisk(globals: string): string | undefined {
 	return EXEC_PATH.test(globals) ? "git runs a command (--exec-path)" : configOptionRisk(globals, CONFIG_OPTION);
 }
 
-// Whether `git config` reads, removes, or edits by hand: a subcommand (`get`, `unset`) or a flag before the key (`--get`,
-// `--unset`). After the key, a word is part of the value (`alias.x '!cmd -l'`).
 function configLeavesValues(words: string[]): boolean {
 	if (CONFIG_NO_SET_SUBCOMMANDS.has(words[0])) return true;
 	for (let i = 0; i < words.length; i++) {
@@ -266,11 +174,8 @@ function configLeavesValues(words: string[]): boolean {
 	return false;
 }
 
-// `git config [set] [opts] <key> <value>...`: reads, removals, and `<key>` alone are quiet. Value words are rejoined with
-// single spaces, so only a plain `cat` counts as `cat`.
 function configWriteRisk(words: string[]): string | undefined {
 	if (configLeavesValues(words)) return undefined;
-	// Renaming a section can move any keys into place.
 	if (words[0] === "rename-section" || words.includes("--rename-section"))
 		return "git runs a command (git config rename-section)";
 	let key: string | undefined;
@@ -286,8 +191,6 @@ function configWriteRisk(words: string[]): string | undefined {
 	return configMayRun(key, value.join(" ")) ? `git runs a command (git config ${key})` : undefined;
 }
 
-// A long option or a prefix git accepts for it (`--u` for `--upload-pack`), with or without `=value`. Any prefix of at
-// least one letter counts; one git finds ambiguous fails closed.
 function hasLong(words: string[], name: string): boolean {
 	return words.some((w) => {
 		const option = w.split("=")[0];
@@ -295,8 +198,6 @@ function hasLong(words: string[], name: string): boolean {
 	});
 }
 
-// Subcommand options that run a user-supplied command. A short cluster holding the letter (`-nO`) matches, even where it
-// is another option's glued value, so it fails closed.
 function gitRunsCommand(sub: string, words: string[]): string | undefined {
 	const label = (what: string) => `git runs a command (${what})`;
 	switch (sub) {
@@ -307,9 +208,7 @@ function gitRunsCommand(sub: string, words: string[]): string | undefined {
 		case "pull":
 		case "ls-remote":
 		case "fetch-pack":
-			// `-u` is `--upload-pack` only on clone (`fetch -u` is `--update-head-ok`).
 			if (sub === "clone" && words.some((w) => /^-[A-Za-z]*u/.test(w))) return label("clone -u");
-			// A template directory's hooks run during the clone.
 			if (sub === "clone" && hasLong(words, "--template")) return label("clone --template");
 			if (sub === "fetch-pack" && hasLong(words, "--exec")) return label("--exec");
 			return hasLong(words, "--upload-pack") ? label("--upload-pack") : undefined;
@@ -334,7 +233,6 @@ function gitRunsCommand(sub: string, words: string[]): string | undefined {
 	}
 }
 
-// Command-wide env and options that make any git command run a command.
 function envRunsCommand(command: string): string | undefined {
 	const env = EXEC_ENV.exec(command) ?? PAGER_ENV.exec(command);
 	if (env) return `git runs a command (${env[1]})`;
@@ -342,14 +240,11 @@ function envRunsCommand(command: string): string | undefined {
 	return EDITOR_ENV.test(command) ? "git runs a command (editor override)" : undefined;
 }
 
-// Rewrites that run a command: `rebase -x`, a `filter-branch` command filter or `--setup`, or an editor override on
-// `rebase` or `commit --amend`.
 function rewriteRunsCommand(sub: string, words: string[], editorOverride: boolean): string | undefined {
 	switch (sub) {
 		case "commit":
 			return editorOverride && words.includes("--amend") ? "history rewrite (editor override)" : undefined;
 		case "rebase":
-			// A resumed rebase still opens the editor, so an override asks before the resume check.
 			if (editorOverride) return "history rewrite (editor override)";
 			if (REBASE_RESUME.some((w) => words.includes(w))) return undefined;
 			return words.some((w) => REBASE_EXEC.test(w)) ? "history rewrite (rebase --exec)" : undefined;
@@ -369,7 +264,6 @@ function gitRisk(
 	elsewhere: boolean,
 	historyRewrites: boolean,
 ): string | undefined {
-	// `rewriteRunsCommand` covers rewrites that run a command; `historyRewrites` adds the plain rewrite.
 	switch (sub) {
 		case "push":
 			return pushRisk(words, currentBranch, elsewhere);
@@ -381,7 +275,6 @@ function gitRisk(
 		case "filter-branch":
 			return historyRewrites ? "history rewrite (filter-branch)" : undefined;
 		case "filter-repo":
-			// Always: by default it expires every reflog and prunes, so the old history can't be recovered.
 			return "history rewrite (filter-repo)";
 		case "switch":
 			return hasShort(words, "f", "--force") || words.includes("--discard-changes")
@@ -412,21 +305,10 @@ function gitRisk(
 	}
 }
 
-// A heredoc read by `cat` or `git` (`-m "$(cat <<'EOF'`, `commit -F - <<EOF`): its body is text. The opener line is
-// kept; a heredoc fed to a shell (`bash <<EOF`) is still scanned.
 const TEXT_HEREDOC = /((?:\bcat|\bgit\s[^;&|\n]*?)\s*<<-?\s*(['"]?)(\w+)\2[^\n]*)\n[\s\S]*?\n\t*\3(?=\n|$)/g;
-// A command that opens with a program heredoc: `python3 - <<'EOF'` or `node - <<'EOF'`, optionally after `cd <dir> &&`,
-// alone on the first line. Its body is a program guard doesn't police (`python3 -c '…'` isn't scanned either). Being
-// the first line, it sits in no quote or other heredoc; being the whole line, its output goes to no pipe, file, or
-// substitution. Anything else (a later opener, `cat > f`, a second `<<`, a `\` continuation) keeps the body scanned.
 const SCRIPT_OPENER =
 	/^\s*(?:cd\s+[\w./~-]+\s*&&\s*)?(?:[\w.~-]*\/)*(?:python3?|node)(?:\s+-)?\s*<<(-?)\s*(['"])(\w+)\2\s*$/;
 
-/**
- * Drops the body of a `SCRIPT_OPENER` heredoc, ending it where bash does: at the first line equal to the word (with
- * `<<-`, after leading tabs). Fails closed, returning the command unchanged, on a carriage return or an unterminated
- * body. Lines after the body stay and are scanned as usual.
- */
 function withoutScriptHeredoc(command: string): string {
 	if (command.includes("\r")) return command;
 	const lines = command.split("\n");
@@ -437,7 +319,6 @@ function withoutScriptHeredoc(command: string): string {
 	return end < 0 ? command : [lines[0], ...lines.slice(end + 1)].join("\n");
 }
 
-// Empties quoted commit messages, unless they run a command, text heredoc bodies, and an opening script heredoc body.
 function withoutMessages(command: string): string {
 	return withoutScriptHeredoc(command)
 		.replace(TEXT_HEREDOC, "$1")
@@ -446,24 +327,13 @@ function withoutMessages(command: string): string {
 		);
 }
 
-// A redirect word, read before quotes are dropped (a quoted `">"` is an argument): `2>/dev/null`, `&>log`, `>|log`.
 const REDIRECT = /^(?:\d*|&)[<>]/;
-// A redirect operator whose file is the next word (`> log`, `2>> log`, `&> log`, `>| log`, `>& log`). `2>&1`, `>&2`,
-// and `>file` carry their own operand, so the word after them is a target.
 const REDIRECT_OPERATOR = /^(?:\d*|&)[<>]+[&|]?$/;
 
-// Reads `rm`'s arguments once: whether it is recursive, and its targets (not options, `find -exec` placeholders, or
-// redirects and their files). A word with a glued redirect (`/tmp/&>log`, `dist>log`) yields both the part before it
-// (`/tmp/`, what rm gets) and the whole word, so the redirect can neither hide a temp root nor make a word disposable;
-// the redirect never takes the next word as its file. An option with a glued redirect (`-rf&>log`) counts as recursive
-// with no trusted targets, so it always asks: main asked for `rm -rf&>/dev/null dist`, and this keeps that.
-// Targets are undefined when a word holds `<`, `>`, `&`, or `|` in arguments with quotes or escapes: without a
-// tokenizer, a quoted character can't be told from a redirect (`"${TMPDIR:?}/"&>log`).
 function rmArgs(args: string): { recursive: boolean; targets: string[] | undefined } {
 	const quoted = /["'\\]/.test(args);
 	const raw = args.split(/\s+/).filter(Boolean);
 	if (raw.some((w) => /^["'\\]*-/.test(w) && /[<>&|]/.test(w))) return { recursive: true, targets: undefined };
-	// An open quote means a quoted `;`, `&`, or `|` ended the match early (`rm -rf src ";" /etc`): the rest is unseen.
 	if ((args.match(/"/g)?.length ?? 0) % 2 || (args.match(/'/g)?.length ?? 0) % 2)
 		return { recursive: true, targets: undefined };
 	const recursive = hasShort(wordsOf(args), "[rR]", "--recursive");
@@ -474,7 +344,6 @@ function rmArgs(args: string): { recursive: boolean; targets: string[] | undefin
 		if (cut >= 0 && quoted) return { recursive, targets: undefined };
 		for (const part of cut > 0 ? [w.slice(0, cut), w] : [w]) {
 			const word = part.replace(/["'()\x60]/g, "");
-			// A `-` word with a path is a target after `--` or, for BSD rm, after the first target (`rm -rf src -/../x`).
 			if (word.startsWith("-") && word.includes("/")) return { recursive, targets: undefined };
 			if (word && !word.startsWith("-") && word !== "{}" && word !== "\\") targets.push(word);
 		}
@@ -482,26 +351,15 @@ function rmArgs(args: string): { recursive: boolean; targets: string[] | undefin
 	return { recursive, targets };
 }
 
-/**
- * `historyRewrites: false` skips `commit --amend`, `rebase`, `filter-branch`, and `branch -D`: the main session runs
- * them without asking, since the reflog, `refs/original/`, or `git fsck` can recover them. Rewrites that run a command
- * (`rebase -x`, a `filter-branch` command filter or `--setup`, or an editor override on `rebase`/`commit --amend`)
- * count in both modes, and `filter-repo` always does. Git options and env that run a command (`-c` off the safe keys,
- * `--upload-pack`, `GIT_SSH_COMMAND`, a pager other than `cat`, an editor override, `git config` writes) ask in both
- * modes too. Workers pass true.
- */
 export function classify(
 	command: string,
 	currentBranch: () => string | undefined = () => undefined,
 	{ historyRewrites = true }: { historyRewrites?: boolean } = {},
 ): string | undefined {
-	// Unstripped: a dropped message or heredoc body could hide a rebinding.
 	const tmpdirUnsafe = tmpdirMayChange(command);
 	const relativeOk = !tmpdirUnsafe && !CHANGES_DIR.test(command.replace(/"/g, ""));
 	command = withoutMessages(command);
 	const gitCommands = [...command.matchAll(GIT_COMMAND)];
-	// The session's branch is read before the command runs, so it says nothing about the target after
-	// `cd`, `git checkout`/`switch`, or `git -C`/`--git-dir`/`--work-tree`.
 	const branchMayChange = CD.test(command) || gitCommands.some(([, , sub]) => sub === "checkout" || sub === "switch");
 	const editorOverride = EDITOR_OVERRIDE.test(command);
 	const envRisk = gitCommands.length ? envRunsCommand(command) : undefined;
@@ -539,7 +397,6 @@ function branchIn(cwd: string): string | undefined {
 	return res.status === 0 ? res.stdout.trim() : undefined;
 }
 
-/** The arguments of `/guard`. */
 const MODES = ["on", "off"];
 
 export default function (pi: ExtensionAPI) {
@@ -556,8 +413,6 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const arg = args.trim();
 			if (arg && !MODES.includes(arg)) return ctx.ui.notify(`usage: /guard [${MODES.join("|")}]`, "warning");
-			// Whoever types in an unattended pane (a supervisor) is not the user, so it cannot turn guard off. Where
-			// the launcher started the session off, it stays as it is: off.
 			if (arg === "off" && isUnattended())
 				ctx.ui.notify(
 					enabled
@@ -593,14 +448,12 @@ export default function (pi: ExtensionAPI) {
 			}
 			return { block: true, reason };
 		};
-		// A confirm in an unattended pane is answered by whatever is typed there next, not by the user.
 		if (isUnattended())
 			return block(
 				`Blocked (${risk}): unattended session, no one can approve. Take another route or report the command to your supervisor.`,
 			);
 		if (!ctx.hasUI) return block(`Blocked (${risk}): needs explicit user approval; no UI to confirm.`);
 		const ok = await ctx.ui.confirm(`Allow ${risk}?`, command, { signal: ctx.signal });
-		// An abort closes the dialog; it must deny even if an answer raced it.
 		if (ctx.signal?.aborted) return block(`Blocked (${risk}): the turn was aborted before approval.`);
 		return ok ? undefined : block(`Blocked by user (${risk}).`);
 	});

@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseSync } from "oxc-parser";
 
-export const BASELINE_FILE = "comment-baseline.json";
+const BASELINE_FILE = "comment-baseline.json";
 const SCOPE = [
 	":(glob)extensions/*.ts",
 	":(glob)extensions/lib/*.ts",
@@ -17,8 +17,8 @@ const SCOPE = [
 	":(glob)skills/chief/chief.ts",
 ];
 
-export type Comment = { file: string; line: number; endLine: number; start: number; end: number; text: string };
-export type Baseline = Record<string, number>;
+type Comment = { file: string; line: number; endLine: number; start: number; end: number; text: string };
+type Baseline = Record<string, number>;
 
 export function commentsIn(file: string, source: string): Comment[] {
 	const result = parseSync(file, source);
@@ -46,7 +46,7 @@ export function commentsIn(file: string, source: string): Comment[] {
 	}));
 }
 
-export function scopedFiles(root: string): string[] {
+function scopedFiles(root: string): string[] {
 	const listed = execFileSync(
 		"git",
 		["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...SCOPE],
@@ -55,10 +55,13 @@ export function scopedFiles(root: string): string[] {
 			encoding: "utf8",
 		},
 	);
-	return listed.split("\0").filter(Boolean).sort();
+	return listed
+		.split("\0")
+		.filter((file) => file && existsSync(join(root, file)))
+		.sort();
 }
 
-export function scan(root: string): Comment[] {
+function scan(root: string): Comment[] {
 	return scopedFiles(root).flatMap((file) => commentsIn(file, readFileSync(join(root, file), "utf8")));
 }
 
@@ -91,9 +94,12 @@ export function deleteComments(source: string, comments: Comment[]): string {
 		if (before.trim() === "" && after.trim() === "") {
 			result = result.slice(0, lineStart) + result.slice(newline === -1 ? result.length : newline + 1);
 		} else if (after.trim() === "") {
-			result = result.slice(0, lineStart) + before.trimEnd() + result.slice(lineEnd);
+			result =
+				result.slice(0, lineStart) + before.trimEnd() + (after.endsWith("\r") ? "\r" : "") + result.slice(lineEnd);
 		} else {
-			result = result.slice(0, comment.start) + after.trimStart() + result.slice(lineEnd);
+			const rest = after.trimStart();
+			const gap = /[\w$]$/.test(before) && /^[\w$]/.test(rest) ? " " : "";
+			result = result.slice(0, comment.start) + gap + rest + result.slice(lineEnd);
 		}
 	}
 	return result;
@@ -112,28 +118,11 @@ function deleteListed(root: string, comments: Comment[], wanted: string[]): numb
 	return chosen.length;
 }
 
-function sourceLines(root: string, comments: Comment[]): number {
-	const sources = new Map<string, string[]>();
+function commentOnlyLines(root: string, comments: Comment[]): number {
 	let shed = 0;
-	const seen = new Set<string>();
-	for (const comment of comments) {
-		if (!sources.has(comment.file))
-			sources.set(comment.file, readFileSync(join(root, comment.file), "utf8").split("\n"));
-		const lines = sources.get(comment.file)!;
-		for (let line = comment.line; line <= comment.endLine; line++) {
-			const key = `${comment.file}:${line}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			const text = lines[line - 1]!.trim();
-			const first = line === comment.line ? comment.text.split("\n")[0]! : text;
-			const whole =
-				comment.line === comment.endLine
-					? text === comment.text.trim()
-					: line === comment.line
-						? text === first.trim()
-						: line < comment.endLine || text.endsWith("*/");
-			if (whole) shed++;
-		}
+	for (const [file, list] of Map.groupBy(comments, (comment) => comment.file)) {
+		const source = readFileSync(join(root, file), "utf8");
+		shed += source.split("\n").length - deleteComments(source, list).split("\n").length;
 	}
 	return shed;
 }
@@ -155,7 +144,7 @@ function main(argv: string[]): number {
 	}
 	if (mode === "stats") {
 		console.log(`${comments.length} comments in ${Object.keys(counts).length} files`);
-		console.log(`${sourceLines(root, comments)} comment-only lines`);
+		console.log(`${commentOnlyLines(root, comments)} comment-only lines`);
 		return 0;
 	}
 	if (mode === "delete") {
