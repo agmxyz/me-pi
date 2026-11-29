@@ -8508,7 +8508,7 @@ function reportedNoAdapter() {
 
 test("no adapter: add allows the pr landing on an unrecognised forge and is refused with no remote", () => {
 	const r = noAdapterRepo();
-	assert.deepEqual(r.run("add", "t", "--landing", "pr", "--brief", r.brief), { code: 0, out: "task t: QUEUED" });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
 	assert.deepEqual(
 		r.events().map(({ at: _at, ...e }) => e),
 		[{ type: "task-added", task: "t", landing: "pr", base: "main", head: "t", issues: [], noAdapter: true }],
@@ -8544,7 +8544,7 @@ test("no adapter: the contract delivers by that forge's own tool and forbids a m
 		"Closes #228",
 		"up to 3 pipeline fixes per run",
 		"Its first line is exactly `DONE`, `BLOCKED` or `RED`.",
-		"Do not merge the merge request: a merge needs the user's own words approving it, quoted in a round's contract, and this contract quotes none.",
+		"Do not merge the merge request in this run: a merge needs the user's own words approving it, quoted in a round's contract, and this contract quotes none.",
 	])
 		assert.ok(contract.includes(line), line);
 	assert.doesNotMatch(contract, /\bgh |glab|Merge it with/);
@@ -8628,4 +8628,60 @@ test("no adapter: a merge approved in the dialog without the user's own words ad
 test("no adapter: the spec page and the extensions guide say this path is untested on a real forge", () => {
 	for (const page of ["../docs/chief/slice-2.md", "../docs/extensions.md"])
 		assert.match(readFileSync(join(import.meta.dirname, page), "utf8"), /untested on a real forge/, page);
+});
+
+test("no adapter: a merge approval recorded before launch adds no merge line to the launch contract", () => {
+	const r = noAdapterRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(
+		userCommand(r, "approve", "t", "--action", "merge", "--target", "merge request !7", "--words", "merge it").code,
+		0,
+	);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	const contract = prContract(r);
+	assert.doesNotMatch(contract, /Merge it with/);
+	assert.ok(contract.includes("Do not merge the merge request in this run"));
+	assert.ok(
+		contract.includes(
+			'- action "merge" on target "merge request !7"; the user\'s words: "merge it"; it approves no merge in this run',
+		),
+	);
+});
+
+test("no adapter: an approval in the dialog is listed as approving no merge", () => {
+	const r = reportedNoAdapter();
+	assert.equal(
+		r.run("request", "t", "--action", "merge", "--target", "merge request !7", "--reason", "green").code,
+		0,
+	);
+	const id = JSON.parse(r.run("state").out).tasks[0].request.id;
+	assert.equal(userCommand(r, "resolve", "t", "--id", id, "--choice", "approve").code, 0);
+	assert.equal(noAdapterRound(r).code, 0);
+	assert.ok(
+		prContract(r).includes(
+			'- action "merge" on target "merge request !7"; the user\'s words: "approved in the dialog"; it approves no merge in this run',
+		),
+	);
+});
+
+test("no adapter: add says the task has no forge adapter, and a request with a command reads no forge", () => {
+	const r = noAdapterRepo();
+	assert.deepEqual(r.run("add", "t", "--landing", "pr", "--brief", r.brief), {
+		code: 0,
+		out: "task t: QUEUED; remote origin has no forge adapter, so the script reads nothing from that forge for it and the chief accepts it on its report",
+	});
+	const filed = r.run(
+		"request",
+		"t",
+		"--action",
+		"push",
+		"--target",
+		"main",
+		"--reason",
+		"needed",
+		"--command",
+		"git push origin main",
+	);
+	assert.equal(filed.code, 0, filed.out);
+	assert.deepEqual(r.reads, []);
 });

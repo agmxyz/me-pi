@@ -1822,7 +1822,7 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 			...(after.length ? { after } : {}),
 		};
 	});
-	return `task ${task}: QUEUED`;
+	return `task ${task}: QUEUED${pr?.noAdapter ? `; remote ${REMOTE} has no forge adapter, so the script reads nothing from that forge for it and the chief accepts it on its report` : ""}`;
 }
 
 const BRIEF_PARTS = ["Goal", "Done when", "Landing", "Scope"] as const;
@@ -1880,14 +1880,18 @@ function closingBody(runner: Runner, repo: string, { base, issues }: PrFields): 
 
 const DIALOG_WORDS = "approved in the dialog";
 
+const isMerge = (a: Approval) => a.action.trim().toLowerCase() === "merge";
+
 const mergeApproved = (task: Task) =>
-	task.approvals.findLast((a) => a.action.trim().toLowerCase() === "merge" && a.words !== DIALOG_WORDS);
+	task.run > 1 ? task.approvals.findLast((a) => isMerge(a) && a.words !== DIALOG_WORDS) : undefined;
+
+const quoted = (text: string) =>
+	JSON.stringify(text).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 
 function fallbackDelivery(runner: Runner, repo: string, task: Task, cap: number): string[] {
 	const { base, head } = task.pr!;
 	const push = `git push -u ${REMOTE} ${shellWord(head)}`;
 	const approved = mergeApproved(task);
-	const quote = JSON.stringify;
 	return [
 		"",
 		`- Remote ${REMOTE} has no forge adapter: the script reads nothing from it, so this task has no gate and the chief accepts it on your report. Open the merge request and get its pipeline green with that forge's own tool; a merge request is that forge's pull request.`,
@@ -1899,8 +1903,8 @@ function fallbackDelivery(runner: Runner, repo: string, task: Task, cap: number)
 		"- Wait for the pipeline on the exact pushed head commit; do not count results for a different commit. If no pipeline starts within five minutes of the push (or of opening the merge request if later), report RED.",
 		`- If the pipeline is red, fix it, check locally, commit, push with \`${push}\`, and wait again: up to ${cap} pipeline fixes per run. You may rerun a single failed job once per head commit, whatever the reason, including across rounds. Wait again after a rerun. If the pipeline stays red after the cap, report RED.`,
 		approved
-			? `- The user approved merging this task's merge request (target ${quote(approved.target)}); the user's words: ${quote(approved.words)}. Merge it with that forge's own tool, only while its pipeline is green on the exact head commit you reported, never by rebasing or force pushing. Then report the merge request's state and its merge commit, each with the command output that shows it.`
-			: "- Do not merge the merge request: a merge needs the user's own words approving it, quoted in a round's contract, and this contract quotes none.",
+			? `- The user approved merging this task's merge request (target ${quoted(approved.target)}); the user's words: ${quoted(approved.words)}. Merge it with that forge's own tool, only while its pipeline is green on the exact head commit you reported, never by rebasing or force pushing. Then report the merge request's state and its merge commit, each with the command output that shows it.`
+			: "- Do not merge the merge request in this run: a merge needs the user's own words approving it, quoted in a round's contract, and this contract quotes none.",
 		"- Report the merge request URL and every pipeline attempt: commit, failing job (if any), and what changed. Report DONE only when the pipeline is green on the exact head commit as well as meeting the brief's checks.",
 	];
 }
@@ -1970,10 +1974,10 @@ function contract(
 	delivery: string[] | undefined,
 	round?: Round,
 ): string {
-	const quote = (text: string) =>
-		JSON.stringify(text).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+	const merging = task.noAdapter ? mergeApproved(task) : undefined;
 	const approvals = task.approvals.map(
-		(a) => `- action ${quote(a.action)} on target ${quote(a.target)}; the user's words: ${quote(a.words)}`,
+		(a) =>
+			`- action ${quoted(a.action)} on target ${quoted(a.target)}; the user's words: ${quoted(a.words)}${task.noAdapter && isMerge(a) && a !== merging ? "; it approves no merge in this run" : ""}`,
 	);
 	return [
 		`# Contract for task ${task.id}, run ${task.run}`,
@@ -2439,7 +2443,7 @@ function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Calle
 	const known = replay(dir).tasks.get(task);
 	if (!known) throw new Refusal(`there is no task ${task}; add it first`);
 	const branch = known.branch;
-	const forgeWarnings = command === undefined ? [] : pushWarnings(runner, repo, command, branch);
+	const forgeWarnings = command === undefined || known.noAdapter ? [] : pushWarnings(runner, repo, command, branch);
 	commit(dir, runner, by, (tasks, lease) => {
 		const base = {
 			type: "approval-request" as const,
