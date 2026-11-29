@@ -201,7 +201,12 @@ function session(
 						for (const step of self.steps) {
 							terminal.rows = step.rows;
 							terminal.columns = step.width;
-							if (step.render !== false) self.frames.push(component.render(step.width));
+							if (step.render !== false) {
+								const frame = component.render(step.width);
+								assert.ok(frame.length <= Math.min(5, step.rows), `${frame.length} lines in ${step.rows} rows`);
+								for (const line of frame) assert.ok(visibleWidth(line) <= step.width, line);
+								self.frames.push(frame);
+							}
 							component.handleInput(step.key);
 						}
 					} else component.handleInput(self.keys.shift() ?? "\x1b");
@@ -1051,6 +1056,9 @@ test("unrendered pages and a resize cannot accept queued approval keys", async (
 		...Array.from({ length: 30 }, () => ({ key: " ", width: 20, rows: 3, render: false })),
 		{ key: "a", width: 20, rows: 3, render: false },
 		{ key: "a", width: 120, rows: 40, render: false },
+		{ key: "a", width: 120, rows: 1 },
+		{ key: " ", width: 120, rows: 40 },
+		{ key: "a", width: 60, rows: 40, render: false },
 		{ key: "\x1b", width: 120, rows: 40 },
 	];
 	await a.chief("approve t");
@@ -1093,13 +1101,13 @@ test("resizing a paged request resets review before approval", async (t) => {
 	await a.shutdown();
 });
 
-test("the box shows the full long request instead of truncating its target", async (t) => {
+test("a long request is paged to its end before one key approves exactly its stored action and target", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed({ type: "task-added", task: "t", landing: "none" });
 	const a = session("a", r.repo);
 	await a.chief();
-	const target = `${"x".repeat(130)}-important-end`;
+	const target = `${"x".repeat(300)} -important-end`;
 	script(
 		r.repo,
 		"--session",
@@ -1113,15 +1121,23 @@ test("the box shows the full long request instead of truncating its target", asy
 		"--reason=needed",
 	);
 	a.steps = [
-		{ key: " ", width: 120, rows: 40 },
-		{ key: "\x1b", width: 120, rows: 40 },
+		{ key: "a", width: 120, rows: 40 },
+		{ key: " ", width: 120, rows: 40, render: false },
+		{ key: "a", width: 120, rows: 40 },
 	];
 	await a.chief("approve t");
-	assert.match(a.frames.flat().join(""), /important-end/);
+	assert.equal(a.frames[0].at(-1), "[space] More  [Esc] Later");
+	assert.equal(a.frames[1].at(-1), "[a] Approve  [d] Deny  [n] Note  [Esc] Later");
+	assert.equal(
+		a.frames.flatMap((frame) => frame.slice(0, -1)).join(""),
+		`chief: t wants approvalAction: "publish"Target: ${JSON.stringify(target)}Reason: "needed"`,
+	);
+	const resolution = r.events().find((event) => event.type === "request-resolved");
+	assert.deepEqual([resolution.choice, resolution.action, resolution.target], ["approve", "publish", target]);
 	await a.shutdown();
 });
 
-test("request pages preserve spaces and fit the overlay viewport with widgets", async (t) => {
+test("request pages preserve spaces and fit a short terminal", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed({ type: "task-added", task: "t", landing: "none" });
@@ -1237,10 +1253,42 @@ test("approve without a task and the shortcut open the oldest pending request", 
 			"--reason=needed",
 		);
 	a.keys = ["\x1b", "\x1b"];
+	let opened: Promise<void> | undefined;
+	a.beforeKey = () => {
+		a.beforeKey = () => {};
+		opened = a.shortcut("ctrl+alt+a");
+	};
 	await a.chief("approve");
+	await opened;
+	assert.equal(a.boxes.length, 1);
+	assert.equal(a.notes.at(-1)!.text, "another chief dialog is open");
 	await a.shortcut("ctrl+alt+a");
 	assert.match(a.boxes[0].join(""), /chief: u wants approval/);
 	assert.match(a.boxes[1].join(""), /chief: u wants approval/);
+	await a.shutdown();
+});
+
+test("the box escapes control, bidi and other non-ASCII characters of a request", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=\u202e\x1b[2J日本\nend",
+		"--reason=needed",
+	);
+	await a.chief("approve t");
+	assert.equal(a.boxes[0][2], 'Target: "\\u202e\\u001b[2J\\u65e5\\u672c\\nend"');
+	for (const line of a.boxes[0]) assert.match(line, /^[\x20-\x7e]*$/);
 	await a.shutdown();
 });
 
@@ -1273,6 +1321,15 @@ test("the user can deny a request or approve it with a note", async (t) => {
 	await a.chief("approve t");
 	assert.equal(r.events().at(-1).choice, "approve");
 	assert.equal(r.events().at(-1).words, "my note");
+	request();
+	const pending = r.events().length;
+	for (const note of ["", "   "]) {
+		a.keys = ["n"];
+		a.inputs = [note];
+		await a.chief("approve t");
+	}
+	assert.equal(r.events().length, pending);
+	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request);
 	await a.shutdown();
 });
 

@@ -37,6 +37,7 @@ const INTERVAL = 5_000;
 
 const ACTIVITY = "chief-activity";
 const MAX_ROWS = 4;
+const BOX_ROWS = 5;
 const QUIET_MS = 60_000;
 const REDRAW_MS = 120;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -379,7 +380,8 @@ export function createChief({
 		};
 
 		const requestBox = async (chief: Held, task: StateView["tasks"][number], dialogs: ExtensionUIContext) => {
-			if (dialogOpen || !task.request) return;
+			if (!task.request) return;
+			if (dialogOpen) return dialogs.notify("another chief dialog is open", "warning");
 			dialogOpen = true;
 			try {
 				let current: StateView["tasks"][number] | undefined = task;
@@ -417,8 +419,9 @@ export function createChief({
 											line.slice(i * columns, (i + 1) * columns),
 										),
 									);
-									page = Math.max(1, Math.min(4, tui.terminal.rows - 1));
+									page = Math.min(BOX_ROWS, tui.terminal.rows) - 1;
 									total = lines.length;
+									if (page < 1) return [truncateToWidth("[Esc] Later", width, "…")];
 									return [
 										...lines.slice(offset, offset + page),
 										truncateToWidth(
@@ -444,19 +447,20 @@ export function createChief({
 											rendered = false;
 											tui.requestRender();
 										}
-									} else if (tui.terminal.rows < 2) return;
-									else if (data === "a") done("approve");
+									} else if (data === "a") done("approve");
 									else if (data === "d") done("deny");
 									else if (data === "n") done("note");
 								},
 								invalidate() {},
 							};
 						},
-						{ overlay: true, overlayOptions: { width: "100%", maxHeight: 5 } },
+						{ overlay: true, overlayOptions: { width: "100%", maxHeight: BOX_ROWS } },
 					);
 					if (!choice || held !== chief) return;
-					const note = choice === "note" ? await dialogs.input("Approval note") : "";
+					const note = choice === "note" ? (await dialogs.input("Approval note"))?.trim() : "";
 					if (note === undefined || held !== chief) return;
+					if (choice === "note" && !note)
+						return dialogs.notify("an empty approval note approves nothing", "warning");
 					const done = call(
 						[
 							...asChief(chief),
