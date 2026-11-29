@@ -5,6 +5,8 @@ export interface BranchRules {
 }
 
 export interface PullRequest {
+	title: string;
+	isCrossRepository: boolean;
 	state: string;
 	head: string;
 	headBranch: string;
@@ -34,6 +36,7 @@ export interface Forge {
 	deliveryCommands(checkout: string, remote: string, base: string, head: string): DeliveryCommands | null;
 	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
+	findPullRequest(checkout: string, head: string): number | null;
 	pullRequest(checkout: string, number: number): PullRequest | null;
 }
 
@@ -136,10 +139,33 @@ export function githubForge(run: Exec): Forge {
 					classic?.required_status_checks?.strict === true,
 			};
 		},
+		findPullRequest(cwd, head) {
+			const name = remoteRepo(cwd, "origin");
+			if (!name) return null;
+			const candidates = json<{ number: number; state: string; isCrossRepository: boolean }[]>(cwd, [
+				"pr",
+				"list",
+				"--repo",
+				name,
+				"--head",
+				head,
+				"--state",
+				"all",
+				"--limit",
+				"100",
+				"--json",
+				"number,state,isCrossRepository",
+			]).filter((pr) => !pr.isCrossRepository);
+			const open = candidates.filter((pr) => pr.state === "OPEN");
+			if (open.length > 1) throw new ForgeUnavailable(`multiple open pull requests for ${head}`);
+			return open[0]?.number ?? candidates[0]?.number ?? null;
+		},
 		pullRequest(cwd: string, number: number): PullRequest | null {
 			const name = repo(cwd);
 			if (!name) return null;
 			const pr = json<{
+				title: string;
+				isCrossRepository: boolean;
 				state: string;
 				headRefOid: string;
 				headRefName: string;
@@ -165,7 +191,7 @@ export function githubForge(run: Exec): Forge {
 				"--repo",
 				name,
 				"--json",
-				"state,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,body,files,mergeCommit",
+				"state,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,body,files,mergeCommit,title,isCrossRepository",
 			]);
 			const checks = pr.statusCheckRollup.map((check) => {
 				if (check.__typename === "StatusContext")
@@ -175,13 +201,21 @@ export function githubForge(run: Exec): Forge {
 						conclusion: ["PENDING", "EXPECTED"].includes(check.state) ? null : check.state,
 						attempt: null,
 					};
-				const run = /\/actions\/runs\/(\d+)/.exec(check.detailsUrl ?? "")?.[1];
-				const attempt = run
-					? json<{ run_attempt: number }>(cwd, ["api", `repos/${name}/actions/runs/${run}`]).run_attempt
+				const actions = `https://github.com/${name}/actions/runs/`;
+				const details = check.detailsUrl ?? "";
+				const path =
+					details.slice(0, actions.length).toLowerCase() === actions.toLowerCase()
+						? details.slice(actions.length)
+						: "";
+				const job = /^\d+\/job\/(\d+)(?:[/?#]|$)/.exec(path)?.[1];
+				const attempt = job
+					? json<{ run_attempt: number }>(cwd, ["api", `repos/${name}/actions/jobs/${job}`]).run_attempt
 					: null;
 				return { name: check.name, status: check.status, conclusion: check.conclusion, attempt };
 			});
 			return {
+				title: pr.title,
+				isCrossRepository: pr.isCrossRepository,
 				state: pr.state,
 				head: pr.headRefOid,
 				headBranch: pr.headRefName,

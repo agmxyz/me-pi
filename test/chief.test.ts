@@ -6179,6 +6179,7 @@ function remoteRepo(options: { remote?: boolean } = {}) {
 				return null;
 			},
 			branchRules: () => null,
+			findPullRequest: () => null,
 			pullRequest: () => null,
 		},
 		startWrapper: () => process.pid,
@@ -6401,8 +6402,10 @@ test("pr landing: status shows the task's base, head branch and issues", () => {
 	assert.deepEqual(r.run("status").out.split("\n"), [
 		"t: QUEUED (landing pr)",
 		"  base main, head branch t, issues #257, #258",
+		"  PR unknown: CI unknown; mergeability unknown",
 		"final: QUEUED (landing pr)",
 		"  base main, head branch spec, no issues",
+		"  PR unknown: CI unknown; mergeability unknown",
 	]);
 });
 
@@ -6798,4 +6801,290 @@ test("a push request reads the branches of every push the shell would run, and n
 	])
 		assert.equal(checkedRequest(f, `--command=${command}`).code, 0, command);
 	assert.deepEqual(read, ["one", "two", "three", "four", "five", "six", "ten"]);
+});
+
+function reportedForGate() {
+	const r = remoteRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--issue", "12", "--issue", "13").code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	const checkout = join(`${r.repo}.worktrees`, "t");
+	r.gitIn(checkout, "commit", "-q", "--allow-empty", "-m", "task change");
+	completePrRun(r, 1, "DONE");
+	const head = r.gitIn(checkout, "rev-parse", "HEAD");
+	const pr = {
+		state: "OPEN",
+		head,
+		headBranch: "t",
+		base: "main",
+		mergeable: "MERGEABLE",
+		title: "feat(chief): a gate",
+		isCrossRepository: false,
+		body: "Closes #12\nCloses #13",
+		files: [],
+		mergeCommit: null,
+		checks: [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS", attempt: 2 }],
+	};
+	assert.ok(r.runner.forge);
+	Object.assign(r.runner.forge, {
+		defaultBranch: () => "main",
+		findPullRequest: () => 42,
+		pullRequest: () => pr,
+		branchRules: () => ({ checks: ["ci"], prOnly: true, upToDate: true }),
+	});
+	return {
+		...r,
+		pr,
+		checkout,
+		head,
+		forge: r.runner.forge,
+		gate: () => r.run("gate", "t", "--review", "No open findings."),
+	};
+}
+
+test(
+	"gate records its exact-head facts and chief judgment, and a restart still finds it gated",
+	{ timeout: 5000 },
+	(t) => {
+		const r = reportedForGate();
+		const passed = r.gate();
+		assert.equal(passed.code, 0, passed.out);
+		assert.match(passed.out, /PASS check ci: passed on attempt 2/);
+		assert.match(passed.out, new RegExp(`GATED at ${r.head}`));
+		assert.equal(r.events().at(-1).gate.review, "No open findings.");
+		t.diagnostic(passed.out);
+		assert.equal(r.run("release").code, 0);
+		assert.equal(main(["--session", "restart", "claim"], r.runner, r.repo).code, 0);
+		const status = main(["--session", "restart", "--generation", "2", "status"], r.runner, r.repo);
+		assert.equal(status.code, 0, status.out);
+		assert.match(status.out, /^t: GATED .*commit /m);
+	},
+);
+
+test(
+	"status prints the PR, CI and mergeability, and preserves the rest when the forge is offline",
+	{ timeout: 5000 },
+	(t) => {
+		const r = reportedForGate();
+		const line = () =>
+			r
+				.run("status")
+				.out.split("\n")
+				.find((line) => line.startsWith("  PR "));
+		assert.equal(line(), "  PR #42: CI passed; mergeability MERGEABLE");
+		t.diagnostic(line()!);
+		r.forge.findPullRequest = () => {
+			throw new ForgeUnavailable("offline");
+		};
+		assert.equal(line(), "  PR unknown: CI unknown; mergeability unknown");
+		t.diagnostic(line()!);
+		assert.match(r.run("status").out, /base main, head branch t, issues #12, #13/);
+	},
+);
+
+test("status returns a gated task to reported on a moved head, local or remote", { timeout: 5000 }, () => {
+	for (const side of ["local", "remote"]) {
+		const r = reportedForGate();
+		assert.equal(r.gate().code, 0);
+		if (side === "local") r.gitIn(r.checkout, "commit", "-q", "--allow-empty", "-m", "moved");
+		else r.pr.head = "1".repeat(40);
+		assert.match(r.run("status").out, /^t: REPORTED /m);
+		assert.match(r.run("status").out, /^t: REPORTED /m);
+		assert.equal(r.events().at(-1).type, "head-moved");
+	}
+});
+
+test("gate prints each independently failing fact and leaves non-CI refusals reported", { timeout: 15000 }, (t) => {
+	type Fixture = ReturnType<typeof reportedForGate>;
+	const cases: [RegExp, (r: Fixture) => void][] = [
+		[/FAIL worktree clean: dirty/, (r) => writeFileSync(join(r.checkout, "untracked"), "dirty")],
+		[/FAIL worktree branch: "different"/, (r) => r.gitIn(r.checkout, "checkout", "-qb", "different")],
+		[
+			/FAIL head:/,
+			(r) => {
+				r.pr.head = "1".repeat(40);
+			},
+		],
+		[
+			/FAIL PR #42 open: CLOSED/,
+			(r) => {
+				r.pr.state = "CLOSED";
+			},
+		],
+		[
+			/FAIL PR base: "different"/,
+			(r) => {
+				r.pr.base = "different";
+			},
+		],
+		[
+			/FAIL PR head branch: "different"/,
+			(r) => {
+				r.pr.headBranch = "different";
+			},
+		],
+		[
+			/FAIL PR head branch: "t" \(fork\)/,
+			(r) => {
+				r.pr.isCrossRepository = true;
+			},
+		],
+		[
+			/FAIL PR mergeable: CONFLICTING/,
+			(r) => {
+				r.pr.mergeable = "CONFLICTING";
+			},
+		],
+		[
+			/FAIL body closes #12/,
+			(r) => {
+				r.pr.body = "Closes #123\nCloses #13";
+			},
+		],
+		[
+			/FAIL body closes #13/,
+			(r) => {
+				r.pr.body = "Closes #12";
+			},
+		],
+		[
+			/FAIL check ci: missing/,
+			(r) => {
+				r.pr.checks = [];
+			},
+		],
+		[
+			/FAIL CI passed on the PR head/,
+			(r) => {
+				r.forge.branchRules = () => null;
+			},
+		],
+	];
+	for (const [line, change] of cases) {
+		const r = reportedForGate();
+		change(r);
+		const failed = r.gate();
+		assert.equal(failed.code, 1, failed.out);
+		assert.match(failed.out, line);
+		assert.match(failed.out, /PASS |FAIL worktree clean/);
+		assert.match(r.run("status").out, /^t: REPORTED /m);
+		if (line.source.includes("CONFLICTING")) t.diagnostic(failed.out);
+	}
+});
+
+test("gate checks a configured title pattern and accepts any title without one", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	r.pr.title = "any title";
+	const file = join(r.state, "config.json");
+	assert.doesNotMatch(r.run("status").out, /titlePattern/);
+	writeFileSync(file, JSON.stringify({ titlePattern: "[" }));
+	assert.match(r.run("status").out, /config.json: titlePattern must be a valid regular expression/);
+	writeFileSync(file, JSON.stringify({ titlePattern: "^feat\\(" }));
+	assert.match(r.run("status").out, /^titlePattern: /m);
+	const failed = r.gate();
+	assert.equal(failed.code, 1);
+	assert.match(failed.out, /FAIL PR title: "any title"/);
+	writeFileSync(file, "{}");
+	const passed = r.gate();
+	assert.equal(passed.code, 0, passed.out);
+	assert.doesNotMatch(passed.out, /PR title/);
+});
+
+test("gate on a base without required checks needs a green check and allows no red check", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	r.forge.branchRules = () => ({ checks: [], prOnly: false, upToDate: false });
+	const green = r.pr.checks[0];
+	r.pr.checks = [];
+	assert.match(r.gate().out, /FAIL CI passed on the PR head/);
+	r.pr.checks = [green, { ...green, name: "other", conclusion: "FAILURE" }];
+	assert.match(r.gate().out, /FAIL check other: failed on attempt 2/);
+	const next = reportedForGate();
+	next.forge.branchRules = r.forge.branchRules;
+	assert.equal(next.gate().code, 0);
+});
+
+test("gate records red required CI against the retry cap, but pending checks record nothing", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	const check = r.pr.checks[0];
+	check.status = "IN_PROGRESS";
+	check.conclusion = "";
+	const before = r.events().length;
+	assert.match(r.gate().out, /FAIL check ci: pending on attempt 2/);
+	assert.equal(r.events().length, before);
+	check.status = "COMPLETED";
+	check.conclusion = "FAILURE";
+	assert.match(r.gate().out, /FAIL check ci: failed on attempt 2/);
+	assert.match(r.run("status").out, /^t: FAILED\(ci\) /m);
+	assert.equal(r.run("round", "t").code, 0);
+	completePrRun(r, 2, "RED");
+	assert.match(r.run("round", "t").out, /FAILED 2 runs in a row/);
+});
+
+test("gate refuses none, in-place and branch landings, and a gated task can start a round", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	const other = remoteRepo();
+	for (const landing of ["none", "in-place", "branch"]) {
+		assert.equal(other.run("add", landing, "--landing", landing, "--brief", other.brief).code, 0);
+		assert.match(
+			other.run("gate", landing, "--review", "Looks good.").out,
+			new RegExp(`only for pr tasks, not landing ${landing}`),
+		);
+	}
+	assert.equal(r.gate().code, 0);
+	assert.match(r.run("accept", "t").out, /^refused:.*landing pr/);
+	const message = join(r.dir, "message");
+	writeFileSync(message, "One more change.\n");
+	const round = r.run("round", "t", "--message", message);
+	assert.equal(round.code, 0, round.out);
+	assert.match(round.out, /run 2/);
+});
+
+test("gate refuses a multiline or control-character judgment without reading the forge", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	r.forge.findPullRequest = () => assert.fail("forge should not be read");
+	for (const review of ["", "two\nlines", "control\tcharacter", "trailing newline\n"]) {
+		assert.match(r.run("gate", "t", "--review", review).out, /one non-empty line with no control characters/);
+	}
+});
+
+test("gate requires actual closing lines only on the remote default base", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	r.pr.body = "```text\nCloses #12\n```\n<!--\nCloses #13\n-->";
+	const result = r.gate();
+	assert.equal(result.code, 1);
+	assert.match(result.out, /FAIL body closes #12\nFAIL body closes #13/);
+	r.forge.defaultBranch = () => "trunk";
+	assert.equal(r.gate().code, 0);
+});
+
+test("gate does not count optional red CI or CI for the wrong commit against the retry cap", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	const check = r.pr.checks[0];
+	check.conclusion = "FAILURE";
+	r.pr.head = "1".repeat(40);
+	assert.equal(r.gate().code, 1);
+	assert.match(r.run("status").out, /^t: REPORTED /m);
+	r.pr.head = r.head;
+	r.pr.checks = [
+		{ ...check, conclusion: "SUCCESS" },
+		{ ...check, name: "optional" },
+	];
+	const result = r.gate();
+	assert.equal(result.code, 0);
+	assert.match(result.out, /INFO check optional: failed on attempt 2 \(not required\)/);
+});
+
+test("gate does not record evidence if the task is changed during an unlocked forge read", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	r.forge.pullRequest = () => {
+		const message = join(r.dir, "message");
+		writeFileSync(message, "One more change.\n");
+		assert.equal(r.run("round", "t", "--message", message).code, 0);
+		completePrRun(r, 2, "DONE");
+		return r.pr;
+	};
+	assert.match(r.gate().out, /changed while reading the forge/);
+	assert.equal(
+		r.events().some((event) => event.type === "gate"),
+		false,
+	);
 });
