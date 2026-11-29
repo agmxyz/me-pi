@@ -42,7 +42,7 @@ const REDRAW_MS = 120;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const USAGE =
-	"usage: /chief, or as the chief: /chief approve <task> | drop <task> | lift <task> | cleanup <task> | answer <task> <words>";
+	"usage: /chief, or as the chief: /chief approve <task> | drop <task> | lift <task> | cleanup <task> [task ...] | answer <task> <words>";
 
 interface Answer {
 	code: number;
@@ -538,7 +538,8 @@ export function createChief({
 							`/chief ${argv[0]}: the script failed, and may or may not have recorded it; read \`status\` before typing it again: ${done.out}`,
 							"error",
 						);
-					const content = `The user typed \`/chief ${argv[0]} ${argv[1]}\`: ${done.out}`;
+					const named = argv[0] === "cleanup" ? argv.slice(1).join(" ") : argv[1];
+					const content = `The user typed \`/chief ${argv[0]} ${named}\`: ${done.out}`;
 					pi.sendMessage({ customType: KEY, content, display: true });
 					return ctx.ui.notify(done.out, "info");
 				}

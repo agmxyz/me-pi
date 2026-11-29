@@ -72,6 +72,8 @@ The chief records the checkout each run left as a branch, a commit and a tree fi
 - `IGNORED` passes `--untracked-files=normal` explicitly, because with `status.showUntrackedFiles=no` in the user's config git lists no ignored file.
 - If `git worktree remove` fails and the worktree is still as it was, that is a refusal. Otherwise how much git removed is not known, and it is an error with nothing recorded, and the next recheck finds it.
 
+**2026-11-29:** Cleanup of a script-created worktree refuses ignored files only when the user ever attached to a task in that checkout; tracked changes and unignored untracked files still refuse. The user's command accepts several tasks and keeps their branches.
+
 ## Consequences
 
 - An unexplained change, including a user's own fix during `attach`, needs an answer, a drop or another attach before the task can go on.
