@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { main, type Result, type Runner, systemRunner, wrap } from "../skills/chief/chief.ts";
+import { ForgeUnavailable } from "../skills/chief/forge.ts";
 
 const ROOT = realpathSync(mkdtempSync(join(tmpdir(), "chief-test-")));
 process.env.HOME = ROOT;
@@ -436,6 +437,7 @@ function fixture() {
 	const ignored = new Map<string, string[]>();
 	const failing: { add?: string; remove?: string; ignored?: string } = {};
 	const runner: Runner = {
+		forge: { branchRules: () => null, defaultBranch: () => null, pullRequest: () => null },
 		startWrapper(dir, task, run, checkout) {
 			wrappers.push({ dir, task, run, checkout });
 			procs.set(4242, { pgid: 4242, start: START });
@@ -5719,4 +5721,98 @@ test("no run is reserved while a batch-chief run is unfinished, whoever was the 
 	assert.match(f.run("status").out, /^t: FAILED\(launch\) /);
 	cleared();
 	assert.equal(f.run("round", "t").code, 0);
+});
+
+for (const stage of ["add", "launch"] as const) {
+	for (const scenario of ["no forge", "PR-only", "unprotected", "offline"] as const) {
+		test(`in-place ${stage}: ${scenario}`, () => {
+			const f = fixture();
+			let calls = 0;
+			f.runner.forge = {
+				defaultBranch: () => null,
+				pullRequest: () => null,
+				branchRules: () => {
+					calls++;
+					if (stage === "launch" && calls === 1) return null;
+					if (scenario === "offline") throw new ForgeUnavailable("offline");
+					if (scenario === "no forge") return null;
+					return { prOnly: scenario === "PR-only", checks: [], upToDate: false };
+				},
+			};
+			const added = f.run("add", "t", "--landing", "in-place", "--brief", f.brief);
+			const result = stage === "add" ? added : f.run("launch", "t", "--model", "test/model");
+			if (scenario === "PR-only" || scenario === "offline") {
+				assert.notEqual(result.code, 0);
+				if (scenario === "PR-only")
+					assert.match(
+						result.out,
+						/branch main requires a PR; use the branch landing \(the pr landing is not built yet\)/,
+					);
+				else assert.match(result.out, /branch rules for main: offline; the token may lack permission/);
+				if (stage === "add") assert.equal(existsSync(join(f.state, "tasks/t")), false);
+				else assert.deepEqual(f.wrappers, []);
+			} else assert.equal(result.code, 0, result.out);
+		});
+	}
+}
+
+test("in-place launch refuses when the branch changes after the forge read", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "in-place", "--brief", f.brief).code, 0);
+	f.runner.forge = {
+		defaultBranch: () => null,
+		pullRequest: () => null,
+		branchRules: () => {
+			f.checkout({ branch: "other" });
+			return null;
+		},
+	};
+	const result = f.run("launch", "t", "--model", "test/model");
+	assert.notEqual(result.code, 0);
+	assert.match(result.out, /branch.*main.*other/);
+	assert.deepEqual(f.wrappers, []);
+});
+
+test("a forge command timeout refuses in-place without starting a task", () => {
+	const f = fixture();
+	f.runner.forge = undefined;
+	const original = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "git" && args[0] === "remote") {
+			assert.ok(options?.timeout && options.timeout < 15000);
+			return { code: 1, stdout: "", stderr: "timed out" };
+		}
+		return original(cmd, args, options);
+	};
+	const result = f.run("add", "t", "--landing", "in-place", "--brief", f.brief);
+	assert.notEqual(result.code, 0);
+	assert.match(result.out, /timed out/);
+	assert.equal(existsSync(join(f.state, "tasks/t")), false);
+});
+
+test("external command timeout terminates a hung process", () => {
+	const result = systemRunner.exec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeout: 100 });
+	assert.notEqual(result.code, 0);
+	assert.match(result.stderr, /ETIMEDOUT/);
+});
+
+test("external command timeout has a distinct exit code", () => {
+	const result = systemRunner.exec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeout: 100 });
+	assert.equal(result.code, 124);
+});
+
+test("a remote URL lookup timeout refuses in-place add", () => {
+	const f = fixture();
+	f.runner.forge = undefined;
+	const original = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin", stderr: "" };
+		if (cmd === "git" && args[0] === "config")
+			return systemRunner.exec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeout: 100 });
+		return original(cmd, args, options);
+	};
+	const result = f.run("add", "t", "--landing", "in-place", "--brief", f.brief);
+	assert.notEqual(result.code, 0);
+	assert.match(result.out, /ETIMEDOUT/);
+	assert.equal(existsSync(join(f.state, "tasks/t")), false);
 });

@@ -15,5 +15,5 @@
 		"types": ["node"],
 		"noEmit": true
 	},
-	"include": ["extensions/*.ts", "extensions/lib/*.ts", "packages/pi-workers/extensions/*.ts", "evals/*.ts", "scripts/*.ts", "skills/batch-chief/batch.ts", "skills/chief/chief.ts"]
+	"include": ["extensions/*.ts", "extensions/lib/*.ts", "packages/pi-workers/extensions/*.ts", "evals/*.ts", "scripts/*.ts", "skills/batch-chief/batch.ts", "skills/chief/chief.ts", "skills/chief/forge.ts"]
 }

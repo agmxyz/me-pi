@@ -23,6 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { ENV_GUARD, ENV_UNATTENDED, GUARD_OFF } from "../../packages/pi-workers/extensions/delegate-env.ts";
 import { unfinishedRun } from "../batch-chief/batch.ts";
+import { type Forge, ForgeUnavailable, githubForge } from "./forge.ts";
 
 export interface Result {
 	code: number;
@@ -31,6 +32,7 @@ export interface Result {
 }
 
 export interface Runner {
+	forge?: Forge;
 	exec(
 		cmd: string,
 		args: string[],
@@ -1265,6 +1267,20 @@ function parse(argv: string[], options: Record<string, "string">, usage: string,
 	}
 }
 
+function checkInPlace(runner: Runner, cwd: string, branch: string): void {
+	let rules: ReturnType<Forge["branchRules"]>;
+	try {
+		rules = (runner.forge ?? githubForge(runner.exec.bind(runner))).branchRules(cwd, branch);
+	} catch (error) {
+		if (!(error instanceof ForgeUnavailable)) throw error;
+		throw new Refusal(
+			`cannot read branch rules for ${branch}: ${error.message}; the token may lack permission to read branch protection`,
+		);
+	}
+	if (rules?.prOnly)
+		throw new Refusal(`branch ${branch} requires a PR; use the branch landing (the pr landing is not built yet)`);
+}
+
 function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task, values, given } = parse(
 		argv,
@@ -1280,6 +1296,11 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 		throw new Refusal(`task id ${JSON.stringify(task)} must match [a-z0-9][a-z0-9-]*`);
 	const landing = LANDINGS.find((known) => known === values.landing);
 	if (!landing) throw new Refusal(`landing ${values.landing} is not built; built landings: ${LANDINGS.join(", ")}`);
+	if (landing === "in-place") {
+		const now = look(runner, cwd);
+		if (typeof now === "string") throw new Refusal(`checkout ${cwd} cannot be read: ${now}`);
+		checkInPlace(runner, cwd, now.at.branch);
+	}
 	if (!existsSync(values.brief)) throw new Refusal(`there is no brief at ${values.brief}`);
 	const brief = readFileSync(values.brief, "utf8");
 	const dir = stateDir(runner, cwd);
@@ -1592,10 +1613,21 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
 	if (top.code !== 0) throw new Refusal(`${cwd} has no working tree: ${top.stderr.trim()}`);
 	const here = topOf(top);
-	request(at.dir, runner, by, id, "launch");
+	const requested = request(at.dir, runner, by, id, "launch");
+	let checkedBranch: string | undefined;
+	if (requested.landing === "in-place") {
+		const before = look(runner, here);
+		if (typeof before === "string") throw new Refusal(`checkout ${here} cannot be read: ${before}`);
+		checkedBranch = before.at.branch;
+		checkInPlace(runner, here, checkedBranch);
+	}
 	return start(at, runner, by, id, "launch", ({ task, session, launcher }) => {
 		const now = look(runner, here);
 		if (typeof now === "string") throw new Refusal(`checkout ${here} cannot be read: ${now}`);
+		if (task.landing === "in-place" && now.at.branch !== checkedBranch)
+			throw new Refusal(
+				`branch changed from ${checkedBranch} to ${now.at.branch} after the forge check; no run started`,
+			);
 		const reserved = { type: "launch" as const, task: id, run: task.run + 1, session, model: values.model, launcher };
 		if (task.landing !== "branch") return { ...reserved, checkout: here, as: now.at };
 		const checkout = join(realpathSync(at.worktrees), id);
@@ -2293,10 +2325,20 @@ child.on('close', code => { ended = true; status = code ?? 1; });`;
 				closeSync(fd);
 			}
 		}
-		const result = spawnSync(cmd, args, { cwd: options?.cwd, env, timeout: options?.timeout, encoding: "utf8" });
+		const result = spawnSync(cmd, args, {
+			cwd: options?.cwd,
+			env,
+			encoding: "utf8",
+			timeout: options?.timeout,
+			killSignal: "SIGKILL",
+		});
 		if (result.error) {
-			const missing = (result.error as NodeJS.ErrnoException).code === "ENOENT";
-			return { code: missing ? 127 : 1, stdout: "", stderr: result.error.message };
+			const errorCode = (result.error as NodeJS.ErrnoException).code;
+			return {
+				code: errorCode === "ENOENT" ? 127 : errorCode === "ETIMEDOUT" ? 124 : 1,
+				stdout: "",
+				stderr: result.error.message,
+			};
 		}
 		return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
 	},
