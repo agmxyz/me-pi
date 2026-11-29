@@ -2821,10 +2821,14 @@ function fastForwardMain(dir: string, runner: Runner, repo: string, by: Chief, b
 	});
 }
 
-function mainBehind(runner: Runner, repo: string, base: string, tip: string): string[] {
+function behindCount(runner: Runner, repo: string, base: string, tip: string): number | undefined {
 	const count = runner.exec("git", ["rev-list", "--count", `refs/heads/${base}..${tip}`, "--"], { cwd: repo });
-	if (count.code !== 0) return [`  main checkout: ${base} behind count unknown`];
-	const behind = Number(count.stdout.trim());
+	return count.code === 0 ? Number(count.stdout.trim()) : undefined;
+}
+
+function mainBehind(runner: Runner, repo: string, base: string, tip: string): string[] {
+	const behind = behindCount(runner, repo, base, tip);
+	if (behind === undefined) return [`  main checkout: ${base} behind count unknown`];
 	return behind ? [`  main checkout: ${base} is ${behind} commit${behind === 1 ? "" : "s"} behind`] : [];
 }
 
@@ -3321,15 +3325,12 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	if (tasks.size === 0) return [...settingsLines, "no tasks"].join("\n");
 	const now = runner.now();
 	const history = (task: Task) => FINISHED.includes(task.state);
-	const behind = new Map(
-		[...tasks.values()].flatMap((task) =>
-			task.mergeCommit && task.handMerge?.onTaskBase !== false
-				? [[task.id, mainBehind(runner, repo, task.pr!.base, task.mergeCommit)] as const]
-				: [],
-		),
-	);
+	const behindMain = (task: Task) =>
+		!!task.mergeCommit &&
+		task.handMerge?.onTaskBase !== false &&
+		(behindCount(runner, repo, task.pr!.base, task.mergeCommit) ?? 0) > 0;
 	const listed = [...tasks.values()]
-		.filter((task) => all || !history(task) || task.worktree === "made" || !!behind.get(task.id)?.length)
+		.filter((task) => all || !history(task) || task.worktree === "made" || behindMain(task))
 		.map((task) => (task.pr ? prStatus(dir, runner, repo, by, task) : { task, line: undefined, pr: undefined }))
 		.map(({ task, line, pr }) => ({ line, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
 	if (listed.length === 0)
@@ -3341,7 +3342,14 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
 				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
-				...(task.mergeCommit ? [`  merge commit ${task.mergeCommit}`, ...(behind.get(task.id) ?? [])] : []),
+				...(task.mergeCommit
+					? [
+							`  merge commit ${task.mergeCommit}`,
+							...(task.handMerge?.onTaskBase === false
+								? []
+								: mainBehind(runner, repo, task.pr!.base, task.mergeCommit)),
+						]
+					: []),
 				...(overdue(task, now) ? [`  ${late(task)}`] : []),
 				...(task.worktree === "made" && !worktreeGone
 					? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]

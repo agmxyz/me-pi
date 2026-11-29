@@ -8261,3 +8261,17 @@ test("automatic cleanup leaves a task merged by hand to the user's cleanup", { t
 	assert.equal(existsSync(r.checkout), true);
 	assert.equal(r.gitIn(r.repo, "rev-parse", "refs/heads/t"), tip);
 });
+
+test(
+	"a cleaned-up merged task leaves the default status unless its base is known to be behind",
+	{ timeout: 5000 },
+	() => {
+		const r = mergedForCleanup();
+		assert.equal(existsSync(r.checkout), false);
+		assert.match(r.run("status").out, /^no unfinished tasks; --all lists 1 finished$/);
+		r.gitIn(r.repo, "switch", "-q", "--detach");
+		r.gitIn(r.repo, "branch", "-q", "-D", "spec");
+		assert.match(r.run("status").out, /^no unfinished tasks; --all lists 1 finished$/);
+		assert.match(r.run("status", "--all").out, /main checkout: spec behind count unknown/);
+	},
+);
