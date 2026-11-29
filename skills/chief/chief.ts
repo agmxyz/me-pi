@@ -524,6 +524,7 @@ const UNFENCED = undefined;
 
 interface Log {
 	tasks: Map<string, Task>;
+	attachedCheckouts: Set<string>;
 	lease?: Lease;
 }
 
@@ -707,7 +708,7 @@ function mend(dir: string): void {
 }
 
 function replay(dir: string): Log {
-	const log: Log = { tasks: new Map<string, Task>() };
+	const log: Log = { tasks: new Map<string, Task>(), attachedCheckouts: new Set<string>() };
 	const path = join(dir, "events.jsonl");
 	if (!existsSync(path)) return log;
 	readFileSync(path, "utf8")
@@ -716,7 +717,9 @@ function replay(dir: string): Log {
 		.forEach((line, i) => {
 			if (!line.trim()) return;
 			try {
-				applyEvent(log, JSON.parse(line));
+				const event = JSON.parse(line) as ChiefEvent;
+				applyEvent(log, event);
+				if (event.type === "attach") log.attachedCheckouts.add(log.tasks.get(event.task)!.checkout!);
 			} catch (error) {
 				throw new Error(`${path}:${i + 1} holds an event the task lifecycle refuses: ${(error as Error).message}`);
 			}
@@ -728,7 +731,11 @@ function commit(
 	dir: string,
 	runner: Runner,
 	by: Chief | undefined,
-	make: (tasks: Map<string, Task>, lease: Lease | undefined) => Unstamped<ChiefEvent> | undefined,
+	make: (
+		tasks: Map<string, Task>,
+		lease: Lease | undefined,
+		attachedCheckouts: Set<string>,
+	) => Unstamped<ChiefEvent> | undefined,
 ): Map<string, Task> {
 	if (by && !existsSync(dir)) fence(undefined, by);
 	mkdirSync(dirname(dir), { recursive: true });
@@ -738,7 +745,7 @@ function commit(
 		mend(dir);
 		const log = replay(dir);
 		if (by) fence(log.lease, by);
-		const made = make(log.tasks, log.lease);
+		const made = make(log.tasks, log.lease, log.attachedCheckouts);
 		if (made) {
 			const body = withCheckout(runner, log.tasks, made);
 			const event = { at: runner.now().toISOString(), ...body } as ChiefEvent;
@@ -1752,12 +1759,14 @@ const IGNORED = [
 ];
 
 function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
+	if (argv.length === 1 && argv[0].startsWith("-"))
+		throw new Refusal(`task id ${JSON.stringify(argv[0])} must match [a-z0-9][a-z0-9-]*`);
 	const { task: id } = parse(argv, {}, "cleanup <task>");
 	const { repo, dir } = places(runner, cwd);
 	request(dir, runner, by, id, "cleanup");
 	userOnly(caller, "removing a worktree", "the user types `/chief cleanup <task>`");
 	const kept = "nothing was removed";
-	const task = commit(dir, runner, by, (tasks) => {
+	const task = commit(dir, runner, by, (tasks, _lease, attachedCheckouts) => {
 		const task = tasks.get(id)!;
 		guard(task, "cleanup");
 		if (task.worktree !== "made") throw new Refusal(noWorktree(task));
@@ -1787,15 +1796,19 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 				throw new Refusal(
 					`worktree ${checkout} is on branch ${now.at.branch}, not on ${branch}, the task's branch: commits made there may be on no branch that is kept; ${kept}`,
 				);
-			const ignored = runner.exec("git", IGNORED, { cwd: checkout });
-			if (ignored.code !== 0)
-				throw new Refusal(
-					`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
+			const lost = [...now.changes];
+			if (attachedCheckouts.has(checkout)) {
+				const ignored = runner.exec("git", IGNORED, { cwd: checkout });
+				if (ignored.code !== 0)
+					throw new Refusal(
+						`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
+					);
+				lost.push(
+					...ignored.stdout
+						.split("\0")
+						.flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
 				);
-			const lost = [
-				...now.changes,
-				...ignored.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
-			];
+			}
 			if (lost.length > 0)
 				throw new Refusal(
 					[
@@ -2154,6 +2167,20 @@ export function main(
 			throw new Refusal(
 				`${command} is the chief's: give the session and generation that hold the chief lease, as chief.ts ${CALLER} ${command}`,
 			);
+		if (command === "cleanup" && rest.length > 1) {
+			userOnly(caller, "removing a worktree", "the user types `/chief cleanup <task>`");
+			let code = 0;
+			const results = rest.map((id) => {
+				try {
+					return cleanup([id], runner, cwd, caller, { session, generation });
+				} catch (error) {
+					const refused = error instanceof Refusal;
+					code = Math.max(code, refused ? 1 : 2);
+					return `task ${id}: ${refused ? "refused" : "error"}: ${(error as Error).message}`;
+				}
+			});
+			return { code, out: results.join("\n") };
+		}
 		return { code: 0, out: handler(rest, runner, cwd, caller, { session, generation }) };
 	} catch (error) {
 		if (error instanceof Refusal) return { code: 1, out: `refused: ${error.message}` };

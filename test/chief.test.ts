@@ -4866,7 +4866,10 @@ test("cleanup refuses with untracked, ignored or changed files present, on anoth
 		],
 		[
 			"ignored",
-			(f, w) => f.ignored.set(w, ["# branch.oid c1", "! node_modules/", "! .env"]),
+			(f, w) => {
+				f.seed({ task: "t", ...attached }, { task: "t", type: "detach" });
+				f.ignored.set(w, ["# branch.oid c1", "! node_modules/", "! .env"]);
+			},
 			/which a removal would lose; nothing was removed\. `git status --ignored` lists:\n!! node_modules\/\n!! \.env$/,
 		],
 		[
@@ -4888,6 +4891,7 @@ test("cleanup refuses with untracked, ignored or changed files present, on anoth
 		[
 			"ignored files not listed",
 			(f) => {
+				f.seed({ task: "t", ...attached }, { task: "t", type: "detach" });
 				f.failing.ignored = "fatal: index";
 			},
 			/the ignored files of worktree .* could not be listed: fatal: index; nothing was removed$/,
@@ -4910,6 +4914,13 @@ test("cleanup refuses with untracked, ignored or changed files present, on anoth
 		);
 		neverForced(f);
 	}
+});
+
+test("cleanup does not list ignored files when nobody attached", async () => {
+	const f = await branchReported();
+	f.failing.ignored = "fatal: index";
+	assert.equal(f.runAsUser("cleanup", "t").code, 0);
+	assert.equal(existsSync(f.worktree("t")), false);
 });
 
 test("a removal git refuses is never forced: it is a refusal while the worktree is as it was, and a failure when it is not", async () => {
