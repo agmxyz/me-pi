@@ -20,6 +20,76 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import { main, type Result, type Runner, systemRunner, wrap } from "../skills/chief/chief.ts";
 
+test("a chief files a pending request without creating an approval", () => {
+	const f = fixture();
+	f.add("t");
+	assert.equal(f.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed").code, 0);
+	const view = JSON.parse(f.raw("state").out);
+	assert.deepEqual(view.tasks[0].request, {
+		id: view.tasks[0].request.id,
+		action: "publish",
+		target: "artifact",
+		reason: "needed",
+	});
+	assert.ok(view.tasks[0].request.id);
+	assert.equal(
+		f.events().some((event) => event.type === "approval"),
+		false,
+	);
+	assert.equal(
+		f.raw("--session", "other", "--generation", "1", "request", "t", "--action=x", "--target=y", "--reason=z").code,
+		1,
+	);
+});
+
+test("only the user resolves the current request and stale choices record nothing", () => {
+	const f = fixture();
+	f.add("t");
+	const request = (action: string) =>
+		f.run("request", "t", `--action=${action}`, "--target=artifact", "--reason=needed");
+	request("old");
+	const old = JSON.parse(f.raw("state").out).tasks[0].request.id;
+	request("publish");
+	const current = JSON.parse(f.raw("state").out).tasks[0].request.id;
+	for (const choice of ["approve", "deny"]) {
+		assert.equal(f.run("resolve", "t", `--id=${current}`, `--choice=${choice}`).code, 1);
+		assert.equal(f.runAsUser("resolve", "t", `--id=${old}`, `--choice=${choice}`).code, 1);
+	}
+	assert.equal(
+		f.events().some((event) => event.type === "approval"),
+		false,
+	);
+	assert.equal(f.runAsUser("resolve", "t", `--id=${current}`, "--choice=approve", "--words=yes").code, 0);
+	const last = f.events().at(-1);
+	assert.deepEqual(
+		{ action: last.action, target: last.target, words: last.words },
+		{ action: "publish", target: "artifact", words: "yes" },
+	);
+	assert.equal(JSON.parse(f.raw("state").out).tasks[0].request, undefined);
+});
+
+test("the user can deny a request without a note", () => {
+	const f = fixture();
+	f.add("t");
+	f.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed");
+	const id = JSON.parse(f.raw("state").out).tasks[0].request.id;
+	assert.equal(f.runAsUser("resolve", "t", `--id=${id}`, "--choice=deny").code, 0);
+	assert.equal(JSON.parse(f.raw("state").out).tasks[0].request, undefined);
+	assert.equal(f.events().at(-1).choice, "deny");
+});
+
+test("accepting or dropping a task clears its pending request", async () => {
+	const accepted = await reportedAs("none");
+	accepted.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed");
+	assert.equal(accepted.run("accept", "t").code, 0);
+	assert.equal(JSON.parse(accepted.raw("state").out).tasks[0].request, undefined);
+	const dropped = fixture();
+	dropped.add("t");
+	dropped.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed");
+	assert.equal(dropped.runAsUser("drop", "t").code, 0);
+	assert.equal(JSON.parse(dropped.raw("state").out).tasks[0].request, undefined);
+});
+
 const ROOT = realpathSync(mkdtempSync(join(tmpdir(), "chief-test-")));
 process.env.HOME = ROOT;
 process.env.TMPDIR = ROOT;

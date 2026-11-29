@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	appendFileSync,
 	chmodSync,
@@ -128,6 +128,13 @@ interface Brought {
 	about?: string;
 }
 
+interface ApprovalRequest {
+	id: string;
+	action: string;
+	target: string;
+	reason: string;
+}
+
 interface Approval {
 	action: string;
 	target: string;
@@ -144,6 +151,17 @@ const GUARD_STATES = ["on", GUARD_OFF] as const;
 
 type ChiefEvent =
 	| { at: string; task: string; type: "task-added"; landing: Landing; deadline?: number }
+	| ({ at: string; task: string; type: "approval-request" } & ApprovalRequest)
+	| {
+			at: string;
+			task: string;
+			type: "request-resolved";
+			id: string;
+			choice: "approve" | "deny";
+			action: string;
+			target: string;
+			words: string;
+	  }
 	| ({ at: string; task: string; type: "approval" } & Approval)
 	| { at: string; task: string; type: "approval-withdrawn"; action: string; target: string }
 	| LifecycleEvent
@@ -155,6 +173,7 @@ interface Task {
 	landing: Landing;
 	state: State;
 	approvals: Approval[];
+	request?: ApprovalRequest;
 	reason?: FailReason;
 	detail?: string;
 	run: number;
@@ -410,10 +429,12 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (task.landing !== "none" && found.commit === task.base)
 				throw new Refusal(`${needsCommit(task)}: it is at ${found.commit}, the commit it was launched at`);
 			task.accepted = found.commit;
+			delete task.request;
 			become("ACCEPTED");
 			break;
 		}
 		case "drop":
+			delete task.request;
 			become("DROPPED");
 			break;
 	}
@@ -576,6 +597,29 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		return;
 	}
 	if (!task) throw new Refusal(`there is no task ${e.task}; add it first`);
+	if (e.type === "approval-request") {
+		if (![e.id, e.action, e.target, e.reason].every((part) => typeof part === "string" && part.trim()))
+			throw new Refusal(`a request for task ${e.task} must name an id, an action, a target and a reason`);
+		if (task.state === "ACCEPTED" || task.state === "DROPPED") throw new Refusal(`task ${e.task} is ${task.state}`);
+		task.request = { id: e.id, action: e.action, target: e.target, reason: e.reason };
+		return;
+	}
+	if (e.type === "request-resolved") {
+		const pending = task.request;
+		if (
+			!pending ||
+			pending.id !== e.id ||
+			pending.action !== e.action ||
+			pending.target !== e.target ||
+			!["approve", "deny"].includes(e.choice) ||
+			typeof e.words !== "string"
+		)
+			throw new Refusal(`request ${e.id} is no longer pending for task ${e.task}`);
+		if (e.choice === "approve")
+			task.approvals.push({ action: pending.action, target: pending.target, words: e.words });
+		delete task.request;
+		return;
+	}
 	if (e.type === "approval" || e.type === "approval-withdrawn") {
 		foldApproval(task, e);
 		return;
@@ -1564,6 +1608,51 @@ function escalate(argv: string[], runner: Runner, cwd: string, _caller: Caller, 
 	return `task ${id}: ASKED(user)`;
 }
 
+function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
+	const parts = { action: "string", target: "string", reason: "string" } as const;
+	const { task, values } = parse(argv, parts, "request <task> --action <action> --target <target> --reason <reason>");
+	for (const part of Object.keys(parts)) carriable(values[part], `the request's ${part}`);
+	const dir = stateDir(runner, cwd);
+	settle(dir, runner, by);
+	commit(dir, runner, by, () => ({
+		type: "approval-request",
+		task,
+		id: randomUUID(),
+		action: values.action.trim(),
+		target: values.target.trim(),
+		reason: values.reason.trim(),
+	}));
+	return `task ${task}: request filed; no approval was recorded`;
+}
+
+function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
+	userOnly(caller, "resolving a request", "the user chooses in the approval box");
+	const { task, values } = parse(
+		argv,
+		{ id: "string", choice: "string" },
+		"resolve <task> --id <id> --choice <approve|deny> [--words <note>]",
+		["words"],
+	);
+	if (values.choice !== "approve" && values.choice !== "deny") throw new Refusal("the choice is approve or deny");
+	const choice = values.choice;
+	const dir = stateDir(runner, cwd);
+	commit(dir, runner, by, (tasks) => {
+		const pending = tasks.get(task)?.request;
+		if (!pending || pending.id !== values.id)
+			throw new Refusal(`request ${values.id} is no longer pending for task ${task}`);
+		return {
+			type: "request-resolved",
+			task,
+			id: pending.id,
+			choice,
+			action: pending.action,
+			target: pending.target,
+			words: values.words ?? "",
+		};
+	});
+	return `task ${task}: request ${choice === "approve" ? "approved" : "denied"}`;
+}
+
 function approve(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
 	const parts = { action: "string", target: "string", words: "string" } as const;
 	const usage = "approve <task> --action <action> --target <target> --words <the user's words>";
@@ -1764,6 +1853,7 @@ export interface StateView {
 		live: boolean;
 		overdue: boolean;
 		writing: boolean;
+		request?: ApprovalRequest;
 	}[];
 }
 
@@ -1801,6 +1891,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 				live,
 				overdue: overdue(task, now),
 				writing: live && task.checkout === here,
+				...(task.request && { request: task.request }),
 			};
 		}),
 	};
@@ -1959,6 +2050,8 @@ const COMMANDS: Record<string, Command> = {
 	answer,
 	escalate,
 	accept,
+	request: fileRequest,
+	resolve: resolveRequest,
 	approve,
 	withdraw,
 	drop,
