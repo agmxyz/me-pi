@@ -7885,3 +7885,148 @@ test(
 		assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
 	},
 );
+
+function mergeableAfter(base: string) {
+	const r = reportedForGate(base);
+	r.forge.branchRules = () => ({ prOnly: false, checks: [], upToDate: false });
+	Object.assign(r.forge, { mergeMethods: () => ["merge", "squash", "rebase"] });
+	return r;
+}
+
+test(
+	"after: a dependent launches only once its pr dependency is merged, and is refused while it is gated",
+	{ timeout: 5000 },
+	(t) => {
+		const r = mergeableAfter("spec");
+		assert.deepEqual(r.run("add", "d", "--landing", "none", "--brief", r.brief, "--after", "t"), {
+			code: 0,
+			out: "task d: QUEUED",
+		});
+		assert.deepEqual(r.events().at(-1).after, ["t"]);
+		assert.deepEqual(r.run("launch", "d", "--model", "m"), {
+			code: 1,
+			out: "refused: task d waits for t (REPORTED, released when MERGED into spec); nothing was launched",
+		});
+		assert.equal(r.gate().code, 0);
+		const refused = r.run("launch", "d", "--model", "m");
+		t.diagnostic(refused.out);
+		assert.deepEqual(refused, {
+			code: 1,
+			out: "refused: task d waits for t (GATED, released when MERGED into spec); nothing was launched",
+		});
+		const status = r.run("status");
+		t.diagnostic(status.out);
+		assert.match(
+			status.out,
+			/^d: QUEUED \(landing none\)\n {2}waits for t \(GATED, released when MERGED into spec\)$/m,
+		);
+		assert.ok(!r.events().some((e) => e.type === "launch" && e.task === "d"));
+		r.forge.mergePullRequest = () => {
+			Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+		};
+		assert.equal(r.run("merge", "t").code, 0);
+		const released = r.run("status");
+		assert.match(released.out, /^d: QUEUED \(landing none\)$/m);
+		assert.doesNotMatch(released.out, /waits for/);
+		assert.ok(!r.events().some((e) => e.type === "launch" && e.task === "d"), "the script launches nothing itself");
+		const launched = r.run("launch", "d", "--model", "m");
+		assert.equal(launched.code, 0, launched.out);
+	},
+);
+
+test("after: a branch dependency releases its dependent at accept", async (t) => {
+	const f = await branchReported();
+	assert.equal(f.run("add", "d", "--landing", "none", "--brief", f.brief, "--after", "t").code, 0);
+	assert.match(
+		f.run("status").out,
+		/^d: QUEUED \(landing none\)\n {2}waits for t \(REPORTED, released when ACCEPTED\)$/m,
+	);
+	const refused = f.run("launch", "d", "--model", "m");
+	t.diagnostic(refused.out);
+	assert.deepEqual(refused, {
+		code: 1,
+		out: "refused: task d waits for t (REPORTED, released when ACCEPTED); nothing was launched",
+	});
+	assert.equal(f.run("accept", "t").code, 0);
+	assert.doesNotMatch(f.run("status").out, /waits for/);
+	const launched = f.run("launch", "d", "--model", "m");
+	assert.equal(launched.code, 0, launched.out);
+});
+
+test("after: a dropped dependency keeps its dependent queued, and status says to ask the user", (t) => {
+	const f = fixture();
+	f.add("a");
+	f.add("b");
+	assert.equal(f.run("add", "d", "--landing", "none", "--brief", f.brief, "--after", "a,b").code, 0);
+	assert.equal(f.runAsUser("drop", "a").code, 0);
+	const status = f.run("status");
+	t.diagnostic(status.out);
+	assert.deepEqual(status.out.split("\n"), [
+		"b: QUEUED (landing none)",
+		"d: QUEUED (landing none)",
+		"  waits for a (DROPPED, which releases nothing: ask the user)",
+		"  waits for b (QUEUED, released when ACCEPTED)",
+	]);
+	const refused = f.run("launch", "d", "--model", "m");
+	t.diagnostic(refused.out);
+	assert.deepEqual(refused, {
+		code: 1,
+		out: "refused: task d waits for a (DROPPED, which releases nothing: ask the user), b (QUEUED, released when ACCEPTED); nothing was launched",
+	});
+	assert.deepEqual(f.wrappers, []);
+	assert.match(f.run("status").out, /^d: QUEUED/m);
+});
+
+test("after: add refuses a cycle and a task that does not exist, and records nothing", (t) => {
+	const f = fixture();
+	f.add("a");
+	const before = f.log();
+	const unknown = f.run("add", "d", "--landing", "none", "--brief", f.brief, "--after", "a", "--after", "nope");
+	t.diagnostic(unknown.out);
+	assert.deepEqual(unknown, {
+		code: 1,
+		out: "refused: task d comes after nope, and there is no task nope; add it first",
+	});
+	const cycle = f.run("add", "d", "--landing", "none", "--brief", f.brief, "--after", "a,d");
+	t.diagnostic(cycle.out);
+	assert.deepEqual(cycle, { code: 1, out: "refused: task d comes after itself, which is a cycle" });
+	assert.match(f.run("add", "d", "--landing", "none", "--brief", f.brief, "--after", "a,").out, /^refused: --after /);
+	assert.equal(f.log(), before);
+	assert.equal(existsSync(join(f.state, "tasks", "d")), false);
+	f.seed({ type: "task-added", task: "e", landing: "none", after: ["e"] });
+	assert.match(f.run("status").out, /holds an event the task lifecycle refuses: task e comes after itself/);
+});
+
+test("after: a hand merge into another base does not release the dependent", { timeout: 5000 }, (t) => {
+	const r = reportedForGate();
+	assert.equal(r.gate().code, 0);
+	assert.equal(r.run("add", "d", "--landing", "none", "--brief", r.brief, "--after", "t").code, 0);
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha, base: "other" });
+	const status = r.run("status");
+	t.diagnostic(status.out);
+	assert.match(status.out, /^t: MERGED /m);
+	assert.match(
+		status.out,
+		/^d: QUEUED \(landing none\)\n {2}waits for t \(MERGED into other, not its base main, which releases nothing: ask the user\)$/m,
+	);
+	const refused = r.run("launch", "d", "--model", "m");
+	t.diagnostic(refused.out);
+	assert.deepEqual(refused, {
+		code: 1,
+		out: "refused: task d waits for t (MERGED into other, not its base main, which releases nothing: ask the user); nothing was launched",
+	});
+});
+
+test("after: gated tasks hold no slot of the cap of running tasks", { timeout: 5000 }, (t) => {
+	const r = mergeableAfter("spec");
+	assert.equal(r.gate().code, 0);
+	writeFileSync(join(r.state, "config.json"), JSON.stringify({ liveCap: 1 }));
+	assert.equal(r.run("add", "o", "--landing", "branch", "--brief", r.brief).code, 0);
+	assert.equal(r.run("add", "p", "--landing", "branch", "--brief", r.brief).code, 0);
+	const launched = r.run("launch", "o", "--model", "m");
+	assert.equal(launched.code, 0, launched.out);
+	const full = r.run("launch", "p", "--model", "m");
+	t.diagnostic(full.out);
+	assert.deepEqual(full, { code: 1, out: "refused: 1 tasks are launching or running (o): at most 1 run at once" });
+	assert.match(r.run("status").out, /^t: GATED /m);
+});
