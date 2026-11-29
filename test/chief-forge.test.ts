@@ -165,3 +165,17 @@ test("a timed-out remote URL lookup refuses rather than counting as no forge", (
 	);
 	assert.throws(() => forge.branchRules("/repo", "main"), /ETIMEDOUT/);
 });
+
+test("GitHub delivery commands quote branch arguments and address a single failed job", () => {
+	const forge = githubForge(() => assert.fail("rendering commands must not run them"));
+	const commands = forge.deliveryCommands("spec/base", "topic/it's-$literal");
+	assert.equal(
+		commands.open,
+		`gh pr create --base spec/base --head 'topic/it'\\''s-$literal' --title "$title" --body-file "$body"`,
+	);
+	assert.equal(commands.head, 'gh pr view "$pr" --json headRefOid --jq .headRefOid');
+	assert.equal(commands.checks, 'gh pr checks "$pr" --json name,state,startedAt');
+	assert.equal(commands.wait, 'gh pr checks "$pr" --watch --interval 10');
+	assert.match(commands.runs, /--commit "\$head"/);
+	assert.equal(commands.rerun, 'gh run rerun "$run" --job "$job"');
+});

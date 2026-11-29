@@ -23,7 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { ENV_GUARD, ENV_UNATTENDED, GUARD_OFF } from "../../packages/pi-workers/extensions/delegate-env.ts";
 import { unfinishedRun } from "../batch-chief/batch.ts";
-import { type Forge, ForgeUnavailable, githubForge } from "./forge.ts";
+import { type Forge, ForgeUnavailable, githubForge, shellWord } from "./forge.ts";
 
 export interface Result {
 	code: number;
@@ -77,13 +77,14 @@ type State =
 	| "ACCEPTED"
 	| "DROPPED";
 
-type FailReason = "launch" | "crash" | "lost" | "provider" | "no_report" | "cancelled";
+type FailReason = "launch" | "crash" | "lost" | "provider" | "no_report" | "cancelled" | "ci";
 
 const SESSION_LOST: FailReason[] = ["launch", "crash", "lost", "cancelled"];
 
 const FAILURE_CAP = 2;
 
 const LIVE_CAP = 4;
+const CI_FIX_CAP = 3;
 
 const DEADLINE_MINUTES = 90;
 
@@ -484,7 +485,7 @@ const needsCommit = (task: Task) =>
 	`task ${task.id} has landing ${task.landing}, and accept needs ${task.landing === "branch" ? `branch ${task.branch} ahead of its base` : `a new commit on branch ${task.branch}`}`;
 
 const notAccepted = (task: Task) =>
-	`task ${task.id} has landing pr, which accept does not end: PR delivery is not built yet, so the task stays ${label(task)}`;
+	`task ${task.id} has landing pr, which accept does not end, so the task stays ${label(task)}`;
 
 const noSession = (task: Task) =>
 	`no run of task ${task.id} has started pi, so there is no session of its coordinator's to open`;
@@ -736,9 +737,9 @@ function places(runner: Runner, cwd: string) {
 
 type Places = ReturnType<typeof places>;
 
-function config(dir: string): { liveCap: number; setupCommand?: string } {
+function config(dir: string): { liveCap: number; ciFixCap: number; setupCommand?: string } {
 	const path = join(dir, "config.json");
-	if (!existsSync(path)) return { liveCap: LIVE_CAP };
+	if (!existsSync(path)) return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP };
 	let value: unknown;
 	try {
 		value = JSON.parse(readFileSync(path, "utf8"));
@@ -749,13 +750,16 @@ function config(dir: string): { liveCap: number; setupCommand?: string } {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Refusal("config.json must be an object");
 	const entries = value as Record<string, unknown>;
 	for (const key of Object.keys(entries))
-		if (key !== "liveCap" && key !== "setupCommand") throw new Refusal(`config.json: unknown key ${key}`);
-	if (entries.liveCap !== undefined && (!Number.isSafeInteger(entries.liveCap) || Number(entries.liveCap) < 1))
-		throw new Refusal("config.json: liveCap must be a positive integer");
+		if (key !== "liveCap" && key !== "ciFixCap" && key !== "setupCommand")
+			throw new Refusal(`config.json: unknown key ${key}`);
+	for (const key of ["liveCap", "ciFixCap"])
+		if (entries[key] !== undefined && (!Number.isSafeInteger(entries[key]) || Number(entries[key]) < 1))
+			throw new Refusal(`config.json: ${key} must be a positive integer`);
 	if (entries.setupCommand !== undefined && (typeof entries.setupCommand !== "string" || !entries.setupCommand.trim()))
 		throw new Refusal("config.json: setupCommand must be a non-empty string");
 	return {
 		liveCap: (entries.liveCap as number | undefined) ?? LIVE_CAP,
+		ciFixCap: (entries.ciFixCap as number | undefined) ?? CI_FIX_CAP,
 		setupCommand: entries.setupCommand as string | undefined,
 	};
 }
@@ -846,7 +850,7 @@ function ownReport(runDir: string): string | undefined {
 	return lstatSync(path, { throwIfNoEntry: false })?.isFile() ? path : undefined;
 }
 
-function runResult(runDir: string): { exit: number | null } & RunResult {
+function runResult(runDir: string, landing: Landing): { exit: number | null } & RunResult {
 	const exitText = readFileSync(join(runDir, "exit"), "utf8");
 	const exit = /^\d{1,3}\n$/.test(exitText) ? Number(exitText) : null;
 	const failed = (reason: FailReason, detail: string) => ({ exit, outcome: "failed" as const, reason, detail });
@@ -895,9 +899,10 @@ function runResult(runDir: string): { exit: number | null } & RunResult {
 	const first = readFileSync(report, "utf8").split("\n", 1)[0];
 	if (first === "DONE") return { exit, outcome: "reported" };
 	if (first === "BLOCKED") return { exit, outcome: "asked" };
+	if (landing === "pr" && first === "RED") return failed("ci", "the report says CI did not reach green");
 	return failed(
 		"no_report",
-		`the report's first line is neither DONE nor BLOCKED: ${JSON.stringify(first.slice(0, 200))}`,
+		`the report's first line is ${landing === "pr" ? "not DONE, BLOCKED or RED" : "neither DONE nor BLOCKED"}: ${JSON.stringify(first.slice(0, 200))}`,
 	);
 }
 
@@ -1026,7 +1031,13 @@ function detached(runner: Runner, task: Task): Unstamped<ChiefEvent> {
 function evidence(dir: string, task: Task): Unstamped<ChiefEvent> | undefined {
 	const runDir = runDirOf(dir, task.id, task.run);
 	if (task.state !== "RUNNING" || !existsSync(join(runDir, "exit"))) return undefined;
-	return { type: "run-ended", task: task.id, run: task.run, ...runResult(runDir), found: leftBy(runDir) };
+	return {
+		type: "run-ended",
+		task: task.id,
+		run: task.run,
+		...runResult(runDir, task.landing),
+		found: leftBy(runDir),
+	};
 }
 
 function consume(dir: string, runner: Runner, id: string, run: number): boolean {
@@ -1529,7 +1540,25 @@ const LANDING_REQUIRES: Record<Exclude<Landing, "pr">, (task: Task) => string> =
 		`your work is one or more commits on \`${task.branch}\`, the branch of this worktree; both were made for this task, from \`${task.base}\`. Stay on that branch, commit everything you mean to keep, and leave a clean worktree: the task is accepted only with a clean worktree and that branch ahead of its base. Do not merge the branch anywhere, and do not remove the worktree: the branch is kept for a later local merge.`,
 };
 
-const contractLanding = (task: Task) => (task.landing === "pr" ? "branch" : task.landing);
+function prDelivery(runner: Runner, repo: string, pr: PrFields, cap: number): string[] {
+	const { base, head, issues } = pr;
+	const commands = (runner.forge ?? githubForge(runner.exec.bind(runner))).deliveryCommands(base, head);
+	const push = `git push -u ${REMOTE} ${shellWord(head)}`;
+	const closing = base === remoteDefault(runner, repo) ? "Closes" : "Part of";
+	return [
+		"",
+		"- Stay on the task branch and leave a clean worktree. Commit only on a green local check. Never force push, rebase a pushed branch, merge the pull request, push to its base or the default branch, or remove the worktree.",
+		`- Before the first push, fetch the base tip with \`git fetch ${REMOTE} ${shellWord(`refs/heads/${base}`)}\` and merge it into the task branch with \`git merge --no-edit FETCH_HEAD\`. Check again if the merge changes the head. Push with \`${push}\`.`,
+		`- Look for this task's pull request with \`${commands.find}\`. Reuse the open pull request for these branches; if none has ever been opened, open exactly one with \`${commands.open}\`. If the existing pull request is closed or ambiguous, report BLOCKED rather than opening another. No approval is needed for this push or pull request: the pr landing authorizes both. Do not post comments, change labels or close issues.`,
+		"- The title follows the repo's commit convention. Set `title` to that title and `body` to the path of the pull request body file in scratch.",
+		...(issues.length
+			? ["  End the body with these lines:", "", ...fenced(issues.map((n) => `${closing} #${n}`).join("\n")), ""]
+			: []),
+		`- Set \`pr\` to the pull request number and \`head\` to the exact pushed commit. Verify the pull request head with \`${commands.head}\` before and after waiting; do not count results for a different commit. Poll \`${commands.checks}\` until a check starts, then wait with \`${commands.wait}\`. If no check starts within five minutes of the push (or of opening the pull request if later), report RED.`,
+		`- If CI is red, fix it, check locally, commit, push with \`${push}\`, and wait again: up to ${cap} CI fixes per run. You may rerun a single failed job once per head commit, whatever the reason, including across rounds. Find runs for that commit with \`${commands.runs}\`; set \`run\` to the matching run ID and use \`${commands.jobs}\` to find the failed job ID. Set \`job\` to that ID and rerun with \`${commands.rerun}\`. Wait again after a rerun. If CI stays red after the cap, report RED.`,
+		"- Report the pull request URL and every CI attempt: commit, failing job (if any), and what changed. Report DONE only when CI is green on the exact head commit as well as meeting the brief's checks.",
+	];
+}
 
 function fenced(text: string): string[] {
 	const longest = (text.match(/`+/g) ?? []).reduce((most, run) => Math.max(most, run.length), 0);
@@ -1593,6 +1622,7 @@ function contract(
 	report: string,
 	scratch: string,
 	prepared: boolean,
+	delivery: string[] | undefined,
 	round?: Round,
 ): string {
 	const quote = (text: string) =>
@@ -1607,7 +1637,8 @@ function contract(
 		"",
 		"## Landing",
 		"",
-		`Work in \`${task.checkout}\`. The landing is \`${contractLanding(task)}\`: ${LANDING_REQUIRES[contractLanding(task)](task)}`,
+		`Work in \`${task.checkout}\`. The landing is \`${task.landing}\`: ${task.landing === "pr" ? `deliver one green pull request from \`${task.branch}\` against \`${task.pr?.base}\`. The worktree was made for this task from \`${task.base}\`.` : LANDING_REQUIRES[task.landing](task)}`,
+		...(delivery ?? []),
 		"",
 		"## Approvals",
 		"",
@@ -1632,11 +1663,17 @@ function contract(
 		"",
 		"## Report",
 		"",
-		`Write your report to \`${report}\`. Its first line is exactly \`DONE\` or \`BLOCKED\`.`,
+		`Write your report to \`${report}\`. Its first line is exactly ${task.landing === "pr" ? "`DONE`, `BLOCKED` or `RED`" : "`DONE` or `BLOCKED`"}.`,
 		"",
 		'- `DONE`: the brief\'s "done when" check holds. Give the evidence for it, what you changed, and what you did not verify.',
 		"- `BLOCKED`: you need an answer the brief does not give, or guard blocked a command the work needs. Give the question, or the command and guard's reason, and what you finished.",
 		"",
+		...(task.landing === "pr"
+			? [
+					"- `RED`: CI did not start within five minutes or remained red after the fix cap. Report your CI attempts and what is still red.",
+					"",
+				]
+			: []),
 		...(round ? thisRun(round) : []),
 		"## Brief",
 		"",
@@ -1768,7 +1805,15 @@ function start(
 			const prepared = existsSync(marker) && readFileSync(marker, "utf8") === "prepared\n";
 			writePrivate(
 				join(taskDir, "contract.md"),
-				contract(now, brief, join(runDir, "report.md"), scratch, prepared, round),
+				contract(
+					now,
+					brief,
+					join(runDir, "report.md"),
+					scratch,
+					prepared,
+					now.pr && prDelivery(runner, repo, now.pr, config(dir).ciFixCap),
+					round,
+				),
 			);
 			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
 			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };
@@ -2140,6 +2185,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	const { tasks, unexplained, stopping, open } = settle(dir, runner, by);
 	const settingsLines = [
 		...(settings.liveCap === LIVE_CAP ? [] : [`liveCap: ${settings.liveCap}`]),
+		...(settings.ciFixCap === CI_FIX_CAP ? [] : [`ciFixCap: ${settings.ciFixCap}`]),
 		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
 	];
 	if (tasks.size === 0) return [...settingsLines, "no tasks"].join("\n");

@@ -16,7 +16,22 @@ export interface PullRequest {
 	checks: { name: string; status: string; conclusion: string | null; attempt: number | null }[];
 }
 
+export interface DeliveryCommands {
+	open: string;
+	find: string;
+	head: string;
+	checks: string;
+	wait: string;
+	runs: string;
+	jobs: string;
+	rerun: string;
+}
+
+export const shellWord = (word: string) =>
+	/^[a-zA-Z0-9_./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+
 export interface Forge {
+	deliveryCommands(base: string, head: string): DeliveryCommands;
 	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
 	pullRequest(checkout: string, number: number): PullRequest | null;
@@ -55,6 +70,19 @@ export function githubForge(run: Exec): Forge {
 		return JSON.parse(result.stdout) as T;
 	}
 	return {
+		deliveryCommands(base, head) {
+			const branches = `--base ${shellWord(base)} --head ${shellWord(head)}`;
+			return {
+				open: `gh pr create ${branches} --title "$title" --body-file "$body"`,
+				find: `gh pr list ${branches} --state all --json number,url,state`,
+				head: 'gh pr view "$pr" --json headRefOid --jq .headRefOid',
+				checks: 'gh pr checks "$pr" --json name,state,startedAt',
+				wait: 'gh pr checks "$pr" --watch --interval 10',
+				runs: 'gh run list --commit "$head" --json databaseId,headSha,conclusion,url',
+				jobs: 'gh run view "$run" --json jobs',
+				rerun: 'gh run rerun "$run" --job "$job"',
+			};
+		},
 		defaultBranch(cwd: string): string | null {
 			const name = repo(cwd);
 			return name ? json<{ default_branch: string }>(cwd, ["api", `repos/${name}`]).default_branch : null;
