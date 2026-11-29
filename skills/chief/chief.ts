@@ -67,6 +67,8 @@ class Refusal extends Error {}
 
 class Held extends Error {}
 
+class UncertainRemoval extends Error {}
+
 const LANDINGS = ["none", "in-place", "branch", "pr"] as const;
 type Landing = (typeof LANDINGS)[number];
 
@@ -2366,35 +2368,46 @@ const IGNORED = [
 	"-z",
 ];
 
+const NOTHING_REMOVED = "nothing was removed";
+
 function lockCleanup(dir: string, runner: Runner, tasks: Map<string, Task>, task: Task): () => void {
-	const { checkout, id } = task;
-	const kept = "nothing was removed";
-	free(tasks, task, checkout);
-	if (task.wrapper) {
-		const left = leftOf(runner, task);
-		if (!left)
-			throw new Refusal(`whether a process of run ${task.run} of task ${id} is left cannot be told; ${kept}`);
-		if (left.pids.length > 0 || left.group)
-			throw new Refusal(
-				`run ${task.run} of task ${id} is over, and ${left.pids.map((pid) => `process ${pid}`).join(", ") || "a process of its wrapper's group"} of it is still running; ${kept}`,
-			);
-	}
-	mkdirSync(join(dir, "tasks", id), { recursive: true, mode: 0o700 });
+	free(tasks, task, task.checkout);
+	const releases: (() => void)[] = [];
+	const release = () => {
+		for (const unlock of releases.reverse()) unlock();
+	};
 	try {
-		return acquire(join(dir, "tasks", id, "run.lock"), 0);
+		for (const occupant of tasks.values()) {
+			if (occupant.checkout !== task.checkout) continue;
+			const { id, run, wrapper } = occupant;
+			const taskDir = join(dir, "tasks", id);
+			mkdirSync(taskDir, { recursive: true, mode: 0o700 });
+			try {
+				releases.push(acquire(join(taskDir, "run.lock"), 0));
+			} catch (error) {
+				if (!(error instanceof Held)) throw error;
+				throw new Refusal(`a process holds the run lock of task ${id}, as a run of it does; ${NOTHING_REMOVED}`);
+			}
+			if (!wrapper) continue;
+			const left = leftOf(runner, occupant);
+			if (!left)
+				throw new Refusal(
+					`whether a process of run ${run} of task ${id} is left cannot be told; ${NOTHING_REMOVED}`,
+				);
+			if (left.pids.length > 0 || left.group)
+				throw new Refusal(
+					`run ${run} of task ${id} is over, and ${left.pids.map((pid) => `process ${pid}`).join(", ") || "a process of its wrapper's group"} of it is still running; ${NOTHING_REMOVED}`,
+				);
+		}
+		return release;
 	} catch (error) {
-		if (!(error instanceof Held)) throw error;
-		throw new Refusal(`a process holds the run lock of task ${id}, as a run of it does; ${kept}`);
+		release();
+		throw error;
 	}
 }
 
-function removableCheckout(
-	runner: Runner,
-	checkout: string,
-	branch: string,
-	attachedCheckouts: Set<string>,
-	kept: string,
-) {
+function removableCheckout(runner: Runner, checkout: string, branch: string, attachedCheckouts: Set<string>) {
+	const kept = NOTHING_REMOVED;
 	const now = look(runner, checkout);
 	if (typeof now === "string") throw new Refusal(`worktree ${checkout} cannot be read: ${now}; ${kept}`);
 	if (now.at.branch !== branch)
@@ -2423,6 +2436,16 @@ function removableCheckout(
 	return now;
 }
 
+function removeWorktree(runner: Runner, repo: string, checkout: string, before?: Checkout): void {
+	const removed = runner.exec("git", ["worktree", "remove", checkout], { cwd: repo });
+	if (removed.code === 0) return;
+	const said = `git did not remove worktree ${checkout}, and a removal is never forced: ${removed.stderr.trim()}`;
+	const after = look(runner, checkout);
+	if (before && typeof after !== "string" && sameCheckout(after.at, before))
+		throw new Refusal(`${said}; ${NOTHING_REMOVED}`);
+	throw new UncertainRemoval(`${said}; what is left of it is not known, and nothing was recorded`);
+}
+
 function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
 	if (argv.length === 1 && argv[0].startsWith("-"))
 		throw new Refusal(`task id ${JSON.stringify(argv[0])} must match [a-z0-9][a-z0-9-]*`);
@@ -2430,7 +2453,6 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 	const { repo, dir } = places(runner, cwd);
 	request(dir, runner, by, id, "cleanup");
 	userOnly(caller, "removing a worktree", "the user types `/chief cleanup <task>`");
-	const kept = "nothing was removed";
 	const task = commit(dir, runner, by, (tasks, _lease, attachedCheckouts) => {
 		const task = tasks.get(id)!;
 		guard(task, "cleanup");
@@ -2438,14 +2460,8 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 		const { checkout, branch } = task as Required<Task>;
 		const release = lockCleanup(dir, runner, tasks, task);
 		try {
-			const now = removableCheckout(runner, checkout, branch, attachedCheckouts, kept);
-			const removed = runner.exec("git", ["worktree", "remove", checkout], { cwd: repo });
-			if (removed.code !== 0) {
-				const said = `git did not remove worktree ${checkout}, and a removal is never forced: ${removed.stderr.trim()}`;
-				const after = look(runner, checkout);
-				if (typeof after !== "string" && sameCheckout(after.at, now.at)) throw new Refusal(`${said}; ${kept}`);
-				throw new Error(`${said}; what is left of it is not known, and nothing was recorded`);
-			}
+			const now = removableCheckout(runner, checkout, branch, attachedCheckouts);
+			removeWorktree(runner, repo, checkout, now.at);
 		} finally {
 			release();
 		}
@@ -2802,13 +2818,18 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 	const gated = task.state === "GATED" ? task.gated : undefined;
 	const forge = forgeOf(runner);
 	const { base, head } = task.pr!;
+	if (task.state === "MERGED") {
+		const number = task.gated!.pr;
+		const pr =
+			task.worktree === "made" ? readForge(() => forge.pullRequest(repo, number, { attempts: false })) : undefined;
+		return { task, line: `PR #${number}: recorded merged`, pr };
+	}
 	const rules = readForge(() => forge.branchRules(repo, base));
 	const remote = taskPullRequest(forge, repo, head, {
-		pinned: task.gated?.pr,
+		pinned: gated?.pr,
 		sources: !!rules?.checkSources?.length,
 		attempts: false,
 	});
-	if (task.state === "MERGED") return { task, line: `PR #${task.gated!.pr}: recorded merged`, pr: remote?.pr };
 	if (task.mergeIntent) {
 		const { pr, head, method } = task.mergeIntent;
 		const observed = remote?.pr;
@@ -2880,15 +2901,15 @@ function automaticCleanup(
 	repo: string,
 	by: Chief,
 	snapshot: Task,
-	pr?: PullRequest,
+	pr?: PullRequest | null,
 ): { task: Task; cleanupLine?: string; worktreeGone?: boolean } {
 	const { id, checkout, branch, base, gated } = snapshot;
 	if (!checkout || !branch || !ownWorktree(snapshot.landing) || snapshot.worktree !== "made")
 		return { task: snapshot, cleanupLine: undefined };
 	let worktreeGone = false;
-	const refuse = (reason: string) => ({
+	const refuse = (reason: string, uncertain = false) => ({
 		task: snapshot,
-		cleanupLine: `${worktreeGone ? "worktree removed; local branch was kept" : "kept"}: ${reason}`,
+		cleanupLine: `${uncertain ? "outcome unknown" : worktreeGone ? "worktree removed; local branch was kept" : "kept"}: ${reason}`,
 		worktreeGone,
 	});
 	if (snapshot.state !== "MERGED" && snapshot.state !== "DROPPED") return { task: snapshot, cleanupLine: undefined };
@@ -2897,6 +2918,7 @@ function automaticCleanup(
 		if (pr.state !== "MERGED" || !matchingMergePr(snapshot, pr) || pr.mergeCommit !== snapshot.mergeCommit)
 			return refuse("forge does not confirm the recorded merge");
 	}
+	if (checkout === repo) return refuse("the task checkout is the main checkout");
 	const expected = snapshot.state === "MERGED" ? gated?.head : base;
 	if (!expected || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
 		return refuse("expected branch tip cannot be read");
@@ -2920,39 +2942,44 @@ function automaticCleanup(
 				task.gated?.pr !== gated?.pr
 			)
 				return undefined;
-			if (checkout === repo) throw new Refusal("the task checkout is the main checkout");
 			const release = lockCleanup(dir, runner, tasks, task);
 			try {
 				const [main, ...linked] = cleanupWorktrees(runner, repo);
 				if (main[0] === `worktree ${checkout}`) throw new Refusal("the task checkout is the main checkout");
 				const registered = linked.find((entry) => entry[0] === `worktree ${checkout}`);
-				worktreeGone =
-					task.autoCleanup === "started" && !registered && !lstatSync(checkout, { throwIfNoEntry: false });
+				const missing = task.autoCleanup === "started" && !lstatSync(checkout, { throwIfNoEntry: false });
+				worktreeGone = missing && !registered;
 				if (!worktreeGone && !registered?.includes(`branch ${ref}`))
 					throw new Refusal("the task worktree is not registered on its branch");
 				const tip = cleanupTip(runner, repo, ref);
 				if (tip === undefined && !worktreeGone) throw new Refusal("local branch tip cannot be read");
 				if (tip !== undefined && tip !== expected) throw new Refusal(tipMismatch);
-				if (!worktreeGone) {
-					const now = removableCheckout(runner, checkout, branch, attachedCheckouts, "nothing was removed");
-					if (now.at.commit !== expected) throw new Refusal(tipMismatch);
-				}
+				const before = missing ? undefined : removableCheckout(runner, checkout, branch, attachedCheckouts).at;
+				if (before && before.commit !== expected) throw new Refusal(tipMismatch);
 				if (tip !== undefined && task.state === "DROPPED") {
 					const shared = runner.exec(
 						"git",
-						["for-each-ref", "--format=%(refname)", `--contains=${expected}`, "refs/heads", "refs/tags"],
+						[
+							"for-each-ref",
+							"--format=%(refname)%00%(symref)",
+							`--contains=${expected}`,
+							"refs/heads",
+							"refs/tags",
+							"refs/remotes",
+						],
 						{ cwd: repo },
 					);
-					if (shared.code !== 0 || !shared.stdout.split("\n").some((name) => name && name !== ref))
-						throw new Refusal(
-							"dropped branch base is not known to be reachable from another local branch or tag",
-						);
+					const retained = shared.stdout.split("\n").some((entry) => {
+						const [name, symref] = entry.split("\0");
+						return name && name !== ref && symref === "";
+					});
+					if (shared.code !== 0 || shared.stderr.trim() || !retained)
+						throw new Refusal("dropped branch base is not known to be reachable from another ref");
 				}
 				if (!finish) return task.autoCleanup === "started" ? undefined : { type: "auto-cleanup-started", task: id };
 				if (task.autoCleanup !== "started") return undefined;
 				if (!worktreeGone) {
-					const removed = runner.exec("git", ["worktree", "remove", checkout], { cwd: repo });
-					if (removed.code !== 0) throw new Refusal(`git did not remove the worktree: ${removed.stderr.trim()}`);
+					removeWorktree(runner, repo, checkout, before);
 					worktreeGone = true;
 				}
 				rmSync(join(dir, "tasks", id, "scratch"), { recursive: true, force: true });
@@ -2971,6 +2998,7 @@ function automaticCleanup(
 		const pending = snapshot.autoCleanup === "started" ? snapshot : update(false);
 		return { task: pending.autoCleanup === "started" ? update(true) : pending, cleanupLine: undefined };
 	} catch (error) {
+		if (error instanceof UncertainRemoval) return refuse(error.message, true);
 		if (!(error instanceof Refusal)) throw error;
 		return refuse(error.message);
 	}

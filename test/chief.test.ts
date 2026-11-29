@@ -6546,7 +6546,7 @@ function completePrRun(r: ReturnType<typeof remoteRepo>, run: number, report: st
 		task,
 		type: "run-started",
 		run,
-		wrapper: { pid: 1, start: "x" },
+		wrapper: { pid: task === "t" ? 1 : 999_999, start: "x" },
 		pi: { pid: 2, start: "y" },
 	};
 	appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(event)}\n`);
@@ -7499,8 +7499,8 @@ function userCommand(r: ReturnType<typeof remoteRepo>, ...args: string[]) {
 	return main(["--session", "s", "--generation", "1", ...args], r.runner, r.repo, "user");
 }
 
-function emptyForCleanup() {
-	const r = remoteRepo();
+function emptyForCleanup(remote = false) {
+	const r = remoteRepo({ remote });
 	assert.equal(r.run("add", "t", "--landing", "branch", "--brief", r.brief).code, 0);
 	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
 	completePrRun(r, 1, "DONE");
@@ -7708,7 +7708,59 @@ test("automatic cleanup keeps a dropped branch if it is the last local ref to it
 	r.gitIn(r.repo, "update-ref", "refs/heads/main", replacement);
 	const tip = localTip(r);
 	assert.equal(userCommand(r, "drop", "t").code, 0);
-	assert.match(cleanupStatus(r, t), /base is not known to be reachable from another local branch or tag/);
+	assert.match(cleanupStatus(r, t), /base is not known to be reachable from another ref/);
 	assert.equal(existsSync(r.checkout), true);
 	assert.equal(localTip(r), tip);
+});
+
+test("automatic cleanup keeps the checkout while a process of a reported run still uses it", { timeout: 5000 }, (t) => {
+	const r = emptyForCleanup();
+	assert.equal(r.run("add", "visitor", "--landing", "none", "--brief", r.brief).code, 0);
+	assert.equal(
+		main(["--session", "s", "--generation", "1", "launch", "visitor", "--model", "m"], r.runner, r.checkout).code,
+		0,
+	);
+	completePrRun(r, 1, "DONE", "visitor");
+	r.runner.groupExists = (pgid) => pgid === 999_999;
+	const tip = localTip(r);
+	assert.equal(userCommand(r, "drop", "t").code, 0);
+	assert.match(cleanupStatus(r, t), /task visitor.*still running/);
+	assert.equal(existsSync(r.checkout), true);
+	assert.equal(localTip(r), tip);
+	r.runner.groupExists = () => false;
+	assert.match(cleanupStatus(r, t), /automatic cleanup: worktree and local branch removed/);
+});
+
+test(
+	"automatic cleanup distinguishes partial Git removal and retries its registered worktree",
+	{ timeout: 5000 },
+	(t) => {
+		const r = mergedForCleanup(undefined, true);
+		const exec = r.runner.exec;
+		r.runner.exec = (cmd, args, opts) => {
+			if (cmd !== "git" || args[0] !== "worktree" || args[1] !== "remove") return exec(cmd, args, opts);
+			renameSync(r.checkout, join(r.dir, "interrupted-worktree"));
+			return { code: 1, stdout: "", stderr: "interrupted before unregistering" };
+		};
+		assert.match(cleanupStatus(r, t), /automatic cleanup: outcome unknown: .*interrupted before unregistering/);
+		assert.equal(localTip(r), r.head);
+		assert.equal(existsSync(r.checkout), false);
+		r.runner.exec = exec;
+		assert.match(cleanupStatus(r, t), /automatic cleanup: worktree and local branch removed/);
+		assert.equal(localTip(r), "");
+	},
+);
+
+test("automatic cleanup accepts a dropped base retained only by a remote-tracking ref", { timeout: 5000 }, (t) => {
+	const r = emptyForCleanup(true);
+	const tip = localTip(r);
+	const tree = r.gitIn(r.repo, "rev-parse", "HEAD^{tree}");
+	const replacement = r.gitIn(r.repo, "commit-tree", tree, "-m", "unrelated history");
+	r.gitIn(r.repo, "update-ref", "refs/heads/main", replacement);
+	assert.equal(userCommand(r, "drop", "t").code, 0);
+	assert.match(cleanupStatus(r, t, true), /automatic cleanup: worktree and local branch removed/);
+	assert.equal(existsSync(r.checkout), false);
+	assert.equal(localTip(r), "");
+	assert.equal(r.gitIn(r.repo, "rev-parse", "refs/remotes/origin/main"), tip);
+	assert.equal(r.remoteTip("main"), tip);
 });
