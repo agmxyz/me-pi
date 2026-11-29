@@ -165,3 +165,26 @@ test("a timed-out remote URL lookup refuses rather than counting as no forge", (
 	);
 	assert.throws(() => forge.branchRules("/repo", "main"), /ETIMEDOUT/);
 });
+
+test("GitHub delivery commands quote branch arguments and address a single failed job", () => {
+	const forge = githubForge((cmd, args) => {
+		assert.deepEqual([cmd, ...args], ["git", "config", "--get", "remote.origin.url"]);
+		return { code: 0, stdout: "https://github.com/agmxyz/me-pi.git\n", stderr: "" };
+	});
+	const commands = forge.deliveryCommands("/repo", "origin", "spec/base", "topic/it's-$literal");
+	assert.ok(commands);
+	assert.equal(
+		commands.open,
+		`gh pr create --repo agmxyz/me-pi --base spec/base --head 'topic/it'\\''s-$literal' --title "$title" --body-file "$body"`,
+	);
+	assert.equal(commands.head, 'gh pr view "$pr" --repo agmxyz/me-pi --json headRefOid --jq .headRefOid');
+	assert.equal(commands.checks, 'gh pr checks "$pr" --repo agmxyz/me-pi --json name,state,startedAt');
+	assert.equal(commands.wait, 'gh pr checks "$pr" --repo agmxyz/me-pi --watch --interval 10');
+	assert.match(commands.runs, /--commit "\$head"/);
+	assert.equal(commands.rerun, 'gh run rerun "$run" --repo agmxyz/me-pi --job "$job"');
+});
+
+test("GitHub delivery commands are unavailable for a non-GitHub task remote", () => {
+	const forge = githubForge(() => ({ code: 0, stdout: "https://example.org/team/repo.git\n", stderr: "" }));
+	assert.equal(forge.deliveryCommands("/repo", "origin", "main", "t"), null);
+});
