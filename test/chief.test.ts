@@ -7055,7 +7055,7 @@ test("gate requires actual closing lines only on the remote default base", { tim
 	const result = r.gate();
 	assert.equal(result.code, 1);
 	assert.match(result.out, /FAIL body closes #12\nFAIL body closes #13/);
-	r.pr.body = "Closes #12, closes #13";
+	r.pr.body = "Closes #12, and closes #13";
 	assert.equal(r.gate().code, 0);
 	const spec = reportedForGate();
 	spec.pr.body = "Part of #12\nPart of #13";
@@ -7149,4 +7149,18 @@ test("a gated task can attach and detach, drop, and then clean up only as the us
 		0,
 	);
 	assert.match(another.run("status").out, /^t: ASKED\(user\) /m);
+});
+
+test("a BLOCKED fix report and answer do not erase prior gate-red CI", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	r.pr.checks[0].conclusion = "FAILURE";
+	assert.match(r.gate().out, /now FAILED\(ci\)/);
+	assert.equal(r.run("round", "t").code, 0);
+	completePrRun(r, 2, "BLOCKED");
+	assert.match(r.run("status").out, /^t: ASKED\(chief\)/m);
+	const firstLine = BRIEF.split("\n").find((line) => line.trim())!;
+	assert.equal(r.run("answer", "t", "--line", firstLine).code, 0);
+	completePrRun(r, 3, "DONE");
+	assert.match(r.gate().out, /now FAILED\(ci\)/);
+	assert.match(r.run("round", "t").out, /FAILED 2 runs in a row/);
 });

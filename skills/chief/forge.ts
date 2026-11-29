@@ -230,12 +230,13 @@ export function githubForge(run: Exec): Forge {
 			let checkSourcesUnknown: true | undefined;
 			if (sources) {
 				try {
-					const found = json<{ total_count: number; check_runs: CheckRun[] }>(cwd, [
+					const pages = json<{ check_runs: CheckRun[] }[]>(cwd, [
 						"api",
+						"--paginate",
+						"--slurp",
 						`repos/${name}/commits/${pr.headRefOid}/check-runs?per_page=100`,
 					]);
-					if (found.total_count > found.check_runs.length) checkSourcesUnknown = true;
-					else runs = found.check_runs;
+					runs = pages.flatMap((page) => page.check_runs);
 				} catch (error) {
 					if (!(error instanceof ForgeUnavailable)) throw error;
 					checkSourcesUnknown = true;

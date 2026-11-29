@@ -46,19 +46,24 @@ test("GitHub adapter reads recorded default branch, rules and PR including attem
 			return { code: 1, stdout: "", stderr: "gh: Branch not protected (HTTP 404)" };
 		if (args.includes("repos/agmxyz/me-pi/actions/jobs/141159205786"))
 			return ok({ id: 141159205786, run_attempt: 2 });
-		if (args[1] === `repos/agmxyz/me-pi/commits/${pr.headRefOid}/check-runs?per_page=100`)
-			return ok({
-				total_count: 1,
-				check_runs: [
-					{
-						name: pr.statusCheckRollup[0].name,
-						details_url: pr.statusCheckRollup[0].detailsUrl,
-						status: "completed",
-						conclusion: "success",
-						app: { id: 15368 },
-					},
-				],
-			});
+		if (args.includes(`repos/agmxyz/me-pi/commits/${pr.headRefOid}/check-runs?per_page=100`)) {
+			assert.deepEqual(args.slice(0, 3), ["api", "--paginate", "--slurp"]);
+			return ok([
+				{ total_count: 101, check_runs: [] },
+				{
+					total_count: 101,
+					check_runs: [
+						{
+							name: pr.statusCheckRollup[0].name,
+							details_url: pr.statusCheckRollup[0].detailsUrl,
+							status: "completed",
+							conclusion: "success",
+							app: { id: 15368 },
+						},
+					],
+				},
+			]);
+		}
 		if (args[0] === "pr") return ok(pr);
 		throw new Error(args.join(" "));
 	};

@@ -410,10 +410,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			task.endedRun = e.run;
 			leave(e.found);
 			if (e.outcome === "failed") task.failures += 1;
-			else if (e.outcome !== "reported" || !task.gateFailed) {
-				task.failures = 0;
-				delete task.gateFailed;
-			}
+			else if (!task.gateFailed) task.failures = 0;
 			if (e.outcome === "failed") {
 				become("FAILED", e.reason, e.detail);
 				switched();
@@ -2423,7 +2420,7 @@ function closingLines(body: string): Set<number> {
 	const issues = new Set<number>();
 	let fence: string | undefined;
 	const keyword = String.raw`(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]+#(\d+)`;
-	const closing = new RegExp(`^ {0,3}${keyword}(?:[ \t]*,[ \t]*${keyword})*[ \t]*$`, "i");
+	const closing = new RegExp(`^ {0,3}${keyword}(?:[ \t]*,[ \t]*(?:and[ \t]+)?${keyword})*[ \t]*$`, "i");
 	const mentions = new RegExp(keyword, "gi");
 	for (const line of body.replace(/<!--[\s\S]*?(?:-->|$)/g, "\n").split(/\r?\n/)) {
 		const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
