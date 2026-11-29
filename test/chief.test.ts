@@ -7898,7 +7898,7 @@ test(
 	{ timeout: 5000 },
 	(t) => {
 		const r = mergeableAfter("spec");
-		assert.deepEqual(r.run("add", "d", "--landing", "none", "--brief", r.brief, "--after", "t"), {
+		assert.deepEqual(r.run("add", "d", "--landing", "pr", "--base", "spec", "--brief", r.brief, "--after", "t"), {
 			code: 0,
 			out: "task d: QUEUED",
 		});
@@ -7918,21 +7918,62 @@ test(
 		t.diagnostic(status.out);
 		assert.match(
 			status.out,
-			/^d: QUEUED \(landing none\)\n {2}waits for t \(GATED, released when MERGED into spec\)$/m,
+			/^d: QUEUED \(landing pr\)\n(?: {2}.*\n){2} {2}waits for t \(GATED, released when MERGED into spec\)$/m,
 		);
 		assert.ok(!r.events().some((e) => e.type === "launch" && e.task === "d"));
 		r.forge.mergePullRequest = () => {
-			Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+			Object.assign(r.pr, { state: "MERGED", mergeCommit: r.advance("spec", "merged t") });
 		};
 		assert.equal(r.run("merge", "t").code, 0);
+		r.forge.findPullRequest = () => null;
 		const released = r.run("status");
-		assert.match(released.out, /^d: QUEUED \(landing none\)$/m);
+		assert.match(released.out, /^d: QUEUED \(landing pr\)$/m);
 		assert.doesNotMatch(released.out, /waits for/);
 		assert.ok(!r.events().some((e) => e.type === "launch" && e.task === "d"), "the script launches nothing itself");
 		const launched = r.run("launch", "d", "--model", "m");
 		assert.equal(launched.code, 0, launched.out);
+		assert.equal(r.events().find((e) => e.type === "launch" && e.task === "d").as.commit, r.pr.mergeCommit);
 	},
 );
+
+test(
+	"after: a launch is refused while the commit it would start from lacks its dependency's merge",
+	{ timeout: 5000 },
+	(t) => {
+		const r = mergeableAfter("spec");
+		assert.equal(r.run("add", "d", "--landing", "none", "--brief", r.brief, "--after", "t").code, 0);
+		assert.equal(r.gate().code, 0);
+		r.forge.mergePullRequest = () => {
+			Object.assign(r.pr, { state: "MERGED", mergeCommit: r.advance("spec", "merged t") });
+		};
+		assert.equal(r.run("merge", "t").code, 0);
+		const refused = r.run("launch", "d", "--model", "m");
+		t.diagnostic(refused.out);
+		const local = r.gitIn(r.repo, "rev-parse", "HEAD");
+		assert.deepEqual(refused, {
+			code: 1,
+			out: `refused: task d would start from ${local}, which does not hold merge commit ${r.pr.mergeCommit} of t on spec; nothing was launched`,
+		});
+		assert.ok(!r.events().some((e) => e.type === "launch" && e.task === "d"));
+		r.gitIn(r.repo, "fetch", "-q", "origin", "spec");
+		r.gitIn(r.repo, "merge", "-q", "--ff-only", r.pr.mergeCommit);
+		const launched = r.run("launch", "d", "--model", "m");
+		assert.equal(launched.code, 0, launched.out);
+	},
+);
+
+test("after: a hand merge into the task's own base releases the dependent", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	assert.equal(r.run("add", "d", "--landing", "none", "--brief", r.brief, "--after", "t").code, 0);
+	assert.match(r.run("launch", "d", "--model", "m").out, /^refused: task d waits for t \(REPORTED/);
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: r.advance("main", "merged by hand") });
+	const status = r.run("status");
+	assert.match(status.out, /^t: MERGED /m);
+	assert.doesNotMatch(status.out, /waits for/);
+	assert.equal(r.gitIn(r.repo, "rev-parse", "HEAD"), r.pr.mergeCommit);
+	const launched = r.run("launch", "d", "--model", "m");
+	assert.equal(launched.code, 0, launched.out);
+});
 
 test("after: a branch dependency releases its dependent at accept", async (t) => {
 	const f = await branchReported();

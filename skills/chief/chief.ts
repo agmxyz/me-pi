@@ -720,15 +720,15 @@ function comesAfter(tasks: Map<string, Task>, id: string, after: string[]): void
 		throw new Refusal(`task ${id} comes after ${unknown}, and there is no task ${unknown}; add it first`);
 }
 
-function released(dependency: Task): boolean {
-	if (dependency.state === "ACCEPTED") return true;
-	return dependency.state === "MERGED" && dependency.handMerge?.onTaskBase !== false;
-}
+const mergedElsewhere = (task: Task) => task.state === "MERGED" && task.handMerge?.onTaskBase === false;
+
+const released = (dependency: Task) =>
+	dependency.state === "ACCEPTED" || (dependency.state === "MERGED" && !mergedElsewhere(dependency));
 
 function waitLine(dependency: Task): string {
 	const { id, pr, handMerge } = dependency;
-	if (dependency.state === "MERGED" && handMerge?.onTaskBase === false)
-		return `${id} (MERGED into ${handMerge.base}, not its base ${pr!.base}, which releases nothing: ask the user)`;
+	if (mergedElsewhere(dependency))
+		return `${id} (MERGED into ${handMerge!.base}, not its base ${pr!.base}, which releases nothing: ask the user)`;
 	if (dependency.state === "DROPPED") return `${id} (DROPPED, which releases nothing: ask the user)`;
 	return `${id} (${label(dependency)}, released when ${pr ? `MERGED into ${pr.base}` : "ACCEPTED"})`;
 }
@@ -740,6 +740,17 @@ function ordered(tasks: Map<string, Task>, task: Task): void {
 	const waiting = waitsFor(tasks, task);
 	if (waiting.length)
 		throw new Refusal(`task ${task.id} waits for ${waiting.map(waitLine).join(", ")}; nothing was launched`);
+}
+
+function holdsMerges(runner: Runner, repo: string, tasks: Map<string, Task>, task: Task, commit: string): void {
+	for (const dependency of (task.after ?? []).map((id) => tasks.get(id)!)) {
+		const { mergeCommit } = dependency;
+		if (mergeCommit === undefined) continue;
+		if (runner.exec("git", ["merge-base", "--is-ancestor", mergeCommit, commit], { cwd: repo }).code !== 0)
+			throw new Refusal(
+				`task ${task.id} would start from ${commit}, which does not hold merge commit ${mergeCommit} of ${dependency.id} on ${dependency.pr!.base}; nothing was launched`,
+			);
+	}
 }
 
 interface Lease {
@@ -2020,6 +2031,7 @@ function start(
 		if (before.broken) lost = { ended: before.broken };
 		const found = now === undefined || typeof now === "string" ? undefined : now.at;
 		const event = reserve({ task: before, session: nextSession(before), launcher, brief, found });
+		if (event.type === "launch") holdsMerges(runner, repo, tasks, before, event.as.commit);
 		if (moved === undefined) return lease?.unguarded ? { ...event, guard: GUARD_OFF } : event;
 		if (alreadyAsked(before.finding, before.detail, moved, found)) return undefined;
 		return checkoutChanged(id, moved, now!);
