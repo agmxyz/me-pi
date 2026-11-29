@@ -267,6 +267,7 @@ type ChiefEvent =
 			landing: Landing;
 			deadline?: number;
 			after?: string[];
+			noAdapter?: true;
 	  } & Partial<PrFields>)
 	| ({ at: string; task: string; type: "approval-request" } & ApprovalRequest)
 	| {
@@ -290,6 +291,7 @@ interface Task {
 	addedAt: string;
 	landing: Landing;
 	pr?: PrFields;
+	noAdapter?: true;
 	after?: string[];
 	state: State;
 	approvals: Approval[];
@@ -398,21 +400,24 @@ const asked = (type: LifecycleEvent["type"]) =>
 function guard(task: Task, type: LifecycleEvent["type"]): void {
 	if ((type === "gate" || type === "merge-intent") && !task.pr)
 		throw new Refusal(`${asked(type)} is only for pr tasks, not landing ${task.landing}`);
+	const gates = (command: string) => ["gate", "merge-intent"].includes(command) && task.noAdapter;
 	if (task.mergeIntent && !["merge-intent", "merged", "merge-rejected", "head-moved"].includes(type))
 		throw new Refusal(`task ${task.id} has a pending merge intent; see status`);
 	if (task.updateIntent && !["merge-intent", "head-moved", "update-rejected", "merged"].includes(type))
 		throw new Refusal(`task ${task.id} has a pending update intent; see status`);
-	if (type === "accept" && task.pr) throw new Refusal(notAccepted(task));
-	if (ACCEPTS[type].includes(task.state)) return;
+	if (type === "accept" && task.pr && !task.noAdapter) throw new Refusal(notAccepted(task));
+	if (ACCEPTS[type].includes(task.state) && !gates(type)) return;
 	const allowed = COMMAND_EVENTS.filter(
 		(command) =>
 			ACCEPTS[command].includes(task.state) &&
 			(!["gate", "merge-intent"].includes(command) || task.pr) &&
-			(command !== "accept" || !task.pr),
+			!gates(command) &&
+			(command !== "accept" || !task.pr || task.noAdapter),
 	);
-	throw new Refusal(
-		`task ${task.id} is ${label(task)}: ${asked(type)} is not allowed; allowed commands: ${allowed.map(asked).join(", ") || "none"}`,
-	);
+	const why = gates(type)
+		? `task ${task.id} has no forge adapter for remote ${REMOTE}, so ${asked(type)} is not allowed: the chief accepts it on its report`
+		: `task ${task.id} is ${label(task)}: ${asked(type)} is not allowed`;
+	throw new Refusal(`${why}; allowed commands: ${allowed.map(asked).join(", ") || "none"}`);
 }
 
 function fold(task: Task, e: LifecycleEvent): void {
@@ -835,7 +840,7 @@ function waitLine(dependency: Task): string {
 	if (mergedElsewhere(dependency))
 		return `${id} (MERGED into ${handMerge!.base}, not its base ${pr!.base}, which releases nothing: ask the user)`;
 	if (dependency.state === "DROPPED") return `${id} (DROPPED, which releases nothing: ask the user)`;
-	return `${id} (${label(dependency)}, released when ${pr ? `MERGED into ${pr.base}` : "ACCEPTED"})`;
+	return `${id} (${label(dependency)}, released when ${pr && !dependency.noAdapter ? `MERGED into ${pr.base}` : "ACCEPTED"})`;
 }
 
 const waitsFor = (tasks: Map<string, Task>, task: Task) =>
@@ -936,6 +941,8 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		const pr = e.landing === "pr" ? prFields(e) : undefined;
 		if (e.landing !== "pr" && (e.base !== undefined || e.head !== undefined || e.issues !== undefined))
 			throw new Refusal(`task ${e.task} has landing ${e.landing}, which takes no base, head branch or issues`);
+		if (e.noAdapter !== undefined && (e.noAdapter !== true || !pr))
+			throw new Refusal(`task ${e.task} can be without a forge adapter only as a pr task`);
 		if (e.after !== undefined && !(Array.isArray(e.after) && e.after.every((id) => typeof id === "string")))
 			throw new Refusal(`task ${e.task} must name the tasks it comes after by id`);
 		comesAfter(tasks, e.task, e.after ?? []);
@@ -944,6 +951,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			addedAt: e.at,
 			landing: e.landing,
 			...(pr && { pr }),
+			...(e.noAdapter && { noAdapter: e.noAdapter }),
 			...(e.after?.length && { after: e.after }),
 			deadline,
 			answers: [],
@@ -1845,7 +1853,8 @@ function prTask(
 		throw new Refusal(
 			`base ${base} is not a branch on remote ${REMOTE}; create a spec branch with \`base <name>\` first`,
 		);
-	return { base, head, issues: issues.map(Number) };
+	const noAdapter = forgeOf(runner).deliveryCommands(cwd, REMOTE, base, head) === null;
+	return { base, head, issues: issues.map(Number), ...(noAdapter && { noAdapter: true as const }) };
 }
 
 function base(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -1910,7 +1919,7 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 			...(after.length ? { after } : {}),
 		};
 	});
-	return `task ${task}: QUEUED`;
+	return `task ${task}: QUEUED${pr?.noAdapter ? `; remote ${REMOTE} has no forge adapter, so the script makes no call to that forge for it and the chief accepts it on its report` : ""}`;
 }
 
 const BRIEF_PARTS = ["Goal", "Done when", "Landing", "Scope"] as const;
@@ -1938,24 +1947,59 @@ const LANDING_REQUIRES: Record<Exclude<Landing, "pr">, (task: Task) => string> =
 
 const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.exec.bind(runner));
 
-function prDelivery(runner: Runner, repo: string, pr: PrFields, cap: number): string[] {
-	const { base, head, issues } = pr;
+function prDelivery(runner: Runner, repo: string, task: Task, cap: number): string[] {
+	const { base, head } = task.pr!;
 	const commands = forgeOf(runner).deliveryCommands(repo, REMOTE, base, head);
 	if (!commands) throw new Refusal(`no pull request delivery adapter for ${REMOTE}`);
 	const push = `git push -u ${REMOTE} ${shellWord(head)}`;
-	const closing = base === remoteDefault(runner, repo) ? "Closes" : "Part of";
 	return [
 		"",
 		"- Stay on the task branch and leave a clean worktree. Commit only on a green local check. Never force push, rebase a pushed branch, merge the pull request, push to its base or the default branch, or remove the worktree.",
-		`- Before the first push, fetch the base tip with \`git fetch ${REMOTE} ${shellWord(`refs/heads/${base}`)}\` and merge it into the task branch with \`git merge --no-edit FETCH_HEAD\`. Check again if the merge changes the head. Push with \`${push}\`.`,
+		baseMerge(base, push),
 		`- Look for this task's pull request with \`${commands.find}\`. Ignore pull requests from forks. Reuse the open pull request for these branches; if none has ever been opened, open exactly one with \`${commands.open}\`. If the existing pull request is closed or ambiguous, report BLOCKED rather than opening another. No approval is needed for this push or pull request: the pr landing authorizes both. Do not post comments, change labels or close issues.`,
 		"- The title follows the repo's commit convention. Set `title` to that title and `body` to the path of the pull request body file in scratch.",
-		...(issues.length
-			? ["  End the body with these lines:", "", ...fenced(issues.map((n) => `${closing} #${n}`).join("\n")), ""]
-			: []),
+		...closingBody(runner, repo, task.pr!),
 		`- Set \`pr\` to the pull request number and \`head\` to the exact pushed commit. Verify the pull request head with \`${commands.head}\` before and after waiting; do not count results for a different commit. Poll \`${commands.checks}\` until a check starts, then wait with \`${commands.wait}\`. If no check starts within five minutes of the push (or of opening the pull request if later), report RED.`,
 		`- If CI is red, fix it, check locally, commit, push with \`${push}\`, and wait again: up to ${cap} CI fixes per run. You may rerun a single failed job once per head commit, whatever the reason, including across rounds. Find runs for that commit with \`${commands.runs}\`; set \`run\` to the matching run ID and use \`${commands.jobs}\` to find the failed job ID. Set \`job\` to that ID and rerun with \`${commands.rerun}\`. Wait again after a rerun. If CI stays red after the cap, report RED.`,
 		"- Report the pull request URL and every CI attempt: commit, failing job (if any), and what changed. Report DONE only when CI is green on the exact head commit as well as meeting the brief's checks.",
+	];
+}
+
+const baseMerge = (base: string, push: string) =>
+	`- Before the first push, fetch the base tip with \`git fetch ${REMOTE} ${shellWord(`refs/heads/${base}`)}\` and merge it into the task branch with \`git merge --no-edit FETCH_HEAD\`. Check again if the merge changes the head. Push with \`${push}\`.`;
+
+function closingBody(runner: Runner, repo: string, { base, issues }: PrFields): string[] {
+	if (!issues.length) return [];
+	const closing = base === remoteDefault(runner, repo) ? "Closes" : "Part of";
+	return ["  End the body with these lines:", "", ...fenced(issues.map((n) => `${closing} #${n}`).join("\n")), ""];
+}
+
+const DIALOG_WORDS = "approved in the dialog";
+
+const isMerge = (a: Approval) => a.action.trim().toLowerCase() === "merge";
+
+const mergeApproved = (task: Task) => task.approvals.findLast((a) => isMerge(a) && a.words !== DIALOG_WORDS);
+
+const quoted = (text: string) =>
+	JSON.stringify(text).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+
+function fallbackDelivery(task: Task, closing: string[], cap: number, approved: Approval | undefined): string[] {
+	const { base, head } = task.pr!;
+	const push = `git push -u ${REMOTE} ${shellWord(head)}`;
+	return [
+		"",
+		`- Remote ${REMOTE} has no forge adapter: the script makes no call to that forge, so this task has no gate and the chief accepts it on your report. Open the merge request and get its pipeline green with that forge's own tool; a merge request is that forge's pull request.`,
+		`- Stay on the task branch and leave a clean worktree. Commit only on a green local check. Never force push, rebase a pushed branch, ${approved ? "" : "merge the merge request, "}push to its base or the default branch, or remove the worktree.`,
+		baseMerge(base, push),
+		`- Reuse this task's open merge request for these branches; if none has ever been opened, open exactly one merge request from \`${head}\` against \`${base}\`. Ignore merge requests from forks. If the existing merge request is closed or ambiguous, report BLOCKED rather than opening another. No approval is needed for this push or merge request: the pr landing authorizes both. Do not post comments, change labels or close issues.`,
+		"- The title follows the repo's commit convention.",
+		...closing,
+		"- Wait for the pipeline on the exact pushed head commit; do not count results for a different commit. If no pipeline starts within five minutes of the push (or of opening the merge request if later), report RED.",
+		`- If the pipeline is red, fix it, check locally, commit, push with \`${push}\`, and wait again: up to ${cap} pipeline fixes per run. You may rerun a single failed job once per head commit, whatever the reason, including across rounds. Wait again after a rerun. If the pipeline stays red after the cap, report RED.`,
+		approved
+			? `- The user approved merging this task's merge request (target ${quoted(approved.target)}); the user's words: ${quoted(approved.words)}. Merge it with that forge's own tool, only while its pipeline is green on the exact head commit you reported, never by rebasing or force pushing. Then report the merge request's state and its merge commit, each with the command output that shows it.`
+			: "- Do not merge the merge request in this run: a merge needs the user's own words approving it, quoted in the contract of a round that follows a DONE report, and no approval in this contract approves a merge in this run.",
+		"- Report the merge request URL and every pipeline attempt: commit, failing job (if any), and what changed. Report DONE only when the pipeline is green on the exact head commit as well as meeting the brief's checks.",
 	];
 }
 
@@ -2023,11 +2067,11 @@ function contract(
 	prepared: boolean,
 	delivery: string[] | undefined,
 	round?: Round,
+	merging?: Approval,
 ): string {
-	const quote = (text: string) =>
-		JSON.stringify(text).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 	const approvals = task.approvals.map(
-		(a) => `- action ${quote(a.action)} on target ${quote(a.target)}; the user's words: ${quote(a.words)}`,
+		(a) =>
+			`- action ${quoted(a.action)} on target ${quoted(a.target)}; the user's words: ${quoted(a.words)}${task.noAdapter && isMerge(a) && a !== merging ? "; it approves no merge in this run" : ""}`,
 	);
 	return [
 		`# Contract for task ${task.id}, run ${task.run}`,
@@ -2123,6 +2167,7 @@ function start(
 		if (batch) throw new Refusal(`no run of task ${id} is started in ${repo}: ${batch}`);
 	};
 	let brief = "";
+	let afterReport = false;
 	let lost: Round["lost"];
 	let moved: string | undefined;
 	const task = commit(dir, runner, by, (tasks, lease) => {
@@ -2139,6 +2184,7 @@ function start(
 			moved = changed(before, now);
 		}
 		if (before.broken) lost = { ended: before.broken };
+		afterReport = type === "round" && before.state === "REPORTED";
 		const found = now === undefined || typeof now === "string" ? undefined : now.at;
 		const event = reserve({ task: before, session: nextSession(before), launcher, brief, found });
 		if (event.type === "launch") holdsMerges(runner, repo, tasks, before, event.as.commit);
@@ -2150,7 +2196,9 @@ function start(
 	let pid: number | undefined;
 	try {
 		batchFree();
-		const delivery = task.pr && prDelivery(runner, repo, task.pr, config(dir).ciFixCap);
+		const cap = config(dir).ciFixCap;
+		const delivery = task.pr && !task.noAdapter ? prDelivery(runner, repo, task, cap) : undefined;
+		const closing = task.noAdapter ? closingBody(runner, repo, task.pr!) : [];
 		if (unmade(task)) {
 			const marker = join(dir, "tasks", id, "setup-pending");
 			commit(dir, runner, by, (tasks) => {
@@ -2205,9 +2253,11 @@ function start(
 			const round = task.run > 1 ? { brought: task.brought, lost } : undefined;
 			const marker = join(taskDir, "setup-pending");
 			const prepared = existsSync(marker) && readFileSync(marker, "utf8") === "prepared\n";
+			const merging = now.noAdapter && afterReport ? mergeApproved(now) : undefined;
+			const lines = now.noAdapter ? fallbackDelivery(now, closing, cap, merging) : delivery;
 			writePrivate(
 				join(taskDir, "contract.md"),
-				contract(now, brief, join(runDir, "report.md"), scratch, prepared, delivery, round),
+				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, round, merging),
 			);
 			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
 			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };
@@ -2550,7 +2600,7 @@ function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Calle
 	const known = replay(dir).tasks.get(task);
 	if (!known) throw new Refusal(`there is no task ${task}; add it first`);
 	const branch = known.branch;
-	const forgeWarnings = command === undefined ? [] : pushWarnings(runner, repo, command, branch);
+	const forgeWarnings = command === undefined || known.noAdapter ? [] : pushWarnings(runner, repo, command, branch);
 	commit(dir, runner, by, (tasks, lease) => {
 		const base = {
 			type: "approval-request" as const,
@@ -2589,8 +2639,7 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 	);
 	if (values.choice !== "approve" && values.choice !== "deny") throw new Refusal("the choice is approve or deny");
 	const choice = values.choice;
-	const words =
-		values.words === undefined ? (choice === "approve" ? "approved in the dialog" : "") : values.words.trim();
+	const words = values.words === undefined ? (choice === "approve" ? DIALOG_WORDS : "") : values.words.trim();
 	carriable(words, "the approval's words");
 	if (choice === "approve" && !words) throw new Refusal("an approval note cannot be empty");
 	const { repo, dir } = places(runner, cwd);
@@ -3453,6 +3502,8 @@ function handMergeLine(hand: HandMerge, outcome = "merged"): string {
 }
 
 function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Task) {
+	if (task.noAdapter)
+		return { task, line: `PR not read: remote ${REMOTE} has no forge adapter; the task is accepted on its report` };
 	if (task.handMerge) return { task, line: handMergeLine(task.handMerge) };
 	const gated = task.state === "GATED" ? task.gated : undefined;
 	const forge = forgeOf(runner);
@@ -3583,6 +3634,11 @@ function automaticCleanup(
 	const { id, checkout, branch, base, gated } = snapshot;
 	if (!checkout || !branch || !ownWorktree(snapshot.landing) || snapshot.worktree !== "made")
 		return { task: snapshot, cleanupLine: undefined };
+	if (snapshot.noAdapter && FINISHED.includes(snapshot.state))
+		return {
+			task: snapshot,
+			cleanupLine: `kept: remote ${REMOTE} has no forge adapter, so cleanup is the user's command`,
+		};
 	let worktreeGone = false;
 	const refuse = (reason: string, uncertain = false) => ({
 		task: snapshot,

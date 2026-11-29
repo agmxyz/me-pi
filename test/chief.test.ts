@@ -6478,11 +6478,11 @@ test("pr contract authorizes named delivery and defines the exact-head CI loop",
 	assert.match(r.run("status").out, /^ciFixCap: 5$/m);
 });
 
-test("pr launch refuses a missing delivery adapter before creating a worktree", { timeout: 5000 }, () => {
+test("pr launch refuses an adapter that disappeared after add, before creating a worktree", { timeout: 5000 }, () => {
 	const r = remoteRepo();
 	assert.ok(r.runner.forge);
-	r.runner.forge.deliveryCommands = () => null;
 	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	r.runner.forge.deliveryCommands = () => null;
 	const launched = r.run("launch", "t", "--model", "m");
 	assert.match(launched.out, /no pull request delivery adapter for origin/);
 	assert.equal(launched.code, 1);
@@ -9028,3 +9028,242 @@ test(
 		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), newHead);
 	},
 );
+
+function noAdapterRepo(options: { remote?: boolean } = {}) {
+	const r = remoteRepo(options);
+	const reads: string[] = [];
+	r.runner.forge = {
+		deliveryCommands: () => null,
+		...Object.fromEntries(
+			(
+				[
+					"defaultBranch",
+					"branchRules",
+					"findPullRequest",
+					"pullRequest",
+					"mergeMethods",
+					"mergePullRequest",
+				] as const
+			).map((name) => [
+				name,
+				() => {
+					reads.push(name);
+					return null;
+				},
+			]),
+		),
+	} as unknown as NonNullable<Runner["forge"]>;
+	return { ...r, reads };
+}
+
+function noAdapterRound(r: ReturnType<typeof remoteRepo>) {
+	const message = join(r.dir, "round.md");
+	writeFileSync(message, "Merge the merge request.\n");
+	return r.run("round", "t", "--message", message);
+}
+
+function reportedNoAdapter() {
+	const r = noAdapterRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--issue", "228").code, 0);
+	const launched = r.run("launch", "t", "--model", "m");
+	assert.equal(launched.code, 0, launched.out);
+	const worktree = join(realpathSync(`${r.repo}.worktrees`), "t");
+	r.gitIn(worktree, "commit", "-q", "--allow-empty", "-m", "work");
+	completePrRun(r, 1, "DONE");
+	return { ...r, worktree };
+}
+
+test("no adapter: add allows the pr landing on an unrecognised forge and is refused with no remote", () => {
+	const r = noAdapterRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.deepEqual(
+		r.events().map(({ at: _at, ...e }) => e),
+		[{ type: "task-added", task: "t", landing: "pr", base: "main", head: "t", issues: [], noAdapter: true }],
+	);
+	assert.deepEqual(r.reads, []);
+	assert.match(
+		r.run("status").out,
+		/^ {2}PR not read: remote origin has no forge adapter; the task is accepted on its report$/m,
+	);
+	assert.deepEqual(r.reads, []);
+	const bare = noAdapterRepo({ remote: false });
+	assert.deepEqual(bare.run("add", "t", "--landing", "pr", "--brief", bare.brief), {
+		code: 1,
+		out: "refused: landing pr needs remote origin, and this repo has none: add the remote, or use the branch landing",
+	});
+	assert.equal(existsSync(join(bare.state, "tasks", "t")), false);
+});
+
+test("no adapter: the contract delivers by that forge's own tool and forbids a merge without the user's words", () => {
+	const r = noAdapterRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--issue", "228").code, 0);
+	assert.equal(userCommand(r, "approve", "t", "--action", "push", "--target", "t", "--words", "push it").code, 0);
+	const launched = r.run("launch", "t", "--model", "m");
+	assert.equal(launched.code, 0, launched.out);
+	const contract = prContract(r);
+	for (const line of [
+		"that forge's own tool",
+		"the script makes no call to that forge, so this task has no gate and the chief accepts it on your report",
+		"`git push -u origin t`",
+		"`git merge --no-edit FETCH_HEAD`",
+		"Never force push, rebase a pushed branch, merge the merge request, push to its base or the default branch, or remove the worktree.",
+		"open exactly one merge request from `t` against `main`",
+		"Closes #228",
+		"up to 3 pipeline fixes per run",
+		"Its first line is exactly `DONE`, `BLOCKED` or `RED`.",
+		"Do not merge the merge request in this run: a merge needs the user's own words approving it, quoted in the contract of a round that follows a DONE report, and no approval in this contract approves a merge in this run.",
+	])
+		assert.ok(contract.includes(line), line);
+	assert.doesNotMatch(contract, /\bgh |glab|Merge it with/);
+	assert.deepEqual(r.reads, []);
+});
+
+test("no adapter: a merge line appears only in a round whose contract quotes the user's approval of the merge", () => {
+	const r = reportedNoAdapter();
+	const words = 'merge !7 now, the "pipeline" is green';
+	assert.equal(
+		userCommand(r, "approve", "t", "--action", "merge", "--target", "merge request !7", "--words", words).code,
+		0,
+	);
+	const round = noAdapterRound(r);
+	assert.equal(round.code, 0, round.out);
+	const contract = prContract(r);
+	assert.ok(
+		contract.includes(
+			`- The user approved merging this task's merge request (target "merge request !7"); the user's words: ${JSON.stringify(words)}. Merge it with that forge's own tool, only while its pipeline is green on the exact head commit you reported, never by rebasing or force pushing. Then report the merge request's state and its merge commit, each with the command output that shows it.`,
+		),
+	);
+	assert.ok(contract.includes("Never force push, rebase a pushed branch, push to its base"));
+	assert.doesNotMatch(contract, /Do not merge the merge request/);
+	completePrRun(r, 2, "DONE");
+	assert.equal(r.run("withdraw", "t", "--action", "merge", "--target", "merge request !7").code, 0);
+	assert.equal(noAdapterRound(r).code, 0);
+	assert.doesNotMatch(prContract(r), /Merge it with/);
+	assert.ok(prContract(r).includes("no approval in this contract approves a merge in this run"));
+	assert.deepEqual(r.reads, []);
+});
+
+test("no adapter: gate and merge are refused on such a task, and accept is allowed", () => {
+	const r = reportedNoAdapter();
+	const refusal = (command: string) => ({
+		code: 1,
+		out: `refused: task t has no forge adapter for remote origin, so ${command} is not allowed: the chief accepts it on its report; allowed commands: round, attach, accept, drop`,
+	});
+	assert.deepEqual(r.run("gate", "t", "--review", "fine"), refusal("gate"));
+	assert.deepEqual(r.run("merge", "t"), refusal("merge"));
+	const accepted = r.run("accept", "t");
+	assert.match(accepted.out, /^task t: ACCEPTED at commit [0-9a-f]{40}$/);
+	assert.deepEqual(r.reads, []);
+	assert.equal(r.run("add", "next", "--landing", "branch", "--brief", r.brief, "--after", "t").code, 0);
+	assert.equal(r.run("launch", "next", "--model", "m").code, 0);
+});
+
+test("no adapter: automatic cleanup does not run, and cleanup stays the user's command", () => {
+	const r = reportedNoAdapter();
+	assert.equal(r.run("accept", "t").code, 0);
+	assert.match(
+		r.run("status").out,
+		/automatic cleanup: kept: remote origin has no forge adapter, so cleanup is the user's command/,
+	);
+	assert.equal(existsSync(r.worktree), true);
+	const dropped = noAdapterRepo();
+	assert.equal(dropped.run("add", "t", "--landing", "pr", "--brief", dropped.brief).code, 0);
+	assert.equal(dropped.run("launch", "t", "--model", "m").code, 0);
+	const worktree = join(realpathSync(`${dropped.repo}.worktrees`), "t");
+	completePrRun(dropped, 1, "BLOCKED");
+	assert.equal(userCommand(dropped, "drop", "t").code, 0);
+	assert.equal(existsSync(worktree), true);
+	assert.equal(dropped.gitIn(dropped.repo, "rev-parse", "--verify", "refs/heads/t").length, 40);
+	assert.match(dropped.run("status").out, /automatic cleanup: kept: remote origin has no forge adapter/);
+	assert.match(userCommand(dropped, "cleanup", "t").out, /^task t: worktree .* is removed, and branch t is kept$/);
+	assert.deepEqual([...r.reads, ...dropped.reads], []);
+});
+
+test("no adapter: a merge approved in the dialog without the user's own words adds no merge line", () => {
+	const r = reportedNoAdapter();
+	assert.equal(
+		r.run("request", "t", "--action", "merge", "--target", "merge request !7", "--reason", "green").code,
+		0,
+	);
+	const id = JSON.parse(r.run("state").out).tasks[0].request.id;
+	assert.equal(userCommand(r, "resolve", "t", "--id", id, "--choice", "approve").code, 0);
+	assert.equal(noAdapterRound(r).code, 0);
+	assert.doesNotMatch(prContract(r), /Merge it with/);
+	assert.ok(prContract(r).includes("no approval in this contract approves a merge in this run"));
+});
+
+test("no adapter: the spec page and the extensions guide say this path is untested on a real forge", () => {
+	for (const page of ["../docs/chief/slice-2.md", "../docs/extensions.md"])
+		assert.match(readFileSync(join(import.meta.dirname, page), "utf8"), /untested on a real forge/, page);
+});
+
+test("no adapter: a merge approval recorded before launch adds no merge line to the launch contract", () => {
+	const r = noAdapterRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(
+		userCommand(r, "approve", "t", "--action", "merge", "--target", "merge request !7", "--words", "merge it").code,
+		0,
+	);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	const contract = prContract(r);
+	assert.doesNotMatch(contract, /Merge it with/);
+	assert.ok(contract.includes("Do not merge the merge request in this run"));
+	assert.ok(
+		contract.includes(
+			'- action "merge" on target "merge request !7"; the user\'s words: "merge it"; it approves no merge in this run',
+		),
+	);
+});
+
+test("no adapter: an approval in the dialog is listed as approving no merge", () => {
+	const r = reportedNoAdapter();
+	assert.equal(
+		r.run("request", "t", "--action", "merge", "--target", "merge request !7", "--reason", "green").code,
+		0,
+	);
+	const id = JSON.parse(r.run("state").out).tasks[0].request.id;
+	assert.equal(userCommand(r, "resolve", "t", "--id", id, "--choice", "approve").code, 0);
+	assert.equal(noAdapterRound(r).code, 0);
+	assert.ok(
+		prContract(r).includes(
+			'- action "merge" on target "merge request !7"; the user\'s words: "approved in the dialog"; it approves no merge in this run',
+		),
+	);
+});
+
+test("no adapter: add says the task has no forge adapter, and a request with a command reads no forge", () => {
+	const r = noAdapterRepo();
+	assert.deepEqual(r.run("add", "t", "--landing", "pr", "--brief", r.brief), {
+		code: 0,
+		out: "task t: QUEUED; remote origin has no forge adapter, so the script makes no call to that forge for it and the chief accepts it on its report",
+	});
+	const filed = r.run(
+		"request",
+		"t",
+		"--action",
+		"push",
+		"--target",
+		"main",
+		"--reason",
+		"needed",
+		"--command",
+		"git push origin main",
+	);
+	assert.equal(filed.code, 0, filed.out);
+	assert.deepEqual(r.reads, []);
+});
+
+test("no adapter: a run that follows no DONE report gets no merge line, though the user approved the merge", () => {
+	const r = reportedNoAdapter();
+	assert.equal(
+		userCommand(r, "approve", "t", "--action", "merge", "--target", "merge request !7", "--words", "merge it").code,
+		0,
+	);
+	assert.equal(noAdapterRound(r).code, 0);
+	assert.match(prContract(r), /Merge it with/);
+	completePrRun(r, 2, "RED");
+	assert.match(r.run("status").out, /^t: FAILED\(ci\)/m);
+	assert.equal(noAdapterRound(r).code, 0);
+	assert.doesNotMatch(prContract(r), /Merge it with/);
+	assert.ok(prContract(r).includes('"merge it"; it approves no merge in this run'));
+});

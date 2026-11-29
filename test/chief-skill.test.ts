@@ -95,3 +95,10 @@ test("the chief skill answers a coordinator only from a named source, and sends 
 	assert.match(asking, /past the cap \(`answerCap`, default three\) the script refuses: `escalate`/);
 	assert.doesNotMatch(skill, /whole line of the brief|line of the brief/);
 });
+
+test("the chief skill accepts a pr task without a forge adapter only after a round merges on the user's own words", () => {
+	assert.match(
+		reviewing,
+		/For a `pr` task on a remote without a forge adapter, the script makes no call to the forge, and `gate` and `merge` refuse it\. Accept it only after all four, in this order:\n1\. a report shows the pipeline green on the exact head commit;\n2\. the user says, in their own words, to merge it; approving in the box without a note is not enough;\n3\. a round, whose contract quotes those words, merges it and reports the merge request's state and the merge commit, each with the command output;\n4\. then `accept`\.\nUntil then it stays `REPORTED` and its dependents stay queued\. Never merge it yourself, and leave its worktree to the user's `\/chief cleanup`\./,
+	);
+});
