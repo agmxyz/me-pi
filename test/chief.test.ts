@@ -8580,7 +8580,7 @@ test("update: a refused update leaves the task for a round and loses nothing", {
 	const result = r.run("merge", "t");
 	t.diagnostic(result.out);
 	assert.equal(result.code, 1);
-	assert.match(result.out, /forge refused to update PR #42/);
+	assert.match(result.out, /PR #42 was not updated from [0-9a-f]{40}: the forge refused/);
 	assert.match(result.out, /task t is now REPORTED/);
 	assert.match(result.out, /round/);
 	assert.equal(r.writes.length, 1);
@@ -8590,7 +8590,7 @@ test("update: a refused update leaves the task for a round and loses nothing", {
 	assert.equal(taskState(r).state, "REPORTED");
 	const status = r.run("status");
 	t.diagnostic(status.out);
-	assert.match(status.out, /forge refused to update PR #42/);
+	assert.match(status.out, /PR #42 was not updated from [0-9a-f]{40}: the forge refused/);
 	const round = r.run("round", "t", "--message", r.brief);
 	assert.equal(round.code, 0, round.out);
 });
@@ -8662,3 +8662,77 @@ test("update: an adapter that cannot pin an update is refused and nothing is rec
 	assert.ok(!r.events().some((e) => e.type === "update-intent"));
 	assert.equal(taskState(r).state, "GATED");
 });
+
+for (const after of ["refused on retry", "closed"] as const) {
+	test(
+		`update: a pending update whose PR is ${after} at the gated commit is released for a round`,
+		{ timeout: 10000 },
+		(t) => {
+			const r = behindGated();
+			r.forge.updateBranch = (...args: unknown[]) => {
+				r.writes.push(args);
+				throw new ForgeUnavailable("timed out");
+			};
+			assert.match(r.run("merge", "t").out, /update intent pending/);
+			if (after === "closed") r.pr.state = "CLOSED";
+			r.forge.updateBranch = (...args: unknown[]) => {
+				r.writes.push(args);
+				return "rejected";
+			};
+			const result = r.run("merge", "t");
+			t.diagnostic(result.out);
+			assert.equal(result.code, 1);
+			assert.match(result.out, /task t is now REPORTED/);
+			assert.equal(r.writes.length, after === "closed" ? 1 : 2);
+			assert.equal(taskState(r).state, "REPORTED");
+			assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), r.gatedHead);
+			assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+		},
+	);
+}
+
+test(
+	"update: status names the user wait when the worktree was left as it is after a timed-out update",
+	{ timeout: 10000 },
+	(t) => {
+		const r = behindGated();
+		r.forge.updateBranch = (...args: unknown[]) => {
+			r.writes.push(args);
+			r.mergeBaseIn();
+			throw new ForgeUnavailable("timed out");
+		};
+		writeFileSync(join(r.checkout, "untracked"), "keep this");
+		assert.match(r.run("merge", "t").out, /update intent pending/);
+		const status = r.run("status");
+		t.diagnostic(status.out);
+		assert.match(status.out, /^t: ASKED\(user\)/m);
+		assert.match(status.out, /PR #42: updated to [0-9a-f]{40}; the worktree was left as it is/);
+		assert.equal(readFileSync(join(r.checkout, "untracked"), "utf8"), "keep this");
+	},
+);
+
+test(
+	"update: status finishes the fast-forward after a crash between the moved head and the worktree",
+	{ timeout: 10000 },
+	(t) => {
+		const r = behindGated();
+		r.forge.updateBranch = (...args: unknown[]) => {
+			r.writes.push(args);
+			throw new ForgeUnavailable("timed out");
+		};
+		assert.match(r.run("merge", "t").out, /update intent pending/);
+		const intent = r.events().at(-1).intent;
+		const newHead = r.mergeBaseIn();
+		const moved = { at: "2026-11-29T10:00:00.000Z", task: "t", type: "head-moved", update: intent.id, to: newHead };
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(moved)}\n`);
+		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), r.gatedHead);
+		const status = r.run("status");
+		t.diagnostic(status.out);
+		assert.match(status.out, /^t: REPORTED/m);
+		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), newHead);
+		assert.equal(r.events().filter((e) => e.type === "worktree-fast-forwarded").length, 1);
+		r.run("status");
+		assert.equal(r.events().filter((e) => e.type === "worktree-fast-forwarded").length, 1);
+		assert.equal(r.writes.length, 1);
+	},
+);

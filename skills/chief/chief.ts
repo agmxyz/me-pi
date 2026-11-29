@@ -161,7 +161,7 @@ type LifecycleEvent = { at: string; task: string } & (
 	| { type: "merged"; intentId?: string; mergeCommit: string; hand?: HandMerge }
 	| { type: "hand-merge-observed"; hand: HandMerge; mergeCommit: string }
 	| { type: "merge-rejected"; intentId: string }
-	| { type: "head-moved"; update?: string }
+	| { type: "head-moved"; update?: string; to?: string }
 	| { type: "auto-cleanup-started" | "auto-cleaned" }
 	| { type: "update-intent"; intent: UpdateIntent }
 	| { type: "update-rejected"; intentId: string }
@@ -303,6 +303,7 @@ interface Task {
 	mergeApproval?: { pr: number; base: string; head: string };
 	mergeIntent?: MergeIntent;
 	updateIntent?: UpdateIntent;
+	forward?: { pr: number; from: string; to: string };
 	mergeCommit?: string;
 	handMerge?: HandMerge;
 	observedMerge?: HandMerge & { mergeCommit: string };
@@ -407,6 +408,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			delete task.mergeApproval;
 		}
 		if (state !== "GATED" && state !== "ATTACHED" && state !== "MERGED") delete task.gated;
+		if (state !== "REPORTED") delete task.forward;
 		task.state = state;
 		task.reason = reason;
 		task.detail = detail;
@@ -617,13 +619,16 @@ function fold(task: Task, e: LifecycleEvent): void {
 			delete task.mergeIntent;
 			become("REPORTED");
 			break;
-		case "head-moved":
-			if (e.update !== undefined && task.updateIntent?.id !== e.update)
+		case "head-moved": {
+			const intent = task.updateIntent;
+			if (e.update !== undefined && (intent?.id !== e.update || typeof e.to !== "string" || !e.to))
 				throw new Refusal(`update result for task ${task.id} does not match a pending intent`);
 			delete task.mergeIntent;
 			delete task.updateIntent;
 			become("REPORTED");
+			if (intent && e.update !== undefined) task.forward = { pr: intent.pr, from: intent.head, to: e.to! };
 			break;
+		}
 		case "update-intent":
 			if (
 				task.mergeIntent ||
@@ -642,7 +647,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			become(
 				"REPORTED",
 				undefined,
-				`the forge refused to update PR #${intent.pr} at ${intent.head}: a round merges origin/${task.pr!.base} into ${task.pr!.head}, resolves any conflict, runs the check and pushes`,
+				`PR #${intent.pr} was not updated from ${intent.head}: the forge refused or the PR is not open; a round merges origin/${task.pr!.base} into ${task.pr!.head}, resolves any conflict, runs the check and pushes`,
 			);
 			break;
 		}
@@ -651,6 +656,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (found.branch !== task.branch || found.tree !== "")
 				throw new Refusal(`a fast-forward of task ${task.id} must leave its branch clean`);
 			task.left = found;
+			delete task.forward;
 			break;
 		}
 		case "gate-ci-failed":
@@ -2980,8 +2986,8 @@ function behindBase(runner: Runner, repo: string, base: string, head: string): b
 	return contained.code === 0 ? false : contained.code === 1 ? true : undefined;
 }
 
-function fastForwardTask(dir: string, runner: Runner, repo: string, by: Chief, task: Task, newHead: string): Task {
-	const { pr, head: oldHead } = task.updateIntent!;
+function fastForwardTask(dir: string, runner: Runner, repo: string, by: Chief, task: Task): Task {
+	const { pr, from, to } = task.forward!;
 	const branch = task.pr!.head;
 	const fetched = runner.exec(
 		"git",
@@ -2990,7 +2996,7 @@ function fastForwardTask(dir: string, runner: Runner, repo: string, by: Chief, t
 	);
 	return commit(dir, runner, by, (tasks) => {
 		const current = tasks.get(task.id)!;
-		if (current.state !== "REPORTED" || current.run !== task.run) return undefined;
+		if (current.forward?.to !== to || current.forward.from !== from) return undefined;
 		const found = look(runner, current.checkout!);
 		let why =
 			typeof found === "string"
@@ -2999,29 +3005,29 @@ function fastForwardTask(dir: string, runner: Runner, repo: string, by: Chief, t
 					? `it is on branch ${found.at.branch}, not ${branch}`
 					: found.at.tree !== ""
 						? "it has changes in its tree"
-						: found.at.commit !== oldHead
-							? `its tip is ${found.at.commit}, not ${oldHead}, the gated commit`
+						: found.at.commit !== from
+							? `its tip is ${found.at.commit}, not ${from}, the gated commit`
 							: fetched.code !== 0
 								? `fetching ${branch} failed: ${fetched.stderr.trim()}`
 								: undefined;
 		if (why === undefined) {
-			const out = runner.exec("git", ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", newHead], {
+			const out = runner.exec("git", ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", to], {
 				cwd: current.checkout,
 			});
 			const after = look(runner, current.checkout!);
 			if (
 				out.code === 0 &&
 				typeof after !== "string" &&
-				after.at.commit === newHead &&
+				after.at.commit === to &&
 				after.at.branch === branch &&
 				after.at.tree === ""
 			)
 				return { type: "worktree-fast-forwarded", task: task.id, found: after.at };
-			why = `git merge --ff-only did not reach ${newHead}: ${out.stderr.trim() || `exit ${out.code}`}`;
+			why = `git merge --ff-only did not reach ${to}: ${out.stderr.trim() || `exit ${out.code}`}`;
 		}
 		return checkoutChanged(
 			task.id,
-			`PR #${pr} was updated from ${oldHead} to ${newHead}; worktree ${current.checkout} was left as it is: ${why}; ${UNTOUCHED}`,
+			`PR #${pr} was updated from ${from} to ${to}; worktree ${current.checkout} was left as it is: ${why}; ${UNTOUCHED}`,
 			found,
 		);
 	}).get(task.id)!;
@@ -3029,15 +3035,12 @@ function fastForwardTask(dir: string, runner: Runner, repo: string, by: Chief, t
 
 function recordUpdate(dir: string, runner: Runner, repo: string, by: Chief, task: Task, newHead: string): Task {
 	const intentId = task.updateIntent!.id;
-	let recorded = false;
-	const moved = commit(dir, runner, by, (tasks) => {
-		if (tasks.get(task.id)?.updateIntent?.id !== intentId) return undefined;
-		recorded = true;
-		return { type: "head-moved", task: task.id, update: intentId };
-	}).get(task.id)!;
-	return recorded
-		? fastForwardTask(dir, runner, repo, by, { ...moved, updateIntent: task.updateIntent }, newHead)
-		: moved;
+	const moved = commit(dir, runner, by, (tasks) =>
+		tasks.get(task.id)?.updateIntent?.id === intentId
+			? { type: "head-moved", task: task.id, update: intentId, to: newHead }
+			: undefined,
+	).get(task.id)!;
+	return moved.forward?.to === newHead ? fastForwardTask(dir, runner, repo, by, moved) : moved;
 }
 
 const updatedPr = (task: Task, pr: PullRequest | undefined) =>
@@ -3047,7 +3050,7 @@ const updatedPr = (task: Task, pr: PullRequest | undefined) =>
 	pr.headBranch === task.pr!.head &&
 	pr.isCrossRepository === false;
 
-function updated(task: Task, newHead: string): string {
+function updateLine(task: Task, newHead: string): string {
 	const pr = `PR #${task.gated?.pr ?? task.updateIntent?.pr}`;
 	const said = `task ${task.id}: ${pr} was behind base ${task.pr!.base}, which requires it up to date; it was updated to ${newHead} by merging ${task.pr!.base} in, and not merged`;
 	if (task.state === "ASKED(user)") return `${said}; task ${task.id} is now ASKED(user): ${task.detail}`;
@@ -3095,6 +3098,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 		let update = initial.updateIntent;
 		let mismatch = false;
 		let updating = false;
+		let released = false;
 		const reserved = commit(dir, runner, by, (tasks) => {
 			const current = tasks.get(id)!;
 			guard(current, "merge-intent");
@@ -3125,7 +3129,11 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 					throw new Refusal(
 						`the forge cannot update PR #${gate.pr} pinned to the gated commit; base ${base} requires it up to date, and nothing was written`,
 					);
-				if (remote.pr.state !== "OPEN") throw new Refusal(`PR #${gate.pr} is not open; see status`);
+				if (remote.pr.state !== "OPEN") {
+					if (!update) throw new Refusal(`PR #${gate.pr} is not open; see status`);
+					released = true;
+					return { type: "update-rejected", task: id, intentId: update.id };
+				}
 				updating = true;
 				if (update) return undefined;
 				update = { id: randomUUID(), pr: gate.pr, head: gate.head };
@@ -3157,9 +3165,10 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 		}).get(id)!;
 		if (mismatch && update && updatedPr(reserved, remote.pr)) {
 			const after = recordUpdate(dir, runner, repo, by, reserved, remote.pr.head);
-			return updated(after, remote.pr.head);
+			return updateLine(after, remote.pr.head);
 		}
-		if (updating) return updateBranch(dir, runner, repo, by, reserved, forge, !!initial.updateIntent);
+		if (released) throw new Refusal(`task ${id} is now REPORTED: ${reserved.detail}`);
+		if (updating) return updateBranch(dir, runner, repo, by, reserved, forge);
 		if (mismatch)
 			throw new Refusal(
 				`PR #${gate.pr} no longer matches the gated base, head branch or commit; task ${id} is now REPORTED`,
@@ -3190,15 +3199,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 	}
 }
 
-function updateBranch(
-	dir: string,
-	runner: Runner,
-	repo: string,
-	by: Chief,
-	task: Task,
-	forge: Forge,
-	retry: boolean,
-): string {
+function updateBranch(dir: string, runner: Runner, repo: string, by: Chief, task: Task, forge: Forge): string {
 	const { id: intentId, pr, head } = task.updateIntent!;
 	let write: "rejected" | undefined;
 	try {
@@ -3208,7 +3209,7 @@ function updateBranch(
 		throw new Refusal(`PR #${pr} update outcome unknown; update intent pending; see status`);
 	}
 	const observed = taskPullRequest(forge, repo, task.pr!.head, { pinned: pr, attempts: false })?.pr;
-	if (write === "rejected" && !retry && observed?.head === head) {
+	if (write === "rejected" && observed?.state === "OPEN" && observed.head === head) {
 		const current = commit(dir, runner, by, (tasks) =>
 			tasks.get(task.id)?.updateIntent?.id === intentId
 				? { type: "update-rejected", task: task.id, intentId }
@@ -3218,7 +3219,7 @@ function updateBranch(
 	}
 	if (!updatedPr(task, observed))
 		throw new Refusal(`PR #${pr} update requested; its new head is not yet seen; update intent pending; see status`);
-	return updated(recordUpdate(dir, runner, repo, by, task, observed!.head), observed!.head);
+	return updateLine(recordUpdate(dir, runner, repo, by, task, observed!.head), observed!.head);
 }
 
 function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -3407,12 +3408,15 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 		if (task.observedMerge) return { task, line: handMergeLine(task.observedMerge, "hand merge observed") };
 		return { task, line: `PR #${remote.number}: merge outcome unknown` };
 	}
+	if (task.forward && task.state === "REPORTED") task = fastForwardTask(dir, runner, repo, by, task);
 	if (task.updateIntent) {
 		const { pr, head } = task.updateIntent;
 		const observed = remote?.pr;
 		if (updatedPr(task, observed)) {
 			const current = recordUpdate(dir, runner, repo, by, task, observed!.head);
-			return { task: current, line: `PR #${pr}: updated to ${observed!.head}; gate again once CI finishes` };
+			const next =
+				current.state === "ASKED(user)" ? "the worktree was left as it is" : "gate again once CI finishes";
+			return { task: current, line: `PR #${pr}: updated to ${observed!.head}; ${next}` };
 		}
 		const outcome =
 			observed?.state === "OPEN" && observed.head === head
