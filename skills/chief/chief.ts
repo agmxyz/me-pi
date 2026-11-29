@@ -57,8 +57,18 @@ class Refusal extends Error {}
 
 class Held extends Error {}
 
-const LANDINGS = ["none", "in-place", "branch"] as const;
+const LANDINGS = ["none", "in-place", "branch", "pr"] as const;
 type Landing = (typeof LANDINGS)[number];
+
+const ownWorktree = (landing: Landing) => landing === "branch" || landing === "pr";
+
+const REMOTE = "origin";
+
+interface PrFields {
+	base: string;
+	head: string;
+	issues: number[];
+}
 
 type State =
 	| "QUEUED"
@@ -167,7 +177,7 @@ type LeaseEvent = { at: string } & (
 const GUARD_STATES = ["on", GUARD_OFF] as const;
 
 type ChiefEvent =
-	| { at: string; task: string; type: "task-added"; landing: Landing; deadline?: number }
+	| ({ at: string; task: string; type: "task-added"; landing: Landing; deadline?: number } & Partial<PrFields>)
 	| ({ at: string; task: string; type: "approval-request" } & ApprovalRequest)
 	| {
 			at: string;
@@ -188,6 +198,7 @@ type Unstamped<E> = E extends unknown ? Omit<E, "at"> : never;
 interface Task {
 	id: string;
 	landing: Landing;
+	pr?: PrFields;
 	state: State;
 	approvals: Approval[];
 	request?: ApprovalRequest;
@@ -322,9 +333,9 @@ function fold(task: Task, e: LifecycleEvent): void {
 					throw new Refusal(
 						`task ${task.id} has landing in-place, which commits to a branch, and ${e.checkout} is on none`,
 					);
-				if (task.landing === "branch" && (as.tree !== "" || as.branch === DETACHED || as.commit === UNBORN))
+				if (ownWorktree(task.landing) && (as.tree !== "" || as.branch === DETACHED || as.commit === UNBORN))
 					throw new Refusal(
-						`task ${task.id} has landing branch: its launch names the worktree it makes, clean, on a branch, at the commit that is the branch's base`,
+						`task ${task.id} has landing ${task.landing}: its launch names the worktree it makes, clean, on a branch, at the commit that is the branch's base`,
 					);
 				Object.assign(task, { model: e.model, checkout: e.checkout, branch: as.branch, base: as.commit });
 			}
@@ -345,7 +356,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			break;
 		}
 		case "worktree-created":
-			if (task.landing !== "branch")
+			if (!ownWorktree(task.landing))
 				throw new Refusal(`task ${task.id} has landing ${task.landing}, which is given no worktree of its own`);
 			task.worktree = "made";
 			break;
@@ -481,13 +492,16 @@ function takeAnswer(task: Task, e: Extract<LifecycleEvent, { type: "answer" }>):
 const needsCommit = (task: Task) =>
 	`task ${task.id} has landing ${task.landing}, and accept needs ${task.landing === "branch" ? `branch ${task.branch} ahead of its base` : `a new commit on branch ${task.branch}`}`;
 
+const notAccepted = (task: Task) =>
+	`task ${task.id} has landing pr, which accept does not end: PR delivery is not built yet, so the task stays ${label(task)}`;
+
 const noSession = (task: Task) =>
 	`no run of task ${task.id} has started pi, so there is no session of its coordinator's to open`;
 
 const noWorktree = (task: Task) =>
 	`task ${task.id} has no worktree that its launch made${task.worktree === "removed" ? " and that is still there: cleanup removed it" : ""}; there is nothing to remove`;
 
-const unmade = (task: Task) => task.landing === "branch" && task.worktree === undefined;
+const unmade = (task: Task) => ownWorktree(task.landing) && task.worktree === undefined;
 
 const isDeadline = (minutes: unknown): minutes is number => Number.isInteger(minutes) && (minutes as number) > 0;
 
@@ -614,7 +628,18 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		if (!isDeadline(deadline))
 			throw new Refusal(`the deadline of task ${e.task} must be a whole number of minutes above 0`);
 		const fresh = { state: "QUEUED" as const, approvals: [], run: 0, startedRun: 0, endedRun: 0, failures: 0 };
-		tasks.set(e.task, { id: e.task, landing: e.landing, deadline, answered: false, asking: false, ...fresh });
+		const pr = e.landing === "pr" ? prFields(e) : undefined;
+		if (e.landing !== "pr" && (e.base !== undefined || e.head !== undefined || e.issues !== undefined))
+			throw new Refusal(`task ${e.task} has landing ${e.landing}, which takes no base, head branch or issues`);
+		tasks.set(e.task, {
+			id: e.task,
+			landing: e.landing,
+			...(pr && { pr }),
+			deadline,
+			answered: false,
+			asking: false,
+			...fresh,
+		});
 		return;
 	}
 	if (!task) throw new Refusal(`there is no task ${e.task}; add it first`);
@@ -1339,21 +1364,32 @@ function guardState(argv: string[], runner: Runner, cwd: string, caller: Caller,
 		: "chief lease: guard on; a run started from now is guarded, and a run that is live stays unguarded if it started so";
 }
 
-function parse(argv: string[], options: Record<string, "string">, usage: string, optional: string[] = []) {
+function parse(
+	argv: string[],
+	options: Record<string, "string">,
+	usage: string,
+	optional: string[] = [],
+	repeated: string[] = [],
+) {
 	try {
 		const names = [...Object.keys(options), ...optional];
 		const parsed = parseArgs({
 			args: argv,
 			allowPositionals: true,
 			strict: true,
-			options: Object.fromEntries(names.map((name) => [name, { type: "string" as const }])),
+			options: Object.fromEntries([
+				...names.map((name) => [name, { type: "string" as const }]),
+				...repeated.map((name) => [name, { type: "string" as const, multiple: true }]),
+			]) as Record<string, { type: "string"; multiple?: boolean }>,
 		});
+		const values = parsed.values as Record<string, string | undefined>;
 		if (parsed.positionals.length !== 1) throw new Error("expected one task");
-		for (const name of Object.keys(options)) if (!parsed.values[name]) throw new Error(`--${name} is required`);
+		for (const name of Object.keys(options)) if (!values[name]) throw new Error(`--${name} is required`);
 		return {
 			task: parsed.positionals[0],
-			values: parsed.values as Record<string, string>,
-			given: parsed.values as Record<string, string | undefined>,
+			values: values as Record<string, string>,
+			given: values,
+			lists: parsed.values as Record<string, string[] | undefined>,
 		};
 	} catch (error) {
 		throw new Refusal(`${(error as Error).message}; usage: chief.ts ${usage}`);
@@ -1375,16 +1411,104 @@ function checkInPlace(runner: Runner, cwd: string, branch: string): void {
 		throw new Refusal(
 			`cannot read branch rules for ${branch}: ${rules.message}; the token may lack permission to read branch protection`,
 		);
-	if (rules?.prOnly)
-		throw new Refusal(`branch ${branch} requires a PR; use the branch landing (the pr landing is not built yet)`);
+	if (rules?.prOnly) throw new Refusal(`branch ${branch} requires a PR; use the pr landing`);
+}
+
+function remoteGit(runner: Runner, cwd: string, args: string[]): string {
+	const out = runner.exec("git", args, { cwd });
+	if (out.code !== 0) throw new Refusal(`git ${args[0]} on remote ${REMOTE} failed: ${out.stderr.trim()}`);
+	return out.stdout;
+}
+
+function withRemote(runner: Runner, cwd: string): void {
+	const names = remoteGit(runner, cwd, ["remote"]).split("\n");
+	if (!names.includes(REMOTE))
+		throw new Refusal(
+			`landing pr needs remote ${REMOTE}, and this repo has none: add the remote, or use the branch landing`,
+		);
+}
+
+function remoteDefault(runner: Runner, cwd: string): string {
+	const head = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(
+		remoteGit(runner, cwd, ["ls-remote", "--symref", REMOTE, "HEAD"]),
+	)?.[1];
+	if (!head) throw new Refusal(`remote ${REMOTE} names no default branch`);
+	return head;
+}
+
+function onRemote(runner: Runner, cwd: string, branch: string): boolean {
+	const args = ["ls-remote", "--exit-code", "--heads", REMOTE, `refs/heads/${branch}`];
+	const out = runner.exec("git", args, { cwd });
+	if (out.code === 2) return false;
+	if (out.code !== 0) throw new Refusal(`git ls-remote on remote ${REMOTE} failed: ${out.stderr.trim()}`);
+	return true;
+}
+
+function branchName(runner: Runner, cwd: string, name: string, what: string): void {
+	const refused = name.startsWith("-") || name === "HEAD";
+	if (refused || runner.exec("git", ["check-ref-format", `refs/heads/${name}`], { cwd }).code !== 0)
+		throw new Refusal(`${what}${name} is not a valid branch name`);
+}
+
+function prFields(e: Partial<PrFields> & { task: string }): PrFields {
+	const { base, head, issues } = e;
+	const named = (part: unknown) => typeof part === "string" && part !== "";
+	if (!named(base) || !named(head) || !Array.isArray(issues) || !issues.every((n) => Number.isSafeInteger(n) && n > 0))
+		throw new Refusal(`a pr task ${e.task} must name its base, its head branch and its issues`);
+	return { base: base!, head: head!, issues };
+}
+
+function prTask(
+	runner: Runner,
+	cwd: string,
+	task: string,
+	given: Record<string, string | undefined>,
+	issues: string[],
+) {
+	const bad = issues.find((issue) => !isCount(issue));
+	if (bad !== undefined) throw new Refusal(`--issue ${JSON.stringify(bad)} must be an issue number`);
+	withRemote(runner, cwd);
+	const fallback = remoteDefault(runner, cwd);
+	const base = given.base ?? fallback;
+	const head = given.head ?? task;
+	branchName(runner, cwd, base, "base ");
+	branchName(runner, cwd, head, "head branch ");
+	if (head === base) throw new Refusal(`head branch ${head} is the task's base: a PR needs a branch of its own`);
+	if (head === fallback)
+		throw new Refusal(
+			`head branch ${head} is the default branch of remote ${REMOTE}: a PR needs a branch of its own`,
+		);
+	if (!onRemote(runner, cwd, base))
+		throw new Refusal(
+			`base ${base} is not a branch on remote ${REMOTE}; create a spec branch with \`base <name>\` first`,
+		);
+	return { base, head, issues: issues.map(Number) };
+}
+
+function base(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
+	if (argv.length !== 1 || argv[0].startsWith("-")) throw new Refusal("usage: chief.ts base <name>");
+	const [name] = argv;
+	const { repo, dir } = places(runner, cwd);
+	commit(dir, runner, by, () => undefined);
+	branchName(runner, repo, name, "");
+	withRemote(runner, repo);
+	const from = remoteDefault(runner, repo);
+	if (name === from || onRemote(runner, repo, name))
+		throw new Refusal(`branch ${name} exists on remote ${REMOTE}; nothing was pushed`);
+	remoteGit(runner, repo, ["fetch", "--quiet", REMOTE, `+refs/heads/${from}:refs/remotes/${REMOTE}/${from}`]);
+	const tip = remoteGit(runner, repo, ["rev-parse", "--verify", `refs/remotes/${REMOTE}/${from}^{commit}`]).trim();
+	const absent = `--force-with-lease=refs/heads/${name}:`;
+	remoteGit(runner, repo, ["push", "--quiet", "--no-follow-tags", absent, REMOTE, `${tip}:refs/heads/${name}`]);
+	return `branch ${name} is on remote ${REMOTE} at ${tip}, made from ${from}`;
 }
 
 function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
-	const { task, values, given } = parse(
+	const { task, values, given, lists } = parse(
 		argv,
 		{ landing: "string", brief: "string" },
-		"add <task> --landing <landing> --brief <file> [--deadline <minutes>]",
-		["deadline"],
+		"add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]...",
+		["deadline", "base", "head"],
+		["issue"],
 	);
 	const deadline =
 		given.deadline === undefined ? undefined : /^\d+$/.test(given.deadline) ? Number(given.deadline) : Number.NaN;
@@ -1394,6 +1518,9 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 		throw new Refusal(`task id ${JSON.stringify(task)} must match [a-z0-9][a-z0-9-]*`);
 	const landing = LANDINGS.find((known) => known === values.landing);
 	if (!landing) throw new Refusal(`landing ${values.landing} is not built; built landings: ${LANDINGS.join(", ")}`);
+	const prOnly = ["base", "head", "issue"].find((name) => given[name] !== undefined);
+	if (landing !== "pr" && prOnly) throw new Refusal(`--${prOnly} is taken only with --landing pr`);
+	const pr = landing === "pr" ? prTask(runner, cwd, task, given, lists.issue ?? []) : undefined;
 	if (landing === "in-place") {
 		const now = look(runner, cwd);
 		if (typeof now === "string") throw new Refusal(`checkout ${cwd} cannot be read: ${now}`);
@@ -1407,7 +1534,7 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 			mkdirSync(join(dir, "tasks", task), { recursive: true, mode: 0o700 });
 			writePrivate(join(dir, "tasks", task, "brief.md"), brief);
 		}
-		return { type: "task-added", task, landing, ...(deadline === undefined ? {} : { deadline }) };
+		return { type: "task-added", task, landing, ...pr, ...(deadline === undefined ? {} : { deadline }) };
 	});
 	return `task ${task}: QUEUED`;
 }
@@ -1426,7 +1553,7 @@ function usableBrief(dir: string, id: string): string {
 	);
 }
 
-const LANDING_REQUIRES: Record<Landing, (task: Task) => string> = {
+const LANDING_REQUIRES: Record<Exclude<Landing, "pr">, (task: Task) => string> = {
 	none: () =>
 		"there is nothing to integrate, and the result is your report. Leave the checkout as you found it: the same branch and commit, and a clean tree.",
 	"in-place": (task) =>
@@ -1434,6 +1561,8 @@ const LANDING_REQUIRES: Record<Landing, (task: Task) => string> = {
 	branch: (task) =>
 		`your work is one or more commits on \`${task.branch}\`, the branch of this worktree; both were made for this task, from \`${task.base}\`. Stay on that branch, commit everything you mean to keep, and leave a clean worktree: the task is accepted only with a clean worktree and that branch ahead of its base. Do not merge the branch anywhere, and do not remove the worktree: the branch is kept for a later local merge.`,
 };
+
+const contractLanding = (task: Task) => (task.landing === "pr" ? "branch" : task.landing);
 
 function fenced(text: string): string[] {
 	const longest = (text.match(/`+/g) ?? []).reduce((most, run) => Math.max(most, run.length), 0);
@@ -1511,7 +1640,7 @@ function contract(
 		"",
 		"## Landing",
 		"",
-		`Work in \`${task.checkout}\`. The landing is \`${task.landing}\`: ${LANDING_REQUIRES[task.landing](task)}`,
+		`Work in \`${task.checkout}\`. The landing is \`${contractLanding(task)}\`: ${LANDING_REQUIRES[contractLanding(task)](task)}`,
 		"",
 		"## Approvals",
 		"",
@@ -1720,6 +1849,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		checkedBranch = before.at.branch;
 		checkInPlace(runner, here, checkedBranch);
 	}
+	const cut = requested.pr && fetchCut(runner, at.repo, requested.pr);
 	return start(at, runner, by, id, "launch", ({ task, session, launcher }) => {
 		const now = look(runner, here);
 		if (typeof now === "string") throw new Refusal(`checkout ${here} cannot be read: ${now}`);
@@ -1728,18 +1858,26 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 				`branch changed from ${checkedBranch} to ${now.at.branch} after the forge check; no run started`,
 			);
 		const reserved = { type: "launch" as const, task: id, run: task.run + 1, session, model: values.model, launcher };
-		if (task.landing !== "branch") return { ...reserved, checkout: here, as: now.at };
+		if (!ownWorktree(task.landing)) return { ...reserved, checkout: here, as: now.at };
 		const checkout = join(realpathSync(at.worktrees), id);
+		const branch = task.pr?.head ?? id;
 		const refused = (why: string) =>
 			new Refusal(
-				`task ${id} has landing branch, which is given a new worktree and branch, and ${why}; nothing was touched`,
+				`task ${id} has landing ${task.landing}, which is given a new worktree and branch, and ${why}; nothing was touched`,
 			);
-		if (now.at.commit === UNBORN) throw refused(`${here} has no commit to make them from`);
+		if (!cut && now.at.commit === UNBORN) throw refused(`${here} has no commit to make them from`);
 		if (lstatSync(checkout, { throwIfNoEntry: false })) throw refused(`${checkout} exists already`);
-		if (runner.exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${id}`], { cwd: at.repo }).code === 0)
-			throw refused(`branch ${id} exists already`);
-		return { ...reserved, checkout, as: { branch: id, commit: now.at.commit, tree: "" } };
+		if (runner.exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: at.repo }).code === 0)
+			throw refused(`branch ${branch} exists already`);
+		return { ...reserved, checkout, as: { branch, commit: cut || now.at.commit, tree: "" } };
 	});
+}
+
+function fetchCut(runner: Runner, repo: string, pr: PrFields): string {
+	const from = onRemote(runner, repo, pr.head) ? pr.head : pr.base;
+	const ref = `refs/remotes/${REMOTE}/${from}`;
+	remoteGit(runner, repo, ["fetch", "--quiet", REMOTE, `+refs/heads/${from}:${ref}`]);
+	return remoteGit(runner, repo, ["rev-parse", "--verify", `${ref}^{commit}`]).trim();
 }
 
 function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -1894,7 +2032,7 @@ function pushWarnings(runner: Runner, repo: string, command: string, current: st
 			);
 		else if (rules?.prOnly)
 			throw new Refusal(
-				`branch ${branch} requires a PR, so a direct push to it is refused before the user is asked; the route is the pr landing (not built yet)`,
+				`branch ${branch} requires a PR, so a direct push to it is refused before the user is asked; the route is the pr landing`,
 			);
 	}
 	return warnings;
@@ -2117,6 +2255,7 @@ function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	const task = commit(dir, runner, by, (tasks) => {
 		const task = tasks.get(id)!;
 		guard(task, "accept");
+		if (task.landing === "pr") throw new Refusal(notAccepted(task));
 		free(tasks, task, task.checkout);
 		const now = look(runner, task.checkout!);
 		moved = changed(task, now);
@@ -2157,6 +2296,9 @@ function landedLine(runner: Runner, repo: string, task: Task): string {
 	return `${missing ? "not landed" : "landed"} on branch ${branch}`;
 }
 
+const prLine = ({ base, head, issues }: PrFields) =>
+	`base ${base}, head branch ${head}, ${issues.length ? `issues ${issues.map((n) => `#${n}`).join(", ")}` : "no issues"}`;
+
 function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	if (argv.length > 1 || (argv.length === 1 && argv[0] !== "--all"))
 		throw new Refusal("status takes nothing or --all; usage: chief.ts status [--all]");
@@ -2180,6 +2322,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			.sort((a, b) => Number(waitsOnUser(b)) - Number(waitsOnUser(a)))
 			.flatMap((task) => [
 				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted ? `, commit ${task.accepted}` : ""})`,
+				...(task.pr ? [`  ${prLine(task.pr)}`] : []),
 				...(overdue(task, now) ? [`  ${late(task)}`] : []),
 				...(task.worktree === "made"
 					? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]
@@ -2425,6 +2568,7 @@ const COMMANDS: Record<string, Command> = {
 	answer,
 	escalate,
 	accept,
+	base,
 	request: fileRequest,
 	resolve: resolveRequest,
 	approve,
