@@ -1354,6 +1354,7 @@ function contract(task: Task, brief: string, report: string, round?: Round): str
 		"",
 		`- Write only in your checkout, \`${task.checkout}\`. The one file you write outside it is your report.`,
 		"- When you changed files, get an independent review of the change before you report: a read-only reviewer that is not you.",
+		"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
 		"- Do not use background delegate jobs: this run ends with your last reply, and their answers would be lost.",
 		"- `guard` may block a command of yours, and says so, with its reason, where the command's output would be. An approval above does not lift that. Do not run the command another way (another tool, a script, a worker, other wording): stop and report `BLOCKED` with the command and guard's reason, with any secret in them replaced by its variable name.",
 		"",

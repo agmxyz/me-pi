@@ -5414,3 +5414,29 @@ test("no run is reserved while a batch-chief run is unfinished, whoever was the 
 	cleared();
 	assert.equal(f.run("round", "t").code, 0);
 });
+
+test("the contract tells the coordinator to run the repo's check alone, with no pipe, and quote its exit code and result line", () => {
+	const f = fixture();
+	f.add("t");
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	const contract = readFileSync(join(f.state, "tasks/t/contract.md"), "utf8");
+	const rules = contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
+	assert.ok(
+		rules.includes(
+			"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
+		),
+		rules,
+	);
+});
+
+test("a round on an accepted task stays refused and records nothing", async () => {
+	const f = await reportedAs("none");
+	assert.equal(f.run("accept", "t").code, 0);
+	const before = f.log();
+	assert.deepEqual(f.run("round", "t"), {
+		code: 1,
+		out: "refused: task t is ACCEPTED: round is not allowed; allowed commands: none",
+	});
+	assert.equal(f.log(), before);
+	assert.deepEqual(f.wrappers, []);
+});
