@@ -320,10 +320,17 @@ test("setup times out when its shell exits before a background child", () => {
 	assert.equal(g.git("rev-parse", "--verify", "refs/heads/background").status, 0);
 });
 
-test("setup fails in bounded time after its deadline when the group probe never answers", () => {
+test("setup fails in bounded time after its deadline when the group probe never answers", (t) => {
 	const bin = mkdtempSync(join(ROOT, "stalled-ps-"));
 	const holder = join(bin, "holder-pid");
-	writeFileSync(join(bin, "ps"), `#!/bin/sh\nsleep 600 &\necho $! > '${holder}'\nexec sleep 600\n`);
+	const probe = join(bin, "probe-pid");
+	writeFileSync(
+		join(bin, "ps"),
+		`#!/bin/sh\nsleep 600 &\necho $! > '${holder}'\necho $$ > '${probe}'\nexec sleep 600\n`,
+	);
+	t.after(() => {
+		if (existsSync(holder)) systemRunner.kill(Number(readFileSync(holder, "utf8")), "SIGKILL");
+	});
 	chmodSync(join(bin, "ps"), 0o755);
 	const g = setupGitRepo(300, `${bin}${delimiter}${process.env.PATH}`);
 	const { run } = g;
@@ -339,7 +346,7 @@ test("setup fails in bounded time after its deadline when the group probe never 
 	assertProcessGone(Number(readFileSync(pidfile, "utf8")));
 	assert.equal(existsSync(join(`${g.repo}.worktrees`, "stalled")), true);
 	assert.equal(g.git("rev-parse", "--verify", "refs/heads/stalled").status, 0);
-	process.kill(Number(readFileSync(holder, "utf8")), "SIGKILL");
+	assertProcessGone(Number(readFileSync(probe, "utf8")));
 });
 
 test("real setup gets worktree cwd and main checkout environment and handles large output", () => {

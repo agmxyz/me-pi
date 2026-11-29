@@ -2262,14 +2262,14 @@ export const systemRunner: Runner = {
 const { spawn, execFile } = require('node:child_process');
 const [command, args, timeout] = JSON.parse(process.argv[1]);
 const child = spawn(command, args, { detached: true, stdio: ['ignore', 1, 2] });
-let expired = false, ended = false, status = 1, checking = false;
+let expired = false, ended = false, status = 1, checking = false, probe;
 const kill = () => { if (!child.pid) return; try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; } };
-const finish = code => { clearTimeout(timer); clearInterval(poll); process.exit(code); };
+const finish = code => { clearTimeout(timer); clearInterval(poll); probe?.kill('SIGKILL'); process.exit(code); };
 const timer = setTimeout(() => { expired = true; kill(); setTimeout(() => finish(124), 2000); }, timeout);
 const poll = setInterval(() => {
   if (!ended || checking) return;
   checking = true;
-  execFile('ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' }, (error, rows) => {
+  probe = execFile('ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' }, (error, rows) => {
     checking = false;
     if (error) { console.error(error.message); kill(); finish(expired ? 124 : 1); return; }
     const live = rows.split('\\n').some(row => { const [group, state] = row.trim().split(/\\s+/); return Number(group) === child.pid && state && !state.startsWith('Z'); });
