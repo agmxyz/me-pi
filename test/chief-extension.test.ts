@@ -117,11 +117,16 @@ function session(
 		keys: [] as string[],
 		boxes: [] as string[][],
 		frames: [] as string[][],
+		boxOptions: [] as unknown[],
 		steps: [] as { key: string; width: number; rows: number; render?: boolean }[],
 		beforeKey: () => {},
 		model: { provider: "some-provider", id: "model-x" } as { provider: string; id: string } | undefined,
 	};
 	const asUser: string[][] = [];
+	const theme = {
+		fg: (color: string, text: string) => (self.colors ? `<${color}>${text}</>` : text),
+		bold: (text: string) => (self.colors ? `**${text}**` : text),
+	};
 	const failing = (argv: string[]) =>
 		self.fail && argv.includes(self.fail) ? { code: 2, out: "error: boom" } : undefined;
 	const pi = {
@@ -180,18 +185,18 @@ function session(
 			setEditorComponent: (factory: typeof editor) => {
 				editor = factory;
 			},
-			theme: { fg: (color: string, text: string) => (self.colors ? `<${color}>${text}</>` : text) },
+			theme,
 			confirm: async (title: string, message: string) => {
 				dialogs.push({ kind: "confirm", title, message });
 				return self.confirm();
 			},
 			custom: async (factory: any, options: any) =>
 				new Promise((resolve) => {
-					assert.deepEqual(options, { overlay: true, overlayOptions: { width: "100%", maxHeight: 5 } });
+					self.boxOptions.push(options);
 					const terminal = { rows: 40, columns: 120 };
 					const component = factory(
 						{ terminal, requestRender() {} },
-						{},
+						theme,
 						{ matches: (data: string, key: string) => data === "\x1b" && key === "tui.select.cancel" },
 						resolve,
 					);
@@ -203,7 +208,7 @@ function session(
 							terminal.columns = step.width;
 							if (step.render !== false) {
 								const frame = component.render(step.width);
-								assert.ok(frame.length <= Math.min(5, step.rows), `${frame.length} lines in ${step.rows} rows`);
+								assert.ok(frame.length <= Math.min(8, step.rows), `${frame.length} lines in ${step.rows} rows`);
 								for (const line of frame) assert.ok(visibleWidth(line) <= step.width, line);
 								self.frames.push(frame);
 							}
@@ -260,6 +265,10 @@ function session(
 		wakes: () => sent.filter(({ options }) => options?.triggerTurn),
 	});
 }
+
+const RULE = "─".repeat(120);
+const body = (frame: string[]) => frame.filter((line) => !/^─*$/.test(line) && !line.startsWith("["));
+const keyRow = (frame: string[]) => frame.find((line) => line.startsWith("["));
 
 const PLAIN = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text };
 const TUI_STUB = { terminal: { rows: 40, columns: 80 }, requestRender() {} };
@@ -987,17 +996,60 @@ test("the pending request box shows stored data and Escape leaves it pending", a
 	a.keys = ["\x1b"];
 	await a.chief("approve t");
 	assert.deepEqual(a.boxes[0], [
+		RULE,
 		"chief: t wants approval",
 		'Action: "publish"',
 		'Target: "artifact"',
 		'Reason: "needed"',
+		"",
 		"[a] Approve  [d] Deny  [n] Note  [Esc] Later",
+		RULE,
 	]);
 	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request);
 	assert.equal(
 		r.events().some((event) => event.type === "request-resolved"),
 		false,
 	);
+	await a.shutdown();
+});
+
+test("the request box takes the editor's place at the bottom of the screen, framed by Pi's border, with its title and keys in the theme's colours", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=artifact",
+		"--reason=needed",
+	);
+	a.colors = true;
+	await a.chief("approve t");
+	assert.deepEqual(
+		a.boxOptions,
+		[undefined],
+		"not an overlay: Pi draws it in the editor's slot, under the transcript",
+	);
+	const rule = `<borderAccent>${RULE}</>`;
+	const key = (name: string) => `<accent>**[${name}]**</>`;
+	assert.deepEqual(a.boxes[0], [
+		rule,
+		"<accent>**chief: t wants approval**</>",
+		'Action: "publish"',
+		'Target: "artifact"',
+		'Reason: "needed"',
+		"",
+		`${key("a")} Approve  ${key("d")} Deny  ${key("n")} Note  ${key("Esc")} Later`,
+		rule,
+	]);
 	await a.shutdown();
 });
 
@@ -1097,7 +1149,7 @@ test("resizing a paged request resets review before approval", async (t) => {
 		r.events().some((event) => event.type === "request-resolved"),
 		false,
 	);
-	assert.match(a.frames[1][0], /chief: t wants approval/);
+	assert.match(body(a.frames[1])[0], /chief: t wants approval/);
 	await a.shutdown();
 });
 
@@ -1126,11 +1178,12 @@ test("a long request is paged to its end before one key approves exactly its sto
 		{ key: "a", width: 120, rows: 40 },
 	];
 	await a.chief("approve t");
-	assert.equal(a.frames[0].at(-1), "[space] More  [Esc] Later");
-	assert.equal(a.frames[1].at(-1), "[a] Approve  [d] Deny  [n] Note  [Esc] Later");
+	assert.equal(keyRow(a.frames[0]), "[space] More  [Esc] Later");
+	assert.equal(keyRow(a.frames[1]), "[a] Approve  [d] Deny  [n] Note  [Esc] Later");
+	for (const frame of a.frames) assert.equal(body(frame)[0], "chief: t wants approval");
 	assert.equal(
-		a.frames.flatMap((frame) => frame.slice(0, -1)).join(""),
-		`chief: t wants approvalAction: "publish"Target: ${JSON.stringify(target)}Reason: "needed"`,
+		a.frames.flatMap((frame) => body(frame).slice(1)).join(""),
+		`Action: "publish"Target: ${JSON.stringify(target)}Reason: "needed"`,
 	);
 	const resolution = r.events().find((event) => event.type === "request-resolved");
 	assert.deepEqual([resolution.choice, resolution.action, resolution.target], ["approve", "publish", target]);
@@ -1162,7 +1215,7 @@ test("request pages preserve spaces and fit a short terminal", async (t) => {
 	];
 	await a.chief("approve t");
 	for (const frame of a.frames) assert.ok(frame.length <= 3);
-	const pages = a.frames.flatMap((frame) => frame.slice(0, -1)).join("");
+	const pages = a.frames.flatMap(body).join("");
 	assert.ok(pages.includes(JSON.stringify(target)));
 	assert.equal(
 		r.events().some((event) => event.type === "request-resolved"),
@@ -1228,7 +1281,7 @@ test("multiple waiting requests notify once each and never open a box", async (t
 		);
 	await tick(t, 4);
 	assert.equal(a.boxes.length, 0);
-	assert.match(a.status()!, / · 2 approvals waiting$/);
+	assert.match(a.status()!, /^🐙 chief · 2 approvals waiting \(ctrl\+alt\+a\) · /);
 	assert.equal(a.notes.filter((note) => note.text.includes("requests approval")).length, 2);
 	await a.shutdown();
 });
@@ -1287,8 +1340,8 @@ test("the box escapes control, bidi and other non-ASCII characters of a request"
 		"--reason=needed",
 	);
 	await a.chief("approve t");
-	assert.equal(a.boxes[0][2], 'Target: "\\u202e\\u001b[2J\\u65e5\\u672c\\nend"');
-	for (const line of a.boxes[0]) assert.match(line, /^[\x20-\x7e]*$/);
+	assert.equal(body(a.boxes[0])[2], 'Target: "\\u202e\\u001b[2J\\u65e5\\u672c\\nend"');
+	for (const line of body(a.boxes[0])) assert.match(line, /^[\x20-\x7e]*$/);
 	await a.shutdown();
 });
 
@@ -2243,7 +2296,7 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	assert.equal(editor.render(60)[0], `── ⠏ Working ── 🐙 chief · repo · gen 1 ${"─".repeat(20)}`);
 	editor.setWorkingStatusIndicator(undefined);
 	assert.equal(editor.render(60)[0], lines[0]);
-	assert.equal(a.status(), "🐙 chief");
+	assert.equal(a.status(), "🐙 chief · nothing unfinished");
 
 	r.seed(...r.launch("alpha", r.repo, "main", LIVE), ...r.launch("beta", r.worktree, "wt", LIVE));
 	r.seed({ type: "run-started", task: "alpha", run: 1, wrapper: LIVE, pi: LIVE });
@@ -2254,11 +2307,78 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	assert.equal(a.status(), "🐙 chief · 2 running · 1 queued");
 	r.seed({ type: "cancel", task: "beta" });
 	await tick(t);
-	assert.equal(a.status(), "🐙 chief · 1 queued · 1 running · 1 stopping");
+	assert.equal(a.status(), "🐙 chief · 1 running · 1 stopping · 1 queued");
 
 	a.colors = true;
 	assert.equal(a.drawEditor(40)![0], `─<success> 🐙 chief · repo · gen 1 </>${"─".repeat(14)}`);
 	await a.shutdown();
+});
+
+test("the footer and the widget count only what is unfinished, a waiting approval first and highlighted with its key", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const done = (task: string, outcome: object) => [
+		...r.launch(task, join(r.repo, task), task),
+		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task, run: 1, exit: 0, found: { branch: task, commit: "c", tree: "" }, ...outcome },
+	];
+	r.seed(
+		...done("acc", { outcome: "reported" }),
+		{ type: "accept", task: "acc", found: { branch: "acc", commit: "c", tree: "" } },
+		...done("drp", { outcome: "reported" }),
+		{ type: "drop", task: "drp" },
+		...done("rep", { outcome: "reported" }),
+		...done("ask", { outcome: "asked" }),
+		{ type: "escalate", task: "ask" },
+		...done("bad", { outcome: "failed", reason: "provider", detail: "the last reply stopped with error: x" }),
+		{ type: "task-added", task: "q", landing: "none" },
+		...r.launch("live", r.repo, "main", LIVE),
+		{ type: "run-started", task: "live", run: 1, wrapper: LIVE, pi: LIVE },
+	);
+	stream(r, "bad");
+	writeFileSync(join(r.state, "tasks", "bad", "runs", "1", "report.md"), "DONE\n");
+	stream(r, "live");
+	const a = session("a", r.repo);
+	await a.chief();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"rep",
+		"--action=publish",
+		"--target=artifact",
+		"--reason=needed",
+	);
+	await tick(t);
+	assert.equal(
+		a.status(),
+		"🐙 chief · 1 approval waiting (ctrl+alt+a) · 1 running · 1 waiting on you · 1 reported · 1 failed · 1 queued",
+	);
+	assert.deepEqual(a.widget()!.slice(1), ["1 waiting on you · 1 reported · 1 failed · 1 queued"]);
+	a.colors = true;
+	await tick(t);
+	assert.match(a.status()!, /^🐙 chief · <warning>\*\*1 approval waiting \(ctrl\+alt\+a\)\*\*<\/> · 1 running · /);
+	await a.shutdown();
+
+	const b = session("b", r.repo);
+	for (const task of ["rep", "ask", "bad", "q"]) r.seed({ type: "drop", task });
+	r.seed(
+		{
+			type: "run-ended",
+			task: "live",
+			run: 1,
+			exit: 0,
+			found: { branch: "main", commit: "c", tree: "" },
+			outcome: "reported",
+		},
+		{ type: "drop", task: "live" },
+	);
+	await b.chief();
+	assert.equal(b.status(), "🐙 chief · nothing unfinished");
+	await b.shutdown();
 });
 
 test("in a narrow pane the border shortens the name, never wider than the pane though 🐙 takes two columns, and is stripped of control characters", () => {
@@ -2304,7 +2424,7 @@ test("the editor and the footer go back to what they were on release, on the lea
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.notEqual(a.editor(), undefined);
-	assert.equal(a.status(), "🐙 chief");
+	assert.equal(a.status(), "🐙 chief · nothing unfinished");
 	await a.shutdown();
 	assert.equal(a.editor(), undefined, "Pi's own editor again");
 	assert.equal(a.status(), undefined);
