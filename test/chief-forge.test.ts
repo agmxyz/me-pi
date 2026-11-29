@@ -132,3 +132,29 @@ test("an expected status context is pending", () => {
 		attempt: null,
 	});
 });
+
+test("a GitHub HTTPS remote with username is recognised", () => {
+	const forge = githubForge((cmd, args) =>
+		cmd === "git"
+			? {
+					code: 0,
+					stdout: args[0] === "remote" ? "origin" : "https://mario@github.com/agmxyz/me-pi.git",
+					stderr: "",
+				}
+			: ok({ default_branch: "main" }),
+	);
+	assert.equal(forge.defaultBranch("/repo"), "main");
+});
+
+test("a GitHub HTTPS remote with user information is recognised", () => {
+	const forge = githubForge((cmd, args) =>
+		cmd === "git"
+			? {
+					code: 0,
+					stdout: args[0] === "remote" ? "origin" : "https://user:placeholder@github.com/agmxyz/me-pi.git",
+					stderr: "",
+				}
+			: ok({ default_branch: "main" }),
+	);
+	assert.equal(forge.defaultBranch("/repo"), "main");
+});

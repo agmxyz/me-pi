@@ -27,10 +27,11 @@ export class ForgeUnavailable extends Error {}
 type Exec = (
 	cmd: string,
 	args: string[],
-	options?: { cwd?: string },
+	options?: { cwd?: string; timeout?: number },
 ) => { code: number; stdout: string; stderr: string };
 
-export function githubForge(exec: Exec): Forge {
+export function githubForge(run: Exec): Forge {
+	const exec: Exec = (cmd, args, options) => run(cmd, args, { ...options, timeout: 5000 });
 	function repo(cwd: string): string | null {
 		const remotes = exec("git", ["remote"], { cwd });
 		if (remotes.code !== 0) throw new ForgeUnavailable(remotes.stderr.trim());
@@ -41,7 +42,7 @@ export function githubForge(exec: Exec): Forge {
 			if (remote.code === 1) continue;
 			if (remote.code !== 0) throw new ForgeUnavailable(remote.stderr.trim());
 			const match =
-				/^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
+				/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
 					remote.stdout.trim(),
 				);
 			if (match) return match[1];

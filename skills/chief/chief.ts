@@ -31,7 +31,11 @@ export interface Result {
 
 export interface Runner {
 	forge?: Forge;
-	exec(cmd: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }): Result;
+	exec(
+		cmd: string,
+		args: string[],
+		options?: { cwd?: string; env?: Record<string, string>; timeout?: number },
+	): Result;
 	startWrapper(dir: string, task: string, run: number, checkout: string): number;
 	groupExists(pgid: number): boolean;
 	kill(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
@@ -1228,9 +1232,12 @@ function checkInPlace(runner: Runner, cwd: string, branch: string): void {
 		rules = (runner.forge ?? githubForge(runner.exec.bind(runner))).branchRules(cwd, branch);
 	} catch (error) {
 		if (!(error instanceof ForgeUnavailable)) throw error;
-		throw new Refusal(`cannot read branch rules: ${error.message}`);
+		throw new Refusal(
+			`cannot read branch rules for ${branch}: ${error.message}; the token may lack permission to read branch protection`,
+		);
 	}
-	if (rules?.prOnly) throw new Refusal("branch requires a PR; use the pr landing (not built yet)");
+	if (rules?.prOnly)
+		throw new Refusal(`branch ${branch} requires a PR; use the branch landing (the pr landing is not built yet)`);
 }
 
 function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -1511,11 +1518,21 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
 	if (top.code !== 0) throw new Refusal(`${cwd} has no working tree: ${top.stderr.trim()}`);
 	const here = topOf(top);
-	request(at.dir, runner, by, id, "launch");
+	const requested = request(at.dir, runner, by, id, "launch");
+	let checkedBranch: string | undefined;
+	if (requested.landing === "in-place") {
+		const before = look(runner, here);
+		if (typeof before === "string") throw new Refusal(`checkout ${here} cannot be read: ${before}`);
+		checkedBranch = before.at.branch;
+		checkInPlace(runner, here, checkedBranch);
+	}
 	return start(at, runner, by, id, "launch", ({ task, session, launcher }) => {
 		const now = look(runner, here);
 		if (typeof now === "string") throw new Refusal(`checkout ${here} cannot be read: ${now}`);
-		if (task.landing === "in-place") checkInPlace(runner, here, now.at.branch);
+		if (task.landing === "in-place" && now.at.branch !== checkedBranch)
+			throw new Refusal(
+				`branch changed from ${checkedBranch} to ${now.at.branch} after the forge check; no run started`,
+			);
 		const reserved = { type: "launch" as const, task: id, run: task.run + 1, session, model: values.model, launcher };
 		if (task.landing !== "branch") return { ...reserved, checkout: here, as: now.at };
 		const checkout = join(realpathSync(at.worktrees), id);
@@ -2168,7 +2185,13 @@ export const systemRunner: Runner = {
 	now: () => new Date(),
 	exec(cmd, args, options) {
 		const env = options?.env && { ...process.env, ...options.env };
-		const result = spawnSync(cmd, args, { cwd: options?.cwd, env, encoding: "utf8" });
+		const result = spawnSync(cmd, args, {
+			cwd: options?.cwd,
+			env,
+			encoding: "utf8",
+			timeout: options?.timeout,
+			killSignal: "SIGKILL",
+		});
 		if (result.error) {
 			const missing = (result.error as NodeJS.ErrnoException).code === "ENOENT";
 			return { code: missing ? 127 : 1, stdout: "", stderr: result.error.message };
