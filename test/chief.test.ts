@@ -6172,7 +6172,7 @@ function remoteRepo(options: { remote?: boolean } = {}) {
 	const runner: Runner = {
 		...systemRunner,
 		forge: {
-			...githubForge(systemRunner.exec),
+			...githubForge(() => ({ code: 0, stdout: "https://github.com/agmxyz/me-pi.git\n", stderr: "" })),
 			defaultBranch: () => {
 				forgeCalls.push("defaultBranch");
 				return null;
@@ -6476,7 +6476,7 @@ test("pr contract authorizes named delivery and defines the exact-head CI loop",
 	const contract = prContract(r);
 	for (const line of [
 		"`git push -u origin t`",
-		'`gh pr create --base main --head t --title "$title" --body-file "$body"`',
+		'`gh pr create --repo agmxyz/me-pi --base main --head t --title "$title" --body-file "$body"`',
 		"The title follows the repo's commit convention",
 		"Closes #219\nCloses #220",
 		"No approval is needed for this push or pull request",
@@ -6489,6 +6489,18 @@ test("pr contract authorizes named delivery and defines the exact-head CI loop",
 	])
 		assert.ok(contract.includes(line), line);
 	assert.match(r.run("status").out, /^ciFixCap: 5$/m);
+});
+
+test("pr launch refuses a missing delivery adapter before creating a worktree", { timeout: 5000 }, () => {
+	const r = remoteRepo();
+	assert.ok(r.runner.forge);
+	r.runner.forge.deliveryCommands = () => null;
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	const launched = r.run("launch", "t", "--model", "m");
+	assert.match(launched.out, /no pull request delivery adapter for origin/);
+	assert.equal(launched.code, 1);
+	assert.equal(existsSync(join(`${r.repo}.worktrees`, "t")), false);
+	assert.equal(existsSync(join(r.state, "tasks/t/contract.md")), false);
 });
 
 test("pr contract uses the adapter commands and part-of lines for a non-default base", { timeout: 5000 }, () => {

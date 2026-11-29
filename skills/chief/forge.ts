@@ -31,7 +31,7 @@ export const shellWord = (word: string) =>
 	/^[a-zA-Z0-9_./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 
 export interface Forge {
-	deliveryCommands(base: string, head: string): DeliveryCommands;
+	deliveryCommands(checkout: string, remote: string, base: string, head: string): DeliveryCommands | null;
 	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
 	pullRequest(checkout: string, number: number): PullRequest | null;
@@ -47,20 +47,24 @@ type Exec = (
 
 export function githubForge(run: Exec): Forge {
 	const exec: Exec = (cmd, args, options) => run(cmd, args, { ...options, timeout: 5000 });
+	function remoteRepo(cwd: string, name: string): string | null {
+		const remote = exec("git", ["config", "--get", `remote.${name}.url`], { cwd });
+		if (remote.code === 1 && !remote.stderr.trim()) return null;
+		if (remote.code !== 0) throw new ForgeUnavailable(remote.stderr.trim());
+		return (
+			/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
+				remote.stdout.trim(),
+			)?.[1] ?? null
+		);
+	}
 	function repo(cwd: string): string | null {
 		const remotes = exec("git", ["remote"], { cwd });
 		if (remotes.code !== 0) throw new ForgeUnavailable(remotes.stderr.trim());
 		const names = remotes.stdout.trim().split("\n").filter(Boolean);
 		if (names.includes("origin")) names.unshift(...names.splice(names.indexOf("origin"), 1));
 		for (const name of names) {
-			const remote = exec("git", ["config", "--get", `remote.${name}.url`], { cwd });
-			if (remote.code === 1 && !remote.stderr.trim()) continue;
-			if (remote.code !== 0) throw new ForgeUnavailable(remote.stderr.trim());
-			const match =
-				/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
-					remote.stdout.trim(),
-				);
-			if (match) return match[1];
+			const match = remoteRepo(cwd, name);
+			if (match) return match;
 		}
 		return null;
 	}
@@ -70,17 +74,20 @@ export function githubForge(run: Exec): Forge {
 		return JSON.parse(result.stdout) as T;
 	}
 	return {
-		deliveryCommands(base, head) {
+		deliveryCommands(cwd, remote, base, head) {
+			const name = remoteRepo(cwd, remote);
+			if (!name) return null;
+			const target = `--repo ${shellWord(name)}`;
 			const branches = `--base ${shellWord(base)} --head ${shellWord(head)}`;
 			return {
-				open: `gh pr create ${branches} --title "$title" --body-file "$body"`,
-				find: `gh pr list ${branches} --state all --json number,url,state`,
-				head: 'gh pr view "$pr" --json headRefOid --jq .headRefOid',
-				checks: 'gh pr checks "$pr" --json name,state,startedAt',
-				wait: 'gh pr checks "$pr" --watch --interval 10',
-				runs: 'gh run list --commit "$head" --json databaseId,headSha,conclusion,url',
-				jobs: 'gh run view "$run" --json jobs',
-				rerun: 'gh run rerun "$run" --job "$job"',
+				open: `gh pr create ${target} ${branches} --title "$title" --body-file "$body"`,
+				find: `gh pr list ${target} ${branches} --state all --json number,url,state,isCrossRepository`,
+				head: `gh pr view "$pr" ${target} --json headRefOid --jq .headRefOid`,
+				checks: `gh pr checks "$pr" ${target} --json name,state,startedAt`,
+				wait: `gh pr checks "$pr" ${target} --watch --interval 10`,
+				runs: `gh run list ${target} --commit "$head" --json databaseId,headSha,conclusion,url`,
+				jobs: `gh run view "$run" ${target} --json jobs`,
+				rerun: `gh run rerun "$run" ${target} --job "$job"`,
 			};
 		},
 		defaultBranch(cwd: string): string | null {

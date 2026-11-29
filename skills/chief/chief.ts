@@ -1382,7 +1382,7 @@ function parse(
 function checkInPlace(runner: Runner, cwd: string, branch: string): void {
 	let rules: ReturnType<Forge["branchRules"]>;
 	try {
-		rules = (runner.forge ?? githubForge(runner.exec.bind(runner))).branchRules(cwd, branch);
+		rules = forgeOf(runner).branchRules(cwd, branch);
 	} catch (error) {
 		if (!(error instanceof ForgeUnavailable)) throw error;
 		throw new Refusal(
@@ -1540,16 +1540,19 @@ const LANDING_REQUIRES: Record<Exclude<Landing, "pr">, (task: Task) => string> =
 		`your work is one or more commits on \`${task.branch}\`, the branch of this worktree; both were made for this task, from \`${task.base}\`. Stay on that branch, commit everything you mean to keep, and leave a clean worktree: the task is accepted only with a clean worktree and that branch ahead of its base. Do not merge the branch anywhere, and do not remove the worktree: the branch is kept for a later local merge.`,
 };
 
+const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.exec.bind(runner));
+
 function prDelivery(runner: Runner, repo: string, pr: PrFields, cap: number): string[] {
 	const { base, head, issues } = pr;
-	const commands = (runner.forge ?? githubForge(runner.exec.bind(runner))).deliveryCommands(base, head);
+	const commands = forgeOf(runner).deliveryCommands(repo, REMOTE, base, head);
+	if (!commands) throw new Refusal(`no pull request delivery adapter for ${REMOTE}`);
 	const push = `git push -u ${REMOTE} ${shellWord(head)}`;
 	const closing = base === remoteDefault(runner, repo) ? "Closes" : "Part of";
 	return [
 		"",
 		"- Stay on the task branch and leave a clean worktree. Commit only on a green local check. Never force push, rebase a pushed branch, merge the pull request, push to its base or the default branch, or remove the worktree.",
 		`- Before the first push, fetch the base tip with \`git fetch ${REMOTE} ${shellWord(`refs/heads/${base}`)}\` and merge it into the task branch with \`git merge --no-edit FETCH_HEAD\`. Check again if the merge changes the head. Push with \`${push}\`.`,
-		`- Look for this task's pull request with \`${commands.find}\`. Reuse the open pull request for these branches; if none has ever been opened, open exactly one with \`${commands.open}\`. If the existing pull request is closed or ambiguous, report BLOCKED rather than opening another. No approval is needed for this push or pull request: the pr landing authorizes both. Do not post comments, change labels or close issues.`,
+		`- Look for this task's pull request with \`${commands.find}\`. Ignore pull requests from forks. Reuse the open pull request for these branches; if none has ever been opened, open exactly one with \`${commands.open}\`. If the existing pull request is closed or ambiguous, report BLOCKED rather than opening another. No approval is needed for this push or pull request: the pr landing authorizes both. Do not post comments, change labels or close issues.`,
 		"- The title follows the repo's commit convention. Set `title` to that title and `body` to the path of the pull request body file in scratch.",
 		...(issues.length
 			? ["  End the body with these lines:", "", ...fenced(issues.map((n) => `${closing} #${n}`).join("\n")), ""]
@@ -1749,6 +1752,7 @@ function start(
 	let pid: number | undefined;
 	try {
 		batchFree();
+		const delivery = task.pr && prDelivery(runner, repo, task.pr, config(dir).ciFixCap);
 		if (unmade(task)) {
 			const marker = join(dir, "tasks", id, "setup-pending");
 			commit(dir, runner, by, (tasks) => {
@@ -1805,15 +1809,7 @@ function start(
 			const prepared = existsSync(marker) && readFileSync(marker, "utf8") === "prepared\n";
 			writePrivate(
 				join(taskDir, "contract.md"),
-				contract(
-					now,
-					brief,
-					join(runDir, "report.md"),
-					scratch,
-					prepared,
-					now.pr && prDelivery(runner, repo, now.pr, config(dir).ciFixCap),
-					round,
-				),
+				contract(now, brief, join(runDir, "report.md"), scratch, prepared, delivery, round),
 			);
 			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
 			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };
