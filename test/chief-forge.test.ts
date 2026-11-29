@@ -344,3 +344,31 @@ test("empty JSON objects are not evidence of an unprotected base or readable PR"
 	assert.throws(() => forge.branchRules("/repo", "spec"), { message: "gh returned invalid branch protection" });
 	assert.throws(() => forge.pullRequest("/repo", 42), { message: "gh returned invalid pull request evidence" });
 });
+
+test("GitHub brings a branch up to date by merging its base in, pinned to the expected head", () => {
+	const calls: string[][] = [];
+	let reply = { code: 0, stdout: "HTTP/2.0 202 Accepted\r\n", stderr: "" };
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git") return { code: 0, stdout: "https://github.com/owner/repo.git\n", stderr: "" };
+		calls.push(args);
+		return reply;
+	});
+	assert.equal(forge.updateBranch!("/repo", 42, "abc"), undefined);
+	assert.deepEqual(calls, [
+		[
+			"api",
+			"--hostname",
+			"github.com",
+			"--include",
+			"--method",
+			"PUT",
+			"repos/owner/repo/pulls/42/update-branch",
+			"-f",
+			"expected_head_sha=abc",
+		],
+	]);
+	reply = { code: 1, stdout: "HTTP/2.0 422 Unprocessable Entity\r\n", stderr: "merge conflict" };
+	assert.equal(forge.updateBranch!("/repo", 42, "abc"), "rejected");
+	reply = { code: 124, stdout: "", stderr: "timed out" };
+	assert.throws(() => forge.updateBranch!("/repo", 42, "abc"), { message: "timed out" });
+});
