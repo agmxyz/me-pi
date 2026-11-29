@@ -174,6 +174,7 @@ interface Task {
 	state: State;
 	approvals: Approval[];
 	request?: ApprovalRequest;
+	denial?: { action: string; target: string };
 	reason?: FailReason;
 	detail?: string;
 	run: number;
@@ -617,6 +618,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			throw new Refusal(`request ${e.id} is no longer pending for task ${e.task}`);
 		if (e.choice === "approve")
 			task.approvals.push({ action: pending.action, target: pending.target, words: e.words });
+		else task.denial = { action: pending.action, target: pending.target };
 		delete task.request;
 		return;
 	}
@@ -1647,7 +1649,7 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 			choice,
 			action: pending.action,
 			target: pending.target,
-			words: values.words ?? "",
+			words: values.words ?? (choice === "approve" ? "approved in the dialog" : ""),
 		};
 	});
 	return `task ${task}: request ${choice === "approve" ? "approved" : "denied"}`;
@@ -1822,6 +1824,14 @@ function status(_argv: string[], runner: Runner, cwd: string, _caller: Caller, b
 				? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]
 				: []),
 			...(task.detail?.split("\n").map((line) => `  ${line}`) ?? []),
+			...(task.request
+				? [
+						`  approval requested: action ${JSON.stringify(task.request.action)} on target ${JSON.stringify(task.request.target)}`,
+					]
+				: []),
+			...(task.denial
+				? [`  denied: action ${JSON.stringify(task.denial.action)} on target ${JSON.stringify(task.denial.target)}`]
+				: []),
 			...task.approvals.map(
 				(a) => `  approved: action ${JSON.stringify(a.action)} on target ${JSON.stringify(a.target)}`,
 			),

@@ -68,6 +68,16 @@ test("only the user resolves the current request and stale choices record nothin
 	assert.equal(JSON.parse(f.raw("state").out).tasks[0].request, undefined);
 });
 
+test("status shows a pending request and its denial", () => {
+	const f = fixture();
+	f.add("t");
+	f.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed");
+	assert.match(f.run("status").out, /approval requested: action "publish" on target "artifact"/);
+	const id = JSON.parse(f.raw("state").out).tasks[0].request.id;
+	f.runAsUser("resolve", "t", `--id=${id}`, "--choice=deny");
+	assert.match(f.run("status").out, /denied: action "publish" on target "artifact"/);
+});
+
 test("the user can deny a request without a note", () => {
 	const f = fixture();
 	f.add("t");

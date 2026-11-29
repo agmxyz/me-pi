@@ -113,6 +113,9 @@ function session(
 		beforeReconcile: () => {},
 		confirm: (): boolean => false,
 		inputs: [] as (string | undefined)[],
+		keys: [] as string[],
+		boxes: [] as string[][],
+		beforeKey: () => {},
 		model: { provider: "some-provider", id: "model-x" } as { provider: string; id: string } | undefined,
 	};
 	const asUser: string[][] = [];
@@ -176,6 +179,18 @@ function session(
 				dialogs.push({ kind: "confirm", title, message });
 				return self.confirm();
 			},
+			custom: async (factory: any) =>
+				new Promise((resolve) => {
+					const component = factory(
+						{},
+						{},
+						{ matches: (data: string, key: string) => data === "\x1b" && key === "tui.select.cancel" },
+						resolve,
+					);
+					self.boxes.push(component.render(120));
+					self.beforeKey();
+					component.handleInput(self.keys.shift() ?? "\x1b");
+				}),
 			input: async (title: string, message?: string) => {
 				dialogs.push({ kind: "input", title, message });
 				return self.inputs.shift();
@@ -370,7 +385,7 @@ test("the chief's lease is released when its session ends, and a lease left by a
 	await b.shutdown();
 });
 
-test("when a run ends the chief receives one message that says only to read status", async (t) => {
+test("when a run ends the chief receives one status wake with request guidance", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -386,9 +401,12 @@ test("when a run ends the chief receives one message that says only to read stat
 	assert.deepEqual(wakes[0].options, { triggerTurn: true });
 	const { content, customType, display } = wakes[0].message;
 	assert.deepEqual([customType, display], ["chief", true]);
-	assert.match(content, /^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\.$/);
+	assert.match(
+		content,
+		/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. For a protected action file `request <task> --action <action> --target <target> --reason <reason>`\.$/,
+	);
 	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
-	const said = /`node \S+ (.*)`/.exec(content)![1].split(" ");
+	const said = /`node \S+ ([^`]+)`/.exec(content)![1].split(" ");
 	assert.match(script(r.repo, ...said).out, /^t: FAILED\(launch\) \(landing none, run 1\)/);
 
 	await tick(t, 5);
@@ -921,6 +939,140 @@ test("a takeover confirmed for a holder that another session has replaced since 
 	});
 	assert.equal(leaseOf(r.repo).session, "c");
 	assert.equal(await b.tool("write", join(r.repo, "x")), undefined, "b is no chief");
+	await a.shutdown();
+});
+
+test("the pending request box shows stored data and Escape leaves it pending", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.equal(
+		script(
+			r.repo,
+			"--session",
+			"a",
+			"--generation",
+			"1",
+			"request",
+			"t",
+			"--action=publish",
+			"--target=artifact",
+			"--reason=needed",
+		).code,
+		0,
+	);
+	a.keys = ["\x1b"];
+	await a.chief("approve t");
+	assert.match(a.boxes[0].join(" "), /publish/);
+	assert.match(a.boxes[0].join(" "), /artifact/);
+	assert.match(a.boxes[0].join(" "), /needed/);
+	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request);
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	await a.shutdown();
+});
+
+test("the chief automatically displays a waiting request and a key approves only its stored target", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=artifact",
+		"--reason=needed",
+	);
+	a.keys = ["a"];
+	await tick(t);
+	assert.match(a.status()!, /approval waiting/);
+	assert.equal(a.boxes.length, 1);
+	const resolution = r.events().find((event) => event.type === "request-resolved");
+	assert.equal(resolution.action, "publish");
+	assert.equal(resolution.target, "artifact");
+	assert.equal(resolution.choice, "approve");
+	await a.shutdown();
+});
+
+test("a stale box redraws its replacement before accepting another key", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	const request = (action: string) =>
+		script(
+			r.repo,
+			"--session",
+			"a",
+			"--generation",
+			"1",
+			"request",
+			"t",
+			`--action=${action}`,
+			"--target=artifact",
+			"--reason=needed",
+		);
+	request("old");
+	a.beforeKey = () => {
+		a.beforeKey = () => {};
+		request("new");
+	};
+	a.keys = ["a", "\x1b"];
+	await a.chief("approve t");
+	assert.equal(a.boxes.length, 2);
+	assert.match(a.boxes[0].join(" "), /old/);
+	assert.match(a.boxes[1].join(" "), /new/);
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	await a.shutdown();
+});
+
+test("Escape defers each request without repeatedly reopening two waiting boxes", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" }, { type: "task-added", task: "u", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	for (const id of ["t", "u"])
+		script(
+			r.repo,
+			"--session",
+			"a",
+			"--generation",
+			"1",
+			"request",
+			id,
+			"--action=publish",
+			"--target=artifact",
+			"--reason=needed",
+		);
+	await tick(t, 4);
+	assert.equal(a.boxes.length, 2);
+	await a.shutdown();
+});
+
+test("activation tells the chief to file an approval request", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const activation = a.sent[0].message.content;
+	assert.match(activation, /request <task> --action/);
+	assert.doesNotMatch(activation, /Ask the user to type `\/chief approve/);
 	await a.shutdown();
 });
 
@@ -1464,7 +1616,7 @@ test("what a stream says goes to the widget only, and the wake stays as it was",
 	assert.equal(a.wakes().length, 1);
 	assert.equal(
 		a.wakes()[0].message.content,
-		`Read the chief's status: \`node ${join(import.meta.dirname, "..", "skills", "chief", "chief.ts")} --session a --generation 1 status\`.`,
+		`Read the chief's status: \`node ${join(import.meta.dirname, "..", "skills", "chief", "chief.ts")} --session a --generation 1 status\`. For a protected action file \`request <task> --action <action> --target <target> --reason <reason>\`.`,
 	);
 	await a.chief("drop zz");
 	await a.shutdown();
