@@ -36,9 +36,12 @@ const pr = {
 
 test("GitHub adapter reads recorded default branch, rules and PR including attempt", () => {
 	const exec = (cmd: string, args: string[]) => {
+		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin\n", stderr: "" };
 		if (cmd === "git") return { code: 0, stdout: "git@github.com:agmxyz/me-pi.git\n", stderr: "" };
 		if (args.includes("repos/agmxyz/me-pi")) return ok({ default_branch: "main" });
 		if (args.includes("repos/agmxyz/me-pi/rules/branches/main")) return ok(rules);
+		if (args.includes("repos/agmxyz/me-pi/branches/main/protection"))
+			return { code: 1, stdout: "", stderr: "gh: Branch not protected (HTTP 404)" };
 		if (args.includes("repos/agmxyz/me-pi/actions/runs/46202994502")) return ok({ id: 46202994502, run_attempt: 1 });
 		if (args[0] === "pr") return ok(pr);
 		throw new Error(args.join(" "));
@@ -64,6 +67,44 @@ test("GitHub adapter reads recorded default branch, rules and PR including attem
 });
 
 test("an unrecognised remote is no forge", () => {
-	const forge = githubForge(() => ({ code: 0, stdout: "git@gitlab.com:agmxyz/me-pi.git\n", stderr: "" }));
+	const forge = githubForge((_cmd, args) => ({
+		code: 0,
+		stdout: args[0] === "remote" ? "origin\n" : "git@gitlab.com:agmxyz/me-pi.git\n",
+		stderr: "",
+	}));
 	assert.equal(forge.branchRules("/repo", "main"), null);
+});
+
+test("classic branch protection contributes PR and required checks", () => {
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin\n", stderr: "" };
+		if (cmd === "git") return { code: 0, stdout: "https://github.com/agmxyz/me-pi.git", stderr: "" };
+		if (args[1].includes("/rules/")) return ok([]);
+		return ok({ required_pull_request_reviews: {}, required_status_checks: { strict: true, contexts: ["ci"] } });
+	});
+	assert.deepEqual(forge.branchRules("/repo", "main"), { prOnly: true, checks: ["ci"], upToDate: true });
+});
+
+test("commit status contexts are retained as checks", () => {
+	const forge = githubForge((cmd, args) =>
+		cmd === "git"
+			? { code: 0, stdout: args[0] === "remote" ? "origin\n" : "git@github.com:agmxyz/me-pi.git", stderr: "" }
+			: ok({
+					...pr,
+					statusCheckRollup: [{ __typename: "StatusContext", context: "external-ci", state: "SUCCESS" }],
+				}),
+	);
+	assert.deepEqual(forge.pullRequest("/repo", 210)?.checks, [
+		{ name: "external-ci", status: "COMPLETED", conclusion: "SUCCESS", attempt: null },
+	]);
+});
+
+test("a GitHub remote named upstream is recognised", () => {
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "upstream\n", stderr: "" };
+		if (cmd === "git" && args.at(-1) === "remote.origin.url") return { code: 1, stdout: "", stderr: "" };
+		if (cmd === "git") return { code: 0, stdout: "https://github.com/agmxyz/me-pi.git", stderr: "" };
+		return ok({ default_branch: "main" });
+	});
+	assert.equal(forge.defaultBranch("/repo"), "main");
 });

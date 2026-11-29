@@ -21,7 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { ENV_GUARD, ENV_UNATTENDED, GUARD_OFF } from "../../packages/pi-workers/extensions/delegate-env.ts";
 import { unfinishedRun } from "../batch-chief/batch.ts";
-import { type Forge, githubForge } from "./forge.ts";
+import { type Forge, ForgeUnavailable, githubForge } from "./forge.ts";
 
 export interface Result {
 	code: number;
@@ -1227,9 +1227,10 @@ function checkInPlace(runner: Runner, cwd: string, branch: string): void {
 	try {
 		rules = (runner.forge ?? githubForge(runner.exec.bind(runner))).branchRules(cwd, branch);
 	} catch (error) {
-		throw new Refusal(`cannot read branch rules: ${(error as Error).message}`);
+		if (!(error instanceof ForgeUnavailable)) throw error;
+		throw new Refusal(`cannot read branch rules: ${error.message}`);
 	}
-	if (rules?.prOnly) throw new Refusal("branch requires a PR; use the pr landing");
+	if (rules?.prOnly) throw new Refusal("branch requires a PR; use the pr landing (not built yet)");
 }
 
 function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {

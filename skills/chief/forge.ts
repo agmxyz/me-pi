@@ -17,8 +17,12 @@ export interface PullRequest {
 }
 
 export interface Forge {
+	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
+	pullRequest(checkout: string, number: number): PullRequest | null;
 }
+
+export class ForgeUnavailable extends Error {}
 
 type Exec = (
 	cmd: string,
@@ -26,20 +30,26 @@ type Exec = (
 	options?: { cwd?: string },
 ) => { code: number; stdout: string; stderr: string };
 
-export function githubForge(exec: Exec) {
+export function githubForge(exec: Exec): Forge {
 	function repo(cwd: string): string | null {
-		const remote = exec("git", ["config", "--get", "remote.origin.url"], { cwd });
-		if (remote.code === 1) return null;
-		if (remote.code !== 0) throw new Error(remote.stderr.trim());
-		const match =
-			/^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
-				remote.stdout.trim(),
-			);
-		return match?.[1] ?? null;
+		const remotes = exec("git", ["remote"], { cwd });
+		if (remotes.code !== 0) throw new ForgeUnavailable(remotes.stderr.trim());
+		const names = remotes.stdout.trim().split("\n").filter(Boolean);
+		if (names.includes("origin")) names.unshift(...names.splice(names.indexOf("origin"), 1));
+		for (const name of names) {
+			const remote = exec("git", ["config", "--get", `remote.${name}.url`], { cwd });
+			if (remote.code !== 0) throw new ForgeUnavailable(remote.stderr.trim());
+			const match =
+				/^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
+					remote.stdout.trim(),
+				);
+			if (match) return match[1];
+		}
+		return null;
 	}
 	function json<T>(cwd: string, args: string[]): T {
 		const result = exec("gh", args, { cwd });
-		if (result.code !== 0) throw new Error(result.stderr.trim() || `gh exited ${result.code}`);
+		if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
 		return JSON.parse(result.stdout) as T;
 	}
 	return {
@@ -60,12 +70,30 @@ export function githubForge(exec: Exec) {
 				}[]
 			>(cwd, ["api", `repos/${name}/rules/branches/${encodeURIComponent(branch)}`]);
 			const checks = rules.filter((rule) => rule.type === "required_status_checks");
+			const protection = exec("gh", ["api", `repos/${name}/branches/${encodeURIComponent(branch)}/protection`], {
+				cwd,
+			});
+			let classic: {
+				required_pull_request_reviews: unknown;
+				required_status_checks: { strict: boolean; contexts: string[] } | null;
+			} | null = null;
+			if (protection.code === 0) classic = JSON.parse(protection.stdout);
+			else if (!protection.stderr.includes("Branch not protected"))
+				throw new ForgeUnavailable(protection.stderr.trim());
 			return {
-				prOnly: rules.some((rule) => rule.type === "pull_request"),
-				checks: checks.flatMap((rule) =>
-					(rule.parameters?.required_status_checks ?? []).map((check) => check.context),
-				),
-				upToDate: checks.some((rule) => rule.parameters?.strict_required_status_checks_policy === true),
+				prOnly:
+					rules.some((rule) => rule.type === "pull_request") || classic?.required_pull_request_reviews != null,
+				checks: [
+					...new Set([
+						...checks.flatMap((rule) =>
+							(rule.parameters?.required_status_checks ?? []).map((check) => check.context),
+						),
+						...(classic?.required_status_checks?.contexts ?? []),
+					]),
+				],
+				upToDate:
+					checks.some((rule) => rule.parameters?.strict_required_status_checks_policy === true) ||
+					classic?.required_status_checks?.strict === true,
 			};
 		},
 		pullRequest(cwd: string, number: number): PullRequest | null {
@@ -80,7 +108,16 @@ export function githubForge(exec: Exec) {
 				body: string;
 				files: { path: string }[];
 				mergeCommit: { oid: string } | null;
-				statusCheckRollup: { name: string; status: string; conclusion: string | null; detailsUrl?: string }[];
+				statusCheckRollup: (
+					| {
+							__typename: "CheckRun";
+							name: string;
+							status: string;
+							conclusion: string | null;
+							detailsUrl?: string;
+					  }
+					| { __typename: "StatusContext"; context: string; state: string }
+				)[];
 			}>(cwd, [
 				"pr",
 				"view",
@@ -91,6 +128,13 @@ export function githubForge(exec: Exec) {
 				"state,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,body,files,mergeCommit",
 			]);
 			const checks = pr.statusCheckRollup.map((check) => {
+				if (check.__typename === "StatusContext")
+					return {
+						name: check.context,
+						status: check.state === "PENDING" ? "PENDING" : "COMPLETED",
+						conclusion: check.state === "PENDING" ? null : check.state,
+						attempt: null,
+					};
 				const run = /\/actions\/runs\/(\d+)/.exec(check.detailsUrl ?? "")?.[1];
 				const attempt = run
 					? json<{ run_attempt: number }>(cwd, ["api", `repos/${name}/actions/runs/${run}`]).run_attempt

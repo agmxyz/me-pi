@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { main, type Result, type Runner, systemRunner, wrap } from "../skills/chief/chief.ts";
+import { ForgeUnavailable } from "../skills/chief/forge.ts";
 
 const ROOT = realpathSync(mkdtempSync(join(tmpdir(), "chief-test-")));
 process.env.HOME = ROOT;
@@ -128,7 +129,7 @@ function fixture() {
 	const ignored = new Map<string, string[]>();
 	const failing: { add?: string; remove?: string; ignored?: string } = {};
 	const runner: Runner = {
-		forge: { branchRules: () => null },
+		forge: { branchRules: () => null, defaultBranch: () => null, pullRequest: () => null },
 		startWrapper(dir, task, run, checkout) {
 			wrappers.push({ dir, task, run, checkout });
 			procs.set(4242, { pgid: 4242, start: START });
@@ -5418,7 +5419,11 @@ test("no run is reserved while a batch-chief run is unfinished, whoever was the 
 
 test("in-place refuses a PR-only branch at add", () => {
 	const f = fixture();
-	f.runner.forge = { branchRules: () => ({ prOnly: true, checks: [], upToDate: false }) };
+	f.runner.forge = {
+		branchRules: () => ({ prOnly: true, checks: [], upToDate: false }),
+		defaultBranch: () => null,
+		pullRequest: () => null,
+	};
 	assert.match(f.run("add", "forge", "--landing", "in-place", "--brief", f.brief).out, /pr/);
 });
 
@@ -5428,17 +5433,19 @@ for (const stage of ["add", "launch"] as const) {
 			const f = fixture();
 			let calls = 0;
 			f.runner.forge = {
+				defaultBranch: () => null,
+				pullRequest: () => null,
 				branchRules: () => {
 					calls++;
 					if (stage === "launch" && calls === 1) return null;
-					if (scenario === "offline") throw new Error("offline");
+					if (scenario === "offline") throw new ForgeUnavailable("offline");
 					if (scenario === "no forge") return null;
 					return { prOnly: scenario === "PR-only", checks: [], upToDate: false };
 				},
 			};
 			const added = f.run("add", "t", "--landing", "in-place", "--brief", f.brief);
 			const result = stage === "add" ? added : f.run("launch", "t", "--model", "test/model");
-			if (scenario === "PR-only") assert.match(result.out, /pr/);
+			if (scenario === "PR-only") assert.match(result.out, /branch requires a PR; use the pr landing/);
 			else if (scenario === "offline") assert.match(result.out, /offline/);
 			else assert.equal(result.code, 0, result.out);
 		});
