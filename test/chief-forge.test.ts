@@ -255,6 +255,7 @@ test("GitHub finds the same-repo PR by head even if retargeted and refuses ambig
 		]);
 	});
 	assert.equal(forge.findPullRequest("/repo", "task"), 7);
+	assert.throws(() => forge.findPullRequest("/repo", "task", { unique: true }), /multiple pull requests/);
 	ambiguous = true;
 	assert.throws(() => forge.findPullRequest("/repo", "task"), /multiple open pull requests/);
 });
