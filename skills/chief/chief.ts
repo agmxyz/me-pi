@@ -19,7 +19,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { constants } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import {
@@ -106,6 +106,7 @@ const FAILURE_CAP = 2;
 
 const LIVE_CAP = 4;
 const CI_FIX_CAP = 3;
+const ANSWER_CAP = 3;
 
 const DEADLINE_MINUTES = 90;
 
@@ -145,6 +146,9 @@ type LifecycleEvent = { at: string; task: string } & (
 			launcher: Identity;
 			by: Caller;
 			words: string;
+			question?: string;
+			source?: AnswerSource;
+			model?: string;
 			found?: Checkout;
 			guard?: typeof GUARD_OFF;
 	  }
@@ -193,6 +197,21 @@ interface GateEvidence {
 	facts: string[];
 	mergeFacts?: string[];
 	originPin?: string;
+}
+
+const SOURCE_KINDS = ["brief", "issue", "spec", "repo", "notes"] as const;
+
+interface AnswerSource {
+	kind: (typeof SOURCE_KINDS)[number];
+	ref: string;
+}
+
+interface ChiefAnswer {
+	run: number;
+	question?: string;
+	words: string;
+	source?: AnswerSource;
+	model?: string;
 }
 
 interface Brought {
@@ -284,7 +303,7 @@ interface Task {
 	endedRun: number;
 	failures: number;
 	gateFailed?: true;
-	answered: boolean;
+	answers: ChiefAnswer[];
 	asking: boolean;
 	brought?: Brought;
 	session?: string;
@@ -706,17 +725,34 @@ function takeAnswer(task: Task, e: Extract<LifecycleEvent, { type: "answer" }>):
 	if (e.by === "user" && !user)
 		throw new Refusal(`task ${task.id} is ${label(task)}: the user answers a question once it is escalated`);
 	if (e.by === "chief" && user) throw new Refusal(`task ${task.id} is ASKED(user): only the user's answer leaves it`);
-	if (e.by === "chief" && task.answered)
+	const said = (value: unknown) => typeof value === "string" && value.trim() !== "";
+	const parts = [e.question, e.source, e.model];
+	const legacy = e.by === "chief" && parts.every((part) => part === undefined);
+	const sourced =
+		e.by === "chief" &&
+		said(e.question) &&
+		said(e.model) &&
+		typeof e.source === "object" &&
+		SOURCE_KINDS.includes(e.source?.kind) &&
+		said(e.source?.ref);
+	if (!legacy && !sourced && !(e.by === "user" && parts.every((part) => part === undefined)))
 		throw new Refusal(
-			`the chief has answered task ${task.id} once, and may not again: escalate the question to the user`,
+			`a chief's answer on task ${task.id} records its question, a source (${SOURCE_LIST}) with a reference, and the chief's model; the user's records none of them`,
 		);
-	if (e.by === "chief") task.answered = true;
+	if (e.by === "chief")
+		task.answers.push({
+			run: task.run,
+			words: e.words,
+			...(sourced && { question: e.question, source: { kind: e.source!.kind, ref: e.source!.ref }, model: e.model }),
+		});
 	task.brought = { what: `the ${e.by}'s answer`, text: e.words };
 	if (e.by !== "user") return;
 	if (!isCheckout(e.found))
 		throw new Refusal(`the user's answer on task ${task.id} must name the checkout it was given for`);
 	if (task.finding) task.brought.about = task.detail;
 }
+
+const SOURCE_LIST = `${SOURCE_KINDS.slice(0, -1).join(", ")} or ${SOURCE_KINDS.at(-1)}`;
 
 const needsCommit = (task: Task) =>
 	`task ${task.id} has landing ${task.landing}, and accept needs ${task.landing === "branch" ? `branch ${task.branch} ahead of its base` : `a new commit on branch ${task.branch}`}`;
@@ -910,7 +946,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			...(pr && { pr }),
 			...(e.after?.length && { after: e.after }),
 			deadline,
-			answered: false,
+			answers: [],
 			asking: false,
 			...fresh,
 		});
@@ -1051,13 +1087,14 @@ const MERGE_DEFAULTS = { taskMergeMethod: "squash", specMergeMethod: "merge" } s
 function config(dir: string): {
 	liveCap: number;
 	ciFixCap: number;
+	answerCap: number;
 	setupCommand?: string;
 	titlePattern?: RegExp;
 	taskMergeMethod: MergeMethod;
 	specMergeMethod: MergeMethod;
 } {
 	const path = join(dir, "config.json");
-	if (!existsSync(path)) return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP, ...MERGE_DEFAULTS };
+	if (!existsSync(path)) return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP, answerCap: ANSWER_CAP, ...MERGE_DEFAULTS };
 	let value: unknown;
 	try {
 		value = JSON.parse(readFileSync(path, "utf8"));
@@ -1068,9 +1105,12 @@ function config(dir: string): {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Refusal("config.json must be an object");
 	const entries = value as Record<string, unknown>;
 	for (const key of Object.keys(entries))
-		if (!["liveCap", "ciFixCap", "setupCommand", "titlePattern"].includes(key) && !Object.hasOwn(MERGE_DEFAULTS, key))
+		if (
+			!["liveCap", "ciFixCap", "answerCap", "setupCommand", "titlePattern"].includes(key) &&
+			!Object.hasOwn(MERGE_DEFAULTS, key)
+		)
 			throw new Refusal(`config.json: unknown key ${key}`);
-	for (const key of ["liveCap", "ciFixCap"])
+	for (const key of ["liveCap", "ciFixCap", "answerCap"])
 		if (entries[key] !== undefined && (!Number.isSafeInteger(entries[key]) || Number(entries[key]) < 1))
 			throw new Refusal(`config.json: ${key} must be a positive integer`);
 	if (entries.setupCommand !== undefined && (typeof entries.setupCommand !== "string" || !entries.setupCommand.trim()))
@@ -1099,6 +1139,7 @@ function config(dir: string): {
 		titlePattern,
 		liveCap: (entries.liveCap as number | undefined) ?? LIVE_CAP,
 		ciFixCap: (entries.ciFixCap as number | undefined) ?? CI_FIX_CAP,
+		answerCap: (entries.answerCap as number | undefined) ?? ANSWER_CAP,
 		setupCommand: entries.setupCommand as string | undefined,
 	};
 }
@@ -1926,7 +1967,7 @@ function fenced(text: string): string[] {
 
 const BROUGHT: Record<Brought["what"], string> = {
 	"the chief's message": "What the chief asks of this run",
-	"the chief's answer": "The chief's answer to your question, a line of your brief,",
+	"the chief's answer": "The chief's answer to your question",
 	"the user's answer": "The user's answer to your question",
 };
 
@@ -2267,29 +2308,86 @@ function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 }
 
 function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
-	const usage = "answer <task> --line <a whole line of the brief> | --words <the user's answer>";
-	const { task: id, given } = parse(argv, {}, usage, ["line", "words"]);
-	const { line, words } = given;
+	const usage = `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`;
+	const { task: id, given } = parse(argv, {}, usage, ["question", "answer", "source", "ref", "words"]);
+	const { words } = given;
 	const at = places(runner, cwd);
 	request(at.dir, runner, by, id, "answer");
-	if ((line === undefined) === (words === undefined))
-		throw new Refusal(`give either --line or --words; usage: chief.ts ${usage}`);
-	if (words !== undefined)
+	const chiefParts = [given.question, given.answer, given.source, given.ref];
+	if (words !== undefined && chiefParts.some((part) => part !== undefined))
+		throw new Refusal(
+			`give either the chief's --answer with its --question, --source and --ref, or the user's --words; usage: chief.ts ${usage}`,
+		);
+	if (words !== undefined) {
 		userOnly(
 			caller,
 			"an answer in the user's words",
-			"the user types `/chief answer <task> <words>`, and the chief answers with --line, a whole line of the brief, or escalates",
+			"the user types `/chief answer <task> <words>`, and the chief answers from a named source with --source and --ref, or escalates",
 		);
-	const text = (words ?? line ?? "").trim();
-	if (words !== undefined) carriable(text, "the user's answer");
-	return start(at, runner, by, id, "answer", ({ session, launcher, brief, found }) => {
-		if (words !== undefined) return { type: "answer", task: id, session, by: "user", words: text, found, launcher };
-		if (!text || !brief.split("\n").some((whole) => whole.trim() === text))
+		const text = words.trim();
+		carriable(text, "the user's answer");
+		return start(at, runner, by, id, "answer", ({ session, launcher, found }) => ({
+			type: "answer",
+			task: id,
+			session,
+			by: "user",
+			words: text,
+			found,
+			launcher,
+		}));
+	}
+	const question = given.question?.trim();
+	const text = given.answer?.trim();
+	if (!question || !text)
+		throw new Refusal(
+			`the chief's answer needs --question <the question> and --answer <the answer>; usage: chief.ts ${usage}`,
+		);
+	carriable(question, "the chief's question");
+	carriable(text, "the chief's answer");
+	const source = namedSource(given.source, given.ref?.trim(), at);
+	const model =
+		process.env.PI_PROVIDER && process.env.PI_MODEL
+			? `${process.env.PI_PROVIDER}/${process.env.PI_MODEL}`
+			: "unknown";
+	const cap = config(at.dir).answerCap;
+	return start(at, runner, by, id, "answer", ({ task, session, launcher }) => {
+		const count = task.answers.length;
+		if (task.state === "ASKED(chief)" && count >= cap)
 			throw new Refusal(
-				`the chief answers only with a whole line of the brief, and ${JSON.stringify(line)} is not one; escalate the question to the user`,
+				`the chief has answered task ${id} ${count} ${count === 1 ? "time" : "times"}, its cap (answerCap ${cap}): escalate the question to the user`,
 			);
-		return { type: "answer", task: id, session, by: "chief", words: text, launcher };
+		return { type: "answer", task: id, session, by: "chief", words: text, question, source, model, launcher };
 	});
+}
+
+function namedSource(kind: string | undefined, ref: string | undefined, at: Places): AnswerSource {
+	if (kind === undefined || !ref)
+		throw new Refusal(
+			`the chief answers only from a named source: give --source <${SOURCE_KINDS.join("|")}> and --ref <where>, or escalate the question to the user`,
+		);
+	const known = SOURCE_KINDS.find((candidate) => candidate === kind);
+	if (!known)
+		throw new Refusal(
+			`${JSON.stringify(kind)} is not a source the chief answers from: ${SOURCE_LIST}; escalate the question to the user`,
+		);
+	carriable(ref, "the source's reference");
+	const issue = /^(?:[\w.-]+\/[\w.-]+)?#\d+$/.test(ref);
+	const file = (root: string, what: string) => {
+		const top = realpathSync(root);
+		const path = resolve(top, ref.replace(/:\d+(?:-\d+)?$/, ""));
+		if (!existsSync(path)) throw new Refusal(`--ref ${JSON.stringify(ref)} names no file: ${path} does not exist`);
+		if (!realpathSync(path).startsWith(`${top}/`)) throw new Refusal(`--ref ${JSON.stringify(ref)} names no ${what}`);
+	};
+	if (known === "issue" && !issue)
+		throw new Refusal(`--ref ${JSON.stringify(ref)} names no issue: give it as #<n> or <owner>/<repo>#<n>`);
+	if (known === "repo" || (known === "spec" && !issue)) file(at.repo, `file in the repo ${at.repo}`);
+	if (known === "notes") {
+		const notes = join(at.dir, "notes");
+		if (!existsSync(notes))
+			throw new Refusal(`--ref ${JSON.stringify(ref)} names no note: there is no notes area ${notes}`);
+		file(notes, `note: a note is a file under ${notes}`);
+	}
+	return { kind: known, ref };
 }
 
 function escalate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -3594,6 +3692,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	const settingsLines = [
 		...(settings.liveCap === LIVE_CAP ? [] : [`liveCap: ${settings.liveCap}`]),
 		...(settings.ciFixCap === CI_FIX_CAP ? [] : [`ciFixCap: ${settings.ciFixCap}`]),
+		...(settings.answerCap === ANSWER_CAP ? [] : [`answerCap: ${settings.answerCap}`]),
 		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
 		...(settings.titlePattern === undefined ? [] : [`titlePattern: ${settings.titlePattern.source}`]),
 		...Object.entries(MERGE_DEFAULTS).flatMap(([key, value]) => {
@@ -3654,12 +3753,30 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 				...(all || !history(task) ? task.approvals : []).map(
 					(a) => `  approved: action ${JSON.stringify(a.action)} on target ${JSON.stringify(a.target)}`,
 				),
+				...(all || !history(task) ? answerLines(task.answers, JSON.stringify) : []).flatMap(
+					({ head, asked, answered }, i) => [
+						`  chief answer ${i + 1} of ${settings.answerCap} (${head})`,
+						...(asked === undefined ? [] : [`    asked: ${asked}`]),
+						`    answered: ${answered}`,
+					],
+				),
 				...(unexplained.has(task.id) ? [`  ${blocked(task, unexplained.get(task.id)!)}`] : []),
 				...(stopping.has(task.id) ? [`  ${stopping.get(task.id)}`] : []),
 				...(task.attached ? [`  ${attachedLine(task)}`] : []),
 				...(open.has(task.id) ? [`  ${stillOpen(open.get(task.id)!)}`] : []),
 			]),
 	].join("\n");
+}
+
+export function answerLines(
+	answers: ChiefAnswer[],
+	quote: (text: string) => string,
+): { head: string; asked?: string; answered: string }[] {
+	return answers.map(({ run, question, words, source, model }) => ({
+		head: `run ${run}, model ${model === undefined || model === "unknown" ? "unknown" : quote(model)}, source ${source ? `${source.kind} ${quote(source.ref)}` : "not recorded"}`,
+		...(question !== undefined && { asked: quote(question) }),
+		answered: quote(words),
+	}));
 }
 
 export interface StateView {
@@ -3684,6 +3801,7 @@ export interface StateView {
 		writing: boolean;
 		request?: ApprovalRequest;
 		requestOrder?: number;
+		answers?: ChiefAnswer[];
 	}[];
 }
 
@@ -3722,6 +3840,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 				overdue: overdue(task, now),
 				writing: live && task.checkout === here,
 				...(task.request && { request: task.request, requestOrder: task.requestOrder }),
+				...(task.answers.length && { answers: task.answers }),
 			};
 		}),
 	};
