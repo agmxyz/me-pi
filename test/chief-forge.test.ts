@@ -46,6 +46,19 @@ test("GitHub adapter reads recorded default branch, rules and PR including attem
 			return { code: 1, stdout: "", stderr: "gh: Branch not protected (HTTP 404)" };
 		if (args.includes("repos/agmxyz/me-pi/actions/jobs/141159205786"))
 			return ok({ id: 141159205786, run_attempt: 2 });
+		if (args[1] === `repos/agmxyz/me-pi/commits/${pr.headRefOid}/check-runs?per_page=100`)
+			return ok({
+				total_count: 1,
+				check_runs: [
+					{
+						name: pr.statusCheckRollup[0].name,
+						details_url: pr.statusCheckRollup[0].detailsUrl,
+						status: "completed",
+						conclusion: "success",
+						app: { id: 15368 },
+					},
+				],
+			});
 		if (args[0] === "pr") return ok(pr);
 		throw new Error(args.join(" "));
 	};
@@ -54,9 +67,10 @@ test("GitHub adapter reads recorded default branch, rules and PR including attem
 	assert.deepEqual(forge.branchRules("/repo", "main"), {
 		prOnly: true,
 		checks: ["check (ubuntu-latest, node 22.19)"],
+		checkSources: [{ name: "check (ubuntu-latest, node 22.19)", appId: 15368 }],
 		upToDate: true,
 	});
-	assert.deepEqual(forge.pullRequest("/repo", 210), {
+	assert.deepEqual(forge.pullRequest("/repo", 210, { sources: true }), {
 		state: "MERGED",
 		title: pr.title,
 		isCrossRepository: false,
@@ -67,7 +81,15 @@ test("GitHub adapter reads recorded default branch, rules and PR including attem
 		body: "## Summary",
 		files: ["GLOSSARY.md"],
 		mergeCommit: pr.mergeCommit.oid,
-		checks: [{ name: "check (ubuntu-latest, node 22.19)", status: "COMPLETED", conclusion: "SUCCESS", attempt: 2 }],
+		checks: [
+			{
+				name: "check (ubuntu-latest, node 22.19)",
+				status: "COMPLETED",
+				conclusion: "SUCCESS",
+				attempt: 2,
+				appId: 15368,
+			},
+		],
 	});
 });
 
@@ -222,4 +244,21 @@ test("GitHub finds the same-repo PR by head even if retargeted and refuses ambig
 	assert.equal(forge.findPullRequest("/repo", "task"), 7);
 	ambiguous = true;
 	assert.throws(() => forge.findPullRequest("/repo", "task"), /multiple open pull requests/);
+});
+
+test("the GitHub adapter preserves known PR facts when attempt or check source lookups fail", () => {
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git")
+			return {
+				code: 0,
+				stdout: args[0] === "remote" ? "origin\n" : "git@github.com:agmxyz/me-pi.git\n",
+				stderr: "",
+			};
+		if (args[0] === "pr") return ok(pr);
+		return { code: 1, stdout: "", stderr: "offline" };
+	});
+	const result = forge.pullRequest("/repo", 210, { sources: true });
+	assert.equal(result?.head, pr.headRefOid);
+	assert.equal(result.checkSourcesUnknown, true);
+	assert.equal(result.checks[0].attempt, null);
 });

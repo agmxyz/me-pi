@@ -29,7 +29,7 @@ import {
 } from "../../packages/pi-workers/extensions/delegate-env.ts";
 import { classify } from "../../packages/pi-workers/extensions/guard.ts";
 import { unfinishedRun } from "../batch-chief/batch.ts";
-import { type Forge, ForgeUnavailable, githubForge, type PullRequest, shellWord } from "./forge.ts";
+import { type BranchRules, type Forge, ForgeUnavailable, githubForge, type PullRequest, shellWord } from "./forge.ts";
 
 export interface Result {
 	code: number;
@@ -222,6 +222,7 @@ interface Task {
 	startedRun: number;
 	endedRun: number;
 	failures: number;
+	gateFailed?: true;
 	answered: boolean;
 	asking: boolean;
 	brought?: Brought;
@@ -408,7 +409,11 @@ function fold(task: Task, e: LifecycleEvent): void {
 		case "run-ended":
 			task.endedRun = e.run;
 			leave(e.found);
-			task.failures = e.outcome === "failed" ? task.failures + 1 : 0;
+			if (e.outcome === "failed") task.failures += 1;
+			else if (e.outcome !== "reported" || !task.gateFailed) {
+				task.failures = 0;
+				delete task.gateFailed;
+			}
 			if (e.outcome === "failed") {
 				become("FAILED", e.reason, e.detail);
 				switched();
@@ -444,6 +449,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 					`task ${task.id} has FAILED ${task.failures} runs in a row, and the cap is ${FAILURE_CAP}: there is nothing to lift, and a round may start`,
 				);
 			task.failures = 0;
+			delete task.gateFailed;
 			break;
 		case "escalate":
 			become("ASKED(user)");
@@ -477,8 +483,11 @@ function fold(task: Task, e: LifecycleEvent): void {
 			reviewLine(e.gate.review);
 			if (e.type === "gate-ci-failed") {
 				task.failures += 1;
+				task.gateFailed = true;
 				become("FAILED", "ci", `the gate found failed CI on PR #${e.gate.pr} at ${e.gate.head}`);
 			} else {
+				task.failures = 0;
+				delete task.gateFailed;
 				task.gated = e.gate;
 				become("GATED");
 			}
@@ -2355,9 +2364,15 @@ function readForge<T>(read: () => T): T | undefined {
 	}
 }
 
-function taskPullRequest(forge: Forge, repo: string, head: string, pinned?: number) {
+function taskPullRequest(
+	forge: Forge,
+	repo: string,
+	head: string,
+	options: { pinned?: number; sources?: boolean; attempts?: boolean },
+) {
+	const { pinned, ...reads } = options;
 	const number = pinned ?? readForge(() => forge.findPullRequest(repo, head));
-	const pr = number != null ? readForge(() => forge.pullRequest(repo, number)) : undefined;
+	const pr = number != null ? readForge(() => forge.pullRequest(repo, number, reads)) : undefined;
 	return number != null && pr ? { number, pr } : undefined;
 }
 
@@ -2370,9 +2385,46 @@ function checkResult(check: Check): "passed" | "failed" | "pending" | "not passe
 	return "failed";
 }
 
+function assessCi(checks: Check[], rules: BranchRules | null | undefined) {
+	const requirements = (rules?.checks ?? []).flatMap<{ name: string; appId?: number }>((name) => {
+		const pinned = rules?.checkSources?.filter((source) => source.name === name);
+		return pinned?.length ? pinned : [{ name }];
+	});
+	const matches = (check: Check, requirement: (typeof requirements)[number]) =>
+		check.name === requirement.name && (requirement.appId === undefined || check.appId === requirement.appId);
+	const missing = requirements.filter((requirement) => !checks.some((check) => matches(check, requirement)));
+	const verdicts = checks.map((check) => ({
+		check,
+		result: checkResult(check),
+		relevant: requirements.length === 0 || requirements.some((requirement) => matches(check, requirement)),
+	}));
+	const relevant = verdicts.filter((verdict) => verdict.relevant).map((verdict) => verdict.result);
+	const red = relevant.includes("failed");
+	const status = !rules
+		? "unknown"
+		: red
+			? "failed"
+			: missing.length || relevant.includes("pending")
+				? "pending"
+				: relevant.includes("passed") &&
+						(requirements.length === 0 || relevant.every((result) => result === "passed"))
+					? "passed"
+					: "not passed";
+	return {
+		verdicts,
+		missing,
+		status,
+		requiredRed: !!rules && requirements.length > 0 && red,
+		hasRequirements: requirements.length > 0,
+	};
+}
+
 function closingLines(body: string): Set<number> {
 	const issues = new Set<number>();
 	let fence: string | undefined;
+	const keyword = String.raw`(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]+#(\d+)`;
+	const closing = new RegExp(`^ {0,3}${keyword}(?:[ \t]*,[ \t]*${keyword})*[ \t]*$`, "i");
+	const mentions = new RegExp(keyword, "gi");
 	for (const line of body.replace(/<!--[\s\S]*?(?:-->|$)/g, "\n").split(/\r?\n/)) {
 		const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
 		if (marker) {
@@ -2380,8 +2432,7 @@ function closingLines(body: string): Set<number> {
 			else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
 		}
 		if (fence) continue;
-		const closes = /^ {0,3}(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]+#(\d+)[ \t]*$/i.exec(line);
-		if (closes) issues.add(Number(closes[1]));
+		if (closing.test(line)) for (const closes of line.matchAll(mentions)) issues.add(Number(closes[1]));
 	}
 	return issues;
 }
@@ -2393,9 +2444,9 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	const initial = request(dir, runner, by, id, "gate");
 	const { base, head, issues } = initial.pr!;
 	const forge = forgeOf(runner);
-	const remote = taskPullRequest(forge, repo, head);
-	const pr = remote?.pr;
 	const rules = readForge(() => forge.branchRules(repo, base));
+	const remote = taskPullRequest(forge, repo, head, { sources: !!rules?.checkSources?.length });
+	const pr = remote?.pr;
 	const defaultBranch = issues.length > 0 ? readForge(() => forge.defaultBranch(repo)) : undefined;
 	const facts: string[] = [];
 	let passed = true;
@@ -2417,13 +2468,14 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 			`worktree branch: ${JSON.stringify(at?.branch ?? "unknown")}, expected ${JSON.stringify(head)}`,
 		);
 		const exactHead = pr !== undefined && at?.commit === pr.head;
-		const correctPr =
-			pr?.state === "OPEN" && pr.base === base && pr.headBranch === head && pr.isCrossRepository === false;
+		const prOpen = pr?.state === "OPEN";
+		const prBaseMatches = pr?.base === base;
+		const prBranchMatches = pr?.headBranch === head && pr.isCrossRepository === false;
 		fact(exactHead, `head: ${at?.commit ?? "unknown"}, PR ${pr?.head ?? "unknown"}`);
-		fact(pr?.state === "OPEN", `PR ${remote ? `#${remote.number}` : "unknown"} open: ${pr?.state ?? "unknown"}`);
-		fact(pr?.base === base, `PR base: ${JSON.stringify(pr?.base ?? "unknown")}, expected ${JSON.stringify(base)}`);
+		fact(prOpen, `PR ${remote ? `#${remote.number}` : "unknown"} open: ${pr?.state ?? "unknown"}`);
+		fact(prBaseMatches, `PR base: ${JSON.stringify(pr?.base ?? "unknown")}, expected ${JSON.stringify(base)}`);
 		fact(
-			pr?.headBranch === head && pr.isCrossRepository === false,
+			prBranchMatches,
 			`PR head branch: ${JSON.stringify(pr?.headBranch ?? "unknown")}${pr?.isCrossRepository ? " (fork)" : ""}, expected ${JSON.stringify(head)}`,
 		);
 		fact(pr?.mergeable === "MERGEABLE", `PR mergeable: ${pr?.mergeable ?? "unknown"}`);
@@ -2435,28 +2487,25 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 			);
 		if (!defaultBranch || defaultBranch === base) {
 			const closed = closingLines(pr?.body ?? "");
-			for (const issue of issues) fact(!!defaultBranch && closed.has(issue), `body closes #${issue}`);
+			for (const issue of issues)
+				fact(
+					!!defaultBranch && closed.has(issue),
+					`body closes #${issue}${defaultBranch ? "" : ": default branch unknown"}`,
+				);
 		}
-		const checks = pr?.checks ?? [];
-		const required = rules?.checks ?? [];
-		const relevant = checks.filter((check) => required.length === 0 || required.includes(check.name));
-		const green = (check: Check) => checkResult(check) === "passed";
-		const red = relevant.some((check) => checkResult(check) === "failed");
-		const pending = relevant.some((check) => checkResult(check) === "pending");
-		for (const check of checks) {
-			const result = checkResult(check);
+		const ci = assessCi(pr?.checks ?? [], pr?.checkSourcesUnknown ? undefined : rules);
+		for (const { check, result, relevant } of ci.verdicts) {
 			const text = `check ${check.name}: ${result} on attempt ${check.attempt ?? "unknown"}`;
-			if (relevant.includes(check) && !(required.length === 0 && result === "not passed")) fact(green(check), text);
+			if (relevant && (ci.hasRequirements || result !== "not passed")) fact(result === "passed", text);
 			else facts.push(`INFO ${text} (not required)`);
 		}
-		for (const name of required.filter((name) => !checks.some((check) => check.name === name)))
-			fact(false, `check ${name}: missing`);
-		const ci =
-			required.length === 0
-				? relevant.some(green) && !red && !pending
-				: relevant.every(green) && required.every((name) => checks.some((check) => check.name === name));
-		fact(!!rules && ci, "CI passed on the PR head");
-		const failedCi = !!rules && red && exactHead && at?.branch === head && correctPr;
+		for (const { name, appId } of ci.missing)
+			fact(false, `check ${name}: missing${appId === undefined ? "" : ` (app ${appId})`}`);
+		fact(
+			ci.status === "passed",
+			`CI passed on the PR head${!rules ? ": base rules unknown" : pr?.checkSourcesUnknown ? ": check sources unknown" : ""}`,
+		);
+		const failedCi = ci.requiredRed && exactHead && at?.branch === head && prOpen && prBaseMatches && prBranchMatches;
 		return remote && (passed || failedCi)
 			? {
 					type: passed ? "gate" : "gate-ci-failed",
@@ -2525,7 +2574,14 @@ const prLine = ({ base, head, issues }: PrFields) =>
 
 function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Task) {
 	const gated = task.state === "GATED" ? task.gated : undefined;
-	const remote = taskPullRequest(forgeOf(runner), repo, task.pr!.head, gated?.pr);
+	const forge = forgeOf(runner);
+	const { base, head } = task.pr!;
+	const rules = readForge(() => forge.branchRules(repo, base));
+	const remote = taskPullRequest(forge, repo, head, {
+		pinned: gated?.pr,
+		sources: !!rules?.checkSources?.length,
+		attempts: false,
+	});
 	if (gated) {
 		const updated = commit(dir, runner, by, (tasks) => {
 			const current = tasks.get(task.id)!;
@@ -2545,14 +2601,7 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 		task = updated.get(task.id)!;
 	}
 	if (!remote) return { task, line: "PR unknown: CI unknown; mergeability unknown" };
-	const checks = remote.pr.checks.map(checkResult);
-	const ci = checks.includes("failed")
-		? "failed"
-		: checks.includes("pending")
-			? "pending"
-			: checks.includes("passed")
-				? "passed"
-				: "unknown";
+	const { status: ci } = assessCi(remote.pr.checks, remote.pr.checkSourcesUnknown ? undefined : rules);
 	return { task, line: `PR #${remote.number}: CI ${ci}; mergeability ${remote.pr.mergeable}` };
 }
 

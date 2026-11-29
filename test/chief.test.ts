@@ -21,7 +21,7 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import { classify } from "../packages/pi-workers/extensions/guard.ts";
 import { main, type Result, type Runner, systemRunner, wrap } from "../skills/chief/chief.ts";
-import { ForgeUnavailable, githubForge } from "../skills/chief/forge.ts";
+import { ForgeUnavailable, githubForge, type PullRequest } from "../skills/chief/forge.ts";
 
 test("a chief files a pending request without creating an approval", () => {
 	const f = fixture();
@@ -6811,7 +6811,7 @@ function reportedForGate() {
 	r.gitIn(checkout, "commit", "-q", "--allow-empty", "-m", "task change");
 	completePrRun(r, 1, "DONE");
 	const head = r.gitIn(checkout, "rev-parse", "HEAD");
-	const pr = {
+	const pr: PullRequest = {
 		state: "OPEN",
 		head,
 		headBranch: "t",
@@ -6965,7 +6965,9 @@ test("gate prints each independently failing fact and leaves non-CI refusals rep
 		const failed = r.gate();
 		assert.equal(failed.code, 1, failed.out);
 		assert.match(failed.out, line);
-		assert.match(failed.out, /PASS |FAIL worktree clean/);
+		const failures = failed.out.split("\n").filter((fact) => fact.startsWith("FAIL "));
+		assert.equal(failures.length, line.source.includes("missing") ? 2 : 1, failed.out);
+		assert.ok(failures.some((fact) => line.test(fact)));
 		assert.match(r.run("status").out, /^t: REPORTED /m);
 		if (line.source.includes("CONFLICTING")) t.diagnostic(failed.out);
 	}
@@ -6997,6 +6999,7 @@ test("gate on a base without required checks needs a green check and allows no r
 	assert.match(r.gate().out, /FAIL CI passed on the PR head/);
 	r.pr.checks = [green, { ...green, name: "other", conclusion: "FAILURE" }];
 	assert.match(r.gate().out, /FAIL check other: failed on attempt 2/);
+	assert.match(r.run("status").out, /^t: REPORTED /m);
 	const next = reportedForGate();
 	next.forge.branchRules = r.forge.branchRules;
 	assert.equal(next.gate().code, 0);
@@ -7006,7 +7009,7 @@ test("gate records red required CI against the retry cap, but pending checks rec
 	const r = reportedForGate();
 	const check = r.pr.checks[0];
 	check.status = "IN_PROGRESS";
-	check.conclusion = "";
+	check.conclusion = null;
 	const before = r.events().length;
 	assert.match(r.gate().out, /FAIL check ci: pending on attempt 2/);
 	assert.equal(r.events().length, before);
@@ -7052,8 +7055,12 @@ test("gate requires actual closing lines only on the remote default base", { tim
 	const result = r.gate();
 	assert.equal(result.code, 1);
 	assert.match(result.out, /FAIL body closes #12\nFAIL body closes #13/);
-	r.forge.defaultBranch = () => "trunk";
+	r.pr.body = "Closes #12, closes #13";
 	assert.equal(r.gate().code, 0);
+	const spec = reportedForGate();
+	spec.pr.body = "Part of #12\nPart of #13";
+	spec.forge.defaultBranch = () => "trunk";
+	assert.equal(spec.gate().code, 0);
 });
 
 test("gate does not count optional red CI or CI for the wrong commit against the retry cap", { timeout: 5000 }, () => {
@@ -7087,4 +7094,59 @@ test("gate does not record evidence if the task is changed during an unlocked fo
 		r.events().some((event) => event.type === "gate"),
 		false,
 	);
+});
+
+test("two gate CI failures reach the cap even with an intervening DONE report", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	r.pr.checks[0].conclusion = "FAILURE";
+	assert.match(r.gate().out, /now FAILED\(ci\)/);
+	assert.equal(r.run("round", "t").code, 0);
+	completePrRun(r, 2, "DONE");
+	assert.match(r.gate().out, /now FAILED\(ci\)/);
+	assert.match(r.run("round", "t").out, /FAILED 2 runs in a row/);
+});
+
+test(
+	"status and gate require the named CI integration, not a green check with the same name",
+	{ timeout: 5000 },
+	() => {
+		const r = reportedForGate();
+		r.forge.branchRules = () => ({
+			checks: ["ci"],
+			checkSources: [{ name: "ci", appId: 123 }],
+			prOnly: true,
+			upToDate: false,
+		});
+		r.pr.checks[0].appId = 456;
+		assert.match(r.run("status").out, /PR #42: CI pending/);
+		assert.match(r.gate().out, /FAIL check ci: missing \(app 123\)/);
+		r.pr.checks.push({ ...r.pr.checks[0], appId: 123 });
+		assert.match(r.run("status").out, /PR #42: CI passed/);
+		assert.equal(r.gate().code, 0);
+	},
+);
+
+test("a gated task can attach and detach, drop, and then clean up only as the user", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	assert.equal(r.gate().code, 0);
+	r.runner.hasTerminal = () => true;
+	r.runner.openSession = () => {
+		assert.match(r.run("status").out, /^t: ATTACHED /m);
+		return 0;
+	};
+	assert.match(main(["attach", "t"], r.runner, r.repo).out, /detached.*GATED/);
+	assert.match(r.run("status").out, /^t: GATED .*commit /m);
+	assert.equal(r.run("drop", "t").code, 1);
+	const user = (...args: string[]) => main(["--session", "s", "--generation", "1", ...args], r.runner, r.repo, "user");
+	assert.equal(user("drop", "t").code, 0);
+	assert.equal(user("cleanup", "t").code, 0);
+	assert.equal(existsSync(r.checkout), false);
+	const another = reportedForGate();
+	assert.equal(another.gate().code, 0);
+	assert.equal(another.run("cleanup", "t").code, 1);
+	assert.equal(
+		main(["--session", "s", "--generation", "1", "cleanup", "t"], another.runner, another.repo, "user").code,
+		0,
+	);
+	assert.match(another.run("status").out, /^t: ASKED\(user\) /m);
 });
