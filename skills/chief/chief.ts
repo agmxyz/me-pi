@@ -176,6 +176,7 @@ interface GateEvidence {
 	head: string;
 	review: string;
 	facts: string[];
+	mergeFacts?: string[];
 }
 
 interface Brought {
@@ -184,7 +185,16 @@ interface Brought {
 	about?: string;
 }
 
+interface MergeRequest {
+	pr: number;
+	base: string;
+	head: string;
+	review: string;
+	facts: string[];
+}
+
 interface ApprovalRequest {
+	merge?: MergeRequest;
 	id: string;
 	action: string;
 	target: string;
@@ -258,6 +268,7 @@ interface Task {
 	finding?: { shown?: Checkout };
 	accepted?: string;
 	gated?: GateEvidence;
+	mergeApproval?: { pr: number; base: string; head: string };
 	mergeIntent?: MergeIntent;
 	mergeCommit?: string;
 	broken?: string;
@@ -346,6 +357,10 @@ function fold(task: Task, e: LifecycleEvent): void {
 	if ("run" in e && e.run !== (e.type === "launch" ? task.run + 1 : task.run))
 		throw new Refusal(`task ${task.id} is at run ${task.run}: ${e.type} names run ${e.run}`);
 	const become = (state: State, reason?: FailReason, detail?: string) => {
+		if (state !== "GATED") {
+			if (task.request?.merge) delete task.request;
+			delete task.mergeApproval;
+		}
 		if (state !== "GATED" && state !== "ATTACHED") delete task.gated;
 		task.state = state;
 		task.reason = reason;
@@ -775,7 +790,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			reason: e.reason,
 			...(e.command !== undefined && { command: e.command }),
 			...(e.warnings !== undefined && { warnings: e.warnings }),
-			...(e.command === undefined && { unchecked: e.unchecked ?? UNCHECKED }),
+			...(e.merge ? { merge: e.merge } : e.command === undefined && { unchecked: e.unchecked ?? UNCHECKED }),
 		};
 		task.requestOrder = ++log.requestCount;
 		delete task.denial;
@@ -794,6 +809,12 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			throw new Refusal(`request ${e.id} is no longer pending for task ${e.task}`);
 		if (e.choice === "approve") {
 			carriable(e.words, "the approval's words");
+			if (pending.merge) {
+				const { pr, base, head } = pending.merge;
+				if (task.state !== "GATED" || task.gated?.pr !== pr || task.gated.head !== head || task.pr?.base !== base)
+					throw new Refusal(`task ${task.id} is no longer gated on the requested commit`);
+				task.mergeApproval = { pr, base, head };
+			}
 			foldApproval(task, {
 				type: "approval",
 				task: e.task,
@@ -808,6 +829,8 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	}
 	if (e.type === "approval" || e.type === "approval-withdrawn") {
 		foldApproval(task, e);
+		if (e.type === "approval-withdrawn" && e.action === "merge" && e.target === `PR #${task.mergeApproval?.pr}`)
+			delete task.mergeApproval;
 		return;
 	}
 	if (e.type === "launch" || e.type === "round" || e.type === "answer") {
@@ -2220,7 +2243,32 @@ function pushWarnings(runner: Runner, repo: string, command: string, current: st
 	return warnings;
 }
 
+function fileMergeRequest(argv: string[], runner: Runner, cwd: string, by: Chief): string {
+	const { task: id, values } = parse(argv, { reason: "string" }, "request <task> --merge --reason <reason>");
+	carriable(values.reason, "the request's reason");
+	const dir = stateDir(runner, cwd);
+	settle(dir, runner, by);
+	commit(dir, runner, by, (tasks) => {
+		const task = tasks.get(id);
+		if (task?.state !== "GATED" || !task.gated || !task.pr) throw new Refusal(`task ${id} is not gated`);
+		const { pr, head, review, mergeFacts } = task.gated;
+		if (!mergeFacts) throw new Refusal(`task ${id} was gated without merge box evidence; round and gate again`);
+		return {
+			type: "approval-request",
+			task: id,
+			id: randomUUID(),
+			action: "merge",
+			target: `PR #${pr}`,
+			reason: values.reason.trim(),
+			merge: { pr, head, base: task.pr.base, review, facts: mergeFacts },
+		};
+	});
+	return `task ${id}: merge request filed; no approval was recorded`;
+}
+
 function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
+	const merge = argv.indexOf("--merge");
+	if (merge !== -1) return fileMergeRequest(argv.toSpliced(merge, 1), runner, cwd, by);
 	const parts = { action: "string", target: "string", reason: "string" } as const;
 	const { task, values, given } = parse(
 		argv,
@@ -2280,11 +2328,34 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 		values.words === undefined ? (choice === "approve" ? "approved in the dialog" : "") : values.words.trim();
 	carriable(words, "the approval's words");
 	if (choice === "approve" && !words) throw new Refusal("an approval note cannot be empty");
-	const dir = stateDir(runner, cwd);
+	const { repo, dir } = places(runner, cwd);
+	const initial = replay(dir).tasks.get(task);
+	const merging = initial?.request?.id === values.id ? initial.request.merge : undefined;
+	const remote =
+		merging && choice === "approve"
+			? taskPullRequest(forgeOf(runner), repo, initial!.pr!.head, { pinned: merging.pr, attempts: false })
+			: undefined;
+	let moved = false;
 	commit(dir, runner, by, (tasks) => {
-		const pending = tasks.get(task)?.request;
+		const current = tasks.get(task);
+		const pending = current?.request;
 		if (!pending || pending.id !== values.id)
 			throw new Refusal(`request ${values.id} is no longer pending for task ${task}`);
+		if (pending.merge && choice === "approve") {
+			const { pr, head } = pending.merge;
+			if (current?.state !== "GATED" || current.gated?.pr !== pr || current.gated.head !== head)
+				throw new Refusal(`task ${task} is no longer gated on the requested commit`);
+			const found = look(runner, current.checkout!);
+			if (
+				(typeof found !== "string" && found.at.commit !== head) ||
+				(remote && !matchingMergePr(current, remote.pr))
+			) {
+				moved = true;
+				return { type: "head-moved", task };
+			}
+			if (typeof found === "string" || found.at.branch !== current.pr!.head || remote?.pr.state !== "OPEN")
+				throw new Refusal(`cannot verify the open PR and checkout for task ${task}; nothing was approved`);
+		}
 		return {
 			type: "request-resolved",
 			task,
@@ -2295,6 +2366,7 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 			words,
 		};
 	});
+	if (moved) throw new Refusal(`task ${task} no longer matches the gated commit; nothing was approved`);
 	return `task ${task}: request ${choice === "approve" ? "approved" : "denied"}`;
 }
 
@@ -2528,6 +2600,13 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	const rules = readForge(() => forge.branchRules(repo, base));
 	const remote = taskPullRequest(forge, repo, head, { sources: !!rules?.checkSources?.length });
 	const pr = remote?.pr;
+	const origin = runner.exec("git", ["config", "--get", "remote.origin.url"], { cwd: repo });
+	const github =
+		origin.code === 0
+			? /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
+					origin.stdout.trim(),
+				)?.[1]
+			: undefined;
 	const defaultBranch = issues.length > 0 ? readForge(() => forge.defaultBranch(repo)) : undefined;
 	const facts: string[] = [];
 	let passed = true;
@@ -2575,8 +2654,10 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 				);
 		}
 		const ci = assessCi(pr?.checks ?? [], pr?.checkSourcesUnknown ? undefined : rules);
+		const checkFacts: string[] = [];
 		for (const { check, result, relevant } of ci.verdicts) {
 			const text = `check ${check.name}: ${result} on attempt ${check.attempt ?? "unknown"}`;
+			checkFacts.push(text);
 			if (relevant && (ci.hasRequirements || result !== "not passed")) fact(result === "passed", text);
 			else facts.push(`INFO ${text} (not required)`);
 		}
@@ -2591,7 +2672,21 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 			? {
 					type: passed ? "gate" : "gate-ci-failed",
 					task: id,
-					gate: { pr: remote.number, head: remote.pr.head, review, facts },
+					gate: {
+						pr: remote.number,
+						head: remote.pr.head,
+						review,
+						facts,
+						...(passed && {
+							mergeFacts: [
+								...checkFacts.slice(0, 4),
+								...(checkFacts.length > 4 ? [`${checkFacts.length - 4} more checks`] : []),
+								`Mergeability: ${remote.pr.mergeable}`,
+								`Files changed: ${remote.pr.files.length}`,
+								`PR: ${github ? `https://github.com/${github}/pull/${remote.number}` : "link unknown"}`,
+							],
+						}),
+					},
 				}
 			: undefined;
 	}).get(id)!;
@@ -2611,14 +2706,54 @@ function matchingMergePr(task: Task, pr: PullRequest): boolean {
 	);
 }
 
-function recordMerge(dir: string, runner: Runner, by: Chief, task: Task, pr: PullRequest | undefined): Task {
+function fastForwardMain(dir: string, runner: Runner, repo: string, by: Chief, base: string, tip: string): void {
+	if (!/^[a-f0-9]{40}$/.test(tip)) return;
+	const fetched = runner.exec(
+		"git",
+		["fetch", "--no-tags", "--refmap=", "--no-write-fetch-head", "origin", `refs/heads/${base}`],
+		{ cwd: repo, timeout: 30_000 },
+	);
+	if (fetched.code !== 0) return;
+	commit(dir, runner, by, (tasks) => {
+		const found = look(runner, repo);
+		if (
+			typeof found !== "string" &&
+			found.at.branch === base &&
+			found.at.tree === "" &&
+			![...tasks.values()].some(
+				(task) => task.checkout === repo && (LIVE.includes(task.state) || WRITING.includes(task.state)),
+			)
+		)
+			runner.exec("git", ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", tip], { cwd: repo });
+		return undefined;
+	});
+}
+
+function mainBehind(runner: Runner, repo: string, base: string, tip: string): string[] {
+	const count = runner.exec("git", ["rev-list", "--count", `refs/heads/${base}..${tip}`, "--"], { cwd: repo });
+	if (count.code !== 0) return [`  main checkout: ${base} behind count unknown`];
+	const behind = Number(count.stdout.trim());
+	return behind ? [`  main checkout: ${base} is ${behind} commit${behind === 1 ? "" : "s"} behind`] : [];
+}
+
+function recordMerge(
+	dir: string,
+	runner: Runner,
+	repo: string,
+	by: Chief,
+	task: Task,
+	pr: PullRequest | undefined,
+): Task {
 	if (pr?.state !== "MERGED" || !pr.mergeCommit || !matchingMergePr(task, pr)) return task;
 	const mergeCommit = pr.mergeCommit;
-	return commit(dir, runner, by, (tasks) =>
-		tasks.get(task.id)?.mergeIntent?.id === task.mergeIntent!.id
-			? { type: "merged", task: task.id, intentId: task.mergeIntent!.id, mergeCommit }
-			: undefined,
-	).get(task.id)!;
+	let recorded = false;
+	const result = commit(dir, runner, by, (tasks) => {
+		if (tasks.get(task.id)?.mergeIntent?.id !== task.mergeIntent!.id) return undefined;
+		recorded = true;
+		return { type: "merged", task: task.id, intentId: task.mergeIntent!.id, mergeCommit };
+	}).get(task.id)!;
+	if (recorded) fastForwardMain(dir, runner, repo, by, task.pr!.base, mergeCommit);
+	return result;
 }
 
 function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -2639,11 +2774,9 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 			!rules ||
 			rules.prOnly !== false ||
 			base === defaultBranch;
-		const methods = protectedBase
-			? undefined
-			: readForge(() => forge.mergeMethods?.(repo))?.filter(
-					(method) => rules.mergeMethods?.includes(method) ?? true,
-				);
+		const methods = readForge(() => forge.mergeMethods?.(repo))?.filter(
+			(method) => rules?.mergeMethods?.includes(method) ?? true,
+		);
 		const remote = taskPullRequest(forge, repo, head, {
 			pinned: gate.pr,
 			attempts: false,
@@ -2668,7 +2801,9 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				mismatch = true;
 				return { type: "head-moved", task: id };
 			}
-			if (protectedBase) throw protectionRefusal();
+			const approval = current.mergeApproval;
+			if (protectedBase && (approval?.head !== gate.head || approval.pr !== gate.pr || approval.base !== base))
+				throw protectionRefusal();
 			if (!forge.mergePullRequest) throw new Refusal("the forge cannot pin a merge to the gated commit");
 			if (!methods) throw new Refusal(`allowed merge methods for base ${base} are unknown`);
 			if (remote.pr.state !== "OPEN") throw new Refusal(`PR #${gate.pr} is not open; see status`);
@@ -2713,6 +2848,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 		const result = recordMerge(
 			dir,
 			runner,
+			repo,
 			by,
 			reserved,
 			taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false })?.pr,
@@ -2789,7 +2925,7 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 	if (task.mergeIntent) {
 		const { pr, head, method } = task.mergeIntent;
 		const observed = remote?.pr;
-		const current = recordMerge(dir, runner, by, task, observed);
+		const current = recordMerge(dir, runner, repo, by, task, observed);
 		const outcome =
 			observed?.state === "OPEN" && matchingMergePr(task, observed)
 				? "open at the gated commit; merge may retry after fresh checks"
@@ -2860,7 +2996,9 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			.flatMap(({ task, line }) => [
 				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
-				...(task.mergeCommit ? [`  merge commit ${task.mergeCommit}`] : []),
+				...(task.mergeCommit
+					? [`  merge commit ${task.mergeCommit}`, ...mainBehind(runner, repo, task.pr!.base, task.mergeCommit)]
+					: []),
 				...(overdue(task, now) ? [`  ${late(task)}`] : []),
 				...(task.worktree === "made"
 					? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]

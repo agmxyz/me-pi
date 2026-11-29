@@ -2637,3 +2637,62 @@ test("a warning in the box comes from the stored request, never from the chief's
 	);
 	await a.shutdown();
 });
+
+test("the merge box separates stored forge facts from the chief's words", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const head = git(r.worktree, "rev-parse", "HEAD").trim();
+	const found = { branch: "wt", commit: head, tree: "" };
+	const facts = [
+		"ci: passed on attempt 2",
+		"Mergeability: MERGEABLE",
+		"Files changed: 3",
+		"PR: https://github.com/o/r/pull/42",
+	];
+	const review = "No open findings";
+	r.seed(
+		{ type: "task-added", task: "wt", landing: "pr", base: "main", head: "wt", issues: [] },
+		{
+			type: "launch",
+			task: "wt",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout: r.worktree,
+			as: found,
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "wt", run: 1 },
+		{ type: "run-started", task: "wt", run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task: "wt", run: 1, exit: 0, found, outcome: "reported" },
+		{ type: "gate", task: "wt", gate: { pr: 42, head, review, facts: [], mergeFacts: facts } },
+		{
+			type: "approval-request",
+			task: "wt",
+			id: "merge",
+			action: "merge",
+			target: "PR #42",
+			reason: "Ship\x1b[31m this",
+			merge: { pr: 42, base: "main", head, review, facts },
+		},
+	);
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.equal(a.boxes.length, 0);
+	a.keys = [" ", " ", " ", "\x1b"];
+	await a.chief("approve wt");
+	const frames = a.boxes[0]?.join("\n") ?? a.notes.map((note) => note.text).join("\n");
+	t.diagnostic(frames);
+	assert.match(frames, /chief: wt wants to merge PR #42 into main/);
+	assert.match(
+		frames,
+		/Fetched by the script:[\s\S]*ci: passed on attempt 2[\s\S]*Files changed: 3[\s\S]*https:\/\/github.com\/o\/r\/pull\/42/,
+	);
+	assert.match(
+		frames,
+		/What the chief decided on this task:[\s\S]*The chief's own words:[\s\S]*No open findings[\s\S]*Ship\\u001b\[31m this/,
+	);
+	assert.doesNotMatch(frames.split("The chief's own words:")[0], /No open findings|Ship/);
+	assert.ok(!frames.includes("\x1b"));
+	await a.shutdown();
+});

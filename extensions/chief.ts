@@ -39,6 +39,7 @@ const INTERVAL = 5_000;
 const ACTIVITY = "chief-activity";
 const MAX_ROWS = 4;
 const BOX_ROWS = 9;
+const MERGE_BOX_ROWS = 18;
 const FRAME_ROWS = 4;
 const APPROVE_KEY = "ctrl+alt+a";
 const QUIET_MS = 60_000;
@@ -405,6 +406,7 @@ export function createChief({
 				let current: StateView["tasks"][number] | undefined = task;
 				while (current?.request && held === chief) {
 					const request = current.request;
+					const maxRows = request.merge ? MERGE_BOX_ROWS : BOX_ROWS;
 					const choice = await dialogs.custom<"approve" | "deny" | "note" | undefined>(
 						(tui, theme, keys, done) => {
 							let offset = 0;
@@ -433,20 +435,37 @@ export function createChief({
 									previousColumns = tui.terminal.columns;
 									rendered = true;
 									const columns = Math.max(1, width);
-									const title = wrap(`chief: ${current!.id} wants approval`, columns).map((line) =>
-										theme.fg("accent", theme.bold(line)),
-									);
-									const lines = [
-										`Action: ${display(request.action)}`,
-										`Target: ${display(request.target)}`,
-										...(request.command === undefined ? [] : [`Command: ${display(request.command)}`]),
-										...(request.warnings ?? []).map((warning) => `Warning: ${display(warning)}`),
-										...(request.unchecked === undefined
-											? []
-											: [`Not checked: ${display(request.unchecked)}`]),
-										`Reason: ${display(request.reason)}`,
-									].flatMap((line) => wrap(line, columns));
-									const rows = Math.min(BOX_ROWS, tui.terminal.rows);
+									const title = wrap(
+										request.merge
+											? `chief: ${current!.id} wants to merge PR #${request.merge.pr} into ${display(request.merge.base).slice(1, -1)}`
+											: `chief: ${current!.id} wants approval`,
+										columns,
+									).map((line) => theme.fg("accent", theme.bold(line)));
+									const lines = (
+										request.merge
+											? [
+													"Fetched by the script:",
+													`Head: ${display(request.merge.head)}`,
+													...request.merge.facts.map((fact) => display(fact)),
+													"What the chief decided on this task:",
+													"The chief's own words:",
+													`Review: ${display(request.merge.review)}`,
+													`Reason: ${display(request.reason)}`,
+												]
+											: [
+													`Action: ${display(request.action)}`,
+													`Target: ${display(request.target)}`,
+													...(request.command === undefined
+														? []
+														: [`Command: ${display(request.command)}`]),
+													...(request.warnings ?? []).map((warning) => `Warning: ${display(warning)}`),
+													...(request.unchecked === undefined
+														? []
+														: [`Not checked: ${display(request.unchecked)}`]),
+													`Reason: ${display(request.reason)}`,
+												]
+									).flatMap((line) => wrap(line, columns));
+									const rows = Math.min(maxRows, tui.terminal.rows);
 									const framed = rows - title.length - FRAME_ROWS >= 1;
 									const heading = framed ? title : [];
 									const paged = framed ? lines : [...title, ...lines];
@@ -486,7 +505,7 @@ export function createChief({
 						},
 						{
 							overlay: true,
-							overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: BOX_ROWS },
+							overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: maxRows },
 						},
 					);
 					if (!choice || held !== chief) return;
