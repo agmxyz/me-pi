@@ -1822,7 +1822,7 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 			...(after.length ? { after } : {}),
 		};
 	});
-	return `task ${task}: QUEUED${pr?.noAdapter ? `; remote ${REMOTE} has no forge adapter, so the script reads nothing from that forge for it and the chief accepts it on its report` : ""}`;
+	return `task ${task}: QUEUED${pr?.noAdapter ? `; remote ${REMOTE} has no forge adapter, so the script makes no call to that forge for it and the chief accepts it on its report` : ""}`;
 }
 
 const BRIEF_PARTS = ["Goal", "Done when", "Landing", "Scope"] as const;
@@ -1851,7 +1851,6 @@ const LANDING_REQUIRES: Record<Exclude<Landing, "pr">, (task: Task) => string> =
 const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.exec.bind(runner));
 
 function prDelivery(runner: Runner, repo: string, task: Task, cap: number): string[] {
-	if (task.noAdapter) return fallbackDelivery(runner, repo, task, cap);
 	const { base, head } = task.pr!;
 	const commands = forgeOf(runner).deliveryCommands(repo, REMOTE, base, head);
 	if (!commands) throw new Refusal(`no pull request delivery adapter for ${REMOTE}`);
@@ -1882,29 +1881,27 @@ const DIALOG_WORDS = "approved in the dialog";
 
 const isMerge = (a: Approval) => a.action.trim().toLowerCase() === "merge";
 
-const mergeApproved = (task: Task) =>
-	task.run > 1 ? task.approvals.findLast((a) => isMerge(a) && a.words !== DIALOG_WORDS) : undefined;
+const mergeApproved = (task: Task) => task.approvals.findLast((a) => isMerge(a) && a.words !== DIALOG_WORDS);
 
 const quoted = (text: string) =>
 	JSON.stringify(text).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 
-function fallbackDelivery(runner: Runner, repo: string, task: Task, cap: number): string[] {
+function fallbackDelivery(task: Task, closing: string[], cap: number, approved: Approval | undefined): string[] {
 	const { base, head } = task.pr!;
 	const push = `git push -u ${REMOTE} ${shellWord(head)}`;
-	const approved = mergeApproved(task);
 	return [
 		"",
-		`- Remote ${REMOTE} has no forge adapter: the script reads nothing from it, so this task has no gate and the chief accepts it on your report. Open the merge request and get its pipeline green with that forge's own tool; a merge request is that forge's pull request.`,
+		`- Remote ${REMOTE} has no forge adapter: the script makes no call to that forge, so this task has no gate and the chief accepts it on your report. Open the merge request and get its pipeline green with that forge's own tool; a merge request is that forge's pull request.`,
 		`- Stay on the task branch and leave a clean worktree. Commit only on a green local check. Never force push, rebase a pushed branch, ${approved ? "" : "merge the merge request, "}push to its base or the default branch, or remove the worktree.`,
 		baseMerge(base, push),
 		`- Reuse this task's open merge request for these branches; if none has ever been opened, open exactly one merge request from \`${head}\` against \`${base}\`. Ignore merge requests from forks. If the existing merge request is closed or ambiguous, report BLOCKED rather than opening another. No approval is needed for this push or merge request: the pr landing authorizes both. Do not post comments, change labels or close issues.`,
 		"- The title follows the repo's commit convention.",
-		...closingBody(runner, repo, task.pr!),
+		...closing,
 		"- Wait for the pipeline on the exact pushed head commit; do not count results for a different commit. If no pipeline starts within five minutes of the push (or of opening the merge request if later), report RED.",
 		`- If the pipeline is red, fix it, check locally, commit, push with \`${push}\`, and wait again: up to ${cap} pipeline fixes per run. You may rerun a single failed job once per head commit, whatever the reason, including across rounds. Wait again after a rerun. If the pipeline stays red after the cap, report RED.`,
 		approved
 			? `- The user approved merging this task's merge request (target ${quoted(approved.target)}); the user's words: ${quoted(approved.words)}. Merge it with that forge's own tool, only while its pipeline is green on the exact head commit you reported, never by rebasing or force pushing. Then report the merge request's state and its merge commit, each with the command output that shows it.`
-			: "- Do not merge the merge request in this run: a merge needs the user's own words approving it, quoted in a round's contract, and this contract quotes none.",
+			: "- Do not merge the merge request in this run: a merge needs the user's own words approving it, quoted in the contract of a round that follows a DONE report, and no approval in this contract approves a merge in this run.",
 		"- Report the merge request URL and every pipeline attempt: commit, failing job (if any), and what changed. Report DONE only when the pipeline is green on the exact head commit as well as meeting the brief's checks.",
 	];
 }
@@ -1973,8 +1970,8 @@ function contract(
 	prepared: boolean,
 	delivery: string[] | undefined,
 	round?: Round,
+	merging?: Approval,
 ): string {
-	const merging = task.noAdapter ? mergeApproved(task) : undefined;
 	const approvals = task.approvals.map(
 		(a) =>
 			`- action ${quoted(a.action)} on target ${quoted(a.target)}; the user's words: ${quoted(a.words)}${task.noAdapter && isMerge(a) && a !== merging ? "; it approves no merge in this run" : ""}`,
@@ -2073,6 +2070,7 @@ function start(
 		if (batch) throw new Refusal(`no run of task ${id} is started in ${repo}: ${batch}`);
 	};
 	let brief = "";
+	let afterReport = false;
 	let lost: Round["lost"];
 	let moved: string | undefined;
 	const task = commit(dir, runner, by, (tasks, lease) => {
@@ -2089,6 +2087,7 @@ function start(
 			moved = changed(before, now);
 		}
 		if (before.broken) lost = { ended: before.broken };
+		afterReport = type === "round" && before.state === "REPORTED";
 		const found = now === undefined || typeof now === "string" ? undefined : now.at;
 		const event = reserve({ task: before, session: nextSession(before), launcher, brief, found });
 		if (event.type === "launch") holdsMerges(runner, repo, tasks, before, event.as.commit);
@@ -2100,7 +2099,9 @@ function start(
 	let pid: number | undefined;
 	try {
 		batchFree();
-		const delivery = task.pr && prDelivery(runner, repo, task, config(dir).ciFixCap);
+		const cap = config(dir).ciFixCap;
+		const delivery = task.pr && !task.noAdapter ? prDelivery(runner, repo, task, cap) : undefined;
+		const closing = task.noAdapter ? closingBody(runner, repo, task.pr!) : [];
 		if (unmade(task)) {
 			const marker = join(dir, "tasks", id, "setup-pending");
 			commit(dir, runner, by, (tasks) => {
@@ -2155,9 +2156,11 @@ function start(
 			const round = task.run > 1 ? { brought: task.brought, lost } : undefined;
 			const marker = join(taskDir, "setup-pending");
 			const prepared = existsSync(marker) && readFileSync(marker, "utf8") === "prepared\n";
+			const merging = now.noAdapter && afterReport ? mergeApproved(now) : undefined;
+			const lines = now.noAdapter ? fallbackDelivery(now, closing, cap, merging) : delivery;
 			writePrivate(
 				join(taskDir, "contract.md"),
-				contract(now, brief, join(runDir, "report.md"), scratch, prepared, delivery, round),
+				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, round, merging),
 			);
 			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
 			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };

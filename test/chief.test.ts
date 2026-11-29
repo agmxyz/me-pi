@@ -8536,7 +8536,7 @@ test("no adapter: the contract delivers by that forge's own tool and forbids a m
 	const contract = prContract(r);
 	for (const line of [
 		"that forge's own tool",
-		"the script reads nothing from it, so this task has no gate and the chief accepts it on your report",
+		"the script makes no call to that forge, so this task has no gate and the chief accepts it on your report",
 		"`git push -u origin t`",
 		"`git merge --no-edit FETCH_HEAD`",
 		"Never force push, rebase a pushed branch, merge the merge request, push to its base or the default branch, or remove the worktree.",
@@ -8544,7 +8544,7 @@ test("no adapter: the contract delivers by that forge's own tool and forbids a m
 		"Closes #228",
 		"up to 3 pipeline fixes per run",
 		"Its first line is exactly `DONE`, `BLOCKED` or `RED`.",
-		"Do not merge the merge request in this run: a merge needs the user's own words approving it, quoted in a round's contract, and this contract quotes none.",
+		"Do not merge the merge request in this run: a merge needs the user's own words approving it, quoted in the contract of a round that follows a DONE report, and no approval in this contract approves a merge in this run.",
 	])
 		assert.ok(contract.includes(line), line);
 	assert.doesNotMatch(contract, /\bgh |glab|Merge it with/);
@@ -8572,7 +8572,7 @@ test("no adapter: a merge line appears only in a round whose contract quotes the
 	assert.equal(r.run("withdraw", "t", "--action", "merge", "--target", "merge request !7").code, 0);
 	assert.equal(noAdapterRound(r).code, 0);
 	assert.doesNotMatch(prContract(r), /Merge it with/);
-	assert.ok(prContract(r).includes("this contract quotes none"));
+	assert.ok(prContract(r).includes("no approval in this contract approves a merge in this run"));
 	assert.deepEqual(r.reads, []);
 });
 
@@ -8622,7 +8622,7 @@ test("no adapter: a merge approved in the dialog without the user's own words ad
 	assert.equal(userCommand(r, "resolve", "t", "--id", id, "--choice", "approve").code, 0);
 	assert.equal(noAdapterRound(r).code, 0);
 	assert.doesNotMatch(prContract(r), /Merge it with/);
-	assert.ok(prContract(r).includes("this contract quotes none"));
+	assert.ok(prContract(r).includes("no approval in this contract approves a merge in this run"));
 });
 
 test("no adapter: the spec page and the extensions guide say this path is untested on a real forge", () => {
@@ -8668,7 +8668,7 @@ test("no adapter: add says the task has no forge adapter, and a request with a c
 	const r = noAdapterRepo();
 	assert.deepEqual(r.run("add", "t", "--landing", "pr", "--brief", r.brief), {
 		code: 0,
-		out: "task t: QUEUED; remote origin has no forge adapter, so the script reads nothing from that forge for it and the chief accepts it on its report",
+		out: "task t: QUEUED; remote origin has no forge adapter, so the script makes no call to that forge for it and the chief accepts it on its report",
 	});
 	const filed = r.run(
 		"request",
@@ -8684,4 +8684,19 @@ test("no adapter: add says the task has no forge adapter, and a request with a c
 	);
 	assert.equal(filed.code, 0, filed.out);
 	assert.deepEqual(r.reads, []);
+});
+
+test("no adapter: a run that follows no DONE report gets no merge line, though the user approved the merge", () => {
+	const r = reportedNoAdapter();
+	assert.equal(
+		userCommand(r, "approve", "t", "--action", "merge", "--target", "merge request !7", "--words", "merge it").code,
+		0,
+	);
+	assert.equal(noAdapterRound(r).code, 0);
+	assert.match(prContract(r), /Merge it with/);
+	completePrRun(r, 2, "RED");
+	assert.match(r.run("status").out, /^t: FAILED\(ci\)/m);
+	assert.equal(noAdapterRound(r).code, 0);
+	assert.doesNotMatch(prContract(r), /Merge it with/);
+	assert.ok(prContract(r).includes('"merge it"; it approves no merge in this run'));
 });
