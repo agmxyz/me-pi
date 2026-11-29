@@ -100,6 +100,12 @@ type State =
 
 type FailReason = "launch" | "crash" | "lost" | "provider" | "no_report" | "cancelled" | "ci";
 
+const GREEN_VOIDS = ["asked-user", "failed-twice", "hold"] as const;
+type GreenVoid = (typeof GREEN_VOIDS)[number];
+
+const GREEN_ACTION = "merge when green";
+const GREEN_ACTION_NAME = "merge-when-green approval";
+
 const SESSION_LOST: FailReason[] = ["launch", "crash", "lost", "cancelled"];
 
 const FAILURE_CAP = 2;
@@ -182,6 +188,7 @@ interface MergeIntent {
 	pr: number;
 	head: string;
 	method: MergeMethod;
+	green?: string;
 }
 
 interface UpdateIntent {
@@ -228,8 +235,15 @@ interface MergeRequest {
 	facts: string[];
 }
 
+interface GreenTask {
+	id: string;
+	base: string;
+	head: string;
+}
+
 interface ApprovalRequest {
 	merge?: MergeRequest;
+	green?: { tasks: GreenTask[]; words: string };
 	id: string;
 	action: string;
 	target: string;
@@ -281,6 +295,7 @@ type ChiefEvent =
 	  }
 	| ({ at: string; task: string; type: "approval" } & Approval)
 	| { at: string; task: string; type: "approval-withdrawn"; action: string; target: string }
+	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string }
 	| LifecycleEvent
 	| LeaseEvent;
 type Unstamped<E> = E extends unknown ? Omit<E, "at"> : never;
@@ -320,6 +335,14 @@ interface Task {
 	accepted?: string;
 	gated?: GateEvidence;
 	mergeApproval?: { pr: number; base: string; head: string };
+	green?: {
+		words: string;
+		base: string;
+		head: string;
+		lapsed?: GreenVoid;
+		voided?: { why: GreenVoid; reason?: string };
+	};
+	boxless?: string;
 	mergeIntent?: MergeIntent;
 	updateIntent?: UpdateIntent;
 	forward?: { pr: number; from: string; to: string };
@@ -607,7 +630,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 				task.updateIntent ||
 				!task.gated?.head ||
 				task.gated.head !== e.intent.head ||
-				task.gated.pr !== e.intent.pr
+				task.gated.pr !== e.intent.pr ||
+				(e.intent.green !== undefined && (typeof e.intent.green !== "string" || !greenInForce(task)))
 			)
 				throw new Refusal(`merge intent for task ${task.id} does not match its gate`);
 			task.mergeIntent = e.intent;
@@ -624,6 +648,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 				(e.hand === undefined ? !e.intentId : !validHandMerge(task, e.hand))
 			)
 				throw new Refusal(`invalid merge result for task ${task.id}`);
+			if (e.hand === undefined && task.mergeIntent?.green !== undefined) task.boxless = task.mergeIntent.green;
 			delete task.mergeIntent;
 			delete task.updateIntent;
 			task.mergeCommit = e.mergeCommit;
@@ -753,6 +778,65 @@ function takeAnswer(task: Task, e: Extract<LifecycleEvent, { type: "answer" }>):
 }
 
 const SOURCE_LIST = `${SOURCE_KINDS.slice(0, -1).join(", ")} or ${SOURCE_KINDS.at(-1)}`;
+
+const greenInForce = (task: Task) =>
+	!!task.green &&
+	!task.green.voided &&
+	!task.green.lapsed &&
+	task.pr?.base === task.green.base &&
+	task.pr.head === task.green.head;
+
+function lapse(task: Task): void {
+	if (!greenInForce(task)) return;
+	if (task.state === "ASKED(user)") task.green!.lapsed = "asked-user";
+	else if (task.failures >= FAILURE_CAP) task.green!.lapsed = "failed-twice";
+}
+
+const isGreenAction = (action: unknown) =>
+	typeof action === "string" &&
+	action
+		.toLowerCase()
+		.replace(/[\s_-]+/g, " ")
+		.trim() === GREEN_ACTION;
+
+const namesTasks = (ids: string[]) => `${ids.length === 1 ? "task" : "tasks"} ${ids.join(", ")}`;
+
+const GREEN_WHY: Record<GreenVoid, string> = {
+	"asked-user": "the task waited on the user (ASKED(user))",
+	"failed-twice": "the task failed twice in a row",
+	hold: "the chief called hold",
+};
+
+function greenLine(task: Task): string {
+	const { words, voided, lapsed } = task.green!;
+	const why = voided ?? (lapsed && { why: lapsed, reason: undefined });
+	if (!why)
+		return `  merge when green: approved by the user, with no commit pinned; the user's words: ${JSON.stringify(words)}`;
+	const reason = why.reason === undefined ? "" : `: ${JSON.stringify(why.reason)}`;
+	return `  merge when green: voided, ${GREEN_WHY[why.why]}${reason}; only a new approval from the user restores it`;
+}
+
+function greenTasks(tasks: Map<string, Task>, e: { task: string; green: { tasks: GreenTask[] } }): Task[] {
+	const list = e.green.tasks;
+	const ids = Array.isArray(list) ? list.map((named) => named?.id) : [];
+	if (
+		ids.length === 0 ||
+		ids[0] !== e.task ||
+		new Set(ids).size !== ids.length ||
+		!list.every((named) => [named.id, named.base, named.head].every((part) => typeof part === "string" && part))
+	)
+		throw new Refusal(
+			`a merge-when-green request for task ${e.task} names its tasks once each, first itself, with their base and head branch`,
+		);
+	return list.map(({ id, base, head }) => {
+		const named = tasks.get(id);
+		if (!named?.pr || FINISHED.includes(named.state) || named.pr.base !== base || named.pr.head !== head)
+			throw new Refusal(
+				`task ${id} is not the unfinished pr task from ${head} into ${base} that the request names; nothing was recorded`,
+			);
+		return named;
+	});
+}
 
 const needsCommit = (task: Task) =>
 	`task ${task.id} has landing ${task.landing}, and accept needs ${task.landing === "branch" ? `branch ${task.branch} ahead of its base` : `a new commit on branch ${task.branch}`}`;
@@ -968,6 +1052,17 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 				`a request for task ${e.task} carries both a checked command and a note that it was not checked; only one is allowed`,
 			);
 		if (FINISHED.includes(task.state)) throw new Refusal(`task ${e.task} is ${task.state}`);
+		if (e.green !== undefined || isGreenAction(e.action)) {
+			if (e.merge || e.command !== undefined || e.green === undefined || e.action !== GREEN_ACTION)
+				throw new Refusal(
+					`a merge-when-green request for task ${e.task} is the script's, filed with --merge-when-green`,
+				);
+			const named = greenTasks(tasks, { task: e.task, green: e.green });
+			if (typeof e.green.words !== "string" || !e.green.words.trim())
+				throw new Refusal(`a merge-when-green request for task ${e.task} carries the user's words`);
+			if (e.target !== namesTasks(named.map(({ id }) => id)))
+				throw new Refusal(`a merge-when-green request for task ${e.task} targets exactly the tasks it names`);
+		}
 		task.request = {
 			id: e.id,
 			action: e.action,
@@ -975,7 +1070,16 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			reason: e.reason,
 			...(e.command !== undefined && { command: e.command }),
 			...(e.warnings !== undefined && { warnings: e.warnings }),
-			...(e.merge ? { merge: e.merge } : e.command === undefined && { unchecked: e.unchecked ?? UNCHECKED }),
+			...(e.green
+				? {
+						green: {
+							tasks: e.green.tasks.map(({ id, base, head }) => ({ id, base, head })),
+							words: e.green.words,
+						},
+					}
+				: e.merge
+					? { merge: e.merge }
+					: e.command === undefined && { unchecked: e.unchecked ?? UNCHECKED }),
 		};
 		task.requestOrder = ++log.requestCount;
 		delete task.denial;
@@ -1000,6 +1104,15 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 					throw new Refusal(`task ${task.id} is no longer gated on the requested commit`);
 				task.mergeApproval = { pr, base, head };
 			}
+			if (pending.green) {
+				if (!e.words.trim()) throw new Refusal(`an approval for task ${e.task} must carry the user's words`);
+				for (const named of greenTasks(tasks, { task: e.task, green: pending.green })) {
+					named.green = { words: e.words, base: named.pr!.base, head: named.pr!.head };
+					lapse(named);
+				}
+				delete task.request;
+				return;
+			}
 			foldApproval(task, {
 				type: "approval",
 				task: e.task,
@@ -1012,7 +1125,22 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		delete task.request;
 		return;
 	}
+	if (e.type === "merge-when-green-voided") {
+		const { green } = task;
+		const held = e.why === "hold";
+		if (
+			!green ||
+			green.voided ||
+			!GREEN_VOIDS.includes(e.why) ||
+			(held ? !greenInForce(task) || typeof e.reason !== "string" || !e.reason.trim() : green.lapsed !== e.why)
+		)
+			throw new Refusal(`task ${e.task} has no merge-when-green approval in force for this void`);
+		green.voided = held ? { why: e.why, reason: e.reason } : { why: e.why };
+		return;
+	}
 	if (e.type === "approval" || e.type === "approval-withdrawn") {
+		if (e.type === "approval" && isGreenAction(e.action))
+			throw new Refusal(`merge when green is approved only in the user's approval box, for task ${e.task}`);
 		foldApproval(task, e);
 		if (e.type === "approval-withdrawn" && e.action === "merge" && e.target === `PR #${task.mergeApproval?.pr}`)
 			delete task.mergeApproval;
@@ -1031,6 +1159,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		free(tasks, task, task.checkout);
 	}
 	fold(task, e);
+	lapse(task);
 }
 
 function foldApproval(task: Task, e: Extract<ChiefEvent, { type: "approval" | "approval-withdrawn" }>): void {
@@ -1216,6 +1345,18 @@ function commit(
 		if (made) {
 			const body = withCheckout(runner, log.tasks, made);
 			const event = { at: runner.now().toISOString(), ...body } as ChiefEvent;
+			applyEvent(log, event);
+			appendFileSync(join(dir, "events.jsonl"), `${JSON.stringify(event)}\n`, { mode: 0o600 });
+		}
+		for (const task of log.tasks.values()) {
+			const why = task.green?.lapsed;
+			if (!why || task.green!.voided) continue;
+			const event: ChiefEvent = {
+				at: runner.now().toISOString(),
+				task: task.id,
+				type: "merge-when-green-voided",
+				why,
+			};
 			applyEvent(log, event);
 			appendFileSync(join(dir, "events.jsonl"), `${JSON.stringify(event)}\n`, { mode: 0o600 });
 		}
@@ -2531,9 +2672,65 @@ function fileMergeRequest(argv: string[], runner: Runner, cwd: string, by: Chief
 	return `task ${id}: merge request filed; no approval was recorded`;
 }
 
+function fileGreenRequest(argv: string[], runner: Runner, cwd: string, by: Chief): string {
+	const { task: list, values } = parse(
+		argv,
+		{ words: "string" },
+		"request <task>[,<task>...] --merge-when-green --words <the user's sentence>",
+	);
+	carriable(values.words, "the user's words");
+	const words = values.words.trim();
+	if (!words) throw new Refusal("the user's words cannot be empty");
+	const ids = list.split(",").map((id) => id.trim());
+	if (ids.some((id) => !id)) throw new Refusal(`the request names an empty task in ${JSON.stringify(list)}`);
+	const twice = ids.find((id, i) => ids.indexOf(id) !== i);
+	if (twice !== undefined) throw new Refusal(`the request names task ${twice} twice`);
+	const dir = stateDir(runner, cwd);
+	settle(dir, runner, by);
+	commit(dir, runner, by, (tasks) => {
+		const named = ids.map((id) => {
+			const task = tasks.get(id);
+			if (!task) throw new Refusal(`there is no task ${id}; add it first`);
+			if (!task.pr)
+				throw new Refusal(`task ${id} has landing ${task.landing}: merge when green is only for pr tasks`);
+			if (FINISHED.includes(task.state)) throw new Refusal(`task ${id} is ${task.state}`);
+			return { id, base: task.pr.base, head: task.pr.head };
+		});
+		return {
+			type: "approval-request",
+			task: ids[0],
+			id: randomUUID(),
+			action: GREEN_ACTION,
+			target: namesTasks(ids),
+			reason: words,
+			green: { tasks: named, words },
+		};
+	});
+	return `${namesTasks(ids)}: merge-when-green request filed; no approval was recorded`;
+}
+
+function hold(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
+	const { task: id, values } = parse(argv, { reason: "string" }, "hold <task> --reason <why>");
+	carriable(values.reason, "the hold's reason");
+	const reason = values.reason.trim();
+	if (!reason) throw new Refusal("the hold's reason cannot be empty");
+	const dir = stateDir(runner, cwd);
+	settle(dir, runner, by);
+	commit(dir, runner, by, (tasks) => {
+		const task = tasks.get(id);
+		if (!task) throw new Refusal(`there is no task ${id}; add it first`);
+		if (!greenInForce(task))
+			throw new Refusal(`task ${id} has no merge-when-green approval in force; there is nothing to hold`);
+		return { type: "merge-when-green-voided", task: id, why: "hold", reason };
+	});
+	return `task ${id}: merge when green is voided; a merge into a protected base needs the user's box again`;
+}
+
 function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const merge = argv.indexOf("--merge");
 	if (merge !== -1) return fileMergeRequest(argv.toSpliced(merge, 1), runner, cwd, by);
+	const green = argv.indexOf("--merge-when-green");
+	if (green !== -1) return fileGreenRequest(argv.toSpliced(green, 1), runner, cwd, by);
 	const parts = { action: "string", target: "string", reason: "string" } as const;
 	const { task, values, given } = parse(
 		argv,
@@ -2589,10 +2786,9 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 	);
 	if (values.choice !== "approve" && values.choice !== "deny") throw new Refusal("the choice is approve or deny");
 	const choice = values.choice;
-	const words =
-		values.words === undefined ? (choice === "approve" ? "approved in the dialog" : "") : values.words.trim();
-	carriable(words, "the approval's words");
-	if (choice === "approve" && !words) throw new Refusal("an approval note cannot be empty");
+	const note = values.words?.trim();
+	if (note !== undefined) carriable(note, "the approval's words");
+	if (choice === "approve" && note === "") throw new Refusal("an approval note cannot be empty");
 	const { repo, dir } = places(runner, cwd);
 	const initial = replay(dir).tasks.get(task);
 	const merging = initial?.request?.id === values.id ? initial.request.merge : undefined;
@@ -2631,7 +2827,7 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 			choice,
 			action: pending.action,
 			target: pending.target,
-			words,
+			words: note ?? (choice === "deny" ? "" : (pending.green?.words ?? "approved in the dialog")),
 		};
 	});
 	if (moved) throw new Refusal(`task ${task} no longer matches the gated commit; nothing was approved`);
@@ -3209,7 +3405,8 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				throw new Refusal(`task ${id} changed while reading the forge; see status`);
 			if (gate.mergeFacts !== undefined && originMoved(current, runner, repo))
 				throw new Refusal(`origin changed since gate for task ${id}; no merge was attempted`);
-			const local = !intent && current.mergeApproval ? look(runner, current.checkout!) : undefined;
+			const local =
+				!intent && (current.mergeApproval || greenInForce(current)) ? look(runner, current.checkout!) : undefined;
 			if (typeof local === "string") throw new Refusal(`cannot verify the gated checkout for task ${id}`);
 			if (
 				!matchingMergePr(current, remote.pr) ||
@@ -3238,7 +3435,9 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				return { type: "update-intent", task: id, intent: update };
 			}
 			const approval = current.mergeApproval;
-			if (protectedBase && !(approval && gatedOn(current, approval))) throw protectionRefusal();
+			const pinned = !!approval && gatedOn(current, approval);
+			const green = protectedBase && !pinned && greenInForce(current) ? current.green!.words : undefined;
+			if (protectedBase && !pinned && green === undefined) throw protectionRefusal();
 			if (!forge.mergePullRequest) throw new Refusal("the forge cannot pin a merge to the gated commit");
 			if (!methods) throw new Refusal(`allowed merge methods for base ${base} are unknown`);
 			if (remote.pr.state !== "OPEN") throw new Refusal(`PR #${gate.pr} is not open; see status`);
@@ -3258,7 +3457,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 					`base ${base} does not allow ${method}; allowed merge methods: ${methods.join(", ") || "none"}`,
 				);
 			if (intent) return undefined;
-			intent = { id: randomUUID(), pr: gate.pr, head: gate.head, method };
+			intent = { id: randomUUID(), pr: gate.pr, head: gate.head, method, ...(green !== undefined && { green }) };
 			return { type: "merge-intent", task: id, intent };
 		}).get(id)!;
 		if (mismatch && update && updatedPr(reserved, remote.pr)) {
@@ -3291,7 +3490,8 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 		if (result.state !== "MERGED")
 			throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
 		automaticCleanup(dir, runner, repo, by, result, observed);
-		return `task ${id}: MERGED PR #${gate.pr} at ${result.mergeCommit}`;
+		const boxless = result.boxless === undefined ? "" : `, without a box, on the user's ${GREEN_ACTION_NAME}`;
+		return `task ${id}: MERGED PR #${gate.pr} at ${result.mergeCommit}${boxless}`;
 	} finally {
 		release();
 	}
@@ -3708,7 +3908,9 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		task.handMerge?.onTaskBase !== false &&
 		(behindCount(runner, repo, task.pr!.base, task.mergeCommit) ?? 0) > 0;
 	const listed = [...tasks.values()]
-		.filter((task) => all || !history(task) || task.worktree === "made" || behindMain(task))
+		.filter(
+			(task) => all || !history(task) || task.worktree === "made" || task.boxless !== undefined || behindMain(task),
+		)
 		.map((task) => (task.pr ? prStatus(dir, runner, repo, by, task) : { task, line: undefined, pr: undefined }))
 		.map(({ task, line, pr }) => ({ line, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
 	if (listed.length === 0)
@@ -3753,13 +3955,20 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 				...(all || !history(task) ? task.approvals : []).map(
 					(a) => `  approved: action ${JSON.stringify(a.action)} on target ${JSON.stringify(a.target)}`,
 				),
-				...(all || !history(task) ? answerLines(task.answers, JSON.stringify) : []).flatMap(
-					({ head, asked, answered }, i) => [
-						`  chief answer ${i + 1} of ${settings.answerCap} (${head})`,
-						...(asked === undefined ? [] : [`    asked: ${asked}`]),
-						`    answered: ${answered}`,
-					],
-				),
+				...(task.green && (all || !history(task)) && task.boxless === undefined ? [greenLine(task)] : []),
+				...(task.boxless === undefined
+					? []
+					: [
+							`  merged without a box, on the user's ${GREEN_ACTION_NAME}; the user's words: ${JSON.stringify(task.boxless)}`,
+						]),
+				...(all || !history(task) || task.boxless !== undefined
+					? answerLines(task.answers, JSON.stringify)
+					: []
+				).flatMap(({ head, asked, answered }, i) => [
+					`  chief answer ${i + 1} of ${settings.answerCap} (${head})`,
+					...(asked === undefined ? [] : [`    asked: ${asked}`]),
+					`    answered: ${answered}`,
+				]),
 				...(unexplained.has(task.id) ? [`  ${blocked(task, unexplained.get(task.id)!)}`] : []),
 				...(stopping.has(task.id) ? [`  ${stopping.get(task.id)}`] : []),
 				...(task.attached ? [`  ${attachedLine(task)}`] : []),
@@ -4003,6 +4212,7 @@ const COMMANDS: Record<string, Command> = {
 	merge,
 	base,
 	request: fileRequest,
+	hold,
 	resolve: resolveRequest,
 	approve,
 	withdraw,

@@ -95,3 +95,12 @@ test("the chief skill answers a coordinator only from a named source, and sends 
 	assert.match(asking, /past the cap \(`answerCap`, default three\) the script refuses: `escalate`/);
 	assert.doesNotMatch(skill, /whole line of the brief|line of the brief/);
 });
+
+test("the chief skill calls hold on a task merging when green when its work grew past its brief or a Medium or higher finding is unresolved", () => {
+	assert.match(
+		skill,
+		/Call `hold <task> --reason <why>` yourself, without asking, on a task with a merge-when-green approval as soon as either holds: the work grew past its brief, or a finding of Medium or above is unresolved/,
+	);
+	assert.match(skill, /`request <task>\[,<task>\.\.\.\] --merge-when-green --words <the user's sentence>`/);
+	assert.match(skill, /Only a new approval from the user in the box restores it/);
+});
