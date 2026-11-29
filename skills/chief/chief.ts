@@ -3210,6 +3210,7 @@ function automaticCleanup(
 	});
 	if (snapshot.state !== "MERGED" && snapshot.state !== "DROPPED") return { task: snapshot, cleanupLine: undefined };
 	if (snapshot.state === "MERGED") {
+		if (snapshot.handMerge) return refuse("a merge recorded by hand is left to the user's cleanup");
 		if (!pr) return refuse("merged PR cannot be read");
 		if (pr.state !== "MERGED" || !matchingMergePr(snapshot, pr) || pr.mergeCommit !== snapshot.mergeCommit)
 			return refuse("forge does not confirm the recorded merge");

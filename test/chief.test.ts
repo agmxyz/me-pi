@@ -8251,3 +8251,13 @@ test("the chief's own call to the user's cleanup command is refused", { timeout:
 	assert.equal(existsSync(r.checkout), true);
 	assert.equal(localTip(r), tip);
 });
+
+test("automatic cleanup leaves a task merged by hand to the user's cleanup", { timeout: 5000 }, (t) => {
+	const r = reportedForGate();
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+	assert.match(r.run("status").out, /^t: MERGED /m);
+	const tip = r.gitIn(r.repo, "rev-parse", "refs/heads/t");
+	assert.match(cleanupStatus(r, t), /automatic cleanup: kept: a merge recorded by hand is left to the user's cleanup/);
+	assert.equal(existsSync(r.checkout), true);
+	assert.equal(r.gitIn(r.repo, "rev-parse", "refs/heads/t"), tip);
+});
