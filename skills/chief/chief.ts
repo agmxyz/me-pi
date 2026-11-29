@@ -1721,11 +1721,35 @@ const overdue = (task: Task, now: Date) =>
 
 const late = (task: Task) => `run ${task.run} is past its deadline of ${task.deadline} minutes; nothing was stopped`;
 
-function status(_argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
-	const { tasks, unexplained, stopping, open } = settle(stateDir(runner, cwd), runner, by);
+const FINISHED: State[] = ["ACCEPTED", "DROPPED"];
+
+const waitsOnUser = (task: Task) =>
+	task.state === "ASKED(user)" || (task.state === "FAILED" && task.failures >= FAILURE_CAP);
+
+function landedLine(runner: Runner, repo: string, task: Task): string {
+	const head = runner.exec("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd: repo });
+	if (head.code !== 0) return `landed: unknown, the main checkout ${repo} is on no branch git can name`;
+	const branch = head.stdout.trim();
+	const cherry = runner.exec("git", ["cherry", branch, task.accepted!, task.base!], { cwd: repo });
+	if (cherry.code !== 0)
+		return `landed: unknown, git cannot tell: ${cherry.stderr.trim().split("\n")[0] || `git cherry exited ${cherry.code}`}`;
+	const missing = cherry.stdout.split("\n").some((line) => line.startsWith("+"));
+	return `${missing ? "not landed" : "landed"} on branch ${branch}`;
+}
+
+function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
+	if (argv.length > 1 || (argv.length === 1 && argv[0] !== "--all"))
+		throw new Refusal("status takes nothing or --all; usage: chief.ts status [--all]");
+	const all = argv.length === 1;
+	const { repo, dir } = places(runner, cwd);
+	const { tasks, unexplained, stopping, open } = settle(dir, runner, by);
 	if (tasks.size === 0) return "no tasks";
 	const now = runner.now();
-	return [...tasks.values()]
+	const history = (task: Task) => FINISHED.includes(task.state);
+	const listed = [...tasks.values()].filter((task) => all || !history(task) || task.worktree === "made");
+	if (listed.length === 0) return `no unfinished tasks; --all lists ${tasks.size} finished`;
+	return listed
+		.sort((a, b) => Number(waitsOnUser(b)) - Number(waitsOnUser(a)))
 		.flatMap((task) => [
 			`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted ? `, commit ${task.accepted}` : ""})`,
 			...(overdue(task, now) ? [`  ${late(task)}`] : []),
@@ -1733,7 +1757,8 @@ function status(_argv: string[], runner: Runner, cwd: string, _caller: Caller, b
 				? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]
 				: []),
 			...(task.detail?.split("\n").map((line) => `  ${line}`) ?? []),
-			...task.approvals.map(
+			...(task.state === "ACCEPTED" && task.landing === "branch" ? [`  ${landedLine(runner, repo, task)}`] : []),
+			...(all || !history(task) ? task.approvals : []).map(
 				(a) => `  approved: action ${JSON.stringify(a.action)} on target ${JSON.stringify(a.target)}`,
 			),
 			...(unexplained.has(task.id) ? [`  ${blocked(task, unexplained.get(task.id)!)}`] : []),

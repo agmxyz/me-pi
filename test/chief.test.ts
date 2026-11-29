@@ -491,7 +491,7 @@ test("every command the task lifecycle does not allow is refused with the allowe
 	for (const [state, reach, allowed] of LIFECYCLE) {
 		const f = fixture();
 		f.seed({ type: "task-added", task: "t", landing: "none" }, ...reach.map((e) => ({ task: "t", ...e })));
-		assert.match(f.run("status").out, new RegExp(`^t: ${state.replace(/[()]/g, "\\$&")} `), state);
+		assert.match(f.run("status", "--all").out, new RegExp(`^t: ${state.replace(/[()]/g, "\\$&")} `), state);
 		const before = f.log();
 		for (const command of COMMANDS) {
 			if (allowed.includes(command)) continue;
@@ -533,7 +533,7 @@ test("every recorded event the task lifecycle does not allow is refused when the
 				...e,
 			}));
 			f.seed(...lines);
-			const result = f.run("status");
+			const result = f.run("status", "--all");
 			if (recorded.includes(type === "wrapper-started" ? "run-started" : type)) {
 				const after = MOVES[state]?.[type] ?? state;
 				assert.equal(result.out.split(" (")[0], `t: ${after}`, `${type} in ${state}`);
@@ -2828,7 +2828,7 @@ test("accept for `none` needs a clean tree, and records the accepted commit", as
 	assert.deepEqual(f.events().at(-1).found, AS, "the run's end records the checkout as the run left it");
 	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c0" });
 	assert.deepEqual(f.events().at(-1), { at: f.events().at(-1).at, type: "accept", task: "t", found: AS });
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: ACCEPTED (landing none, run 1, commit c0)" });
+	assert.deepEqual(f.run("status", "--all"), { code: 0, out: "t: ACCEPTED (landing none, run 1, commit c0)" });
 	for (const line of f.gits) assert.match(line, READS);
 });
 
@@ -2865,7 +2865,7 @@ test("accept for `in-place` needs a clean tree and a new commit on the recorded 
 	const f = await reportedAs("in-place", { commit: "c1" });
 	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c1" });
 	assert.deepEqual(f.events().at(-1).found, { branch: "main", commit: "c1", tree: "" });
-	assert.equal(f.run("status").out, "t: ACCEPTED (landing in-place, run 1, commit c1)");
+	assert.equal(f.run("status", "--all").out, "t: ACCEPTED (landing in-place, run 1, commit c1)");
 	assert.match(f.run("accept", "t").out, /^refused: task t is ACCEPTED: accept is not allowed/);
 });
 
@@ -3308,7 +3308,7 @@ test("in a real repository: a clean run is accepted at its commit, and a branch 
 			`is on branch elsewhere, not on ${branch}, the branch recorded for the task; nothing was reset or restored$`,
 		),
 	);
-	assert.match((await g.chief("status")).out, /\ntwo: ASKED\(user\) \(landing in-place, run 1\)\n/);
+	assert.match((await g.chief("status")).out, /^two: ASKED\(user\) \(landing in-place, run 1\)\n/);
 	assert.equal(git(g, "branch", "--show-current"), "elsewhere");
 });
 
@@ -4186,7 +4186,7 @@ test("drop is the user's, leaves nothing to do on the task, and is refused while
 		assert.equal(f.log(), before, state);
 		assert.deepEqual(f.runAsUser("drop", "t"), { code: 0, out: "task t: DROPPED" }, state);
 		assert.equal(f.events().at(-1).type, "drop");
-		assert.match(f.run("status").out, /^t: DROPPED /);
+		assert.match(f.run("status", "--all").out, /^t: DROPPED /);
 		assert.match(
 			f.runAsUser("drop", "t").out,
 			/^refused: task t is DROPPED: drop is not allowed; allowed commands: none$/,
@@ -4539,14 +4539,18 @@ test("cleanup is the user's: it removes a clean worktree without force, keeps th
 		code: 0,
 		out: `task t: worktree ${done.worktree("t")} is removed, and branch t is kept`,
 	});
-	assert.equal(done.run("status").out, "t: ACCEPTED (landing branch, run 1, commit c1)");
+	assert.equal(done.run("status").out, "no unfinished tasks; --all lists 1 finished");
+	assert.match(
+		done.run("status", "--all").out,
+		/^t: ACCEPTED \(landing branch, run 1, commit c1\)\n {2}landed: unknown, /,
+	);
 	assert.equal(done.branches.has("t"), true);
 	neverForced(done);
 
 	const dropped = await branchReported();
 	assert.equal(dropped.runAsUser("drop", "t").code, 0);
 	assert.equal(dropped.runAsUser("cleanup", "t").code, 0);
-	assert.equal(dropped.run("status").out, "t: DROPPED (landing branch, run 1)");
+	assert.equal(dropped.run("status", "--all").out, "t: DROPPED (landing branch, run 1)");
 });
 
 test("cleanup refuses with untracked, ignored or changed files present, on another branch, and when the worktree cannot be read; nothing is removed", async () => {
@@ -5413,4 +5417,160 @@ test("no run is reserved while a batch-chief run is unfinished, whoever was the 
 	assert.match(f.run("status").out, /^t: FAILED\(launch\) /);
 	cleared();
 	assert.equal(f.run("round", "t").code, 0);
+});
+
+function shown(g: ReturnType<typeof gitRepo>, ...lines: object[]) {
+	for (const line of lines)
+		appendFileSync(join(g.state, "events.jsonl"), `${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", ...line })}\n`);
+}
+
+const ranAs = (id: string, landing: string, ...after: object[]) => {
+	const as = landing === "branch" ? { branch: id, commit: "c0", tree: "" } : AS;
+	return [
+		{ type: "task-added", task: id, landing },
+		{ task: id, ...start, session: `${id}-1`, as },
+		...(landing === "branch" ? [{ task: id, type: "worktree-created", run: 1 }] : []),
+		{ task: id, ...started },
+		{ task: id, ...ended({ outcome: "reported" }), found: as },
+		...after.map((e) => ({ task: id, ...e })),
+	];
+};
+
+const acceptedAt = (commit: string, branch = "main") => ({ type: "accept", found: { branch, commit, tree: "" } });
+
+test("status: by default accepted and dropped tasks with no worktree are hidden, and `--all` shows them", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	assert.equal((await g.chief("status")).out, "no tasks");
+	shown(
+		g,
+		...ranAs("done", "in-place", acceptedAt("c1")),
+		{ type: "task-added", task: "gone", landing: "none" },
+		{ type: "drop", task: "gone" },
+		...ranAs("swept", "branch", acceptedAt("c1", "swept"), { type: "cleanup" }),
+	);
+	assert.deepEqual(await g.chief("status"), { code: 0, out: "no unfinished tasks; --all lists 3 finished" });
+	shown(g, { type: "task-added", task: "open", landing: "none" });
+	assert.deepEqual(await g.chief("status"), { code: 0, out: "open: QUEUED (landing none)" });
+	const all = await g.chief("status", "--all");
+	assert.equal(all.code, 0);
+	assert.deepEqual(
+		all.out.split("\n").filter((line) => !line.startsWith("  ")),
+		[
+			"done: ACCEPTED (landing in-place, run 1, commit c1)",
+			"gone: DROPPED (landing none)",
+			"swept: ACCEPTED (landing branch, run 1, commit c1)",
+			"open: QUEUED (landing none)",
+		],
+	);
+	assert.deepEqual(await g.chief("status", "--later"), {
+		code: 1,
+		out: "refused: status takes nothing or --all; usage: chief.ts status [--all]",
+	});
+});
+
+test("status: a finished task that still has its worktree is listed by default", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	shown(g, ...ranAs("kept", "branch", { type: "drop" }));
+	assert.deepEqual(await g.chief("status"), {
+		code: 0,
+		out: `kept: DROPPED (landing branch, run 1)\n  worktree /repo, on branch kept made from c0`,
+	});
+});
+
+test("status: tasks waiting on the user come first, then the rest in the order they were added", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	const failed = ended({ outcome: "failed", reason: "provider", detail: "quota" });
+	shown(
+		g,
+		{ type: "task-added", task: "queued", landing: "none" },
+		...ranAs("done", "none"),
+		...ranAs("asked", "none", { type: "escalate" }).map((e) =>
+			e.type === "run-ended" ? { ...e, outcome: "asked" } : e,
+		),
+		...ranAs("capped", "none").filter((e) => e.type !== "run-ended"),
+		{ task: "capped", ...failed },
+		{ task: "capped", type: "round", session: "capped-2", launcher: LAUNCHER },
+		{ task: "capped", ...started, run: 2 },
+		{ task: "capped", ...failed, run: 2 },
+	);
+	assert.deepEqual(
+		(await g.chief("status")).out.split("\n").filter((line) => !line.startsWith("  ")),
+		[
+			"asked: ASKED(user) (landing none, run 1)",
+			"capped: FAILED(provider) (landing none, run 2)",
+			"queued: QUEUED (landing none)",
+			"done: REPORTED (landing none, run 1)",
+		],
+	);
+});
+
+test("status: the approvals of a dropped or accepted task are not printed by default, and `--all` prints them", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	const approval = { type: "approval", action: "git clean", target: "the tmp directory", words: "yes" };
+	shown(g, ...ranAs("dropped", "branch", approval, { type: "drop" }), ...ranAs("open", "none", approval));
+	const approved = '  approved: action "git clean" on target "the tmp directory"';
+	assert.deepEqual((await g.chief("status")).out.split("\n"), [
+		"dropped: DROPPED (landing branch, run 1)",
+		"  worktree /repo, on branch dropped made from c0",
+		"open: REPORTED (landing none, run 1)",
+		approved,
+	]);
+	assert.deepEqual((await g.chief("status", "--all")).out.split("\n"), [
+		"dropped: DROPPED (landing branch, run 1)",
+		"  worktree /repo, on branch dropped made from c0",
+		approved,
+		"open: REPORTED (landing none, run 1)",
+		approved,
+	]);
+});
+
+test("in a real repository: an accepted `branch` task is landed once its patch is on the main checkout's branch under another commit, and not landed before", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	const branch = git(g, "branch", "--show-current");
+	assert.equal((await g.chief("add", "t", "--landing", "branch", "--brief", g.brief)).code, 0);
+	const worktree = join(realpathSync(`${g.repo}.worktrees`), "t");
+	const sh = `echo work > work.txt && git add work.txt && ${COMMIT} -m work`;
+	writeFileSync(join(g.fake, "script.json"), JSON.stringify({ stream: SETTLED, report: "DONE\n", exit: 0, sh }));
+	assert.equal((await g.chief("launch", "t", "--model", "m")).code, 0);
+	await g.reported("t");
+	const head = git(g, "rev-parse", "t");
+	assert.deepEqual(await g.chief("accept", "t"), { code: 0, out: `task t: ACCEPTED at commit ${head}` });
+	const accepted = `t: ACCEPTED (landing branch, run 1, commit ${head})`;
+	const made = `  worktree ${worktree}, on branch t made from ${git(g, "rev-parse", "HEAD")}`;
+
+	assert.deepEqual((await g.chief("status")).out.split("\n"), [accepted, made, `  not landed on branch ${branch}`]);
+
+	git(g, "commit", "-q", "--allow-empty", "-m", "elsewhere");
+	assert.deepEqual((await g.chief("status")).out.split("\n"), [accepted, made, `  not landed on branch ${branch}`]);
+	git(g, "merge", "-q", "--squash", "t");
+	git(g, "commit", "-q", "-m", "work, squashed");
+	const ancestor = spawnSync("git", ["merge-base", "--is-ancestor", head, "HEAD"], { cwd: g.repo, env: g.env });
+	assert.equal(ancestor.status, 1, "the accepted commit itself is not on the branch");
+	assert.deepEqual((await g.chief("status")).out.split("\n"), [accepted, made, `  landed on branch ${branch}`]);
+	assert.deepEqual((await g.chief("status", "--all")).out.split("\n"), [
+		accepted,
+		made,
+		`  landed on branch ${branch}`,
+	]);
+	assert.equal(git(g, "log", "-1", "--format=%s"), "work, squashed");
+});
+
+test("in a real repository: an accepted `branch` task whose commit git no longer has shows landed as unknown", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	const lost = "1".repeat(40);
+	shown(g, ...ranAs("t", "branch", acceptedAt(lost, "t"), { type: "cleanup" }));
+	const out = (await g.chief("status", "--all")).out.split("\n");
+	assert.equal(out[0], `t: ACCEPTED (landing branch, run 1, commit ${lost})`);
+	assert.match(out.at(-1)!, /^ {2}landed: unknown, git cannot tell: /);
+	assert.equal(out.length, 2);
 });
