@@ -5489,3 +5489,24 @@ test("external command timeout terminates a hung process", () => {
 	assert.notEqual(result.code, 0);
 	assert.match(result.stderr, /ETIMEDOUT/);
 });
+
+test("external command timeout has a distinct exit code", () => {
+	const result = systemRunner.exec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeout: 100 });
+	assert.equal(result.code, 124);
+});
+
+test("a remote URL lookup timeout refuses in-place add", () => {
+	const f = fixture();
+	f.runner.forge = undefined;
+	const original = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin", stderr: "" };
+		if (cmd === "git" && args[0] === "config")
+			return systemRunner.exec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeout: 100 });
+		return original(cmd, args, options);
+	};
+	const result = f.run("add", "t", "--landing", "in-place", "--brief", f.brief);
+	assert.notEqual(result.code, 0);
+	assert.match(result.out, /ETIMEDOUT/);
+	assert.equal(existsSync(join(f.state, "tasks/t")), false);
+});

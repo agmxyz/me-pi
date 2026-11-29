@@ -39,7 +39,7 @@ export function githubForge(run: Exec): Forge {
 		if (names.includes("origin")) names.unshift(...names.splice(names.indexOf("origin"), 1));
 		for (const name of names) {
 			const remote = exec("git", ["config", "--get", `remote.${name}.url`], { cwd });
-			if (remote.code === 1) continue;
+			if (remote.code === 1 && !remote.stderr.trim()) continue;
 			if (remote.code !== 0) throw new ForgeUnavailable(remote.stderr.trim());
 			const match =
 				/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(

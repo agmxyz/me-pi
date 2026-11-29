@@ -158,3 +158,10 @@ test("a GitHub HTTPS remote with user information is recognised", () => {
 	);
 	assert.equal(forge.defaultBranch("/repo"), "main");
 });
+
+test("a timed-out remote URL lookup refuses rather than counting as no forge", () => {
+	const forge = githubForge((_cmd, args) =>
+		args[0] === "remote" ? { code: 0, stdout: "origin", stderr: "" } : { code: 124, stdout: "", stderr: "ETIMEDOUT" },
+	);
+	assert.throws(() => forge.branchRules("/repo", "main"), /ETIMEDOUT/);
+});

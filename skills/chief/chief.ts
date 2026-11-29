@@ -2193,8 +2193,12 @@ export const systemRunner: Runner = {
 			killSignal: "SIGKILL",
 		});
 		if (result.error) {
-			const missing = (result.error as NodeJS.ErrnoException).code === "ENOENT";
-			return { code: missing ? 127 : 1, stdout: "", stderr: result.error.message };
+			const errorCode = (result.error as NodeJS.ErrnoException).code;
+			return {
+				code: errorCode === "ENOENT" ? 127 : errorCode === "ETIMEDOUT" ? 124 : 1,
+				stdout: "",
+				stderr: result.error.message,
+			};
 		}
 		return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
 	},
