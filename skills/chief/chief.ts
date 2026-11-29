@@ -5,11 +5,13 @@ import {
 	chmodSync,
 	closeSync,
 	existsSync,
+	fstatSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
 	readlinkSync,
+	readSync,
 	realpathSync,
 	renameSync,
 	truncateSync,
@@ -29,7 +31,11 @@ export interface Result {
 }
 
 export interface Runner {
-	exec(cmd: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }): Result;
+	exec(
+		cmd: string,
+		args: string[],
+		options?: { cwd?: string; env?: Record<string, string>; timeout?: number; output?: string },
+	): Result;
 	startWrapper(dir: string, task: string, run: number, checkout: string): number;
 	groupExists(pgid: number): boolean;
 	kill(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
@@ -490,12 +496,12 @@ function free(tasks: Map<string, Task>, task: Task, checkout: string | undefined
 	);
 }
 
-function room(tasks: Map<string, Task>, task: Task, checkout: string | undefined): void {
+function room(tasks: Map<string, Task>, task: Task, checkout: string | undefined, cap: number): void {
 	free(tasks, task, checkout);
 	const live = [...tasks.values()].filter((other) => other !== task && LIVE.includes(other.state));
-	if (live.length >= LIVE_CAP)
+	if (live.length >= cap)
 		throw new Refusal(
-			`${live.length} tasks are launching or running (${live.map((other) => other.id).join(", ")}): at most ${LIVE_CAP} run at once`,
+			`${live.length} tasks are launching or running (${live.map((other) => other.id).join(", ")}): at most ${cap} run at once`,
 		);
 }
 
@@ -582,7 +588,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	}
 	if (e.type === "launch" || e.type === "round" || e.type === "answer") {
 		guard(task, e.type);
-		room(tasks, task, e.type === "launch" ? e.checkout : task.checkout);
+		free(tasks, task, e.type === "launch" ? e.checkout : task.checkout);
 		if (e.guard === GUARD_OFF && !(log.lease?.held && log.lease.unguarded))
 			throw new Refusal(
 				`the ${e.type} of task ${e.task} starts its run with guard off, and the chief lease does not say its session has guard off`,
@@ -619,6 +625,21 @@ function writePrivate(path: string, text: string): void {
 	writeFileSync(path, text, { mode: 0o600 });
 }
 
+function setupFailure(message: string, output: string | undefined, fallback = ""): Error {
+	if (output === undefined) return new Error(message);
+	const fd = openSync(output, "r");
+	let tail: string;
+	try {
+		const size = fstatSync(fd).size;
+		const bytes = Buffer.alloc(Math.min(size, 2000));
+		readSync(fd, bytes, 0, bytes.length, size - bytes.length);
+		tail = bytes.toString("utf8").trim();
+	} finally {
+		closeSync(fd);
+	}
+	return new Error(`${message}; output ${output}: ${tail || fallback.trim().slice(-2000)}`);
+}
+
 function places(runner: Runner, cwd: string) {
 	const out = runner.exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
 	if (out.code !== 0) throw new Refusal(`${cwd} is not in a git checkout: ${out.stderr.trim()}`);
@@ -628,6 +649,30 @@ function places(runner: Runner, cwd: string) {
 }
 
 type Places = ReturnType<typeof places>;
+
+function config(dir: string): { liveCap: number; setupCommand?: string } {
+	const path = join(dir, "config.json");
+	if (!existsSync(path)) return { liveCap: LIVE_CAP };
+	let value: unknown;
+	try {
+		value = JSON.parse(readFileSync(path, "utf8"));
+	} catch (error) {
+		if (error instanceof SyntaxError) throw new Refusal(`config.json: invalid JSON: ${error.message}`);
+		throw error;
+	}
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Refusal("config.json must be an object");
+	const entries = value as Record<string, unknown>;
+	for (const key of Object.keys(entries))
+		if (key !== "liveCap" && key !== "setupCommand") throw new Refusal(`config.json: unknown key ${key}`);
+	if (entries.liveCap !== undefined && (!Number.isSafeInteger(entries.liveCap) || Number(entries.liveCap) < 1))
+		throw new Refusal("config.json: liveCap must be a positive integer");
+	if (entries.setupCommand !== undefined && (typeof entries.setupCommand !== "string" || !entries.setupCommand.trim()))
+		throw new Refusal("config.json: setupCommand must be a non-empty string");
+	return {
+		liveCap: (entries.liveCap as number | undefined) ?? LIVE_CAP,
+		setupCommand: entries.setupCommand as string | undefined,
+	};
+}
 
 const stateDir = (runner: Runner, cwd: string) => places(runner, cwd).dir;
 
@@ -1327,7 +1372,14 @@ function thisRun(round: Round): string[] {
 	return lines;
 }
 
-function contract(task: Task, brief: string, report: string, round?: Round): string {
+function contract(
+	task: Task,
+	brief: string,
+	report: string,
+	scratch: string,
+	prepared: boolean,
+	round?: Round,
+): string {
 	const quote = (text: string) =>
 		JSON.stringify(text).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 	const approvals = task.approvals.map(
@@ -1352,7 +1404,12 @@ function contract(task: Task, brief: string, report: string, round?: Round): str
 		"",
 		"## Rules",
 		"",
-		`- Write only in your checkout, \`${task.checkout}\`. The one file you write outside it is your report.`,
+		`- Write only in your checkout, \`${task.checkout}\`, your report, and your task scratch directory \`${scratch}\`. Put temporary files there, such as a diff for a reviewer, so the worktree is left clean.`,
+		...(prepared
+			? [
+					"- The worktree's dependencies were prepared by the repo's setup command and may be shared with other checkouts. Do not install, upgrade or remove dependencies through what it prepared. If the task changes a dependency manifest or lockfile, first replace what it prepared with a real, private copy and say so in the report.",
+				]
+			: []),
 		"- When you changed files, get an independent review of the change before you report: a read-only reviewer that is not you.",
 		"- Do not use background delegate jobs: this run ends with your last reply, and their answers would be lost.",
 		"- `guard` may block a command of yours, and says so, with its reason, where the command's output would be. An approval above does not lift that. Do not run the command another way (another tool, a script, a worker, other wording): stop and report `BLOCKED` with the command and guard's reason, with any secret in them replaced by its variable name.",
@@ -1420,6 +1477,7 @@ function start(
 		brief = usableBrief(dir, id);
 		const before = tasks.get(id)!;
 		guard(before, type);
+		room(tasks, before, before.checkout, config(dir).liveCap);
 		batchFree();
 		let now: Looked | undefined;
 		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
@@ -1438,14 +1496,47 @@ function start(
 	let pid: number | undefined;
 	try {
 		batchFree();
-		if (unmade(task))
+		if (unmade(task)) {
+			const marker = join(dir, "tasks", id, "setup-pending");
 			commit(dir, runner, by, (tasks) => {
 				const now = tasks.get(id)!;
 				if (now.state !== "LAUNCHING" || now.run !== task.run)
 					throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
-				makeWorktree(runner, repo, now);
+				makeWorktree(runner, repo, now, existsSync(marker));
+				mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
+				writePrivate(marker, "pending\n");
+				return undefined;
+			});
+			const setup = config(dir).setupCommand;
+			const output = setup === undefined ? undefined : join(dir, "tasks", id, `setup-${task.run}.log`);
+			if (setup !== undefined && output !== undefined) {
+				writePrivate(output, "");
+				const result = runner.exec("sh", ["-c", setup], {
+					cwd: task.checkout,
+					env: { CHIEF_MAIN_CHECKOUT: repo },
+					timeout: 900_000,
+					output,
+				});
+				if (result.code !== 0)
+					throw setupFailure(`setup command failed (exit ${result.code})`, output, result.stderr);
+			}
+			const after = look(runner, task.checkout!);
+			if (typeof after === "string") throw setupFailure(`setup checkout cannot be read: ${after}`, output);
+			if (after.at.branch !== task.branch || after.at.commit !== task.base)
+				throw setupFailure(
+					`setup changed the worktree branch or commit: ${after.at.branch} at ${after.at.commit}`,
+					output,
+				);
+			if (after.changes.length)
+				throw setupFailure(`setup left the worktree dirty: ${after.changes.join(", ")}`, output);
+			commit(dir, runner, by, (tasks) => {
+				const now = tasks.get(id)!;
+				if (now.state !== "LAUNCHING" || now.run !== task.run)
+					throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
+				if (setup !== undefined) writePrivate(marker, "prepared\n");
 				return { type: "worktree-created", task: id, run: task.run };
 			});
+		}
 		commit(dir, runner, by, (tasks) => {
 			const now = tasks.get(id)!;
 			if (now.state !== "LAUNCHING" || now.run !== task.run)
@@ -1453,9 +1544,16 @@ function start(
 			const taskDir = join(dir, "tasks", id);
 			const runDir = runDirOf(dir, id, task.run);
 			mkdirSync(runDir, { recursive: true, mode: 0o700 });
+			const scratch = join(taskDir, "scratch");
+			mkdirSync(scratch, { recursive: true, mode: 0o700 });
 			if (lost) lost.report = reportBefore(dir, id, task.run);
 			const round = task.run > 1 ? { brought: task.brought, lost } : undefined;
-			writePrivate(join(taskDir, "contract.md"), contract(now, brief, join(runDir, "report.md"), round));
+			const marker = join(taskDir, "setup-pending");
+			const prepared = existsSync(marker) && readFileSync(marker, "utf8") === "prepared\n";
+			writePrivate(
+				join(taskDir, "contract.md"),
+				contract(now, brief, join(runDir, "report.md"), scratch, prepared, round),
+			);
 			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
 			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };
 		});
@@ -1471,10 +1569,11 @@ function start(
 	return `task ${id}: LAUNCHING run ${task.run}${task.unguarded ? ", unguarded" : ""} (wrapper pid ${pid})`;
 }
 
-function makeWorktree(runner: Runner, repo: string, task: Task): void {
+function makeWorktree(runner: Runner, repo: string, task: Task, setupPending: boolean): void {
 	const { checkout, branch, base } = task as Required<Task>;
 	const now = look(runner, checkout);
-	if (typeof now !== "string" && sameCheckout(now.at, { branch, commit: base, tree: "" })) return;
+	if (typeof now !== "string" && now.at.branch === branch && now.at.commit === base && (setupPending || !now.at.tree))
+		return;
 	const other = (what: string) =>
 		new Error(
 			`${what}, which is not what the launch of task ${task.id} makes (a worktree ${checkout} on branch ${branch} at ${base}, clean); nothing was touched`,
@@ -1722,11 +1821,18 @@ const overdue = (task: Task, now: Date) =>
 const late = (task: Task) => `run ${task.run} is past its deadline of ${task.deadline} minutes; nothing was stopped`;
 
 function status(_argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
-	const { tasks, unexplained, stopping, open } = settle(stateDir(runner, cwd), runner, by);
-	if (tasks.size === 0) return "no tasks";
+	const dir = stateDir(runner, cwd);
+	const settings = config(dir);
+	const { tasks, unexplained, stopping, open } = settle(dir, runner, by);
+	const settingsLines = [
+		...(settings.liveCap === LIVE_CAP ? [] : [`liveCap: ${settings.liveCap}`]),
+		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
+	];
+	if (tasks.size === 0) return [...settingsLines, "no tasks"].join("\n");
 	const now = runner.now();
-	return [...tasks.values()]
-		.flatMap((task) => [
+	return [
+		...settingsLines,
+		...[...tasks.values()].flatMap((task) => [
 			`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted ? `, commit ${task.accepted}` : ""})`,
 			...(overdue(task, now) ? [`  ${late(task)}`] : []),
 			...(task.worktree === "made"
@@ -1740,8 +1846,8 @@ function status(_argv: string[], runner: Runner, cwd: string, _caller: Caller, b
 			...(stopping.has(task.id) ? [`  ${stopping.get(task.id)}`] : []),
 			...(task.attached ? [`  ${attachedLine(task)}`] : []),
 			...(open.has(task.id) ? [`  ${stillOpen(open.get(task.id)!)}`] : []),
-		])
-		.join("\n");
+		]),
+	].join("\n");
 }
 
 export interface StateView {
@@ -2149,7 +2255,45 @@ export const systemRunner: Runner = {
 	now: () => new Date(),
 	exec(cmd, args, options) {
 		const env = options?.env && { ...process.env, ...options.env };
-		const result = spawnSync(cmd, args, { cwd: options?.cwd, env, encoding: "utf8" });
+		if (options?.output !== undefined) {
+			const fd = openSync(options.output, "a", 0o600);
+			try {
+				const supervisor = `
+const { spawn, execFile } = require('node:child_process');
+const [command, args, timeout] = JSON.parse(process.argv[1]);
+const child = spawn(command, args, { detached: true, stdio: ['ignore', 1, 2] });
+let expired = false, ended = false, status = 1, checking = false, probe;
+const kill = () => { if (!child.pid) return; try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; } };
+const finish = code => { clearTimeout(timer); clearInterval(poll); probe?.kill('SIGKILL'); process.exit(code); };
+const timer = setTimeout(() => { expired = true; kill(); setTimeout(() => finish(124), 2000); }, timeout);
+const poll = setInterval(() => {
+  if (!ended || checking) return;
+  checking = true;
+  probe = execFile('ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' }, (error, rows) => {
+    checking = false;
+    if (error) { console.error(error.message); kill(); finish(expired ? 124 : 1); return; }
+    const live = rows.split('\\n').some(row => { const [group, state] = row.trim().split(/\\s+/); return Number(group) === child.pid && state && !state.startsWith('Z'); });
+    if (!live) finish(expired ? 124 : status);
+  });
+}, 25);
+child.on('error', error => { console.error(error.message); ended = true; });
+child.on('close', code => { ended = true; status = code ?? 1; });`;
+				const result = spawnSync(
+					process.execPath,
+					["-e", supervisor, JSON.stringify([cmd, args, options.timeout])],
+					{
+						cwd: options.cwd,
+						env,
+						stdio: ["ignore", fd, fd],
+					},
+				);
+				if (result.error) throw result.error;
+				return { code: result.status ?? 1, stdout: "", stderr: "" };
+			} finally {
+				closeSync(fd);
+			}
+		}
+		const result = spawnSync(cmd, args, { cwd: options?.cwd, env, timeout: options?.timeout, encoding: "utf8" });
 		if (result.error) {
 			const missing = (result.error as NodeJS.ErrnoException).code === "ENOENT";
 			return { code: missing ? 127 : 1, stdout: "", stderr: result.error.message };

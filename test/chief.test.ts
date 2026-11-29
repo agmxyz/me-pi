@@ -89,6 +89,314 @@ if (script.children) {
 chmodSync(join(BIN, "pi"), 0o755);
 process.env.PATH = `${BIN}${delimiter}${process.env.PATH}`;
 
+test("config live cap overrides the default and is read for each command", () => {
+	const f = fixture();
+	launched(f, ["a", "b"]);
+	f.add("c");
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ liveCap: 1 }));
+	assert.match(f.run("status").out, /liveCap: 1/);
+	assert.match(f.run("launch", "c", "--model", "m").out, /at most 1 run at once/);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ liveCap: 3 }));
+	assert.equal(f.run("launch", "c", "--model", "m").code, 0);
+});
+
+test("config without liveCap retains the default capacity", () => {
+	const f = fixture();
+	launched(f, ["a", "b", "c", "d"]);
+	f.add("e");
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	assert.match(f.run("launch", "e", "--model", "m").out, /at most 4 run at once/);
+});
+
+test("config without setupCommand does not run setup", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "no-setup", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ liveCap: 2 }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		assert.notEqual(cmd, "sh");
+		return exec(cmd, args, options);
+	};
+	assert.equal(f.run("launch", "no-setup", "--model", "m").code, 0);
+});
+
+test("invalid config names the offending key and defaults are omitted from status", () => {
+	const f = fixture();
+	f.add("config");
+	assert.doesNotMatch(f.run("status").out, /liveCap|setupCommand/);
+	for (const [key, value] of [
+		["liveCap", 0],
+		["setupCommand", 42],
+	] as const) {
+		writeFileSync(join(f.state, "config.json"), JSON.stringify({ [key]: value }));
+		assert.match(f.run("status").out, new RegExp(key));
+	}
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ liveCap: 4 }));
+	assert.doesNotMatch(f.run("status").out, /liveCap/);
+});
+
+test("setup runs in the new worktree with the main checkout before the wrapper", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "setup", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	let called = false;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			assert.deepEqual(args, ["-c", "prepare"]);
+			assert.equal(options?.cwd, f.worktree("setup"));
+			assert.equal(options?.env?.CHIEF_MAIN_CHECKOUT, f.repo);
+			assert.equal(f.wrappers.length, 0);
+			called = true;
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	assert.equal(f.run("launch", "setup", "--model", "m").code, 0);
+	assert.equal(called, true);
+});
+
+test("setup does not hold the state lock while a user command runs", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "slow", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			assert.match(f.run("status").out, /slow: LAUNCHING/);
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	assert.equal(f.run("launch", "slow", "--model", "m").code, 0);
+});
+
+test("setup cannot switch the task worktree to another branch", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "switch", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			f.checkouts.set(f.worktree("switch"), { branch: "other", commit: "c0" });
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	assert.match(f.run("launch", "switch", "--model", "m").out, /branch/);
+	assert.equal(f.wrappers.length, 0);
+});
+
+test("a failed setup keeps its branch and worktree and a round runs setup again", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "retry", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	let attempts = 0;
+	f.runner.exec = (cmd, args, options) =>
+		cmd === "sh" ? { code: ++attempts === 1 ? 1 : 0, stdout: "", stderr: "failed" } : exec(cmd, args, options);
+	assert.match(f.run("launch", "retry", "--model", "m").out, /setup command failed/);
+	assert.equal(existsSync(f.worktree("retry")), true);
+	assert.equal(f.branches.has("retry"), true);
+	assert.equal(f.run("round", "retry").code, 0);
+	assert.equal(attempts, 2);
+});
+
+test("setup that leaves an untracked file fails and names it", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "dirty", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			f.checkouts.set(f.worktree("dirty"), { branch: "dirty", commit: "c0", changes: ["? unwanted.txt"] });
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	const failure = f.run("launch", "dirty", "--model", "m");
+	assert.match(failure.out, /unwanted\.txt/);
+	assert.match(failure.out, /setup-1\.log/);
+	assert.equal(f.wrappers.length, 0);
+	assert.match(f.run("round", "dirty").out, /unwanted\.txt/);
+});
+
+test("contract names task scratch and shared dependencies before the run", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "scratch", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) =>
+		cmd === "sh" ? { code: 0, stdout: "", stderr: "" } : exec(cmd, args, options);
+	assert.equal(f.run("launch", "scratch", "--model", "m").code, 0);
+	const scratch = join(f.state, "tasks", "scratch", "scratch");
+	assert.equal(statSync(scratch).isDirectory(), true);
+	const contract = readFileSync(join(f.state, "tasks", "scratch", "contract.md"), "utf8");
+	assert.ok(contract.includes(scratch));
+	assert.match(contract, /dependencies.*may be shared/i);
+	assert.match(contract, /private copy/i);
+	assert.doesNotMatch(contract, /npm|yarn|pnpm|pip/);
+});
+
+test("repository ignore file ignores a dependency-directory symlink without local excludes", () => {
+	const dir = mkdtempSync(join(ROOT, "ignore-"));
+	assert.equal(spawnSync("git", ["init", "-q", dir]).status, 0);
+	writeFileSync(join(dir, ".gitignore"), readFileSync(join(import.meta.dirname, "../.gitignore")));
+	symlinkSync(dir, join(dir, "node_modules"));
+	const result = spawnSync("git", ["-c", "core.excludesFile=/dev/null", "check-ignore", "-v", "node_modules"], {
+		cwd: dir,
+		encoding: "utf8",
+	});
+	assert.equal(result.status, 0);
+	assert.match(result.stdout, /^\.gitignore:/);
+});
+
+function setupGitRepo(timeout?: number, path?: string) {
+	const g = gitRepo();
+	const git = (...args: string[]) => spawnSync("git", args, { cwd: g.repo, env: g.env, encoding: "utf8" });
+	assert.equal(
+		git("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "base").status,
+		0,
+	);
+	const runner: Runner = {
+		...systemRunner,
+		startWrapper: () => process.pid,
+		exec: (cmd, args, options) => {
+			if (cmd === "git") {
+				const out = spawnSync(cmd, args, { cwd: options?.cwd, env: g.env, encoding: "utf8" });
+				return { code: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
+			}
+			if (cmd !== "sh") return systemRunner.exec(cmd, args, options);
+			return systemRunner.exec(cmd, args, {
+				...options,
+				...(timeout === undefined ? {} : { timeout }),
+				...(path === undefined ? {} : { env: { ...options?.env, PATH: path } }),
+			});
+		},
+	};
+	assert.equal(main(["--session", "s", "claim"], runner, g.repo).code, 0);
+	const run = (...args: string[]) => main(["--session", "s", "--generation", "1", ...args], runner, g.repo);
+	return { ...g, git, run };
+}
+
+function assertProcessGone(pid: number) {
+	const out = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+	assert.ok(
+		out.status === 1 || (out.status === 0 && out.stdout.trim().startsWith("Z")),
+		`process ${pid} remains live or ps failed: ${out.stderr} ${out.stdout}`,
+	);
+}
+
+test("setup timeout kills its real process group and retains the branch and worktree", () => {
+	const g = setupGitRepo(300);
+	const { run } = g;
+	assert.equal(run("add", "timeout", "--landing", "branch", "--brief", g.brief).code, 0);
+	const pidfile = join(g.state, "child-pid");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; wait` }),
+	);
+	const result = run("launch", "timeout", "--model", "m");
+	assert.match(result.out, /setup command failed \(exit 124\)/);
+	const pid = Number(readFileSync(pidfile, "utf8"));
+	assertProcessGone(pid);
+	assert.equal(existsSync(join(`${g.repo}.worktrees`, "timeout")), true);
+	assert.equal(g.git("rev-parse", "--verify", "refs/heads/timeout").status, 0);
+});
+
+test("setup times out when its shell exits before a background child", () => {
+	const g = setupGitRepo(300);
+	const { run } = g;
+	assert.equal(run("add", "background", "--landing", "branch", "--brief", g.brief).code, 0);
+	const pidfile = join(g.state, "background-pid");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; exit 0` }),
+	);
+	assert.match(run("launch", "background", "--model", "m").out, /setup command failed \(exit 124\)/);
+	const pid = Number(readFileSync(pidfile, "utf8"));
+	assertProcessGone(pid);
+	assert.equal(existsSync(join(`${g.repo}.worktrees`, "background")), true);
+	assert.equal(g.git("rev-parse", "--verify", "refs/heads/background").status, 0);
+});
+
+test("setup fails in bounded time after its deadline when the group probe never answers", (t) => {
+	const bin = mkdtempSync(join(ROOT, "stalled-ps-"));
+	const holder = join(bin, "holder-pid");
+	const probe = join(bin, "probe-pid");
+	writeFileSync(
+		join(bin, "ps"),
+		`#!/bin/sh\nsleep 600 &\necho $! > '${holder}'\necho $$ > '${probe}'\nexec sleep 600\n`,
+	);
+	t.after(() => {
+		if (existsSync(holder)) systemRunner.kill(Number(readFileSync(holder, "utf8")), "SIGKILL");
+	});
+	chmodSync(join(bin, "ps"), 0o755);
+	const g = setupGitRepo(300, `${bin}${delimiter}${process.env.PATH}`);
+	const { run } = g;
+	assert.equal(run("add", "stalled", "--landing", "branch", "--brief", g.brief).code, 0);
+	const pidfile = join(g.state, "stalled-pid");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; wait` }),
+	);
+	const started = Date.now();
+	assert.match(run("launch", "stalled", "--model", "m").out, /setup command failed \(exit 124\)/);
+	assert.ok(Date.now() - started < 10_000, `setup took ${Date.now() - started} ms`);
+	assertProcessGone(Number(readFileSync(pidfile, "utf8")));
+	assert.equal(existsSync(join(`${g.repo}.worktrees`, "stalled")), true);
+	assert.equal(g.git("rev-parse", "--verify", "refs/heads/stalled").status, 0);
+	assertProcessGone(Number(readFileSync(probe, "utf8")));
+});
+
+test("real setup gets worktree cwd and main checkout environment and handles large output", () => {
+	const g = setupGitRepo();
+	const { run } = g;
+	assert.equal(run("add", "realsetup", "--landing", "branch", "--brief", g.brief).code, 0);
+	const evidence = join(g.state, "setup-evidence");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({
+			setupCommand: `printf '%s\\n%s\\n' "$PWD" "$CHIEF_MAIN_CHECKOUT" > '${evidence}'; head -c 1200000 /dev/zero`,
+		}),
+	);
+	assert.equal(run("launch", "realsetup", "--model", "m").code, 0);
+	assert.deepEqual(readFileSync(evidence, "utf8").trim().split("\n"), [
+		join(`${g.repo}.worktrees`, "realsetup"),
+		g.repo,
+	]);
+	assert.equal(statSync(join(g.state, "tasks", "realsetup", "setup-1.log")).size, 1200000);
+});
+
+test("a failing setup names its output file and quotes its bounded tail", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "output", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "fail" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			writeFileSync(options!.output!, `${"x".repeat(3000)}\nlast line`);
+			return { code: 4, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	const result = f.run("launch", "output", "--model", "m");
+	assert.match(result.out, /setup-1\.log/);
+	assert.match(result.out, /last line/);
+	assert.ok(result.out.length < 2200);
+});
+
+test("the setup guide documents this repo's setup command and that it must be safe to run twice", () => {
+	const guide = readFileSync(join(import.meta.dirname, "../docs/setup.md"), "utf8");
+	assert.ok(guide.includes(`ln -s \\"$CHIEF_MAIN_CHECKOUT/node_modules\\" node_modules`));
+	assert.match(guide, /must be safe to run twice/);
+});
+
+test("the chief skill leaves its config to the user", () => {
+	const skill = readFileSync(join(import.meta.dirname, "../skills/chief/SKILL.md"), "utf8");
+	assert.match(skill, /The config is the user's; never write it\./);
+});
+
 const BRIEF = "Goal: say hello.\nDone when: the report says hello.\nLanding: none.\nScope: nothing.\n";
 
 let fixtures = 0;
@@ -392,6 +700,7 @@ test("state files, the run's stream and the report are readable only by the user
 		"tasks/private/runs/1/report.md",
 		"tasks/private/runs/1/stderr.log",
 		"tasks/private/runs/1/stream.jsonl",
+		"tasks/private/scratch",
 	]);
 	for (const [path, mode] of found) assert.equal(mode & 0o077, 0, `${path} is ${mode.toString(8)}`);
 	assert.equal(statSync(f.state).mode & 0o077, 0);
@@ -1552,7 +1861,7 @@ test("the contract carries the brief, what the landing requires, the report path
 		`Work in \`${f.repo}\`. The landing is \`none\`: there is nothing to integrate, and the result is your report. Leave the checkout as you found it`,
 		"None is recorded for this task.",
 		`Write your report to \`${report}\`. Its first line is exactly \`DONE\` or \`BLOCKED\`.`,
-		`- Write only in your checkout, \`${f.repo}\`.`,
+		`- Write only in your checkout, \`${f.repo}\`, your report, and your task scratch directory`,
 		"- When you changed files, get an independent review of the change before you report",
 		"- Do not use background delegate jobs",
 		"- `guard` may block a command of yours, and says so, with its reason, where the command's output would be. An approval above does not lift that. Do not run the command another way (another tool, a script, a worker, other wording): stop and report `BLOCKED` with the command and guard's reason, with any secret in them replaced by its variable name.",
@@ -2685,10 +2994,7 @@ test("a fifth task is refused while four are launching or running, whether it is
 
 	const bad = fixture();
 	launched(bad, ["a", "b", "c", "d", "e"]);
-	assert.match(
-		bad.run("status").out,
-		/events\.jsonl:10 holds an event the task lifecycle refuses: 4 tasks are launching/,
-	);
+	assert.match(bad.run("status").out, /e: LAUNCHING/);
 });
 
 test("a second launch on a checkout with a live run is refused, until that run is over", () => {
@@ -4307,7 +4613,7 @@ test("launch for `branch` creates the worktree and the branch, and runs the coor
 		contract,
 	);
 	assert.match(contract, /only with a clean worktree and that branch ahead of its base/);
-	assert.equal(contract.includes(`- Write only in your checkout, \`${worktree}\`.`), true);
+	assert.equal(contract.includes(`- Write only in your checkout, \`${worktree}\`, your report`), true);
 	assert.equal(
 		f.run("status").out,
 		`t: LAUNCHING (landing branch, run 1)\n  worktree ${worktree}, on branch t made from c7`,
