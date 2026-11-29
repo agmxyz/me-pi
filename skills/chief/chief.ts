@@ -14,6 +14,7 @@ import {
 	readSync,
 	realpathSync,
 	renameSync,
+	rmSync,
 	truncateSync,
 	writeFileSync,
 } from "node:fs";
@@ -156,7 +157,7 @@ type LifecycleEvent = { at: string; task: string } & (
 	| { type: "merge-intent"; intent: MergeIntent }
 	| { type: "merged"; intentId: string; mergeCommit: string }
 	| { type: "merge-rejected"; intentId: string }
-	| { type: "head-moved" }
+	| { type: "head-moved" | "auto-cleanup-started" | "auto-cleaned" }
 	| { type: "gate-ci-failed"; gate: GateEvidence }
 	| { type: "accept"; found: Checkout }
 	| { type: "attach"; holder: Identity; group: number }
@@ -254,6 +255,7 @@ interface Task {
 	branch?: string;
 	base?: string;
 	worktree?: "made" | "removed";
+	autoCleanup?: "started" | "done";
 	left?: Checkout;
 	finding?: { shown?: Checkout };
 	accepted?: string;
@@ -299,7 +301,9 @@ const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	"gate-ci-failed": ["REPORTED"],
 	drop: IDLE,
 	"cap-lifted": ["FAILED"],
-	cleanup: ["ASKED(chief)", "ASKED(user)", "REPORTED", "GATED", "FAILED", "ACCEPTED", "DROPPED"],
+	cleanup: ["ASKED(chief)", "ASKED(user)", "REPORTED", "GATED", "FAILED", "ACCEPTED", "DROPPED", "MERGED"],
+	"auto-cleanup-started": ["MERGED", "DROPPED"],
+	"auto-cleaned": ["MERGED", "DROPPED"],
 	"checkout-changed": ["REPORTED", "GATED", "FAILED", "ASKED(chief)", "ASKED(user)"],
 };
 
@@ -346,7 +350,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 	if ("run" in e && e.run !== (e.type === "launch" ? task.run + 1 : task.run))
 		throw new Refusal(`task ${task.id} is at run ${task.run}: ${e.type} names run ${e.run}`);
 	const become = (state: State, reason?: FailReason, detail?: string) => {
-		if (state !== "GATED" && state !== "ATTACHED") delete task.gated;
+		if (state !== "GATED" && state !== "ATTACHED" && state !== "MERGED") delete task.gated;
 		task.state = state;
 		task.reason = reason;
 		task.detail = detail;
@@ -425,10 +429,17 @@ function fold(task: Task, e: LifecycleEvent): void {
 				throw new Refusal(`task ${task.id} has landing ${task.landing}, which is given no worktree of its own`);
 			task.worktree = "made";
 			break;
+		case "auto-cleanup-started":
+			task.autoCleanup = "started";
+			break;
+		case "auto-cleaned":
+			task.autoCleanup = "done";
+			task.worktree = "removed";
+			break;
 		case "cleanup":
 			if (task.worktree !== "made") throw new Refusal(noWorktree(task));
 			task.worktree = "removed";
-			if (task.state !== "ACCEPTED" && task.state !== "DROPPED")
+			if (!FINISHED.includes(task.state))
 				ask(
 					`worktree ${task.checkout} was removed by the user's cleanup, and branch ${task.branch} was kept: the task has no checkout to run in`,
 					undefined,
@@ -2329,10 +2340,11 @@ function withdraw(argv: string[], runner: Runner, cwd: string, _caller: Caller, 
 
 function drop(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
 	const { task: id } = parse(argv, {}, "drop <task>");
-	const dir = stateDir(runner, cwd);
+	const { dir, repo } = places(runner, cwd);
 	request(dir, runner, by, id, "drop");
 	userOnly(caller, "a drop", "the user types `/chief drop <task>`");
-	commit(dir, runner, by, () => ({ type: "drop", task: id }));
+	const task = commit(dir, runner, by, () => ({ type: "drop", task: id })).get(id)!;
+	automaticCleanup(dir, runner, repo, by, task);
 	return `task ${id}: DROPPED`;
 }
 
@@ -2354,6 +2366,63 @@ const IGNORED = [
 	"-z",
 ];
 
+function lockCleanup(dir: string, runner: Runner, tasks: Map<string, Task>, task: Task): () => void {
+	const { checkout, id } = task;
+	const kept = "nothing was removed";
+	free(tasks, task, checkout);
+	if (task.wrapper) {
+		const left = leftOf(runner, task);
+		if (!left)
+			throw new Refusal(`whether a process of run ${task.run} of task ${id} is left cannot be told; ${kept}`);
+		if (left.pids.length > 0 || left.group)
+			throw new Refusal(
+				`run ${task.run} of task ${id} is over, and ${left.pids.map((pid) => `process ${pid}`).join(", ") || "a process of its wrapper's group"} of it is still running; ${kept}`,
+			);
+	}
+	mkdirSync(join(dir, "tasks", id), { recursive: true, mode: 0o700 });
+	try {
+		return acquire(join(dir, "tasks", id, "run.lock"), 0);
+	} catch (error) {
+		if (!(error instanceof Held)) throw error;
+		throw new Refusal(`a process holds the run lock of task ${id}, as a run of it does; ${kept}`);
+	}
+}
+
+function removableCheckout(
+	runner: Runner,
+	checkout: string,
+	branch: string,
+	attachedCheckouts: Set<string>,
+	kept: string,
+) {
+	const now = look(runner, checkout);
+	if (typeof now === "string") throw new Refusal(`worktree ${checkout} cannot be read: ${now}; ${kept}`);
+	if (now.at.branch !== branch)
+		throw new Refusal(
+			`worktree ${checkout} is on branch ${now.at.branch}, not on ${branch}, the task's branch: commits made there may be on no branch that is kept; ${kept}`,
+		);
+	const lost = [...now.changes];
+	if (attachedCheckouts.has(checkout)) {
+		const ignored = runner.exec("git", IGNORED, { cwd: checkout });
+		if (ignored.code !== 0)
+			throw new Refusal(
+				`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
+			);
+		lost.push(
+			...ignored.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
+		);
+	}
+	if (lost.length > 0)
+		throw new Refusal(
+			[
+				`worktree ${checkout} holds changes or files that are in no commit, which a removal would lose; ${kept}. \`git status --ignored\` lists:`,
+				...lost.slice(0, LISTED).map((line) => line.slice(0, 300)),
+				...(lost.length > LISTED ? [`and ${lost.length - LISTED} more`] : []),
+			].join("\n"),
+		);
+	return now;
+}
+
 function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
 	if (argv.length === 1 && argv[0].startsWith("-"))
 		throw new Refusal(`task id ${JSON.stringify(argv[0])} must match [a-z0-9][a-z0-9-]*`);
@@ -2367,52 +2436,9 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 		guard(task, "cleanup");
 		if (task.worktree !== "made") throw new Refusal(noWorktree(task));
 		const { checkout, branch } = task as Required<Task>;
-		free(tasks, task, checkout);
-		if (task.wrapper) {
-			const left = leftOf(runner, task);
-			if (!left)
-				throw new Refusal(`whether a process of run ${task.run} of task ${id} is left cannot be told; ${kept}`);
-			if (left.pids.length > 0 || left.group)
-				throw new Refusal(
-					`run ${task.run} of task ${id} is over, and ${left.pids.map((pid) => `process ${pid}`).join(", ") || "a process of its wrapper's group"} of it is still running; ${kept}`,
-				);
-		}
-		let release: () => void;
-		mkdirSync(join(dir, "tasks", id), { recursive: true, mode: 0o700 });
+		const release = lockCleanup(dir, runner, tasks, task);
 		try {
-			release = acquire(join(dir, "tasks", id, "run.lock"), 0);
-		} catch (error) {
-			if (!(error instanceof Held)) throw error;
-			throw new Refusal(`a process holds the run lock of task ${id}, as a run of it does; ${kept}`);
-		}
-		try {
-			const now = look(runner, checkout);
-			if (typeof now === "string") throw new Refusal(`worktree ${checkout} cannot be read: ${now}; ${kept}`);
-			if (now.at.branch !== branch)
-				throw new Refusal(
-					`worktree ${checkout} is on branch ${now.at.branch}, not on ${branch}, the task's branch: commits made there may be on no branch that is kept; ${kept}`,
-				);
-			const lost = [...now.changes];
-			if (attachedCheckouts.has(checkout)) {
-				const ignored = runner.exec("git", IGNORED, { cwd: checkout });
-				if (ignored.code !== 0)
-					throw new Refusal(
-						`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
-					);
-				lost.push(
-					...ignored.stdout
-						.split("\0")
-						.flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
-				);
-			}
-			if (lost.length > 0)
-				throw new Refusal(
-					[
-						`worktree ${checkout} holds changes or files that are in no commit, which a removal would lose; ${kept}. \`git status --ignored\` lists:`,
-						...lost.slice(0, LISTED).map((line) => line.slice(0, 300)),
-						...(lost.length > LISTED ? [`and ${lost.length - LISTED} more`] : []),
-					].join("\n"),
-				);
+			const now = removableCheckout(runner, checkout, branch, attachedCheckouts, kept);
 			const removed = runner.exec("git", ["worktree", "remove", checkout], { cwd: repo });
 			if (removed.code !== 0) {
 				const said = `git did not remove worktree ${checkout}, and a removal is never forced: ${removed.stderr.trim()}`;
@@ -2710,15 +2736,11 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 			if (current.state === "REPORTED")
 				throw new Refusal(`forge rejected the merge of PR #${pr}; task ${id} is now REPORTED`);
 		}
-		const result = recordMerge(
-			dir,
-			runner,
-			by,
-			reserved,
-			taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false })?.pr,
-		);
+		const observed = taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false })?.pr;
+		const result = recordMerge(dir, runner, by, reserved, observed);
 		if (result.state !== "MERGED")
 			throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
+		automaticCleanup(dir, runner, repo, by, result, observed);
 		return `task ${id}: MERGED PR #${gate.pr} at ${result.mergeCommit}`;
 	} finally {
 		release();
@@ -2782,10 +2804,11 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 	const { base, head } = task.pr!;
 	const rules = readForge(() => forge.branchRules(repo, base));
 	const remote = taskPullRequest(forge, repo, head, {
-		pinned: gated?.pr,
+		pinned: task.gated?.pr,
 		sources: !!rules?.checkSources?.length,
 		attempts: false,
 	});
+	if (task.state === "MERGED") return { task, line: `PR #${task.gated!.pr}: recorded merged`, pr: remote?.pr };
 	if (task.mergeIntent) {
 		const { pr, head, method } = task.mergeIntent;
 		const observed = remote?.pr;
@@ -2798,6 +2821,7 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 					: "outcome unknown";
 		return {
 			task: current,
+			pr: observed,
 			line:
 				current.state === "MERGED"
 					? `PR #${pr}: merged`
@@ -2828,6 +2852,130 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 	return { task, line: `PR #${remote.number}: CI ${ci}; mergeability ${remote.pr.mergeable}` };
 }
 
+function cleanupWorktrees(runner: Runner, repo: string): string[][] {
+	const listed = runner.exec("git", ["worktree", "list", "--porcelain", "-z"], { cwd: repo });
+	if (listed.code !== 0 || !listed.stdout.startsWith("worktree ") || !listed.stdout.endsWith("\0\0"))
+		throw new Refusal("git worktrees cannot be listed");
+	return listed.stdout
+		.slice(0, -2)
+		.split("\0\0")
+		.map((entry) => entry.split("\0"));
+}
+
+function cleanupTip(runner: Runner, repo: string, ref: string): string | undefined {
+	const found = runner.exec("git", ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", ref], {
+		cwd: repo,
+	});
+	if (found.code !== 0 || found.stderr.trim()) throw new Refusal("local branch tip cannot be read");
+	const line = found.stdout.split("\n").find((entry) => entry.startsWith(`${ref}\0`));
+	if (!line) return undefined;
+	const [, tip, symref] = line.split("\0");
+	if (!tip || symref !== "") throw new Refusal("local branch tip is not a direct ref");
+	return tip;
+}
+
+function automaticCleanup(
+	dir: string,
+	runner: Runner,
+	repo: string,
+	by: Chief,
+	snapshot: Task,
+	pr?: PullRequest,
+): { task: Task; cleanupLine?: string; worktreeGone?: boolean } {
+	const { id, checkout, branch, base, gated } = snapshot;
+	if (!checkout || !branch || !ownWorktree(snapshot.landing) || snapshot.worktree !== "made")
+		return { task: snapshot, cleanupLine: undefined };
+	let worktreeGone = false;
+	const refuse = (reason: string) => ({
+		task: snapshot,
+		cleanupLine: `${worktreeGone ? "worktree removed; local branch was kept" : "kept"}: ${reason}`,
+		worktreeGone,
+	});
+	if (snapshot.state !== "MERGED" && snapshot.state !== "DROPPED") return { task: snapshot, cleanupLine: undefined };
+	if (snapshot.state === "MERGED") {
+		if (!pr) return refuse("merged PR cannot be read");
+		if (pr.state !== "MERGED" || !matchingMergePr(snapshot, pr) || pr.mergeCommit !== snapshot.mergeCommit)
+			return refuse("forge does not confirm the recorded merge");
+	}
+	const expected = snapshot.state === "MERGED" ? gated?.head : base;
+	if (!expected || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
+		return refuse("expected branch tip cannot be read");
+	const ref = `refs/heads/${branch}`;
+	const tipMismatch =
+		snapshot.state === "DROPPED"
+			? "dropped branch tip differs from its base"
+			: "local branch tip differs from the merged PR head";
+	const update = (finish: boolean) =>
+		commit(dir, runner, by, (tasks, _lease, attachedCheckouts) => {
+			const task = tasks.get(id)!;
+			if (
+				task.state !== snapshot.state ||
+				task.run !== snapshot.run ||
+				task.worktree !== "made" ||
+				task.checkout !== checkout ||
+				task.branch !== branch ||
+				task.base !== base ||
+				task.mergeCommit !== snapshot.mergeCommit ||
+				task.gated?.head !== gated?.head ||
+				task.gated?.pr !== gated?.pr
+			)
+				return undefined;
+			if (checkout === repo) throw new Refusal("the task checkout is the main checkout");
+			const release = lockCleanup(dir, runner, tasks, task);
+			try {
+				const [main, ...linked] = cleanupWorktrees(runner, repo);
+				if (main[0] === `worktree ${checkout}`) throw new Refusal("the task checkout is the main checkout");
+				const registered = linked.find((entry) => entry[0] === `worktree ${checkout}`);
+				worktreeGone =
+					task.autoCleanup === "started" && !registered && !lstatSync(checkout, { throwIfNoEntry: false });
+				if (!worktreeGone && !registered?.includes(`branch ${ref}`))
+					throw new Refusal("the task worktree is not registered on its branch");
+				const tip = cleanupTip(runner, repo, ref);
+				if (tip === undefined && !worktreeGone) throw new Refusal("local branch tip cannot be read");
+				if (tip !== undefined && tip !== expected) throw new Refusal(tipMismatch);
+				if (!worktreeGone) {
+					const now = removableCheckout(runner, checkout, branch, attachedCheckouts, "nothing was removed");
+					if (now.at.commit !== expected) throw new Refusal(tipMismatch);
+				}
+				if (tip !== undefined && task.state === "DROPPED") {
+					const shared = runner.exec(
+						"git",
+						["for-each-ref", "--format=%(refname)", `--contains=${expected}`, "refs/heads", "refs/tags"],
+						{ cwd: repo },
+					);
+					if (shared.code !== 0 || !shared.stdout.split("\n").some((name) => name && name !== ref))
+						throw new Refusal(
+							"dropped branch base is not known to be reachable from another local branch or tag",
+						);
+				}
+				if (!finish) return task.autoCleanup === "started" ? undefined : { type: "auto-cleanup-started", task: id };
+				if (task.autoCleanup !== "started") return undefined;
+				if (!worktreeGone) {
+					const removed = runner.exec("git", ["worktree", "remove", checkout], { cwd: repo });
+					if (removed.code !== 0) throw new Refusal(`git did not remove the worktree: ${removed.stderr.trim()}`);
+					worktreeGone = true;
+				}
+				rmSync(join(dir, "tasks", id, "scratch"), { recursive: true, force: true });
+				if (tip !== undefined) {
+					if (cleanupWorktrees(runner, repo).some((entry) => entry.includes(`branch ${ref}`)))
+						throw new Refusal("the branch is checked out in another worktree");
+					const deleted = runner.exec("git", ["update-ref", "--no-deref", "-d", ref, expected], { cwd: repo });
+					if (deleted.code !== 0) throw new Refusal(deleted.stderr.trim());
+				}
+				return { type: "auto-cleaned", task: id };
+			} finally {
+				release();
+			}
+		}).get(id)!;
+	try {
+		const pending = snapshot.autoCleanup === "started" ? snapshot : update(false);
+		return { task: pending.autoCleanup === "started" ? update(true) : pending, cleanupLine: undefined };
+	} catch (error) {
+		if (!(error instanceof Refusal)) throw error;
+		return refuse(error.message);
+	}
+}
+
 function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	if (argv.length > 1 || (argv.length === 1 && argv[0] !== "--all"))
 		throw new Refusal("status takes nothing or --all; usage: chief.ts status [--all]");
@@ -2850,21 +2998,24 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	const history = (task: Task) => FINISHED.includes(task.state);
 	const listed = [...tasks.values()]
 		.filter((task) => all || !history(task) || task.worktree === "made")
-		.map((task) => (task.pr ? prStatus(dir, runner, repo, by, task) : { task, line: undefined }));
+		.map((task) => (task.pr ? prStatus(dir, runner, repo, by, task) : { task, line: undefined, pr: undefined }))
+		.map(({ task, line, pr }) => ({ line, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
 	if (listed.length === 0)
 		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
 		...settingsLines,
 		...listed
 			.sort((a, b) => Number(waitsOnUser(b.task)) - Number(waitsOnUser(a.task)))
-			.flatMap(({ task, line }) => [
+			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
 				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
 				...(task.mergeCommit ? [`  merge commit ${task.mergeCommit}`] : []),
 				...(overdue(task, now) ? [`  ${late(task)}`] : []),
-				...(task.worktree === "made"
+				...(task.worktree === "made" && !worktreeGone
 					? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]
 					: []),
+				...(task.autoCleanup === "done" ? ["  automatic cleanup: worktree and local branch removed"] : []),
+				...(cleanupLine?.split("\n").map((line, i) => `  ${i === 0 ? "automatic cleanup: " : ""}${line}`) ?? []),
 				...(task.detail?.split("\n").map((line) => `  ${line}`) ?? []),
 				...(task.request
 					? [
