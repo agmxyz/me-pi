@@ -1412,7 +1412,8 @@ function onRemote(runner: Runner, cwd: string, branch: string): boolean {
 }
 
 function branchName(runner: Runner, cwd: string, name: string, what: string): void {
-	if (name.startsWith("-") || runner.exec("git", ["check-ref-format", `refs/heads/${name}`], { cwd }).code !== 0)
+	const refused = name.startsWith("-") || name === "HEAD";
+	if (refused || runner.exec("git", ["check-ref-format", `refs/heads/${name}`], { cwd }).code !== 0)
 		throw new Refusal(`${what}${name} is not a valid branch name`);
 }
 

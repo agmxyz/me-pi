@@ -6417,6 +6417,8 @@ test("pr landing: add refuses a branch name git would expand, and a head branch 
 		/not a valid branch name/,
 	);
 	assert.match(r.run("base", "@{-1}").out, /not a valid branch name/);
+	assert.match(r.run("base", "HEAD").out, /^refused: HEAD is not a valid branch name/);
+	assert.equal(r.remoteTip("HEAD"), undefined);
 	assert.deepEqual(r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--base", "spec", "--head", "main"), {
 		code: 1,
 		out: "refused: head branch main is the default branch of remote origin: a PR needs a branch of its own",
@@ -6424,7 +6426,7 @@ test("pr landing: add refuses a branch name git would expand, and a head branch 
 	assert.equal(r.events().length, 0);
 });
 
-test("pr landing: a launch whose fetch fails makes no worktree, and a retry cuts it once the remote answers", () => {
+test("pr landing: a launch that cannot read or fetch the remote makes no worktree, and a retry cuts it once the remote answers", () => {
 	const r = remoteRepo();
 	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
 	const moved = `${r.origin}.away`;
@@ -6437,6 +6439,17 @@ test("pr landing: a launch whose fetch fails makes no worktree, and a retry cuts
 		["task-added"],
 	);
 	renameSync(moved, r.origin);
+	const exec = r.runner.exec;
+	r.runner.exec = (cmd, args, options) =>
+		cmd === "git" && args[0] === "fetch"
+			? { code: 128, stdout: "", stderr: "fetch broke" }
+			: exec(cmd, args, options);
+	assert.deepEqual(r.run("launch", "t", "--model", "m"), {
+		code: 1,
+		out: "refused: git fetch on remote origin failed: fetch broke",
+	});
+	assert.equal(existsSync(join(`${r.repo}.worktrees`, "t")), false);
+	r.runner.exec = exec;
 	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
 	assert.equal(existsSync(join(`${r.repo}.worktrees`, "t")), true);
 });
