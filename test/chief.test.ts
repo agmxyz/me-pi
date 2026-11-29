@@ -251,7 +251,7 @@ test("repository ignore file ignores a dependency-directory symlink without loca
 	assert.match(result.stdout, /^\.gitignore:/);
 });
 
-function setupGitRepo(timeout?: number) {
+function setupGitRepo(timeout?: number, path?: string) {
 	const g = gitRepo();
 	const git = (...args: string[]) => spawnSync("git", args, { cwd: g.repo, env: g.env, encoding: "utf8" });
 	assert.equal(
@@ -266,7 +266,12 @@ function setupGitRepo(timeout?: number) {
 				const out = spawnSync(cmd, args, { cwd: options?.cwd, env: g.env, encoding: "utf8" });
 				return { code: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
 			}
-			return systemRunner.exec(cmd, args, cmd === "sh" && timeout !== undefined ? { ...options, timeout } : options);
+			if (cmd !== "sh") return systemRunner.exec(cmd, args, options);
+			return systemRunner.exec(cmd, args, {
+				...options,
+				...(timeout === undefined ? {} : { timeout }),
+				...(path === undefined ? {} : { env: { ...options?.env, PATH: path } }),
+			});
 		},
 	};
 	assert.equal(main(["--session", "s", "claim"], runner, g.repo).code, 0);
@@ -313,6 +318,28 @@ test("setup times out when its shell exits before a background child", () => {
 	assertProcessGone(pid);
 	assert.equal(existsSync(join(`${g.repo}.worktrees`, "background")), true);
 	assert.equal(g.git("rev-parse", "--verify", "refs/heads/background").status, 0);
+});
+
+test("setup fails in bounded time after its deadline when the group probe never answers", () => {
+	const bin = mkdtempSync(join(ROOT, "stalled-ps-"));
+	const holder = join(bin, "holder-pid");
+	writeFileSync(join(bin, "ps"), `#!/bin/sh\nsleep 600 &\necho $! > '${holder}'\nexec sleep 600\n`);
+	chmodSync(join(bin, "ps"), 0o755);
+	const g = setupGitRepo(300, `${bin}${delimiter}${process.env.PATH}`);
+	const { run } = g;
+	assert.equal(run("add", "stalled", "--landing", "branch", "--brief", g.brief).code, 0);
+	const pidfile = join(g.state, "stalled-pid");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; wait` }),
+	);
+	const started = Date.now();
+	assert.match(run("launch", "stalled", "--model", "m").out, /setup command failed \(exit 124\)/);
+	assert.ok(Date.now() - started < 10_000, `setup took ${Date.now() - started} ms`);
+	assertProcessGone(Number(readFileSync(pidfile, "utf8")));
+	assert.equal(existsSync(join(`${g.repo}.worktrees`, "stalled")), true);
+	assert.equal(g.git("rev-parse", "--verify", "refs/heads/stalled").status, 0);
+	process.kill(Number(readFileSync(holder, "utf8")), "SIGKILL");
 });
 
 test("real setup gets worktree cwd and main checkout environment and handles large output", () => {
