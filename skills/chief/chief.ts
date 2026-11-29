@@ -5,11 +5,13 @@ import {
 	chmodSync,
 	closeSync,
 	existsSync,
+	fstatSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
 	readlinkSync,
+	readSync,
 	realpathSync,
 	renameSync,
 	truncateSync,
@@ -32,7 +34,7 @@ export interface Runner {
 	exec(
 		cmd: string,
 		args: string[],
-		options?: { cwd?: string; env?: Record<string, string>; timeout?: number },
+		options?: { cwd?: string; env?: Record<string, string>; timeout?: number; output?: string },
 	): Result;
 	startWrapper(dir: string, task: string, run: number, checkout: string): number;
 	groupExists(pgid: number): boolean;
@@ -621,6 +623,21 @@ const SQLITE_BUSY = 5;
 
 function writePrivate(path: string, text: string): void {
 	writeFileSync(path, text, { mode: 0o600 });
+}
+
+function setupFailure(message: string, output: string | undefined, fallback = ""): Error {
+	if (output === undefined) return new Error(message);
+	const fd = openSync(output, "r");
+	let tail: string;
+	try {
+		const size = fstatSync(fd).size;
+		const bytes = Buffer.alloc(Math.min(size, 2000));
+		readSync(fd, bytes, 0, bytes.length, size - bytes.length);
+		tail = bytes.toString("utf8").trim();
+	} finally {
+		closeSync(fd);
+	}
+	return new Error(`${message}; output ${output}: ${tail || fallback.trim().slice(-2000)}`);
 }
 
 function places(runner: Runner, cwd: string) {
@@ -1491,20 +1508,27 @@ function start(
 				return undefined;
 			});
 			const setup = config(dir).setupCommand;
-			if (setup !== undefined) {
+			const output = setup === undefined ? undefined : join(dir, "tasks", id, `setup-${task.run}.log`);
+			if (setup !== undefined && output !== undefined) {
+				writePrivate(output, "");
 				const result = runner.exec("sh", ["-c", setup], {
 					cwd: task.checkout,
 					env: { CHIEF_MAIN_CHECKOUT: repo },
 					timeout: 900_000,
+					output,
 				});
 				if (result.code !== 0)
-					throw new Error(`setup command failed (exit ${result.code}): ${result.stderr.trim().slice(-2000)}`);
+					throw setupFailure(`setup command failed (exit ${result.code})`, output, result.stderr);
 			}
 			const after = look(runner, task.checkout!);
-			if (typeof after === "string") throw new Error(`setup checkout cannot be read: ${after}`);
+			if (typeof after === "string") throw setupFailure(`setup checkout cannot be read: ${after}`, output);
 			if (after.at.branch !== task.branch || after.at.commit !== task.base)
-				throw new Error(`setup changed the worktree branch or commit: ${after.at.branch} at ${after.at.commit}`);
-			if (after.changes.length) throw new Error(`setup left the worktree dirty: ${after.changes.join(", ")}`);
+				throw setupFailure(
+					`setup changed the worktree branch or commit: ${after.at.branch} at ${after.at.commit}`,
+					output,
+				);
+			if (after.changes.length)
+				throw setupFailure(`setup left the worktree dirty: ${after.changes.join(", ")}`, output);
 			commit(dir, runner, by, (tasks) => {
 				const now = tasks.get(id)!;
 				if (now.state !== "LAUNCHING" || now.run !== task.run)
@@ -2231,6 +2255,43 @@ export const systemRunner: Runner = {
 	now: () => new Date(),
 	exec(cmd, args, options) {
 		const env = options?.env && { ...process.env, ...options.env };
+		if (options?.output !== undefined) {
+			const fd = openSync(options.output, "a", 0o600);
+			try {
+				const supervisor = `
+const { spawn, execFile } = require('node:child_process');
+const [command, args, timeout] = JSON.parse(process.argv[1]);
+const child = spawn(command, args, { detached: true, stdio: ['ignore', 1, 2] });
+let expired = false, ended = false, status = 1, checking = false;
+const kill = () => { if (!child.pid) return; try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; } };
+const timer = setTimeout(() => { expired = true; kill(); }, timeout);
+const poll = setInterval(() => {
+  if (!ended || checking) return;
+  checking = true;
+  execFile('ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' }, (error, rows) => {
+    checking = false;
+    if (error) { console.error(error.message); kill(); clearTimeout(timer); clearInterval(poll); process.exitCode = 1; return; }
+    const live = rows.split('\\n').some(row => { const [group, state] = row.trim().split(/\\s+/); return Number(group) === child.pid && state && !state.startsWith('Z'); });
+    if (!live) { clearTimeout(timer); clearInterval(poll); process.exitCode = expired ? 124 : status; }
+  });
+}, 25);
+child.on('error', error => { console.error(error.message); ended = true; });
+child.on('close', code => { ended = true; status = code ?? 1; });`;
+				const result = spawnSync(
+					process.execPath,
+					["-e", supervisor, JSON.stringify([cmd, args, options.timeout])],
+					{
+						cwd: options.cwd,
+						env,
+						stdio: ["ignore", fd, fd],
+					},
+				);
+				if (result.error) throw result.error;
+				return { code: result.status ?? 1, stdout: "", stderr: "" };
+			} finally {
+				closeSync(fd);
+			}
+		}
 		const result = spawnSync(cmd, args, { cwd: options?.cwd, env, timeout: options?.timeout, encoding: "utf8" });
 		if (result.error) {
 			const missing = (result.error as NodeJS.ErrnoException).code === "ENOENT";

@@ -100,6 +100,26 @@ test("config live cap overrides the default and is read for each command", () =>
 	assert.equal(f.run("launch", "c", "--model", "m").code, 0);
 });
 
+test("config without liveCap retains the default capacity", () => {
+	const f = fixture();
+	launched(f, ["a", "b", "c", "d"]);
+	f.add("e");
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	assert.match(f.run("launch", "e", "--model", "m").out, /at most 4 run at once/);
+});
+
+test("config without setupCommand does not run setup", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "no-setup", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ liveCap: 2 }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		assert.notEqual(cmd, "sh");
+		return exec(cmd, args, options);
+	};
+	assert.equal(f.run("launch", "no-setup", "--model", "m").code, 0);
+});
+
 test("invalid config names the offending key and defaults are omitted from status", () => {
 	const f = fixture();
 	f.add("config");
@@ -194,7 +214,9 @@ test("setup that leaves an untracked file fails and names it", () => {
 		}
 		return exec(cmd, args, options);
 	};
-	assert.match(f.run("launch", "dirty", "--model", "m").out, /unwanted\.txt/);
+	const failure = f.run("launch", "dirty", "--model", "m");
+	assert.match(failure.out, /unwanted\.txt/);
+	assert.match(failure.out, /setup-1\.log/);
 	assert.equal(f.wrappers.length, 0);
 	assert.match(f.run("round", "dirty").out, /unwanted\.txt/);
 });
@@ -227,6 +249,107 @@ test("repository ignore file ignores a dependency-directory symlink without loca
 	});
 	assert.equal(result.status, 0);
 	assert.match(result.stdout, /^\.gitignore:/);
+});
+
+function setupGitRepo(timeout?: number) {
+	const g = gitRepo();
+	const git = (...args: string[]) => spawnSync("git", args, { cwd: g.repo, env: g.env, encoding: "utf8" });
+	assert.equal(
+		git("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "base").status,
+		0,
+	);
+	const runner: Runner = {
+		...systemRunner,
+		startWrapper: () => process.pid,
+		exec: (cmd, args, options) => {
+			if (cmd === "git") {
+				const out = spawnSync(cmd, args, { cwd: options?.cwd, env: g.env, encoding: "utf8" });
+				return { code: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
+			}
+			return systemRunner.exec(cmd, args, cmd === "sh" && timeout !== undefined ? { ...options, timeout } : options);
+		},
+	};
+	assert.equal(main(["--session", "s", "claim"], runner, g.repo).code, 0);
+	const run = (...args: string[]) => main(["--session", "s", "--generation", "1", ...args], runner, g.repo);
+	return { ...g, git, run };
+}
+
+function assertProcessGone(pid: number) {
+	const out = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+	assert.ok(
+		out.status === 1 || (out.status === 0 && out.stdout.trim().startsWith("Z")),
+		`process ${pid} remains live or ps failed: ${out.stderr} ${out.stdout}`,
+	);
+}
+
+test("setup timeout kills its real process group and retains the branch and worktree", () => {
+	const g = setupGitRepo(300);
+	const { run } = g;
+	assert.equal(run("add", "timeout", "--landing", "branch", "--brief", g.brief).code, 0);
+	const pidfile = join(g.state, "child-pid");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; wait` }),
+	);
+	const result = run("launch", "timeout", "--model", "m");
+	assert.match(result.out, /setup command failed \(exit 124\)/);
+	const pid = Number(readFileSync(pidfile, "utf8"));
+	assertProcessGone(pid);
+	assert.equal(existsSync(join(`${g.repo}.worktrees`, "timeout")), true);
+	assert.equal(g.git("rev-parse", "--verify", "refs/heads/timeout").status, 0);
+});
+
+test("setup times out when its shell exits before a background child", () => {
+	const g = setupGitRepo(300);
+	const { run } = g;
+	assert.equal(run("add", "background", "--landing", "branch", "--brief", g.brief).code, 0);
+	const pidfile = join(g.state, "background-pid");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; exit 0` }),
+	);
+	assert.match(run("launch", "background", "--model", "m").out, /setup command failed \(exit 124\)/);
+	const pid = Number(readFileSync(pidfile, "utf8"));
+	assertProcessGone(pid);
+	assert.equal(existsSync(join(`${g.repo}.worktrees`, "background")), true);
+	assert.equal(g.git("rev-parse", "--verify", "refs/heads/background").status, 0);
+});
+
+test("real setup gets worktree cwd and main checkout environment and handles large output", () => {
+	const g = setupGitRepo();
+	const { run } = g;
+	assert.equal(run("add", "realsetup", "--landing", "branch", "--brief", g.brief).code, 0);
+	const evidence = join(g.state, "setup-evidence");
+	writeFileSync(
+		join(g.state, "config.json"),
+		JSON.stringify({
+			setupCommand: `printf '%s\\n%s\\n' "$PWD" "$CHIEF_MAIN_CHECKOUT" > '${evidence}'; head -c 1200000 /dev/zero`,
+		}),
+	);
+	assert.equal(run("launch", "realsetup", "--model", "m").code, 0);
+	assert.deepEqual(readFileSync(evidence, "utf8").trim().split("\n"), [
+		join(`${g.repo}.worktrees`, "realsetup"),
+		g.repo,
+	]);
+	assert.equal(statSync(join(g.state, "tasks", "realsetup", "setup-1.log")).size, 1200000);
+});
+
+test("a failing setup names its output file and quotes its bounded tail", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "output", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "fail" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			writeFileSync(options!.output!, `${"x".repeat(3000)}\nlast line`);
+			return { code: 4, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	const result = f.run("launch", "output", "--model", "m");
+	assert.match(result.out, /setup-1\.log/);
+	assert.match(result.out, /last line/);
+	assert.ok(result.out.length < 2200);
 });
 
 test("the chief skill leaves its config to the user", () => {
