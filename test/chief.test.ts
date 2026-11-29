@@ -6826,6 +6826,7 @@ function reportedForGate(base = "main") {
 		body: "Closes #12\nCloses #13",
 		files: [],
 		mergeCommit: null,
+		mergedAt: new Date(r.runner.now().getTime() + 1000).toISOString(),
 		checks: [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS", attempt: 2 }],
 	};
 	assert.ok(r.runner.forge);
@@ -7612,3 +7613,275 @@ test("a protected merge refuses an origin added after a gate that had none", { t
 	assert.match(result.out, /origin changed since gate/);
 	assert.ok(!r.events().some((event) => event.type === "merge-intent"));
 });
+
+test("status records a hand merge with the forge commit exactly once", { timeout: 5000 }, (t) => {
+	const r = reportedForGate();
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+	for (let i = 0; i < 2; i++) {
+		const status = r.run("status");
+		t.diagnostic(status.out);
+		assert.match(status.out, /^t: MERGED /m);
+		assert.ok(status.out.includes(`merge commit ${mergeSha}`));
+	}
+	assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
+});
+
+test("status records and marks a hand merge into a different base", { timeout: 5000 }, (t) => {
+	const r = reportedForGate();
+	assert.equal(r.gate().code, 0);
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha, base: "other" });
+	const status = r.run("status");
+	t.diagnostic(status.out);
+	assert.match(status.out, /^t: MERGED /m);
+	assert.match(status.out, /PR #42: merged into other \(not the task's base\)/);
+	assert.deepEqual(r.events().at(-1).hand, { pr: 42, base: "other", onTaskBase: false });
+});
+
+test("status shows a hand close without ending the task", { timeout: 5000 }, (t) => {
+	const r = reportedForGate();
+	const before = r.events();
+	r.pr.state = "CLOSED";
+	const status = r.run("status");
+	t.diagnostic(status.out);
+	assert.match(status.out, /^t: REPORTED /m);
+	assert.match(status.out, /PR #42: closed without merging/);
+	assert.deepEqual(r.events(), before);
+});
+
+test("status observes a hand merge during a live run and finalises after it ends", { timeout: 5000 }, (t) => {
+	const r = reportedForGate();
+	const round = r.run("round", "t", "--message", r.brief);
+	assert.equal(round.code, 0, round.out);
+	const log = join(r.state, "events.jsonl");
+	const owner = { pid: 987654, start: "fake start" };
+	appendFileSync(
+		log,
+		`${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", task: "t", type: "run-started", run: 2, wrapper: owner, pi: owner })}\n`,
+	);
+	const exec = r.runner.exec;
+	r.runner.exec = (cmd, args, opts) =>
+		cmd === "ps" && args.includes("pgid=")
+			? { code: 0, stdout: "987654 987654 1 S fake start\n", stderr: "" }
+			: exec(cmd, args, opts);
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+	const status = r.run("status");
+	t.diagnostic(status.out);
+	assert.match(status.out, /^t: RUNNING /m);
+	assert.match(status.out, /PR #42: hand merge observed into main/);
+	assert.equal(r.events().at(-1).type, "hand-merge-observed");
+	assert.match(r.run("status").out, /^t: RUNNING /m);
+	assert.equal(r.events().filter((e) => e.type === "hand-merge-observed").length, 1);
+	r.runner.exec = exec;
+	completePrRun(r, 2, "DONE");
+	assert.equal(r.events().filter((e) => e.type === "merged").length, 0);
+	assert.match(r.run("status").out, /^t: MERGED /m);
+});
+
+test("status waits for stopping to finish before finalising an observed merge", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+	const owner = { pid: 987654, start: "fake start" };
+	for (const event of [{ type: "run-started", run: 2, wrapper: owner, pi: owner }, { type: "cancel" }])
+		appendFileSync(
+			join(r.state, "events.jsonl"),
+			`${JSON.stringify({ ...event, at: r.runner.now().toISOString(), task: "t" })}\n`,
+		);
+	const exec = r.runner.exec;
+	r.runner.groupExists = () => false;
+	r.runner.kill = () => assert.fail("status must not signal a stopping run");
+	r.runner.exec = (cmd, args, opts) =>
+		cmd === "ps" && args.includes("pgid=")
+			? { code: 0, stdout: "987654 987654 1 S fake start\n", stderr: "" }
+			: exec(cmd, args, opts);
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+	const status = r.run("status");
+	assert.match(status.out, /^t: STOPPING /m);
+	assert.match(status.out, /hand merge observed/);
+	r.runner.exec = exec;
+	assert.match(r.run("status").out, /^t: MERGED /m);
+	assert.deepEqual(
+		r
+			.events()
+			.slice(-3)
+			.map((e) => e.type),
+		["hand-merge-observed", "stopped", "merged"],
+	);
+});
+
+test("status observes a hand merge while attached and finalises after detach", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	r.runner.hasTerminal = () => true;
+	r.runner.openSession = () => {
+		Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+		const status = r.run("status");
+		assert.match(status.out, /^t: ATTACHED /m);
+		assert.match(status.out, /PR #42: hand merge observed into main/);
+		assert.equal(r.events().at(-1).type, "hand-merge-observed");
+		return 0;
+	};
+	assert.match(main(["attach", "t"], r.runner, r.repo).out, /detached.*REPORTED/);
+	assert.equal(r.events().filter((e) => e.type === "merged").length, 0);
+	r.pr.mergeCommit = "b".repeat(40);
+	assert.match(r.run("status").out, /hand merge observation not confirmed/);
+	assert.equal(r.events().filter((e) => e.type === "merged").length, 0);
+	r.pr.mergeCommit = mergeSha;
+	assert.match(r.run("status").out, /^t: MERGED /m);
+});
+
+test("status clears a pending request on hand merge", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	assert.equal(r.run("request", "t", "--action=publish", "--target=artifact", "--reason=needed").code, 0);
+	assert.match(r.run("status").out, /approval requested/);
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+	for (let i = 0; i < 2; i++) {
+		const status = r.run("status");
+		assert.match(status.out, /^t: MERGED /m);
+		assert.doesNotMatch(status.out, /approval requested/);
+	}
+});
+
+test("status records no hand merge when the forge is unavailable or omits the merge commit", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	assert.equal(r.gate().code, 0);
+	const before = r.events();
+	r.forge.pullRequest = () => {
+		throw new ForgeUnavailable("offline");
+	};
+	assert.match(r.run("status").out, /PR unknown: CI unknown; mergeability unknown/);
+	assert.deepEqual(r.events(), before);
+	r.forge.pullRequest = () => r.pr;
+	Object.assign(r.pr, { state: "MERGED", head: "b".repeat(40) });
+	assert.match(r.run("status").out, /PR #42: merge outcome unknown/);
+	assert.deepEqual(r.events(), before);
+});
+
+test("status reconciles a retargeted hand merge once when an intent is pending", { timeout: 5000 }, () => {
+	const r = readyToMerge();
+	r.forge.mergePullRequest = () => {
+		throw new ForgeUnavailable("timed out");
+	};
+	assert.match(r.run("merge", "t").out, /outcome unknown; intent pending/);
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha, base: "main" });
+	assert.match(r.run("status").out, /PR #42: merged into main \(not the task's base\)/);
+	assert.match(r.run("status").out, /^t: MERGED /m);
+	assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
+});
+
+test("status records no hand merge from an ambiguous branch lookup", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	const before = r.events();
+	r.forge.findPullRequest = (_repo, _head, options) => {
+		if (options?.unique) throw new ForgeUnavailable("multiple pull requests");
+		return 42;
+	};
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+	assert.match(r.run("status").out, /PR unknown: CI unknown; mergeability unknown/);
+	assert.deepEqual(r.events(), before);
+	r.pr.state = "OPEN";
+	assert.match(r.run("status").out, /PR #42: CI passed; mergeability MERGEABLE/);
+	assert.deepEqual(r.events(), before);
+});
+
+test("status does not take an old merged PR on a reused head branch as this task's merge", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	const before = r.events();
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha, mergedAt: "2000-01-01T00:00:00Z" });
+	assert.match(r.run("status").out, /^t: REPORTED /m);
+	assert.deepEqual(r.events(), before);
+});
+
+test("status leaves a merge intent created during its forge read to the next status", { timeout: 5000 }, () => {
+	const r = readyToMerge();
+	r.forge.mergePullRequest = () => {
+		throw new ForgeUnavailable("timed out");
+	};
+	r.forge.pullRequest = () => {
+		r.forge.pullRequest = () => r.pr;
+		assert.match(r.run("merge", "t").out, /outcome unknown; intent pending/);
+		Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+		return r.pr;
+	};
+	assert.match(r.run("status").out, /^t: GATED /m);
+	assert.equal(r.events().filter((e) => e.type === "merged").length, 0);
+	assert.match(r.run("status").out, /^t: MERGED /m);
+	assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
+});
+
+test(
+	"status finalises an observed hand merge only when its head holds the checkout's commit",
+	{ timeout: 5000 },
+	(t) => {
+		const r = reportedForGate();
+		assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+		const owner = { pid: 987654, start: "fake start" };
+		appendFileSync(
+			join(r.state, "events.jsonl"),
+			`${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", task: "t", type: "run-started", run: 2, wrapper: owner, pi: owner })}\n`,
+		);
+		const exec = r.runner.exec;
+		r.runner.exec = (cmd, args, opts) =>
+			cmd === "ps" && args.includes("pgid=")
+				? { code: 0, stdout: "987654 987654 1 S fake start\n", stderr: "" }
+				: exec(cmd, args, opts);
+		Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+		assert.match(r.run("status").out, /hand merge observed into main/);
+		r.runner.exec = exec;
+		r.gitIn(r.checkout, "commit", "-q", "--allow-empty", "-m", "later change");
+		completePrRun(r, 2, "DONE");
+		const status = r.run("status");
+		t.diagnostic(status.out);
+		assert.match(status.out, /^t: REPORTED /m);
+		assert.ok(
+			status.out.includes(`PR #42: merged at ${r.head}, not confirmed to hold the checkout's work; not recorded`),
+		);
+		assert.equal(r.events().filter((e) => e.type === "merged").length, 0);
+		r.pr.head = r.gitIn(r.checkout, "rev-parse", "HEAD");
+		assert.match(r.run("status").out, /^t: MERGED /m);
+	},
+);
+
+test("status records no hand merge that lacks the checkout's later or uncommitted work", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	const before = r.events();
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+	writeFileSync(join(r.checkout, "draft.txt"), "unsaved\n");
+	assert.match(r.run("status").out, /not confirmed to hold the checkout's work; not recorded/);
+	assert.deepEqual(r.events(), before);
+	r.gitIn(r.checkout, "add", "draft.txt");
+	r.gitIn(r.checkout, "commit", "-q", "-m", "later change");
+	assert.match(r.run("status").out, /not confirmed to hold the checkout's work; not recorded/);
+	assert.deepEqual(r.events(), before);
+	r.gitIn(r.checkout, "switch", "-q", "-c", "elsewhere", r.head);
+	assert.match(r.run("status").out, /not confirmed to hold the checkout's work; not recorded/);
+	assert.deepEqual(r.events(), before);
+	r.gitIn(r.checkout, "switch", "-q", "t");
+	r.gitIn(r.checkout, "reset", "-q", "--hard", r.head);
+	assert.match(r.run("status").out, /^t: MERGED /m);
+});
+
+test(
+	"a hand merge after a user's merge approval clears the request and fast-forwards the main checkout",
+	{ timeout: 5000 },
+	() => {
+		const r = readyToMerge("main");
+		assert.equal(requestMerge(r).code, 0);
+		const { id } = r.events().at(-1);
+		assert.equal(resolveMerge(r, id).code, 0);
+		Object.assign(r.pr, { state: "MERGED", mergeCommit: r.advance("main", "merged by hand") });
+		const status = r.run("status");
+		assert.match(status.out, /^t: MERGED /m);
+		assert.doesNotMatch(status.out, /behind/);
+		assert.equal(JSON.parse(main(["state"], r.runner, r.repo).out).tasks[0].request, undefined);
+		assert.equal(r.gitIn(r.repo, "rev-parse", "HEAD"), r.pr.mergeCommit);
+		assert.deepEqual(
+			r
+				.events()
+				.slice(-2)
+				.map((e) => e.type),
+			["request-resolved", "merged"],
+		);
+		r.forge.mergePullRequest = () => assert.fail("a merged task must not merge again");
+		assert.equal(r.run("merge", "t").code, 1);
+		assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
+	},
+);
