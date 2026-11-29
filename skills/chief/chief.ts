@@ -3050,8 +3050,8 @@ const updatedPr = (task: Task, pr: PullRequest | undefined) =>
 	pr.headBranch === task.pr!.head &&
 	pr.isCrossRepository === false;
 
-function updateLine(task: Task, newHead: string): string {
-	const pr = `PR #${task.gated?.pr ?? task.updateIntent?.pr}`;
+function updateLine(task: Task, number: number, newHead: string): string {
+	const pr = `PR #${number}`;
 	const said = `task ${task.id}: ${pr} was behind base ${task.pr!.base}, which requires it up to date; it was updated to ${newHead} by merging ${task.pr!.base} in, and not merged`;
 	if (task.state === "ASKED(user)") return `${said}; task ${task.id} is now ASKED(user): ${task.detail}`;
 	const worktree =
@@ -3165,7 +3165,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 		}).get(id)!;
 		if (mismatch && update && updatedPr(reserved, remote.pr)) {
 			const after = recordUpdate(dir, runner, repo, by, reserved, remote.pr.head);
-			return updateLine(after, remote.pr.head);
+			return updateLine(after, gate.pr, remote.pr.head);
 		}
 		if (released) throw new Refusal(`task ${id} is now REPORTED: ${reserved.detail}`);
 		if (updating) return updateBranch(dir, runner, repo, by, reserved, forge);
@@ -3219,7 +3219,7 @@ function updateBranch(dir: string, runner: Runner, repo: string, by: Chief, task
 	}
 	if (!updatedPr(task, observed))
 		throw new Refusal(`PR #${pr} update requested; its new head is not yet seen; update intent pending; see status`);
-	return updateLine(recordUpdate(dir, runner, repo, by, task, observed!.head), observed!.head);
+	return updateLine(recordUpdate(dir, runner, repo, by, task, observed!.head), pr, observed!.head);
 }
 
 function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {

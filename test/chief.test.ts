@@ -8499,7 +8499,7 @@ test(
 		assert.equal(result.code, 0, result.out);
 		assert.deepEqual(r.writes, [[r.repo, 42, r.gatedHead]]);
 		assert.notEqual(r.pr.head, r.gatedHead);
-		assert.match(result.out, /not merged/);
+		assert.match(result.out, /^task t: PR #42 was behind base main, which requires it up to date; .* not merged/);
 		assert.ok(result.out.includes(`fast-forwarded to ${r.pr.head}`));
 		const types = r.events().map((e) => e.type);
 		assert.deepEqual(types.slice(-3), ["update-intent", "head-moved", "worktree-fast-forwarded"]);
@@ -8550,6 +8550,7 @@ for (const worktree of ["dirty", "at another commit"] as const) {
 			t.diagnostic(result.out);
 			assert.equal(result.code, 0, result.out);
 			assert.equal(r.writes.length, 1);
+			assert.match(result.out, /^task t: PR #42 was behind/);
 			assert.match(result.out, /left as it is/);
 			assert.match(result.out, /ASKED\(user\)/);
 			assert.deepEqual(
