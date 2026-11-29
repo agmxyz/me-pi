@@ -231,7 +231,14 @@ interface HandMerge {
 }
 
 type ChiefEvent =
-	| ({ at: string; task: string; type: "task-added"; landing: Landing; deadline?: number } & Partial<PrFields>)
+	| ({
+			at: string;
+			task: string;
+			type: "task-added";
+			landing: Landing;
+			deadline?: number;
+			after?: string[];
+	  } & Partial<PrFields>)
 	| ({ at: string; task: string; type: "approval-request" } & ApprovalRequest)
 	| {
 			at: string;
@@ -254,6 +261,7 @@ interface Task {
 	addedAt: string;
 	landing: Landing;
 	pr?: PrFields;
+	after?: string[];
 	state: State;
 	approvals: Approval[];
 	request?: ApprovalRequest;
@@ -718,6 +726,46 @@ function room(tasks: Map<string, Task>, task: Task, checkout: string | undefined
 		);
 }
 
+function comesAfter(tasks: Map<string, Task>, id: string, after: string[]): void {
+	if (after.includes(id)) throw new Refusal(`task ${id} comes after itself, which is a cycle`);
+	const unknown = after.find((other) => !tasks.has(other));
+	if (unknown !== undefined)
+		throw new Refusal(`task ${id} comes after ${unknown}, and there is no task ${unknown}; add it first`);
+}
+
+const mergedElsewhere = (task: Task) => task.state === "MERGED" && task.handMerge?.onTaskBase === false;
+
+const released = (dependency: Task) =>
+	dependency.state === "ACCEPTED" || (dependency.state === "MERGED" && !mergedElsewhere(dependency));
+
+function waitLine(dependency: Task): string {
+	const { id, pr, handMerge } = dependency;
+	if (mergedElsewhere(dependency))
+		return `${id} (MERGED into ${handMerge!.base}, not its base ${pr!.base}, which releases nothing: ask the user)`;
+	if (dependency.state === "DROPPED") return `${id} (DROPPED, which releases nothing: ask the user)`;
+	return `${id} (${label(dependency)}, released when ${pr ? `MERGED into ${pr.base}` : "ACCEPTED"})`;
+}
+
+const waitsFor = (tasks: Map<string, Task>, task: Task) =>
+	(task.after ?? []).map((id) => tasks.get(id)!).filter((dependency) => !released(dependency));
+
+function ordered(tasks: Map<string, Task>, task: Task): void {
+	const waiting = waitsFor(tasks, task);
+	if (waiting.length)
+		throw new Refusal(`task ${task.id} waits for ${waiting.map(waitLine).join(", ")}; nothing was launched`);
+}
+
+function holdsMerges(runner: Runner, repo: string, tasks: Map<string, Task>, task: Task, commit: string): void {
+	for (const dependency of (task.after ?? []).map((id) => tasks.get(id)!)) {
+		const { mergeCommit } = dependency;
+		if (mergeCommit === undefined) continue;
+		if (runner.exec("git", ["merge-base", "--is-ancestor", mergeCommit, commit], { cwd: repo }).code !== 0)
+			throw new Refusal(
+				`task ${task.id} would start from ${commit}, which does not hold merge commit ${mergeCommit} of ${dependency.id} on ${dependency.pr!.base}; nothing was launched`,
+			);
+	}
+}
+
 interface Lease {
 	session: string;
 	generation: number;
@@ -796,11 +844,15 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		const pr = e.landing === "pr" ? prFields(e) : undefined;
 		if (e.landing !== "pr" && (e.base !== undefined || e.head !== undefined || e.issues !== undefined))
 			throw new Refusal(`task ${e.task} has landing ${e.landing}, which takes no base, head branch or issues`);
+		if (e.after !== undefined && !(Array.isArray(e.after) && e.after.every((id) => typeof id === "string")))
+			throw new Refusal(`task ${e.task} must name the tasks it comes after by id`);
+		comesAfter(tasks, e.task, e.after ?? []);
 		tasks.set(e.task, {
 			id: e.task,
 			addedAt: e.at,
 			landing: e.landing,
 			...(pr && { pr }),
+			...(e.after?.length && { after: e.after }),
 			deadline,
 			answered: false,
 			asking: false,
@@ -1720,10 +1772,13 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 	const { task, values, given, lists } = parse(
 		argv,
 		{ landing: "string", brief: "string" },
-		"add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]...",
+		"add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...",
 		["deadline", "base", "head"],
-		["issue"],
+		["issue", "after"],
 	);
+	const after = [...new Set((lists.after ?? []).flatMap((list) => list.split(",")))];
+	const badAfter = after.find((name) => !/^[a-z0-9][a-z0-9-]*$/.test(name));
+	if (badAfter !== undefined) throw new Refusal(`--after ${JSON.stringify(badAfter)} must name a task id`);
 	const deadline =
 		given.deadline === undefined ? undefined : /^\d+$/.test(given.deadline) ? Number(given.deadline) : Number.NaN;
 	if (deadline !== undefined && !isDeadline(deadline))
@@ -1745,10 +1800,18 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 	const dir = stateDir(runner, cwd);
 	commit(dir, runner, by, (tasks) => {
 		if (!tasks.has(task)) {
+			comesAfter(tasks, task, after);
 			mkdirSync(join(dir, "tasks", task), { recursive: true, mode: 0o700 });
 			writePrivate(join(dir, "tasks", task, "brief.md"), brief);
 		}
-		return { type: "task-added", task, landing, ...pr, ...(deadline === undefined ? {} : { deadline }) };
+		return {
+			type: "task-added",
+			task,
+			landing,
+			...pr,
+			...(deadline === undefined ? {} : { deadline }),
+			...(after.length ? { after } : {}),
+		};
 	});
 	return `task ${task}: QUEUED`;
 }
@@ -1969,6 +2032,7 @@ function start(
 		brief = usableBrief(dir, id);
 		const before = tasks.get(id)!;
 		guard(before, type);
+		if (type === "launch") ordered(tasks, before);
 		room(tasks, before, before.checkout, config(dir).liveCap);
 		batchFree();
 		let now: Looked | undefined;
@@ -1980,6 +2044,7 @@ function start(
 		if (before.broken) lost = { ended: before.broken };
 		const found = now === undefined || typeof now === "string" ? undefined : now.at;
 		const event = reserve({ task: before, session: nextSession(before), launcher, brief, found });
+		if (event.type === "launch") holdsMerges(runner, repo, tasks, before, event.as.commit);
 		if (moved === undefined) return lease?.unguarded ? { ...event, guard: GUARD_OFF } : event;
 		if (alreadyAsked(before.finding, before.detail, moved, found)) return undefined;
 		return checkoutChanged(id, moved, now!);
@@ -2086,6 +2151,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	if (top.code !== 0) throw new Refusal(`${cwd} has no working tree: ${top.stderr.trim()}`);
 	const here = topOf(top);
 	const requested = request(at.dir, runner, by, id, "launch");
+	ordered(replay(at.dir).tasks, requested);
 	let checkedBranch: string | undefined;
 	if (requested.landing === "in-place") {
 		const before = look(runner, here);
@@ -3335,6 +3401,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		.map(({ task, line, pr }) => ({ line, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
 	if (listed.length === 0)
 		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
+	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
 	return [
 		...settingsLines,
 		...listed
@@ -3342,6 +3409,9 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
 				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
+				...(task.state === "QUEUED"
+					? waitsFor(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`)
+					: []),
 				...(task.mergeCommit
 					? [
 							`  merge commit ${task.mergeCommit}`,

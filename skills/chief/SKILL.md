@@ -25,7 +25,7 @@ A task is one piece of work one coordinator can finish in one run. Write its bri
 - `Landing:` one of the three below.
 - `Scope:` the files or area the task owns, and what it must leave alone.
 
-Then add a line for each decision you can foresee: the convention to follow, the library to use, what to do when two readings are possible. A coordinator that asks gets a whole line of the brief as your answer, once per task, so a line you did not write is a question for the user. Name the repo's check and its implementation skill when it has them. Split work that touches unrelated areas into tasks; queue tasks that touch the same files behind each other.
+Then add a line for each decision you can foresee: the convention to follow, the library to use, what to do when two readings are possible. A coordinator that asks gets a whole line of the brief as your answer, once per task, so a line you did not write is a question for the user. Name the repo's check and its implementation skill when it has them. Split work that touches unrelated areas into tasks; queue tasks that touch the same files behind each other with `--after <task>` at `add` (repeatable, or comma-separated): `launch` refuses until each listed task is `MERGED` into its base (`pr`) or `ACCEPTED` (other landings), and `status` shows what a queued task waits for. A released task stays queued until you launch it.
 
 ## Choosing a landing
 
@@ -68,6 +68,7 @@ Ask the user, with one recommended action beside each decision, when:
 - a coordinator's question has no whole line of the brief as its answer: `escalate`, then ask;
 - a run reports `BLOCKED` on a protected command, or the work needs one: file `request <task> --action <action> --target <target> --reason <reason> --command <the exact command>` for the user's decision, with the exact command the coordinator would run, so the script checks it before the user is asked; direct pushes to protected branches need the PR route, and the script refuses a request to push directly to a PR-only branch;
 - a run reports `BLOCKED` on a command `guard` blocked: quote the command and guard's reason. An approval does not lift it. The command runs only in a run started with guard off, which only the user's `/guard off` in this session gives the next round; recommend that, or another route, and never route around the block yourself;
+- `status` says a queued task waits for a task that releases nothing (dropped, or merged by hand into another base): ask the user whether to drop the dependent or what it should wait for instead;
 - two runs in a row failed: say what each found before asking for `/chief lift <task>`;
 - a run is `OVERDUE`: nothing was stopped; say so and recommend waiting or `cancel`;
 - a run is unexplained: `reconcile` says why; touch nothing of that task until it can be explained;
