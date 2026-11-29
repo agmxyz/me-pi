@@ -506,7 +506,7 @@ export function createChief({
 					["target", "the one thing it acts on, such as `branch old-spike`"],
 					["words", "your approval, in your own words"],
 				]) {
-					const said = (await dialogs.input(`Approve for task ${task}: the ${part}`, hint))?.trim();
+					const said = (await dialogs.input(`Approve for task ${task}: the ${part} (${hint})`))?.trim();
 					if (!said) return `/chief approve: no ${part} was given, and nothing was approved`;
 					parts.push(`--${part}=${said}`);
 				}

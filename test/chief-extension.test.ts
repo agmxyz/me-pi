@@ -924,6 +924,22 @@ test("a takeover confirmed for a holder that another session has replaced since 
 	await a.shutdown();
 });
 
+test("manual approval hints are not input values", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	a.inputs = ["operation", "target", "yes"];
+	await a.chief("approve t");
+	assert.equal(a.dialogs.length, 3);
+	for (const dialog of a.dialogs) {
+		assert.equal(dialog.message, undefined);
+		assert.match(dialog.title, /such as|your approval/);
+	}
+	await a.shutdown();
+});
+
 test("what only the user may do succeeds when the user types it after /chief, and is refused when the script is called any other way", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -952,7 +968,11 @@ test("what only the user may do succeeds when the user types it after /chief, an
 	await a.chief("approve t");
 	assert.deepEqual(
 		a.dialogs.map((d) => [d.kind, d.title]),
-		["action", "target", "words"].map((part) => ["input", `Approve for task t: the ${part}`]),
+		[
+			["input", "Approve for task t: the action (one command or operation, such as `git branch -D`)"],
+			["input", "Approve for task t: the target (the one thing it acts on, such as `branch old-spike`)"],
+			["input", "Approve for task t: the words (your approval, in your own words)"],
+		],
 	);
 	assert.deepEqual(a.asUser, [[...as, ...approve]]);
 	const { at: _at, ...approval } = r.events().at(-1);
