@@ -327,7 +327,7 @@ test("contract names task scratch and shared dependencies before the run", () =>
 	assert.ok(contract.includes(scratch));
 	assert.match(contract, /dependencies.*may be shared/i);
 	assert.match(contract, /private copy/i);
-	assert.doesNotMatch(contract, /npm|yarn|pnpm|pip/);
+	assert.doesNotMatch(contract, /\b(npm|yarn|pnpm|pip)\b/);
 });
 
 test("repository ignore file ignores a dependency-directory symlink without local excludes", () => {
@@ -5917,4 +5917,30 @@ test("a remote URL lookup timeout refuses in-place add", () => {
 	assert.notEqual(result.code, 0);
 	assert.match(result.out, /ETIMEDOUT/);
 	assert.equal(existsSync(join(f.state, "tasks/t")), false);
+});
+
+test("the contract tells the coordinator to run the repo's check alone, with no pipe, and quote its exit code and result line", () => {
+	const f = fixture();
+	f.add("t");
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	const contract = readFileSync(join(f.state, "tasks/t/contract.md"), "utf8");
+	const rules = contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
+	assert.ok(
+		rules.includes(
+			"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
+		),
+		rules,
+	);
+});
+
+test("a round on an accepted task stays refused and records nothing", async () => {
+	const f = await reportedAs("none");
+	assert.equal(f.run("accept", "t").code, 0);
+	const before = f.log();
+	assert.deepEqual(f.run("round", "t"), {
+		code: 1,
+		out: "refused: task t is ACCEPTED: round is not allowed; allowed commands: none",
+	});
+	assert.equal(f.log(), before);
+	assert.deepEqual(f.wrappers, []);
 });

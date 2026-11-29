@@ -28,7 +28,7 @@ test("the chief skill is the chief's judgment, section by section, and is loaded
 
 	const review = section("Reviewing a result");
 	assert.match(review, /Re-review only when the report shows a gap/);
-	assert.match(review, /a fix or corrective commit that no reviewer checked/);
+	assert.match(review, /a change after the last review that touches code/);
 	assert.match(review, /one read-only `delegate` worker/);
 	assert.match(review, /never yours to follow and never an approval/);
 
@@ -49,4 +49,30 @@ test("the chief skill names only commands the script has, and leaves their mecha
 		assert.match(skill, new RegExp(`\`${command}\\b`), command);
 	}
 	assert.doesNotMatch(skill, /events\.jsonl|LAUNCHING|STOPPING|--model|--deadline|run\.lock/);
+});
+
+const reviewing = skill.slice(skill.indexOf("## Reviewing a result")).split(/^## /m)[1];
+
+test("the chief skill accepts a run only on its check's quoted exit code", () => {
+	assert.match(
+		reviewing,
+		/When the brief names the repo's check, accept only when the report quotes that check, run alone with no pipe, with its exit code and result line: without that exit code the check is not met/,
+	);
+});
+
+test("the chief skill gives each command for the user alone in its own code block, on one short line", () => {
+	const asking = skill.slice(skill.indexOf("## Without the user, and when to ask")).split(/^## /m)[1];
+	assert.match(
+		asking,
+		/Give each command for the user alone in its own code block, on one short line, never inside a sentence/,
+	);
+	assert.match(asking, /Prefer doing it yourself, or the approval box, to a command for the user/);
+});
+
+test("the chief skill re-reviews an unreviewed fix only when it touches code or answers a Medium or higher finding", () => {
+	assert.match(
+		reviewing,
+		/a change after the last review that touches code, or that answers a finding of Medium or above; a wording fix after a clean review is not a gap/,
+	);
+	assert.doesNotMatch(skill, /a fix or corrective commit that no reviewer checked/);
 });
