@@ -122,6 +122,8 @@ process.env.PI_CODING_AGENT_DIR = join(ROOT, "agent");
 process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 delete process.env.ME_PI_RUN;
 delete process.env.ME_PI_GUARD;
+delete process.env.PI_PROVIDER;
+delete process.env.PI_MODEL;
 process.env.FAKE_PI_GUARD = join(import.meta.dirname, "../packages/pi-workers/extensions/guard.ts");
 
 const SCRIPT = join(import.meta.dirname, "../skills/chief/chief.ts");
@@ -2109,25 +2111,12 @@ test("a BLOCKED report gives ASKED(chief), which allows an answer or an escalati
 		);
 });
 
-test("the chief answers with a whole line of the brief, and the next run continues the session with its own report path", async () => {
+test("the chief's answer starts the next run, which continues the session with its own report path", async () => {
 	const f = await ran("BLOCKED\nwhich greeting?\n");
 	const before = f.log();
-	for (const line of ["say goodbye", "Goal: say", "Goal: say hello.\nScope: nothing.", " "]) {
-		const refused = f.run("answer", "t", "--line", line);
-		assert.equal(refused.code, 1, line);
-		assert.equal(
-			refused.out,
-			`refused: the chief answers only with a whole line of the brief, and ${JSON.stringify(line)} is not one; escalate the question to the user`,
-		);
-	}
 	assert.match(
 		f.run("answer", "t", "--words", "say goodbye").out,
 		/^refused: an answer in the user's words is taken only from the user's own command or dialog/,
-	);
-	assert.match(f.run("answer", "t").out, /^refused: give either --line or --words/);
-	assert.match(
-		f.run("answer", "t", "--line", "Goal: say hello.", "--words", "x").out,
-		/^refused: give either --line or --words/,
 	);
 	assert.equal(
 		f.runAsUser("answer", "t", "--words", "say goodbye").out,
@@ -2137,12 +2126,12 @@ test("the chief answers with a whole line of the brief, and the next run continu
 	assert.deepEqual(f.wrappers, [], "a refused answer starts nothing");
 
 	f.script({});
-	assert.deepEqual(f.run("answer", "t", "--line", "  Goal: say hello. "), {
+	assert.deepEqual(f.run("answer", "t", ...sourced("  say hello. ")), {
 		code: 0,
 		out: "task t: LAUNCHING run 2 (wrapper pid 4242)",
 	});
 	const answer = f.events().find((e) => e.type === "answer");
-	assert.deepEqual([answer.by, answer.words], ["chief", "Goal: say hello."]);
+	assert.deepEqual([answer.by, answer.words], ["chief", "say hello."]);
 	await f.runWrapper();
 	const call = lastCall(f);
 	assert.equal(call.session, "t-1", "the round reuses the task's session");
@@ -2152,34 +2141,27 @@ test("the chief answers with a whole line of the brief, and the next run continu
 		"# Contract for task t, run 2",
 		`Write your report to \`${report}\`.`,
 		"This run continues your session for this task",
-		"The chief's answer to your question, a line of your brief, is the text inside the fence below.",
-		"\n```\nGoal: say hello.\n```\n",
+		"The chief's answer to your question is the text inside the fence below.",
+		"\n```\nsay hello.\n```\n",
 		`\n\`\`\`\n${BRIEF}\`\`\`\n`,
 	])
 		assert.equal(call.prompt.includes(text), true, `the contract lacks: ${text}\n${call.prompt}`);
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 2)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 2)");
 	assert.equal(readFileSync(join(f.state, "tasks/t/runs/1/report.md"), "utf8"), "BLOCKED\nwhich greeting?\n");
 	assert.equal(readFileSync(report, "utf8"), "DONE\nhello\n");
 });
 
-test("the chief answers once per task: a second question must be escalated, and only the user's answer leaves ASKED(user)", async () => {
+test("after an escalation only the user's answer leaves ASKED(user), and the user's words are checked", async () => {
 	const f = await ran("BLOCKED\nwhich greeting?\n");
 	f.script({ report: "BLOCKED\nand which language?\n" });
-	assert.equal(f.run("answer", "t", "--line", "Goal: say hello.").code, 0);
+	assert.equal(f.run("answer", "t", ...sourced("say hello")).code, 0);
 	await f.runWrapper();
-	assert.equal(f.run("status").out, "t: ASKED(chief) (landing none, run 2)");
-
-	const before = f.log();
-	assert.deepEqual(f.run("answer", "t", "--line", "Scope: nothing."), {
-		code: 1,
-		out: "refused: the chief has answered task t once, and may not again: escalate the question to the user",
-	});
-	assert.equal(f.log(), before);
+	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(chief) (landing none, run 2)");
 	assert.deepEqual(f.run("escalate", "t"), { code: 0, out: "task t: ASKED(user)" });
-	assert.equal(f.run("status").out, "t: ASKED(user) (landing none, run 2)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(user) (landing none, run 2)");
 
 	const asked = f.log();
-	assert.deepEqual(f.run("answer", "t", "--line", "Scope: nothing."), {
+	assert.deepEqual(f.run("answer", "t", ...sourced("Scope: nothing.")), {
 		code: 1,
 		out: "refused: task t is ASKED(user): only the user's answer leaves it",
 	});
@@ -2220,7 +2202,7 @@ test("the chief answers once per task: a second question must be escalated, and 
 	assert.equal(call.prompt.includes("The user's answer to your question is the text inside the fence below."), true);
 	assert.equal(call.prompt.includes("\n```\nin French\n```\n"), true);
 	assert.equal(call.prompt.includes(`\`${join(f.state, "tasks/t/runs/3/report.md")}\``), true);
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 3)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 3)");
 });
 
 test("the script run as a process never takes an answer as the user's", async () => {
@@ -2236,7 +2218,7 @@ test("the script run as a process never takes an answer as the user's", async ()
 	assert.equal(f.log(), before);
 });
 
-test("an answer recorded in the log without whose it is, a chief's second answer, and a chief's answer after an escalation are refused at replay", () => {
+test("an answer recorded in the log without whose it is, and a chief's answer after an escalation, are refused at replay", () => {
 	const chief = { type: "answer", session: "t-1", by: "chief", words: "Scope: nothing.", launcher: LAUNCHER };
 	const again = [...asked, chief, { ...started, run: 2 }, { ...ended({ outcome: "asked" }), run: 2 }];
 	const logs: [events: object[], refusal: RegExp][] = [
@@ -2246,7 +2228,6 @@ test("an answer recorded in the log without whose it is, a chief's second answer
 		],
 		[[...asked, { ...chief, by: "coordinator" }], /must say whether it is the chief's or the user's/],
 		[[...asked, { ...chief, words: " " }], /must say whether it is the chief's or the user's/],
-		[[...again, chief], /the chief has answered task t once/],
 		[[...asked, { type: "escalate" }, chief], /only the user's answer leaves it/],
 		[[...asked, { ...chief, by: "user" }], /the user answers a question once it is escalated/],
 	];
@@ -2267,7 +2248,7 @@ test("an answer recorded in the log without whose it is, a chief's second answer
 		{ type: "escalate", task: "t" },
 		{ task: "t", ...user },
 	);
-	assert.equal(f.run("status").out, "t: LAUNCHING (landing none, run 4)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING (landing none, run 4)");
 });
 
 test("a round after REPORTED needs a message, reuses the session, and its run reports to its own path", async () => {
@@ -2522,13 +2503,13 @@ test("ASKED and review rounds do not count toward the cap", async () => {
 	await f.runWrapper();
 	assert.equal(f.run("status").out, "t: ASKED(chief) (landing none, run 2)");
 	f.script({ report: null });
-	assert.equal(f.run("answer", "t", "--line", "Goal: say hello.").code, 0);
+	assert.equal(f.run("answer", "t", ...sourced("Goal: say hello.")).code, 0);
 	await f.runWrapper();
 	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 3\)/);
 	f.script({});
 	assert.equal(f.run("round", "t").code, 0, "one failure since the question");
 	await f.runWrapper();
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 4)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 4)");
 
 	const message = join(f.repo, "..", "message.md");
 	writeFileSync(message, "the review found one more thing\n");
@@ -2536,7 +2517,7 @@ test("ASKED and review rounds do not count toward the cap", async () => {
 		f.script({});
 		assert.equal(f.run("round", "t", "--message", message).code, 0, `run ${run}`);
 		await f.runWrapper();
-		assert.equal(f.run("status").out, `t: REPORTED (landing none, run ${run})`);
+		assert.equal(f.run("status").out.split("\n")[0], `t: REPORTED (landing none, run ${run})`);
 	}
 	f.script({ report: null });
 	f.run("round", "t", "--message", message);
@@ -2565,7 +2546,7 @@ test("a round whose start fails after the reservation is FAILED(launch), and one
 	writeFileSync(join(edited.state, "tasks/t/brief.md"), "Goal: say hello.\n");
 	const before = edited.log();
 	assert.match(
-		edited.run("answer", "t", "--line", "Goal: say hello.").out,
+		edited.run("answer", "t", ...sourced("Goal: say hello.")).out,
 		/^refused: the brief of task t .* is missing/,
 	);
 	assert.equal(edited.log(), before);
@@ -2584,7 +2565,7 @@ test("a round whose start fails after the reservation is FAILED(launch), and one
 test("a retry of the run that got an answer brings that answer again and takes no message: a failed run opens no second answer", async () => {
 	const f = await ran("BLOCKED\nwhich greeting?\n");
 	f.script({ report: null });
-	assert.equal(f.run("answer", "t", "--line", "Goal: say hello.").code, 0);
+	assert.equal(f.run("answer", "t", ...sourced("Goal: say hello.")).code, 0);
 	await f.runWrapper();
 	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 2\)/);
 
@@ -2603,9 +2584,9 @@ test("a retry of the run that got an answer brings that answer again and takes n
 	await f.runWrapper();
 	let call = lastCall(f);
 	assert.equal(call.session, "t-1");
-	assert.equal(call.prompt.includes("The chief's answer to your question, a line of your brief, is the text"), true);
+	assert.equal(call.prompt.includes("The chief's answer to your question is the text"), true);
 	assert.equal(call.prompt.includes("\n```\nGoal: say hello.\n```\n"), true);
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 3)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 3)");
 	f.script({});
 	assert.equal(f.run("round", "t", "--message", message).code, 0);
 	await f.runWrapper();
@@ -2618,7 +2599,7 @@ test("a retry of the run that got an answer brings that answer again and takes n
 	);
 });
 
-test("an answer's run that is cancelled: the retry starts a new session, brings the answer and the question's report, and the chief still may not answer again", async () => {
+test("an answer's run that is cancelled: the retry starts a new session, brings the answer and the question's report, and the chief's answers count across its runs", async () => {
 	const f = await ran("BLOCKED\nwhich greeting?\n");
 	f.seed({ type: "escalate", task: "t" });
 	assert.equal(f.runAsUser("answer", "t", "--words", "say goodbye").code, 0);
@@ -2648,7 +2629,7 @@ test("an answer's run that is cancelled: the retry starts a new session, brings 
 		assert.equal(call.prompt.includes(text), true, `the contract lacks: ${text}\n${call.prompt}`);
 	assert.equal(f.run("status").out, "t: ASKED(chief) (landing none, run 3)");
 	f.script({ report: null, signal: "SIGKILL" });
-	assert.equal(f.run("answer", "t", "--line", "Scope: nothing.").code, 0);
+	assert.equal(f.run("answer", "t", ...sourced("Scope: nothing.")).code, 0);
 	await f.runWrapper();
 	assert.match(f.run("status").out, /^t: FAILED\(crash\) /);
 	f.script({ report: "BLOCKED\nstill unsure\n" });
@@ -2656,10 +2637,10 @@ test("an answer's run that is cancelled: the retry starts a new session, brings 
 	await f.runWrapper();
 	assert.equal(lastCall(f).session, "t-5");
 	assert.equal(lastCall(f).prompt.includes("\n```\nScope: nothing.\n```\n"), true);
-	assert.equal(
-		f.run("answer", "t", "--line", "Goal: say hello.").out,
-		"refused: the chief has answered task t once, and may not again: escalate the question to the user",
-	);
+	assert.match(f.run("status").out, /^ {2}chief answer 1 of 3 \(run 3, /m);
+	f.script({});
+	assert.equal(f.run("answer", "t", ...sourced("Goal: say hello.")).code, 0);
+	assert.match(f.run("status").out, /^ {2}chief answer 2 of 3 \(run 5, /m);
 });
 
 test("a round or an answer recorded without its session, and a message recorded on a task whose question is open, are refused at replay", () => {
@@ -2719,7 +2700,7 @@ test("the script run as a process refuses an answer in the user's words before a
 			assert.deepEqual(await g.chief("escalate", "real"), { code: 0, out: "task real: ASKED(user)" });
 		}
 	}
-	const line = await g.chief("answer", "real", "--line", "Goal: say hello.");
+	const line = await g.chief("answer", "real", ...sourced("Goal: say hello."));
 	assert.deepEqual(line, { code: 1, out: "refused: task real is ASKED(user): only the user's answer leaves it" });
 	assert.equal(await until("ASKED(user)"), "real: ASKED(user) (landing none, run 1)");
 	assert.equal(existsSync(join(g.state, "tasks/real/runs/2")), false);
@@ -3073,7 +3054,7 @@ test("a fifth task is refused while four are launching or running, whether it is
 
 	for (const [id, how, command] of [
 		["r", { outcome: "reported" }, ["round", "r", "--message", f.brief]],
-		["q", { outcome: "asked" }, ["answer", "q", "--line", "Scope: nothing."]],
+		["q", { outcome: "asked" }, ["answer", "q", ...sourced("Scope: nothing.")]],
 	] as const) {
 		const g = fixture();
 		g.add(id);
@@ -3285,7 +3266,7 @@ test("a branch switched during a run moves the task to ASKED(user) with what was
 			f.run(command, "t").out,
 			`refused: task t is ASKED(user): ${command} is not allowed; allowed commands: answer, attach, drop`,
 		);
-	assert.match(f.run("answer", "t", "--line", "Scope: nothing.").out, /only the user's answer leaves it/);
+	assert.match(f.run("answer", "t", ...sourced("Scope: nothing.")).out, /only the user's answer leaves it/);
 
 	f.checkout({ branch: "other", commit: "c2" });
 	assert.match(f.runAsUser("answer", "t", "--words", "go back to main").out, /^refused: task t is now ASKED\(user\)/);
@@ -3469,7 +3450,7 @@ test("the recheck runs before an answer's run and a retry too; a checkout that c
 	await asked.runWrapper();
 	asked.checkout({ changes: ["? notes.txt"] });
 	assert.match(
-		asked.run("answer", "t", "--line", "Scope: nothing.").out,
+		asked.run("answer", "t", ...sourced("Scope: nothing.")).out,
 		/^refused: task t is now ASKED\(user\), and no run was started: the tree of checkout/,
 	);
 	assert.deepEqual(asked.wrappers, []);
@@ -3780,7 +3761,7 @@ test("a displaced session's command, wake and shutdown are refused, and its endi
 		["launch", "t", "--model", "m"],
 		["cancel", "t"],
 		["round", "t"],
-		["answer", "t", "--line", "Goal: say hello."],
+		["answer", "t", ...sourced("Goal: say hello.")],
 		["escalate", "t"],
 		["accept", "t"],
 		["drop", "t"],
@@ -3822,7 +3803,7 @@ test("a command that names no session is refused, and what a caller says of itse
 		["launch", "t", "--model", "m"],
 		["cancel", "t"],
 		["round", "t"],
-		["answer", "t", "--line", "x"],
+		["answer", "t", ...sourced("x")],
 		["escalate", "t"],
 		["accept", "t"],
 		["drop", "t"],
@@ -4137,18 +4118,18 @@ test("with guard on, a coordinator's destructive command is blocked by the real 
 
 	assert.equal(f.guard("off").code, 0);
 	f.script({ bash: DESTROY });
-	assert.deepEqual(f.run("answer", "t", "--line", "Cleanup: remove the victim directory."), {
+	assert.deepEqual(f.run("answer", "t", ...sourced("Cleanup: remove the victim directory.")), {
 		code: 0,
 		out: "task t: LAUNCHING run 2, unguarded (wrapper pid 4242)",
 	});
 	assert.equal(f.reserved()[1].guard, "off");
-	assert.equal(f.run("status").out, "t: LAUNCHING (landing none, run 2, unguarded)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING (landing none, run 2, unguarded)");
 	await f.runWrapper();
 	assert.equal(f.call().guard, "off", "pi was started with ME_PI_GUARD=off");
 	assert.equal(f.call().unattended, "1", "and unattended still");
 	assert.equal(existsSync(f.victim), false, "the same command ran");
 	assert.equal(f.report(2), "DONE\nit ran\n");
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: REPORTED (landing none, run 2, unguarded)" });
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 2, unguarded)");
 
 	mkdirSync(f.victim);
 	assert.equal(f.guard("on").code, 0);
@@ -4164,7 +4145,7 @@ test("with guard on, a coordinator's destructive command is blocked by the real 
 	assert.equal(f.call().guard, undefined);
 	assert.equal(existsSync(f.victim), true);
 	assert.equal(f.report(3), `BLOCKED\n${DESTROY}\n${GUARD_DENIAL}\n`);
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: ASKED(chief) (landing none, run 3)" });
+	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(chief) (landing none, run 3)");
 
 	f.seed({ type: "escalate", task: "t" });
 	assert.equal(f.guard("off").code, 0);
@@ -7166,7 +7147,7 @@ test("a BLOCKED fix report and answer do not erase prior gate-red CI", { timeout
 	completePrRun(r, 2, "BLOCKED");
 	assert.match(r.run("status").out, /^t: ASKED\(chief\)/m);
 	const firstLine = BRIEF.split("\n").find((line) => line.trim())!;
-	assert.equal(r.run("answer", "t", "--line", firstLine).code, 0);
+	assert.equal(r.run("answer", "t", ...sourced(firstLine)).code, 0);
 	completePrRun(r, 3, "DONE");
 	assert.match(r.gate().out, /now FAILED\(ci\)/);
 	assert.match(r.run("round", "t").out, /FAILED 2 runs in a row/);
@@ -8461,3 +8442,280 @@ test(
 		assert.match(r.run("status", "--all").out, /main checkout: spec behind count unknown/);
 	},
 );
+
+function sourced(answer: string, source = "brief", ref = "Goal: say hello.", question = "which greeting?") {
+	return ["--question", question, "--answer", answer, "--source", source, "--ref", ref];
+}
+
+const MODEL_ENV = { PI_PROVIDER: process.env.PI_PROVIDER, PI_MODEL: process.env.PI_MODEL };
+
+function asChiefModel(t: { after(fn: () => void): void }, provider: string | undefined, model: string | undefined) {
+	const set = (values: Record<string, string | undefined>) => {
+		for (const [name, value] of Object.entries(values))
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+	};
+	t.after(() => set(MODEL_ENV));
+	set({ PI_PROVIDER: provider, PI_MODEL: model });
+}
+
+test("a chief answer with a named source is recorded with its question, answer, source and the chief's model, and starts a run", async (t) => {
+	asChiefModel(t, "prov", "chief-m");
+	const f = await ran("BLOCKED\nwhich greeting?\n");
+	mkdirSync(join(f.repo, "docs"));
+	writeFileSync(join(f.repo, "docs/greetings.md"), "say hello\n");
+	f.script({});
+	assert.deepEqual(f.run("answer", "t", ...sourced("  say hello ", "repo", "docs/greetings.md:1")), {
+		code: 0,
+		out: "task t: LAUNCHING run 2 (wrapper pid 4242)",
+	});
+	const answer = f.events().find((e) => e.type === "answer");
+	assert.deepEqual(
+		{ by: answer.by, question: answer.question, words: answer.words, source: answer.source, model: answer.model },
+		{
+			by: "chief",
+			question: "which greeting?",
+			words: "say hello",
+			source: { kind: "repo", ref: "docs/greetings.md:1" },
+			model: "prov/chief-m",
+		},
+	);
+	await f.runWrapper();
+	const call = lastCall(f);
+	assert.equal(call.session, "t-1");
+	assert.ok(call.prompt.includes("The chief's answer to your question is the text inside the fence below."));
+	assert.ok(call.prompt.includes("\n```\nsay hello\n```\n"));
+	assert.doesNotMatch(call.prompt, /a line of your brief/);
+
+	for (const [source, ref] of [
+		["brief", "Goal: say hello."],
+		["issue", "#227"],
+		["issue", "agmxyz/me-pi#227"],
+		["spec", "#211"],
+		["spec", "docs/greetings.md"],
+	]) {
+		const g = await ran("BLOCKED\nwhich greeting?\n");
+		mkdirSync(join(g.repo, "docs"));
+		writeFileSync(join(g.repo, "docs/greetings.md"), "say hello\n");
+		assert.equal(g.run("answer", "t", ...sourced("say hello", source, ref)).code, 0, `${source} ${ref}`);
+	}
+	const n = await ran("BLOCKED\nwhich greeting?\n");
+	mkdirSync(join(n.state, "notes"), { recursive: true });
+	writeFileSync(join(n.state, "notes/user.md"), "the user said: always say hello\n");
+	assert.equal(n.run("answer", "t", ...sourced("say hello", "notes", "user.md:1")).code, 0);
+	assert.deepEqual(n.events().find((e) => e.type === "answer").source, { kind: "notes", ref: "user.md:1" });
+});
+
+test("a chief answer without a named source is refused, records nothing and starts nothing", async (t) => {
+	asChiefModel(t, "prov", "chief-m");
+	const f = await ran("BLOCKED\nwhich greeting?\n");
+	mkdirSync(join(f.state, "notes"), { recursive: true });
+	writeFileSync(join(f.repo, "outside.md"), "x\n");
+	const before = f.log();
+	const refusals: [argv: string[], refusal: RegExp][] = [
+		[
+			["--question", "which greeting?", "--answer", "say hello"],
+			/^refused: the chief answers only from a named source: give --source <brief\|issue\|spec\|repo\|notes> and --ref <where>, or escalate the question to the user/,
+		],
+		[
+			["--question", "which greeting?", "--answer", "say hello", "--source", "brief"],
+			/^refused: the chief answers only from a named source/,
+		],
+		[sourced("say hello", "brief", "  "), /^refused: the chief answers only from a named source/],
+		[
+			sourced("say hello", "taste", "I like it"),
+			/^refused: "taste" is not a source the chief answers from: brief, issue, spec, repo or notes; escalate the question to the user/,
+		],
+		[
+			sourced("say hello", "repo", "docs/missing.md:3"),
+			/^refused: --ref "docs\/missing.md:3" names no file: .*docs\/missing\.md does not exist/,
+		],
+		[sourced("say hello", "spec", "docs/missing.md"), /^refused: --ref "docs\/missing.md" names no file/],
+		[sourced("say hello", "notes", "missing.md"), /^refused: --ref "missing.md" names no file/],
+		[
+			sourced("say hello", "notes", "../../repo/outside.md"),
+			/^refused: --ref "..\/..\/repo\/outside.md" names no note: a note is a file under /,
+		],
+		[
+			sourced("say hello", "issue", "the one about greetings"),
+			/^refused: --ref "the one about greetings" names no issue: give it as #<n> or <owner>\/<repo>#<n>/,
+		],
+		[
+			["--answer", "say hello", "--source", "brief", "--ref", "Goal"],
+			/^refused: the chief's answer needs --question <the question> and --answer <the answer>/,
+		],
+		[["--question", "which?", "--source", "brief", "--ref", "Goal"], /^refused: the chief's answer needs --question/],
+		[[], /^refused: the chief's answer needs --question/],
+		[sourced("say\0hello"), /^refused: the chief's answer holds a NUL character/],
+		[["--line", "Goal: say hello."], /^refused: Unknown option '--line'/],
+		[
+			[...sourced("say hello"), "--words", "x"],
+			/^refused: give either the chief's --answer with its --question, --source and --ref, or the user's --words/,
+		],
+	];
+	for (const [argv, refusal] of refusals) {
+		const refused = f.run("answer", "t", ...argv);
+		assert.equal(refused.code, 1, argv.join(" "));
+		assert.match(refused.out, refusal);
+	}
+	assert.equal(f.log(), before, "a refused answer records nothing");
+	assert.deepEqual(f.wrappers, [], "a refused answer starts nothing");
+});
+
+test("a chief answer past the cap from config is refused, and escalation still brings the user's answer", async (t) => {
+	asChiefModel(t, "prov", "chief-m");
+	const f = await ran("BLOCKED\nwhich greeting?\n");
+	for (let run = 2; run <= 4; run++) {
+		f.script({ report: "BLOCKED\nand which language?\n" });
+		assert.equal(f.run("answer", "t", ...sourced(`answer ${run - 1}`)).code, 0, `answer ${run - 1}`);
+		await f.runWrapper();
+		assert.equal(f.run("status").out.split("\n")[0], `t: ASKED(chief) (landing none, run ${run})`);
+	}
+	const before = f.log();
+	assert.deepEqual(f.run("answer", "t", ...sourced("answer 4")), {
+		code: 1,
+		out: "refused: the chief has answered task t 3 times, its cap (answerCap 3): escalate the question to the user",
+	});
+	assert.equal(f.log(), before);
+	assert.deepEqual(f.wrappers, []);
+	assert.deepEqual(f.run("escalate", "t"), { code: 0, out: "task t: ASKED(user)" });
+	f.script({});
+	assert.equal(f.runAsUser("answer", "t", "--words", "in French").code, 0);
+	await f.runWrapper();
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 5)");
+
+	const g = await ran("BLOCKED\nwhich greeting?\n");
+	writeFileSync(join(g.state, "config.json"), JSON.stringify({ answerCap: 1 }));
+	assert.match(g.run("status").out, /^answerCap: 1$/m);
+	g.script({ report: "BLOCKED\nand which language?\n" });
+	assert.equal(g.run("answer", "t", ...sourced("say hello")).code, 0);
+	await g.runWrapper();
+	assert.equal(
+		g.run("answer", "t", ...sourced("in French")).out,
+		"refused: the chief has answered task t 1 time, its cap (answerCap 1): escalate the question to the user",
+	);
+	writeFileSync(join(g.state, "config.json"), JSON.stringify({ answerCap: 2 }));
+	g.script({});
+	assert.equal(g.run("answer", "t", ...sourced("in French")).code, 0, "the cap is read for each command");
+	writeFileSync(join(g.state, "config.json"), JSON.stringify({ answerCap: 3 }));
+	assert.doesNotMatch(g.run("status").out, /answerCap/, "the default is not shown");
+	for (const value of [0, 1.5, "3"]) {
+		writeFileSync(join(g.state, "config.json"), JSON.stringify({ answerCap: value }));
+		assert.equal(g.run("status").out, "refused: config.json: answerCap must be a positive integer");
+	}
+});
+
+test("status lists the chief's answers under their task, and the state view carries them", async (t) => {
+	asChiefModel(t, "prov", "chief-m");
+	const f = await ran("BLOCKED\nwhich greeting?\n");
+	f.script({ report: "BLOCKED\nand which language?\n" });
+	assert.equal(f.run("answer", "t", ...sourced('say "hello"')).code, 0);
+	await f.runWrapper();
+	asChiefModel(t, undefined, undefined);
+	f.script({});
+	assert.equal(f.run("answer", "t", ...sourced("in English", "issue", "#227", "and which language?")).code, 0);
+	await f.runWrapper();
+	assert.equal(
+		f.run("status").out,
+		[
+			"t: REPORTED (landing none, run 3)",
+			'  chief answer 1 of 3 (run 1, model "prov/chief-m", source brief "Goal: say hello.")',
+			'    asked: "which greeting?"',
+			'    answered: "say \\"hello\\""',
+			'  chief answer 2 of 3 (run 2, model unknown, source issue "#227")',
+			'    asked: "and which language?"',
+			'    answered: "in English"',
+		].join("\n"),
+	);
+	assert.deepEqual(JSON.parse(f.raw("state").out).tasks[0].answers, [
+		{
+			run: 1,
+			question: "which greeting?",
+			words: 'say "hello"',
+			source: { kind: "brief", ref: "Goal: say hello." },
+			model: "prov/chief-m",
+		},
+		{
+			run: 2,
+			question: "and which language?",
+			words: "in English",
+			source: { kind: "issue", ref: "#227" },
+			model: "unknown",
+		},
+	]);
+	assert.equal(f.runAsUser("drop", "t").code, 0);
+	assert.doesNotMatch(f.run("status").out, /chief answer/, "a finished task's answers are history");
+	assert.match(f.run("status", "--all").out, /chief answer 2 of 3/);
+});
+
+test("the user's own answer is unchanged: only the user's caller gives it, it is not a chief answer, and it takes no source", async (t) => {
+	asChiefModel(t, "prov", "chief-m");
+	const f = await ran("BLOCKED\nwhich greeting?\n");
+	assert.match(
+		f.run("answer", "t", "--words", "say goodbye").out,
+		/^refused: an answer in the user's words is taken only from the user's own command or dialog/,
+	);
+	assert.equal(
+		f.runAsUser("answer", "t", "--words", "say goodbye").out,
+		"refused: task t is ASKED(chief): the user answers a question once it is escalated",
+	);
+	assert.deepEqual(f.run("escalate", "t"), { code: 0, out: "task t: ASKED(user)" });
+	assert.equal(
+		f.run("answer", "t", ...sourced("say hello")).out,
+		"refused: task t is ASKED(user): only the user's answer leaves it",
+	);
+	assert.match(
+		f.runAsUser("answer", "t", "--words", "say goodbye", "--source", "brief").out,
+		/^refused: give either the chief's --answer with its --question, --source and --ref, or the user's --words/,
+	);
+	f.script({});
+	assert.deepEqual(f.runAsUser("answer", "t", "--words", "  say goodbye "), {
+		code: 0,
+		out: "task t: LAUNCHING run 2 (wrapper pid 4242)",
+	});
+	const answer = f.events().find((e) => e.type === "answer");
+	assert.deepEqual(answer.by, "user");
+	assert.equal(answer.words, "say goodbye");
+	for (const part of ["question", "source", "model"]) assert.equal(part in answer, false, part);
+	await f.runWrapper();
+	assert.ok(lastCall(f).prompt.includes("The user's answer to your question is the text inside the fence below."));
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 2)");
+	assert.equal(JSON.parse(f.raw("state").out).tasks[0].answers, undefined);
+});
+
+test("a chief answer recorded before sources replays as one without a source, and a recorded source is read strictly", () => {
+	const legacy = { type: "answer", session: "t-1", by: "chief", words: "Scope: nothing.", launcher: LAUNCHER };
+	const f = fixture();
+	f.seed({ type: "task-added", task: "t", landing: "none" }, ...[...asked, legacy].map((e) => ({ task: "t", ...e })));
+	assert.equal(
+		f.run("status").out,
+		[
+			"t: LAUNCHING (landing none, run 2)",
+			"  chief answer 1 of 3 (run 1, model unknown, source not recorded)",
+			'    answered: "Scope: nothing."',
+		].join("\n"),
+	);
+	const sourcedEvent = { ...legacy, question: "q", source: { kind: "brief", ref: "Scope:" }, model: "m" };
+	for (const event of [
+		{ ...sourcedEvent, source: { kind: "taste", ref: "x" } },
+		{ ...sourcedEvent, source: { kind: "brief", ref: " " } },
+		{ ...sourcedEvent, source: "brief" },
+		{ ...sourcedEvent, question: undefined },
+		{ ...sourcedEvent, model: "" },
+		{ ...legacy, model: "m" },
+		{ ...sourcedEvent, by: "user", found: AS },
+	]) {
+		const g = fixture();
+		const escalated = (event as { by: string }).by === "user" ? [{ type: "escalate" }] : [];
+		g.seed(
+			{ type: "task-added", task: "t", landing: "none" },
+			...[...asked, ...escalated, event].map((e) => ({ task: "t", ...e })),
+		);
+		const result = g.run("status");
+		assert.equal(result.code, 2, `${JSON.stringify(event)}: ${result.out}`);
+		assert.match(
+			result.out,
+			/a chief's answer on task t records its question, a source \(brief, issue, spec, repo or notes\) with a reference, and the chief's model; the user's records none of them/,
+		);
+	}
+});

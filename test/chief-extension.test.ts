@@ -2697,3 +2697,128 @@ test("the merge box separates stored forge facts from the chief's words", async 
 	assert.ok(!frames.includes("\x1b"));
 	await a.shutdown();
 });
+
+test("the merge box lists the chief's answers on the task from the stored record, escaped, in their own section", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const head = git(r.worktree, "rev-parse", "HEAD").trim();
+	const found = { branch: "wt", commit: head, tree: "" };
+	const facts = ["ci: passed on attempt 1", "PR: https://github.com/o/r/pull/42"];
+	const review = "No open findings";
+	const launched = (run: number) => [
+		{ type: "run-started", task: "wt", run, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task: "wt", run, exit: 0, found, outcome: run < 3 ? "asked" : "reported" },
+	];
+	r.seed(
+		{ type: "task-added", task: "wt", landing: "pr", base: "main", head: "wt", issues: [] },
+		{
+			type: "launch",
+			task: "wt",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout: r.worktree,
+			as: found,
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "wt", run: 1 },
+		...launched(1),
+		{
+			type: "answer",
+			task: "wt",
+			session: "t-1",
+			launcher: GONE,
+			by: "chief",
+			question: "which flag?",
+			words: "use --old\x1b[31m, as \u202ethe code does",
+			source: { kind: "repo", ref: "src/flags.ts:12" },
+			model: "prov/chief-m",
+		},
+		...launched(2),
+		{
+			type: "answer",
+			task: "wt",
+			session: "t-1",
+			launcher: GONE,
+			by: "chief",
+			question: "which name?",
+			words: "greet",
+			source: { kind: "issue", ref: "#227" },
+			model: "prov/chief-m",
+		},
+		...launched(3),
+		{ type: "gate", task: "wt", gate: { pr: 42, head, review, facts: [], mergeFacts: facts } },
+		{
+			type: "approval-request",
+			task: "wt",
+			id: "merge",
+			action: "merge",
+			target: "PR #42",
+			reason: "Ship it",
+			merge: { pr: 42, base: "main", head, review, facts },
+		},
+	);
+	const a = session("a", r.repo);
+	await a.chief();
+	a.keys = [" ", " ", " ", " ", "\x1b"];
+	await a.chief("approve wt");
+	assert.ok(a.boxes[0], "the merge box was drawn");
+	const frames = a.boxes[0].join("\n");
+	t.diagnostic(frames);
+	const decided = frames.slice(
+		frames.indexOf("What the chief decided on this task:"),
+		frames.indexOf("The chief's own words:"),
+	);
+	for (const line of [
+		'Answer 1 (run 1, model "prov/chief-m", source repo "src/flags.ts:12")',
+		'Asked: "which flag?"',
+		'Answered: "use --old\\u001b[31m, as \\u202ethe code does"',
+		'Answer 2 (run 2, model "prov/chief-m", source issue "#227")',
+		'Asked: "which name?"',
+		'Answered: "greet"',
+	])
+		assert.ok(decided.includes(line), `the section lacks: ${line}\n${decided}`);
+	assert.doesNotMatch(frames.split("What the chief decided on this task:")[0], /which flag|greet/);
+	assert.ok(!frames.includes("\x1b") && !frames.includes("\u202e"));
+	await a.shutdown();
+});
+
+test("the merge box says the chief decided nothing when the task has no chief answer", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const head = git(r.worktree, "rev-parse", "HEAD").trim();
+	const found = { branch: "wt", commit: head, tree: "" };
+	r.seed(
+		{ type: "task-added", task: "wt", landing: "pr", base: "main", head: "wt", issues: [] },
+		{
+			type: "launch",
+			task: "wt",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout: r.worktree,
+			as: found,
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "wt", run: 1 },
+		{ type: "run-started", task: "wt", run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task: "wt", run: 1, exit: 0, found, outcome: "reported" },
+		{ type: "gate", task: "wt", gate: { pr: 42, head, review: "ok", facts: [], mergeFacts: [] } },
+		{
+			type: "approval-request",
+			task: "wt",
+			id: "merge",
+			action: "merge",
+			target: "PR #42",
+			reason: "Ship it",
+			merge: { pr: 42, base: "main", head, review: "ok", facts: [] },
+		},
+	);
+	const a = session("a", r.repo);
+	await a.chief();
+	a.keys = [" ", "\x1b"];
+	await a.chief("approve wt");
+	const frames = a.boxes[0].join("\n");
+	assert.match(frames, /What the chief decided on this task:\n(?:.*\n)*?.*No answer by the chief on this task\./);
+	await a.shutdown();
+});

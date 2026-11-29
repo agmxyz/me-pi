@@ -448,6 +448,13 @@ export function createChief({
 													`Head: ${display(request.merge.head)}`,
 													...request.merge.facts.map((fact) => display(fact)),
 													"What the chief decided on this task:",
+													...(current!.answers?.length
+														? current!.answers.flatMap(({ run, question, words, source, model }, i) => [
+																`Answer ${i + 1} (run ${run}, model ${model === undefined || model === "unknown" ? "unknown" : display(model)}, source ${source ? `${source.kind} ${display(source.ref)}` : "not recorded"})`,
+																...(question === undefined ? [] : [`Asked: ${display(question)}`]),
+																`Answered: ${display(words)}`,
+															])
+														: ["No answer by the chief on this task."]),
 													"The chief's own words:",
 													`Review: ${display(request.merge.review)}`,
 													`Reason: ${display(request.reason)}`,
