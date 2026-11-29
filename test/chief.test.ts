@@ -7439,3 +7439,15 @@ test("merge takes no base override and refuses an adapter without a head pin", {
 	assert.deepEqual(unpinnable, { code: 1, out: "refused: the forge cannot pin a merge to the gated commit" });
 	assert.ok(!r.events().some((e) => e.type === "merge-intent"));
 });
+
+test("status records a hand merge with the forge commit exactly once", { timeout: 5000 }, (t) => {
+	const r = reportedForGate();
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+	for (let i = 0; i < 2; i++) {
+		const status = r.run("status");
+		t.diagnostic(status.out);
+		assert.match(status.out, /^t: MERGED /m);
+		assert.ok(status.out.includes(`merge commit ${mergeSha}`));
+	}
+	assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
+});

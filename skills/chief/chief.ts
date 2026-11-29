@@ -154,7 +154,7 @@ type LifecycleEvent = { at: string; task: string } & (
 	| { type: "checkout-changed"; detail: string; found?: Checkout }
 	| { type: "gate"; gate: GateEvidence }
 	| { type: "merge-intent"; intent: MergeIntent }
-	| { type: "merged"; intentId: string; mergeCommit: string }
+	| { type: "merged"; intentId?: string; mergeCommit: string; hand?: HandMerge }
 	| { type: "merge-rejected"; intentId: string }
 	| { type: "head-moved" }
 	| { type: "gate-ci-failed"; gate: GateEvidence }
@@ -208,6 +208,12 @@ type LeaseEvent = { at: string } & (
 
 const GUARD_STATES = ["on", GUARD_OFF] as const;
 
+interface HandMerge {
+	pr: number;
+	base: string;
+	onTaskBase: boolean;
+}
+
 type ChiefEvent =
 	| ({ at: string; task: string; type: "task-added"; landing: Landing; deadline?: number } & Partial<PrFields>)
 	| ({ at: string; task: string; type: "approval-request" } & ApprovalRequest)
@@ -260,6 +266,7 @@ interface Task {
 	gated?: GateEvidence;
 	mergeIntent?: MergeIntent;
 	mergeCommit?: string;
+	handMerge?: HandMerge;
 	broken?: string;
 	launcher?: Identity;
 	wrapper?: Identity;
@@ -293,7 +300,7 @@ const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	accept: ["REPORTED", "GATED"],
 	gate: ["REPORTED"],
 	"merge-intent": ["GATED"],
-	merged: ["GATED"],
+	merged: IDLE,
 	"merge-rejected": ["GATED"],
 	"head-moved": ["GATED"],
 	"gate-ci-failed": ["REPORTED"],
@@ -524,10 +531,11 @@ function fold(task: Task, e: LifecycleEvent): void {
 			task.mergeIntent = e.intent;
 			break;
 		case "merged":
-			if (task.mergeIntent?.id !== e.intentId || !e.mergeCommit)
+			if (task.mergeIntent?.id !== e.intentId || !e.mergeCommit || (!e.hand && !e.intentId) || !task.pr)
 				throw new Refusal(`merge result for task ${task.id} does not match a pending intent`);
 			delete task.mergeIntent;
 			task.mergeCommit = e.mergeCommit;
+			task.handMerge = e.hand;
 			become("MERGED");
 			break;
 		case "merge-rejected":
@@ -2776,7 +2784,45 @@ function landedLine(runner: Runner, repo: string, task: Task): string {
 const prLine = ({ base, head, issues }: PrFields) =>
 	`base ${base}, head branch ${head}, ${issues.length ? `issues ${issues.map((n) => `#${n}`).join(", ")}` : "no issues"}`;
 
+function recordHandMerge(
+	dir: string,
+	runner: Runner,
+	by: Chief,
+	task: Task,
+	remote: NonNullable<ReturnType<typeof taskPullRequest>>,
+): Task {
+	const { number, pr } = remote;
+	const mergeCommit = pr.mergeCommit;
+	if (
+		pr.state !== "MERGED" ||
+		!mergeCommit ||
+		!pr.base ||
+		pr.isCrossRepository !== false ||
+		pr.headBranch !== task.pr!.head
+	)
+		return task;
+	return commit(dir, runner, by, (tasks) => {
+		const current = tasks.get(task.id)!;
+		if (
+			current.state !== task.state ||
+			current.run !== task.run ||
+			current.gated?.pr !== task.gated?.pr ||
+			current.gated?.head !== task.gated?.head ||
+			current.mergeIntent ||
+			!IDLE.includes(current.state)
+		)
+			return undefined;
+		const hand = { pr: number, base: pr.base, onTaskBase: pr.base === current.pr!.base };
+		return { type: "merged", task: task.id, mergeCommit, hand };
+	}).get(task.id)!;
+}
+
+function handMergeLine(hand: HandMerge, outcome: string): string {
+	return `PR #${hand.pr}: ${outcome} into ${hand.base}${hand.onTaskBase ? "" : " (not the task's base)"}`;
+}
+
 function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Task) {
+	if (task.handMerge) return { task, line: handMergeLine(task.handMerge, "merged by hand") };
 	const gated = task.state === "GATED" ? task.gated : undefined;
 	const forge = forgeOf(runner);
 	const { base, head } = task.pr!;
@@ -2803,6 +2849,10 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 					? `PR #${pr}: merged`
 					: `merge intent pending: PR #${pr} at ${head} (${method}); ${outcome}`,
 		};
+	}
+	if (remote && IDLE.includes(task.state)) {
+		task = recordHandMerge(dir, runner, by, task, remote);
+		if (task.handMerge) return { task, line: handMergeLine(task.handMerge, "merged by hand") };
 	}
 	if (gated) {
 		const updated = commit(dir, runner, by, (tasks) => {
