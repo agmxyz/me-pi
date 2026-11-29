@@ -5547,6 +5547,11 @@ test("in a real repository: an accepted `branch` task is landed once its patch i
 	const made = `  worktree ${worktree}, on branch t made from ${git(g, "rev-parse", "HEAD")}`;
 
 	assert.deepEqual((await g.chief("status")).out.split("\n"), [accepted, made, `  not landed on branch ${branch}`]);
+	shown(g, { task: "t", type: "approval", action: "git clean", target: "the tmp directory", words: "yes" });
+	const approved = '  approved: action "git clean" on target "the tmp directory"';
+	assert.equal((await g.chief("status")).out.includes(approved), false);
+	assert.equal((await g.chief("status", "--all")).out.split("\n").at(-1), approved);
+	const events = readFileSync(join(g.state, "events.jsonl"), "utf8");
 
 	git(g, "commit", "-q", "--allow-empty", "-m", "elsewhere");
 	assert.deepEqual((await g.chief("status")).out.split("\n"), [accepted, made, `  not landed on branch ${branch}`]);
@@ -5559,18 +5564,43 @@ test("in a real repository: an accepted `branch` task is landed once its patch i
 		accepted,
 		made,
 		`  landed on branch ${branch}`,
+		approved,
 	]);
 	assert.equal(git(g, "log", "-1", "--format=%s"), "work, squashed");
+	assert.equal(readFileSync(join(g.state, "events.jsonl"), "utf8"), events, "landed is computed, never recorded");
 });
 
-test("in a real repository: an accepted `branch` task whose commit git no longer has shows landed as unknown", async () => {
+test("in a real repository: landed is unknown when git no longer has the accepted commit, or the main checkout is on no branch", async () => {
 	const g = gitRepo();
 	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	const base = git(g, "rev-parse", "HEAD");
+	const main = git(g, "branch", "--show-current");
 	await g.chief("status");
+	git(g, "branch", "kept");
+	git(g, "checkout", "-q", "kept");
+	git(g, "commit", "-q", "--allow-empty", "-m", "work");
+	const real = git(g, "rev-parse", "HEAD");
+	git(g, "checkout", "-q", "-");
 	const lost = "1".repeat(40);
-	shown(g, ...ranAs("t", "branch", acceptedAt(lost, "t"), { type: "cleanup" }));
-	const out = (await g.chief("status", "--all")).out.split("\n");
-	assert.equal(out[0], `t: ACCEPTED (landing branch, run 1, commit ${lost})`);
-	assert.match(out.at(-1)!, /^ {2}landed: unknown, git cannot tell: /);
-	assert.equal(out.length, 2);
+	const branchTask = (id: string, commit: string) =>
+		ranAs(id, "branch", { type: "accept", found: { branch: id, commit, tree: "" } }, { type: "cleanup" }).map((e) =>
+			"as" in e || "found" in e
+				? JSON.parse(JSON.stringify(e).replaceAll('"commit":"c0"', `"commit":"${base}"`))
+				: e,
+		);
+	shown(g, ...branchTask("lost", lost), ...branchTask("kept", real));
+	const events = readFileSync(join(g.state, "events.jsonl"), "utf8");
+	const all = (await g.chief("status", "--all")).out.split("\n");
+	assert.equal(all[0], `lost: ACCEPTED (landing branch, run 1, commit ${lost})`);
+	assert.match(all[1], /^ {2}landed: unknown, git cannot tell: /);
+	assert.deepEqual(all.slice(2), [
+		`kept: ACCEPTED (landing branch, run 1, commit ${real})`,
+		`  not landed on branch ${main}`,
+	]);
+	git(g, "checkout", "-q", "--detach");
+	assert.equal(
+		(await g.chief("status", "--all")).out.split("\n")[3],
+		`  landed: unknown, the main checkout ${realpathSync(g.repo)} is on no branch git can name`,
+	);
+	assert.equal(readFileSync(join(g.state, "events.jsonl"), "utf8"), events, "status recorded nothing");
 });
