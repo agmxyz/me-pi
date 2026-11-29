@@ -9,6 +9,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -6361,22 +6362,25 @@ test("pr landing: the base command is refused when the repo has no remote", () =
 });
 
 test("pr landing: accept is refused on a pr task, and records nothing", () => {
-	const f = fixture();
-	const as = { branch: "t", commit: "c0", tree: "" };
-	f.seed(
-		{ type: "task-added", task: "t", landing: "pr", base: "main", head: "t", issues: [] },
-		{ task: "t", ...start, as },
-		{ task: "t", type: "worktree-created", run: 1 },
-		{ task: "t", ...started },
-		{ task: "t", ...ended({ outcome: "reported" }), found: { ...as, commit: "c1" } },
-	);
-	f.checkouts.set("/repo", { branch: "t", commit: "c1" });
-	const before = f.log();
-	assert.deepEqual(f.run("accept", "t"), {
+	const r = remoteRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	const worktree = join(realpathSync(`${r.repo}.worktrees`), "t");
+	r.gitIn(worktree, "commit", "-q", "--allow-empty", "-m", "work");
+	const found = { branch: "t", commit: r.gitIn(worktree, "rev-parse", "HEAD"), tree: "" };
+	const at = "2026-11-27T10:00:00.000Z";
+	for (const event of [
+		{ type: "run-started", run: 1, wrapper: { pid: 1, start: "x" }, pi: { pid: 2, start: "y" } },
+		{ type: "run-ended", run: 1, exit: 0, outcome: "reported", found },
+	])
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify({ at, task: "t", ...event })}\n`);
+	const before = readFileSync(join(r.state, "events.jsonl"), "utf8");
+	assert.deepEqual(r.run("accept", "t"), {
 		code: 1,
 		out: "refused: task t has landing pr, which accept does not end: PR delivery is not built yet, so the task stays REPORTED",
 	});
-	assert.equal(f.log(), before);
+	assert.equal(readFileSync(join(r.state, "events.jsonl"), "utf8"), before);
+	assert.match(r.run("status").out, /^t: REPORTED \(landing pr, run 1\)\n {2}base main, head branch t, no issues$/m);
 });
 
 test("pr landing: status shows the task's base, head branch and issues", () => {
@@ -6390,4 +6394,49 @@ test("pr landing: status shows the task's base, head branch and issues", () => {
 		"final: QUEUED (landing pr)",
 		"  base main, head branch spec, no issues",
 	]);
+});
+
+test("pr landing: the base command never moves a branch that appears on the remote after its check", () => {
+	const r = remoteRepo();
+	const ancestor = r.gitIn(r.repo, "rev-parse", "HEAD");
+	r.advance("main", "remote ahead");
+	const exec = r.runner.exec;
+	r.runner.exec = (cmd, args, options) => {
+		if (cmd === "git" && args[0] === "push") r.gitIn(r.repo, "push", "-q", "origin", `${ancestor}:refs/heads/spec`);
+		return exec(cmd, args, options);
+	};
+	assert.match(r.run("base", "spec").out, /^refused: git push on remote origin failed: /);
+	assert.equal(r.remoteTip("spec"), ancestor);
+});
+
+test("pr landing: add refuses a branch name git would expand, and a head branch that is the remote's default", () => {
+	const r = remoteRepo();
+	r.advance("spec", "spec");
+	assert.match(
+		r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--head", "@{-1}").out,
+		/not a valid branch name/,
+	);
+	assert.match(r.run("base", "@{-1}").out, /not a valid branch name/);
+	assert.deepEqual(r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--base", "spec", "--head", "main"), {
+		code: 1,
+		out: "refused: head branch main is the default branch of remote origin: a PR needs a branch of its own",
+	});
+	assert.equal(r.events().length, 0);
+});
+
+test("pr landing: a launch whose fetch fails makes no worktree, and a retry cuts it once the remote answers", () => {
+	const r = remoteRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	const moved = `${r.origin}.away`;
+	renameSync(r.origin, moved);
+	const failed = r.run("launch", "t", "--model", "m");
+	assert.match(failed.out, /^refused: git ls-remote on remote origin failed: /);
+	assert.equal(existsSync(join(`${r.repo}.worktrees`, "t")), false);
+	assert.deepEqual(
+		r.events().map((e) => e.type),
+		["task-added"],
+	);
+	renameSync(moved, r.origin);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	assert.equal(existsSync(join(`${r.repo}.worktrees`, "t")), true);
 });

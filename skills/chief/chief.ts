@@ -326,7 +326,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 					);
 				if (ownWorktree(task.landing) && (as.tree !== "" || as.branch === DETACHED || as.commit === UNBORN))
 					throw new Refusal(
-						`task ${task.id} has landing branch: its launch names the worktree it makes, clean, on a branch, at the commit that is the branch's base`,
+						`task ${task.id} has landing ${task.landing}: its launch names the worktree it makes, clean, on a branch, at the commit that is the branch's base`,
 					);
 				Object.assign(task, { model: e.model, checkout: e.checkout, branch: as.branch, base: as.commit });
 			}
@@ -438,7 +438,6 @@ function fold(task: Task, e: LifecycleEvent): void {
 			break;
 		}
 		case "accept": {
-			if (task.landing === "pr") throw new Refusal(notAccepted(task));
 			const found = named(e.found, "the checkout it accepts");
 			if (found.branch !== task.branch)
 				throw new Refusal(
@@ -1413,7 +1412,7 @@ function onRemote(runner: Runner, cwd: string, branch: string): boolean {
 }
 
 function branchName(runner: Runner, cwd: string, name: string, what: string): void {
-	if (name.startsWith("-") || runner.exec("git", ["check-ref-format", "--branch", name], { cwd }).code !== 0)
+	if (name.startsWith("-") || runner.exec("git", ["check-ref-format", `refs/heads/${name}`], { cwd }).code !== 0)
 		throw new Refusal(`${what}${name} is not a valid branch name`);
 }
 
@@ -1435,11 +1434,16 @@ function prTask(
 	const bad = issues.find((issue) => !isCount(issue));
 	if (bad !== undefined) throw new Refusal(`--issue ${JSON.stringify(bad)} must be an issue number`);
 	withRemote(runner, cwd);
-	const base = given.base ?? remoteDefault(runner, cwd);
+	const fallback = remoteDefault(runner, cwd);
+	const base = given.base ?? fallback;
 	const head = given.head ?? task;
 	branchName(runner, cwd, base, "base ");
 	branchName(runner, cwd, head, "head branch ");
 	if (head === base) throw new Refusal(`head branch ${head} is the task's base: a PR needs a branch of its own`);
+	if (head === fallback)
+		throw new Refusal(
+			`head branch ${head} is the default branch of remote ${REMOTE}: a PR needs a branch of its own`,
+		);
 	if (!onRemote(runner, cwd, base))
 		throw new Refusal(
 			`base ${base} is not a branch on remote ${REMOTE}; create a spec branch with \`base <name>\` first`,
@@ -1457,9 +1461,10 @@ function base(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	const from = remoteDefault(runner, repo);
 	if (name === from || onRemote(runner, repo, name))
 		throw new Refusal(`branch ${name} exists on remote ${REMOTE}; nothing was pushed`);
-	remoteGit(runner, repo, ["fetch", "--quiet", REMOTE, `refs/heads/${from}:refs/remotes/${REMOTE}/${from}`]);
+	remoteGit(runner, repo, ["fetch", "--quiet", REMOTE, `+refs/heads/${from}:refs/remotes/${REMOTE}/${from}`]);
 	const tip = remoteGit(runner, repo, ["rev-parse", "--verify", `refs/remotes/${REMOTE}/${from}^{commit}`]).trim();
-	remoteGit(runner, repo, ["push", "--quiet", REMOTE, `${tip}:refs/heads/${name}`]);
+	const absent = `--force-with-lease=refs/heads/${name}:`;
+	remoteGit(runner, repo, ["push", "--quiet", "--no-follow-tags", absent, REMOTE, `${tip}:refs/heads/${name}`]);
 	return `branch ${name} is on remote ${REMOTE} at ${tip}, made from ${from}`;
 }
 
@@ -1479,7 +1484,7 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 		throw new Refusal(`task id ${JSON.stringify(task)} must match [a-z0-9][a-z0-9-]*`);
 	const landing = LANDINGS.find((known) => known === values.landing);
 	if (!landing) throw new Refusal(`landing ${values.landing} is not built; built landings: ${LANDINGS.join(", ")}`);
-	const prOnly = ["base", "head", "issue"].find((name) => (given as Record<string, unknown>)[name] !== undefined);
+	const prOnly = ["base", "head", "issue"].find((name) => given[name] !== undefined);
 	if (landing !== "pr" && prOnly) throw new Refusal(`--${prOnly} is taken only with --landing pr`);
 	const pr = landing === "pr" ? prTask(runner, cwd, task, given, lists.issue ?? []) : undefined;
 	if (landing === "in-place") {
