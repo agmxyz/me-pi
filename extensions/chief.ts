@@ -39,6 +39,7 @@ const INTERVAL = 5_000;
 const ACTIVITY = "chief-activity";
 const MAX_ROWS = 4;
 const BOX_ROWS = 8;
+const FRAME_ROWS = 4;
 const APPROVE_KEY = "ctrl+alt+a";
 const QUIET_MS = 60_000;
 const REDRAW_MS = 120;
@@ -142,13 +143,13 @@ function tally(tasks: StateView["tasks"]): string {
 	for (const task of tasks) {
 		const state = task.state.replace(/^FAILED\(.*$/, "FAILED");
 		if (FINISHED.includes(state)) continue;
-		const shown = UNFINISHED[state] ?? sanitize(state.toLowerCase(), 20);
-		counts.set(shown, (counts.get(shown) ?? 0) + 1);
+		const label = UNFINISHED[state] ?? sanitize(state.toLowerCase(), 20);
+		counts.set(label, (counts.get(label) ?? 0) + 1);
 	}
-	const rank = (shown: string) => (ORDER.includes(shown) ? ORDER.indexOf(shown) : ORDER.length);
+	const rank = (label: string) => (ORDER.includes(label) ? ORDER.indexOf(label) : ORDER.length);
 	return [...counts]
 		.sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
-		.map(([shown, count]) => `${count} ${shown}`)
+		.map(([label, count]) => `${count} ${label}`)
 		.join(" · ");
 }
 
@@ -441,21 +442,21 @@ export function createChief({
 										`Reason: ${display(request.reason)}`,
 									].flatMap((line) => wrap(line, columns));
 									const rows = Math.min(BOX_ROWS, tui.terminal.rows);
-									const framed = rows - title.length - 4 >= 1;
-									const fixed = framed ? title : [];
+									const framed = rows - title.length - FRAME_ROWS >= 1;
+									const heading = framed ? title : [];
 									const paged = framed ? lines : [...title, ...lines];
-									page = rows - fixed.length - (framed ? 4 : 1);
+									page = rows - heading.length - (framed ? FRAME_ROWS : 1);
 									total = paged.length;
 									if (page < 1) return [truncateToWidth(`${key("Esc")} Later`, width, "…")];
 									const hint =
 										offset + page < total
 											? `${key("space")} More  ${key("Esc")} Later`
 											: `${key("a")} Approve  ${key("d")} Deny  ${key("n")} Note  ${key("Esc")} Later`;
-									const shown = paged.slice(offset, offset + page);
+									const visible = paged.slice(offset, offset + page);
 									const keyRow = truncateToWidth(hint, width, "…");
-									if (!framed) return [...shown, keyRow];
+									if (!framed) return [...visible, keyRow];
 									const [border] = rule.render(width);
-									return [border, ...fixed, ...shown, "", keyRow, border];
+									return [border, ...heading, ...visible, "", keyRow, border];
 								},
 								handleInput: (data) => {
 									if (keys.matches(data, "tui.select.cancel")) done(undefined);
@@ -477,6 +478,10 @@ export function createChief({
 								},
 								invalidate() {},
 							};
+						},
+						{
+							overlay: true,
+							overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: BOX_ROWS },
 						},
 					);
 					if (!choice || held !== chief) return;

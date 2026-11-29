@@ -1013,7 +1013,7 @@ test("the pending request box shows stored data and Escape leaves it pending", a
 	await a.shutdown();
 });
 
-test("the request box takes the editor's place at the bottom of the screen, framed by Pi's border, with its title and keys in the theme's colours", async (t) => {
+test("the request box is drawn over the bottom of the screen, never the transcript's middle, framed by Pi's border, with its title and keys in the theme's colours", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed({ type: "task-added", task: "t", landing: "none" });
@@ -1035,8 +1035,8 @@ test("the request box takes the editor's place at the bottom of the screen, fram
 	await a.chief("approve t");
 	assert.deepEqual(
 		a.boxOptions,
-		[undefined],
-		"not an overlay: Pi draws it in the editor's slot, under the transcript",
+		[{ overlay: true, overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: 8 } }],
+		"an overlay stays on the screen, so a key never approves rows the footer pushed out of view",
 	);
 	const rule = `<borderAccent>${RULE}</>`;
 	const key = (name: string) => `<accent>**[${name}]**</>`;
