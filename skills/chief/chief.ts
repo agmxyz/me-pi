@@ -14,6 +14,7 @@ import {
 	readSync,
 	realpathSync,
 	renameSync,
+	rmSync,
 	truncateSync,
 	writeFileSync,
 } from "node:fs";
@@ -66,6 +67,8 @@ export interface Runner {
 class Refusal extends Error {}
 
 class Held extends Error {}
+
+class UncertainRemoval extends Error {}
 
 const LANDINGS = ["none", "in-place", "branch", "pr"] as const;
 type Landing = (typeof LANDINGS)[number];
@@ -155,9 +158,11 @@ type LifecycleEvent = { at: string; task: string } & (
 	| { type: "checkout-changed"; detail: string; found?: Checkout }
 	| { type: "gate"; gate: GateEvidence }
 	| { type: "merge-intent"; intent: MergeIntent }
-	| { type: "merged"; intentId: string; mergeCommit: string }
+	| { type: "merged"; intentId?: string; mergeCommit: string; hand?: HandMerge }
+	| { type: "hand-merge-observed"; hand: HandMerge; mergeCommit: string }
 	| { type: "merge-rejected"; intentId: string }
 	| { type: "head-moved"; update?: string }
+	| { type: "auto-cleanup-started" | "auto-cleaned" }
 	| { type: "update-intent"; intent: UpdateIntent }
 	| { type: "update-rejected"; intentId: string }
 	| { type: "worktree-fast-forwarded"; found: Checkout }
@@ -229,8 +234,21 @@ type LeaseEvent = { at: string } & (
 
 const GUARD_STATES = ["on", GUARD_OFF] as const;
 
+interface HandMerge {
+	pr: number;
+	base: string;
+	onTaskBase: boolean;
+}
+
 type ChiefEvent =
-	| ({ at: string; task: string; type: "task-added"; landing: Landing; deadline?: number } & Partial<PrFields>)
+	| ({
+			at: string;
+			task: string;
+			type: "task-added";
+			landing: Landing;
+			deadline?: number;
+			after?: string[];
+	  } & Partial<PrFields>)
 	| ({ at: string; task: string; type: "approval-request" } & ApprovalRequest)
 	| {
 			at: string;
@@ -250,8 +268,10 @@ type Unstamped<E> = E extends unknown ? Omit<E, "at"> : never;
 
 interface Task {
 	id: string;
+	addedAt: string;
 	landing: Landing;
 	pr?: PrFields;
+	after?: string[];
 	state: State;
 	approvals: Approval[];
 	request?: ApprovalRequest;
@@ -275,6 +295,7 @@ interface Task {
 	branch?: string;
 	base?: string;
 	worktree?: "made" | "removed";
+	autoCleanup?: "started" | "done";
 	left?: Checkout;
 	finding?: { shown?: Checkout };
 	accepted?: string;
@@ -283,6 +304,8 @@ interface Task {
 	mergeIntent?: MergeIntent;
 	updateIntent?: UpdateIntent;
 	mergeCommit?: string;
+	handMerge?: HandMerge;
+	observedMerge?: HandMerge & { mergeCommit: string };
 	broken?: string;
 	launcher?: Identity;
 	wrapper?: Identity;
@@ -298,6 +321,8 @@ const nextSession = (task: Task) =>
 	task.session === undefined || task.broken ? `${task.id}-${task.run + 1}` : task.session;
 
 const IDLE: State[] = ["QUEUED", "ASKED(chief)", "ASKED(user)", "REPORTED", "GATED", "FAILED"];
+
+const DEFER_HAND_MERGE: State[] = ["LAUNCHING", "RUNNING", "STOPPING", "ATTACHED"];
 
 const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	launch: ["QUEUED"],
@@ -316,7 +341,8 @@ const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	accept: ["REPORTED", "GATED"],
 	gate: ["REPORTED"],
 	"merge-intent": ["GATED"],
-	merged: ["GATED"],
+	merged: IDLE,
+	"hand-merge-observed": DEFER_HAND_MERGE,
 	"merge-rejected": ["GATED"],
 	"head-moved": ["GATED"],
 	"update-intent": ["GATED"],
@@ -325,7 +351,9 @@ const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	"gate-ci-failed": ["REPORTED"],
 	drop: IDLE,
 	"cap-lifted": ["FAILED"],
-	cleanup: ["ASKED(chief)", "ASKED(user)", "REPORTED", "GATED", "FAILED", "ACCEPTED", "DROPPED"],
+	cleanup: ["ASKED(chief)", "ASKED(user)", "REPORTED", "GATED", "FAILED", "ACCEPTED", "DROPPED", "MERGED"],
+	"auto-cleanup-started": ["MERGED", "DROPPED"],
+	"auto-cleaned": ["MERGED", "DROPPED"],
 	"checkout-changed": ["REPORTED", "GATED", "FAILED", "ASKED(chief)", "ASKED(user)"],
 };
 
@@ -352,7 +380,7 @@ function guard(task: Task, type: LifecycleEvent["type"]): void {
 		throw new Refusal(`${asked(type)} is only for pr tasks, not landing ${task.landing}`);
 	if (task.mergeIntent && !["merge-intent", "merged", "merge-rejected", "head-moved"].includes(type))
 		throw new Refusal(`task ${task.id} has a pending merge intent; see status`);
-	if (task.updateIntent && !["merge-intent", "head-moved", "update-rejected"].includes(type))
+	if (task.updateIntent && !["merge-intent", "head-moved", "update-rejected", "merged"].includes(type))
 		throw new Refusal(`task ${task.id} has a pending update intent; see status`);
 	if (type === "accept" && task.pr) throw new Refusal(notAccepted(task));
 	if (ACCEPTS[type].includes(task.state)) return;
@@ -378,7 +406,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (task.request?.merge) delete task.request;
 			delete task.mergeApproval;
 		}
-		if (state !== "GATED" && state !== "ATTACHED") delete task.gated;
+		if (state !== "GATED" && state !== "ATTACHED" && state !== "MERGED") delete task.gated;
 		task.state = state;
 		task.reason = reason;
 		task.detail = detail;
@@ -457,10 +485,17 @@ function fold(task: Task, e: LifecycleEvent): void {
 				throw new Refusal(`task ${task.id} has landing ${task.landing}, which is given no worktree of its own`);
 			task.worktree = "made";
 			break;
+		case "auto-cleanup-started":
+			task.autoCleanup = "started";
+			break;
+		case "auto-cleaned":
+			task.autoCleanup = "done";
+			task.worktree = "removed";
+			break;
 		case "cleanup":
 			if (task.worktree !== "made") throw new Refusal(noWorktree(task));
 			task.worktree = "removed";
-			if (task.state !== "ACCEPTED" && task.state !== "DROPPED")
+			if (!FINISHED.includes(task.state))
 				ask(
 					`worktree ${task.checkout} was removed by the user's cleanup, and branch ${task.branch} was kept: the task has no checkout to run in`,
 					undefined,
@@ -556,11 +591,24 @@ function fold(task: Task, e: LifecycleEvent): void {
 				throw new Refusal(`merge intent for task ${task.id} does not match its gate`);
 			task.mergeIntent = e.intent;
 			break;
+		case "hand-merge-observed":
+			if (!validHandMerge(task, e.hand) || task.observedMerge || !e.mergeCommit)
+				throw new Refusal(`invalid hand merge observation for task ${task.id}`);
+			task.observedMerge = { ...e.hand, mergeCommit: e.mergeCommit };
+			break;
 		case "merged":
-			if (task.mergeIntent?.id !== e.intentId || !e.mergeCommit)
-				throw new Refusal(`merge result for task ${task.id} does not match a pending intent`);
+			if (
+				task.mergeIntent?.id !== e.intentId ||
+				!e.mergeCommit ||
+				(e.hand === undefined ? !e.intentId : !validHandMerge(task, e.hand))
+			)
+				throw new Refusal(`invalid merge result for task ${task.id}`);
 			delete task.mergeIntent;
+			delete task.updateIntent;
 			task.mergeCommit = e.mergeCommit;
+			task.handMerge = e.hand;
+			delete task.observedMerge;
+			delete task.request;
 			become("MERGED");
 			break;
 		case "merge-rejected":
@@ -728,6 +776,46 @@ function room(tasks: Map<string, Task>, task: Task, checkout: string | undefined
 		);
 }
 
+function comesAfter(tasks: Map<string, Task>, id: string, after: string[]): void {
+	if (after.includes(id)) throw new Refusal(`task ${id} comes after itself, which is a cycle`);
+	const unknown = after.find((other) => !tasks.has(other));
+	if (unknown !== undefined)
+		throw new Refusal(`task ${id} comes after ${unknown}, and there is no task ${unknown}; add it first`);
+}
+
+const mergedElsewhere = (task: Task) => task.state === "MERGED" && task.handMerge?.onTaskBase === false;
+
+const released = (dependency: Task) =>
+	dependency.state === "ACCEPTED" || (dependency.state === "MERGED" && !mergedElsewhere(dependency));
+
+function waitLine(dependency: Task): string {
+	const { id, pr, handMerge } = dependency;
+	if (mergedElsewhere(dependency))
+		return `${id} (MERGED into ${handMerge!.base}, not its base ${pr!.base}, which releases nothing: ask the user)`;
+	if (dependency.state === "DROPPED") return `${id} (DROPPED, which releases nothing: ask the user)`;
+	return `${id} (${label(dependency)}, released when ${pr ? `MERGED into ${pr.base}` : "ACCEPTED"})`;
+}
+
+const waitsFor = (tasks: Map<string, Task>, task: Task) =>
+	(task.after ?? []).map((id) => tasks.get(id)!).filter((dependency) => !released(dependency));
+
+function ordered(tasks: Map<string, Task>, task: Task): void {
+	const waiting = waitsFor(tasks, task);
+	if (waiting.length)
+		throw new Refusal(`task ${task.id} waits for ${waiting.map(waitLine).join(", ")}; nothing was launched`);
+}
+
+function holdsMerges(runner: Runner, repo: string, tasks: Map<string, Task>, task: Task, commit: string): void {
+	for (const dependency of (task.after ?? []).map((id) => tasks.get(id)!)) {
+		const { mergeCommit } = dependency;
+		if (mergeCommit === undefined) continue;
+		if (runner.exec("git", ["merge-base", "--is-ancestor", mergeCommit, commit], { cwd: repo }).code !== 0)
+			throw new Refusal(
+				`task ${task.id} would start from ${commit}, which does not hold merge commit ${mergeCommit} of ${dependency.id} on ${dependency.pr!.base}; nothing was launched`,
+			);
+	}
+}
+
 interface Lease {
 	session: string;
 	generation: number;
@@ -806,10 +894,15 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		const pr = e.landing === "pr" ? prFields(e) : undefined;
 		if (e.landing !== "pr" && (e.base !== undefined || e.head !== undefined || e.issues !== undefined))
 			throw new Refusal(`task ${e.task} has landing ${e.landing}, which takes no base, head branch or issues`);
+		if (e.after !== undefined && !(Array.isArray(e.after) && e.after.every((id) => typeof id === "string")))
+			throw new Refusal(`task ${e.task} must name the tasks it comes after by id`);
+		comesAfter(tasks, e.task, e.after ?? []);
 		tasks.set(e.task, {
 			id: e.task,
+			addedAt: e.at,
 			landing: e.landing,
 			...(pr && { pr }),
+			...(e.after?.length && { after: e.after }),
 			deadline,
 			answered: false,
 			asking: false,
@@ -1729,10 +1822,13 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 	const { task, values, given, lists } = parse(
 		argv,
 		{ landing: "string", brief: "string" },
-		"add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]...",
+		"add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...",
 		["deadline", "base", "head"],
-		["issue"],
+		["issue", "after"],
 	);
+	const after = [...new Set((lists.after ?? []).flatMap((list) => list.split(",")))];
+	const badAfter = after.find((name) => !/^[a-z0-9][a-z0-9-]*$/.test(name));
+	if (badAfter !== undefined) throw new Refusal(`--after ${JSON.stringify(badAfter)} must name a task id`);
 	const deadline =
 		given.deadline === undefined ? undefined : /^\d+$/.test(given.deadline) ? Number(given.deadline) : Number.NaN;
 	if (deadline !== undefined && !isDeadline(deadline))
@@ -1754,10 +1850,18 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 	const dir = stateDir(runner, cwd);
 	commit(dir, runner, by, (tasks) => {
 		if (!tasks.has(task)) {
+			comesAfter(tasks, task, after);
 			mkdirSync(join(dir, "tasks", task), { recursive: true, mode: 0o700 });
 			writePrivate(join(dir, "tasks", task, "brief.md"), brief);
 		}
-		return { type: "task-added", task, landing, ...pr, ...(deadline === undefined ? {} : { deadline }) };
+		return {
+			type: "task-added",
+			task,
+			landing,
+			...pr,
+			...(deadline === undefined ? {} : { deadline }),
+			...(after.length ? { after } : {}),
+		};
 	});
 	return `task ${task}: QUEUED`;
 }
@@ -1978,6 +2082,7 @@ function start(
 		brief = usableBrief(dir, id);
 		const before = tasks.get(id)!;
 		guard(before, type);
+		if (type === "launch") ordered(tasks, before);
 		room(tasks, before, before.checkout, config(dir).liveCap);
 		batchFree();
 		let now: Looked | undefined;
@@ -1989,6 +2094,7 @@ function start(
 		if (before.broken) lost = { ended: before.broken };
 		const found = now === undefined || typeof now === "string" ? undefined : now.at;
 		const event = reserve({ task: before, session: nextSession(before), launcher, brief, found });
+		if (event.type === "launch") holdsMerges(runner, repo, tasks, before, event.as.commit);
 		if (moved === undefined) return lease?.unguarded ? { ...event, guard: GUARD_OFF } : event;
 		if (alreadyAsked(before.finding, before.detail, moved, found)) return undefined;
 		return checkoutChanged(id, moved, now!);
@@ -2095,6 +2201,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	if (top.code !== 0) throw new Refusal(`${cwd} has no working tree: ${top.stderr.trim()}`);
 	const here = topOf(top);
 	const requested = request(at.dir, runner, by, id, "launch");
+	ordered(replay(at.dir).tasks, requested);
 	let checkedBranch: string | undefined;
 	if (requested.landing === "in-place") {
 		const before = look(runner, here);
@@ -2458,10 +2565,11 @@ function withdraw(argv: string[], runner: Runner, cwd: string, _caller: Caller, 
 
 function drop(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
 	const { task: id } = parse(argv, {}, "drop <task>");
-	const dir = stateDir(runner, cwd);
+	const { dir, repo } = places(runner, cwd);
 	request(dir, runner, by, id, "drop");
 	userOnly(caller, "a drop", "the user types `/chief drop <task>`");
-	commit(dir, runner, by, () => ({ type: "drop", task: id }));
+	const task = commit(dir, runner, by, () => ({ type: "drop", task: id })).get(id)!;
+	automaticCleanup(dir, runner, repo, by, task);
 	return `task ${id}: DROPPED`;
 }
 
@@ -2483,6 +2591,84 @@ const IGNORED = [
 	"-z",
 ];
 
+const NOTHING_REMOVED = "nothing was removed";
+
+function lockCleanup(dir: string, runner: Runner, tasks: Map<string, Task>, task: Task): () => void {
+	free(tasks, task, task.checkout);
+	const releases: (() => void)[] = [];
+	const release = () => {
+		for (const unlock of releases.reverse()) unlock();
+	};
+	try {
+		for (const occupant of tasks.values()) {
+			if (occupant.checkout !== task.checkout) continue;
+			const { id, run, wrapper } = occupant;
+			const taskDir = join(dir, "tasks", id);
+			mkdirSync(taskDir, { recursive: true, mode: 0o700 });
+			try {
+				releases.push(acquire(join(taskDir, "run.lock"), 0));
+			} catch (error) {
+				if (!(error instanceof Held)) throw error;
+				throw new Refusal(`a process holds the run lock of task ${id}, as a run of it does; ${NOTHING_REMOVED}`);
+			}
+			if (!wrapper) continue;
+			const left = leftOf(runner, occupant);
+			if (!left)
+				throw new Refusal(
+					`whether a process of run ${run} of task ${id} is left cannot be told; ${NOTHING_REMOVED}`,
+				);
+			if (left.pids.length > 0 || left.group)
+				throw new Refusal(
+					`run ${run} of task ${id} is over, and ${left.pids.map((pid) => `process ${pid}`).join(", ") || "a process of its wrapper's group"} of it is still running; ${NOTHING_REMOVED}`,
+				);
+		}
+		return release;
+	} catch (error) {
+		release();
+		throw error;
+	}
+}
+
+function removableCheckout(runner: Runner, checkout: string, branch: string, attachedCheckouts: Set<string>) {
+	const kept = NOTHING_REMOVED;
+	const now = look(runner, checkout);
+	if (typeof now === "string") throw new Refusal(`worktree ${checkout} cannot be read: ${now}; ${kept}`);
+	if (now.at.branch !== branch)
+		throw new Refusal(
+			`worktree ${checkout} is on branch ${now.at.branch}, not on ${branch}, the task's branch: commits made there may be on no branch that is kept; ${kept}`,
+		);
+	const lost = [...now.changes];
+	if (attachedCheckouts.has(checkout)) {
+		const ignored = runner.exec("git", IGNORED, { cwd: checkout });
+		if (ignored.code !== 0)
+			throw new Refusal(
+				`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
+			);
+		lost.push(
+			...ignored.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
+		);
+	}
+	if (lost.length > 0)
+		throw new Refusal(
+			[
+				`worktree ${checkout} holds changes or files that are in no commit, which a removal would lose; ${kept}. \`git status --ignored\` lists:`,
+				...lost.slice(0, LISTED).map((line) => line.slice(0, 300)),
+				...(lost.length > LISTED ? [`and ${lost.length - LISTED} more`] : []),
+			].join("\n"),
+		);
+	return now;
+}
+
+function removeWorktree(runner: Runner, repo: string, checkout: string, before?: Checkout): void {
+	const removed = runner.exec("git", ["worktree", "remove", checkout], { cwd: repo });
+	if (removed.code === 0) return;
+	const said = `git did not remove worktree ${checkout}, and a removal is never forced: ${removed.stderr.trim()}`;
+	const after = look(runner, checkout);
+	if (before && typeof after !== "string" && sameCheckout(after.at, before))
+		throw new Refusal(`${said}; ${NOTHING_REMOVED}`);
+	throw new UncertainRemoval(`${said}; what is left of it is not known, and nothing was recorded`);
+}
+
 function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
 	if (argv.length === 1 && argv[0].startsWith("-"))
 		throw new Refusal(`task id ${JSON.stringify(argv[0])} must match [a-z0-9][a-z0-9-]*`);
@@ -2490,64 +2676,20 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 	const { repo, dir } = places(runner, cwd);
 	request(dir, runner, by, id, "cleanup");
 	userOnly(caller, "removing a worktree", "the user types `/chief cleanup <task>`");
-	const kept = "nothing was removed";
 	const task = commit(dir, runner, by, (tasks, _lease, attachedCheckouts) => {
 		const task = tasks.get(id)!;
 		guard(task, "cleanup");
 		if (task.worktree !== "made") throw new Refusal(noWorktree(task));
 		const { checkout, branch } = task as Required<Task>;
-		free(tasks, task, checkout);
-		if (task.wrapper) {
-			const left = leftOf(runner, task);
-			if (!left)
-				throw new Refusal(`whether a process of run ${task.run} of task ${id} is left cannot be told; ${kept}`);
-			if (left.pids.length > 0 || left.group)
-				throw new Refusal(
-					`run ${task.run} of task ${id} is over, and ${left.pids.map((pid) => `process ${pid}`).join(", ") || "a process of its wrapper's group"} of it is still running; ${kept}`,
-				);
-		}
-		let release: () => void;
-		mkdirSync(join(dir, "tasks", id), { recursive: true, mode: 0o700 });
+		const release = lockCleanup(dir, runner, tasks, task);
 		try {
-			release = acquire(join(dir, "tasks", id, "run.lock"), 0);
-		} catch (error) {
-			if (!(error instanceof Held)) throw error;
-			throw new Refusal(`a process holds the run lock of task ${id}, as a run of it does; ${kept}`);
-		}
-		try {
-			const now = look(runner, checkout);
-			if (typeof now === "string") throw new Refusal(`worktree ${checkout} cannot be read: ${now}; ${kept}`);
-			if (now.at.branch !== branch)
-				throw new Refusal(
-					`worktree ${checkout} is on branch ${now.at.branch}, not on ${branch}, the task's branch: commits made there may be on no branch that is kept; ${kept}`,
-				);
-			const lost = [...now.changes];
-			if (attachedCheckouts.has(checkout)) {
-				const ignored = runner.exec("git", IGNORED, { cwd: checkout });
-				if (ignored.code !== 0)
-					throw new Refusal(
-						`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
-					);
-				lost.push(
-					...ignored.stdout
-						.split("\0")
-						.flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
-				);
-			}
-			if (lost.length > 0)
-				throw new Refusal(
-					[
-						`worktree ${checkout} holds changes or files that are in no commit, which a removal would lose; ${kept}. \`git status --ignored\` lists:`,
-						...lost.slice(0, LISTED).map((line) => line.slice(0, 300)),
-						...(lost.length > LISTED ? [`and ${lost.length - LISTED} more`] : []),
-					].join("\n"),
-				);
-			const removed = runner.exec("git", ["worktree", "remove", checkout], { cwd: repo });
-			if (removed.code !== 0) {
-				const said = `git did not remove worktree ${checkout}, and a removal is never forced: ${removed.stderr.trim()}`;
-				const after = look(runner, checkout);
-				if (typeof after !== "string" && sameCheckout(after.at, now.at)) throw new Refusal(`${said}; ${kept}`);
-				throw new Error(`${said}; what is left of it is not known, and nothing was recorded`);
+			const gone =
+				task.autoCleanup === "started" &&
+				!lstatSync(checkout, { throwIfNoEntry: false }) &&
+				!cleanupWorktrees(runner, repo).some((entry) => entry[0] === `worktree ${checkout}`);
+			if (!gone) {
+				const now = removableCheckout(runner, checkout, branch, attachedCheckouts);
+				removeWorktree(runner, repo, checkout, now.at);
 			}
 		} finally {
 			release();
@@ -2591,10 +2733,10 @@ function taskPullRequest(
 	forge: Forge,
 	repo: string,
 	head: string,
-	options: { pinned?: number; sources?: boolean; attempts?: boolean },
+	options: { pinned?: number; sources?: boolean; attempts?: boolean; unique?: boolean },
 ) {
-	const { pinned, ...reads } = options;
-	const number = pinned ?? readForge(() => forge.findPullRequest(repo, head));
+	const { pinned, unique, ...reads } = options;
+	const number = pinned ?? readForge(() => forge.findPullRequest(repo, head, { unique }));
 	const pr = number != null ? readForge(() => forge.pullRequest(repo, number, reads)) : undefined;
 	return number != null && pr ? { number, pr } : undefined;
 }
@@ -2796,10 +2938,14 @@ function fastForwardMain(dir: string, runner: Runner, repo: string, by: Chief, b
 	});
 }
 
-function mainBehind(runner: Runner, repo: string, base: string, tip: string): string[] {
+function behindCount(runner: Runner, repo: string, base: string, tip: string): number | undefined {
 	const count = runner.exec("git", ["rev-list", "--count", `refs/heads/${base}..${tip}`, "--"], { cwd: repo });
-	if (count.code !== 0) return [`  main checkout: ${base} behind count unknown`];
-	const behind = Number(count.stdout.trim());
+	return count.code === 0 ? Number(count.stdout.trim()) : undefined;
+}
+
+function mainBehind(runner: Runner, repo: string, base: string, tip: string): string[] {
+	const behind = behindCount(runner, repo, base, tip);
+	if (behind === undefined) return [`  main checkout: ${base} behind count unknown`];
 	return behind ? [`  main checkout: ${base} is ${behind} commit${behind === 1 ? "" : "s"} behind`] : [];
 }
 
@@ -3033,16 +3179,11 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 			if (current.state === "REPORTED")
 				throw new Refusal(`forge rejected the merge of PR #${pr}; task ${id} is now REPORTED`);
 		}
-		const result = recordMerge(
-			dir,
-			runner,
-			repo,
-			by,
-			reserved,
-			taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false })?.pr,
-		);
+		const observed = taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false })?.pr;
+		const result = recordMerge(dir, runner, repo, by, reserved, observed);
 		if (result.state !== "MERGED")
 			throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
+		automaticCleanup(dir, runner, repo, by, result, observed);
 		return `task ${id}: MERGED PR #${gate.pr} at ${result.mergeCommit}`;
 	} finally {
 		release();
@@ -3131,22 +3272,114 @@ function landedLine(runner: Runner, repo: string, task: Task): string {
 const prLine = ({ base, head, issues }: PrFields) =>
 	`base ${base}, head branch ${head}, ${issues.length ? `issues ${issues.map((n) => `#${n}`).join(", ")}` : "no issues"}`;
 
+function validHandMerge(task: Task, hand: HandMerge): boolean {
+	return !!(
+		task.pr &&
+		hand &&
+		Number.isSafeInteger(hand.pr) &&
+		hand.pr > 0 &&
+		typeof hand.base === "string" &&
+		hand.base &&
+		hand.onTaskBase === (hand.base === task.pr.base) &&
+		(!task.mergeIntent || hand.pr === task.mergeIntent.pr)
+	);
+}
+
+function confirmsObservation(observed: NonNullable<Task["observedMerge"]>, number: number, pr: PullRequest) {
+	return (
+		pr.state === "MERGED" &&
+		observed.pr === number &&
+		observed.base === pr.base &&
+		observed.mergeCommit === pr.mergeCommit
+	);
+}
+
+function recordHandMerge(
+	dir: string,
+	runner: Runner,
+	repo: string,
+	by: Chief,
+	task: Task,
+	remote: NonNullable<ReturnType<typeof taskPullRequest>>,
+): Task {
+	const { number, pr } = remote;
+	const mergeCommit = pr.mergeCommit;
+	if (!mergeCommit || !handMergeOf(task, pr)) return task;
+	const result = commit(dir, runner, by, (tasks) => {
+		const current = tasks.get(task.id)!;
+		if (
+			current.state !== task.state ||
+			current.run !== task.run ||
+			current.gated?.pr !== task.gated?.pr ||
+			current.gated?.head !== task.gated?.head ||
+			current.mergeIntent?.id !== task.mergeIntent?.id ||
+			(current.observedMerge && !confirmsObservation(current.observedMerge, number, pr))
+		)
+			return undefined;
+		const hand = { pr: number, base: pr.base, onTaskBase: pr.base === current.pr!.base };
+		if (DEFER_HAND_MERGE.includes(current.state))
+			return current.observedMerge ? undefined : { type: "hand-merge-observed", task: task.id, mergeCommit, hand };
+		if (!IDLE.includes(current.state) || !checkoutMerged(runner, current, pr.head)) return undefined;
+		return { type: "merged", task: task.id, intentId: current.mergeIntent?.id, mergeCommit, hand };
+	}).get(task.id)!;
+	if (!task.handMerge && result.handMerge?.onTaskBase)
+		fastForwardMain(dir, runner, repo, by, result.pr!.base, mergeCommit);
+	return result;
+}
+
+function handMergeOf(task: Task, pr: PullRequest): boolean {
+	return (
+		pr.state === "MERGED" &&
+		!!pr.mergeCommit &&
+		!!pr.base &&
+		pr.isCrossRepository === false &&
+		pr.headBranch === task.pr!.head &&
+		(!!task.mergeIntent || !!task.gated || Date.parse(pr.mergedAt ?? "") > Date.parse(task.addedAt))
+	);
+}
+
+function checkoutMerged(runner: Runner, task: Task, head: string): boolean {
+	if (task.checkout === undefined) return true;
+	const found = look(runner, task.checkout);
+	if (typeof found === "string" || found.at.tree !== "" || found.at.branch !== task.branch) return false;
+	const { commit } = found.at;
+	return (
+		commit === head ||
+		runner.exec("git", ["merge-base", "--is-ancestor", commit, head], { cwd: task.checkout }).code === 0
+	);
+}
+
+function handMergeLine(hand: HandMerge, outcome = "merged"): string {
+	return `PR #${hand.pr}: ${outcome} into ${hand.base}${hand.onTaskBase ? "" : " (not the task's base)"}`;
+}
+
 function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Task) {
+	if (task.handMerge) return { task, line: handMergeLine(task.handMerge) };
 	const gated = task.state === "GATED" ? task.gated : undefined;
 	const forge = forgeOf(runner);
 	const { base, head } = task.pr!;
+	if (task.state === "MERGED") {
+		const number = task.gated!.pr;
+		const pr =
+			task.worktree === "made" ? readForge(() => forge.pullRequest(repo, number, { attempts: false })) : undefined;
+		return { task, line: `PR #${number}: recorded merged`, pr };
+	}
 	const rules = readForge(() => forge.branchRules(repo, base));
-	const remote = taskPullRequest(forge, repo, head, {
-		pinned: gated?.pr,
-		sources: !!rules?.checkSources?.length,
-		attempts: false,
-	});
+	const pinned = task.mergeIntent?.pr ?? task.observedMerge?.pr ?? task.gated?.pr;
+	const reads = { sources: !!rules?.checkSources?.length, attempts: false };
+	const remote = taskPullRequest(forge, repo, head, { pinned, unique: true, ...reads });
+	if (task.observedMerge && (!remote || !confirmsObservation(task.observedMerge, remote.number, remote.pr)))
+		return { task, line: `PR #${task.observedMerge.pr}: hand merge observation not confirmed` };
 	if (task.mergeIntent) {
 		if (gated?.mergeFacts !== undefined && originMoved(task, runner, repo))
 			return { task, line: "merge intent pending: origin changed since gate; outcome unknown" };
 		const { pr, head, method } = task.mergeIntent;
 		const observed = remote?.pr;
-		const current = recordMerge(dir, runner, repo, by, task, observed);
+		const current =
+			observed && remote && !matchingMergePr(task, observed)
+				? recordHandMerge(dir, runner, repo, by, task, remote)
+				: recordMerge(dir, runner, repo, by, task, observed);
+		if (current.handMerge) return { task: current, line: handMergeLine(current.handMerge) };
 		const outcome =
 			observed?.state === "OPEN" && matchingMergePr(task, observed)
 				? "open at the gated commit; merge may retry after fresh checks"
@@ -3155,11 +3388,24 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 					: "outcome unknown";
 		return {
 			task: current,
+			pr: observed,
 			line:
 				current.state === "MERGED"
 					? `PR #${pr}: merged`
 					: `merge intent pending: PR #${pr} at ${head} (${method}); ${outcome}`,
 		};
+	}
+	if (remote?.pr.state === "CLOSED") return { task, line: `PR #${remote.number}: closed without merging` };
+	if (remote?.pr.state === "MERGED" && !FINISHED.includes(task.state)) {
+		task = recordHandMerge(dir, runner, repo, by, task, remote);
+		if (task.handMerge) return { task, line: handMergeLine(task.handMerge) };
+		if (IDLE.includes(task.state) && handMergeOf(task, remote.pr) && !checkoutMerged(runner, task, remote.pr.head))
+			return {
+				task,
+				line: `PR #${remote.number}: merged at ${remote.pr.head}, not confirmed to hold the checkout's work; not recorded`,
+			};
+		if (task.observedMerge) return { task, line: handMergeLine(task.observedMerge, "hand merge observed") };
+		return { task, line: `PR #${remote.number}: merge outcome unknown` };
 	}
 	if (task.updateIntent) {
 		const { pr, head } = task.updateIntent;
@@ -3194,9 +3440,144 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 		});
 		task = updated.get(task.id)!;
 	}
-	if (!remote) return { task, line: "PR unknown: CI unknown; mergeability unknown" };
-	const { status: ci } = assessCi(remote.pr.checks, remote.pr.checkSourcesUnknown ? undefined : rules);
-	return { task, line: `PR #${remote.number}: CI ${ci}; mergeability ${remote.pr.mergeable}` };
+	const display = remote ?? (pinned === undefined ? taskPullRequest(forge, repo, head, reads) : undefined);
+	if (!display || (!remote && display.pr.state !== "OPEN"))
+		return { task, line: "PR unknown: CI unknown; mergeability unknown" };
+	const { number, pr } = display;
+	const { status: ci } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
+	return { task, line: `PR #${number}: CI ${ci}; mergeability ${pr.mergeable}` };
+}
+
+function cleanupWorktrees(runner: Runner, repo: string): string[][] {
+	const listed = runner.exec("git", ["worktree", "list", "--porcelain", "-z"], { cwd: repo });
+	if (listed.code !== 0 || !listed.stdout.startsWith("worktree ") || !listed.stdout.endsWith("\0\0"))
+		throw new Refusal("git worktrees cannot be listed");
+	return listed.stdout
+		.slice(0, -2)
+		.split("\0\0")
+		.map((entry) => entry.split("\0"));
+}
+
+function cleanupTip(runner: Runner, repo: string, ref: string): string | undefined {
+	const found = runner.exec("git", ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", ref], {
+		cwd: repo,
+	});
+	if (found.code !== 0 || found.stderr.trim()) throw new Refusal("local branch tip cannot be read");
+	const line = found.stdout.split("\n").find((entry) => entry.startsWith(`${ref}\0`));
+	if (!line) return undefined;
+	const [, tip, symref] = line.split("\0");
+	if (!tip || symref !== "") throw new Refusal("local branch tip is not a direct ref");
+	return tip;
+}
+
+function automaticCleanup(
+	dir: string,
+	runner: Runner,
+	repo: string,
+	by: Chief,
+	snapshot: Task,
+	pr?: PullRequest | null,
+): { task: Task; cleanupLine?: string; worktreeGone?: boolean } {
+	const { id, checkout, branch, base, gated } = snapshot;
+	if (!checkout || !branch || !ownWorktree(snapshot.landing) || snapshot.worktree !== "made")
+		return { task: snapshot, cleanupLine: undefined };
+	let worktreeGone = false;
+	const refuse = (reason: string, uncertain = false) => ({
+		task: snapshot,
+		cleanupLine: `${uncertain ? "outcome unknown" : worktreeGone ? "worktree removed; local branch was kept" : "kept"}: ${reason}`,
+		worktreeGone,
+	});
+	if (snapshot.state !== "MERGED" && snapshot.state !== "DROPPED") return { task: snapshot, cleanupLine: undefined };
+	if (snapshot.state === "MERGED") {
+		if (snapshot.handMerge) return refuse("a merge recorded by hand is left to the user's cleanup");
+		if (!pr) return refuse("merged PR cannot be read");
+		if (pr.state !== "MERGED" || !matchingMergePr(snapshot, pr) || pr.mergeCommit !== snapshot.mergeCommit)
+			return refuse("forge does not confirm the recorded merge");
+	}
+	if (checkout === repo) return refuse("the task checkout is the main checkout");
+	const expected = snapshot.state === "MERGED" ? gated?.head : base;
+	if (!expected || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
+		return refuse("expected branch tip cannot be read");
+	const ref = `refs/heads/${branch}`;
+	const tipMismatch =
+		snapshot.state === "DROPPED"
+			? "dropped branch tip differs from its base"
+			: "local branch tip differs from the merged PR head";
+	const update = (finish: boolean) =>
+		commit(dir, runner, by, (tasks, _lease, attachedCheckouts) => {
+			const task = tasks.get(id)!;
+			if (
+				task.state !== snapshot.state ||
+				task.run !== snapshot.run ||
+				task.worktree !== "made" ||
+				task.checkout !== checkout ||
+				task.branch !== branch ||
+				task.base !== base ||
+				task.mergeCommit !== snapshot.mergeCommit ||
+				task.gated?.head !== gated?.head ||
+				task.gated?.pr !== gated?.pr
+			)
+				return undefined;
+			const release = lockCleanup(dir, runner, tasks, task);
+			try {
+				const [main, ...linked] = cleanupWorktrees(runner, repo);
+				if (main[0] === `worktree ${checkout}`) throw new Refusal("the task checkout is the main checkout");
+				const registered = linked.find((entry) => entry[0] === `worktree ${checkout}`);
+				const missing = task.autoCleanup === "started" && !lstatSync(checkout, { throwIfNoEntry: false });
+				worktreeGone = missing && !registered;
+				if (!worktreeGone && !registered?.includes(`branch ${ref}`))
+					throw new Refusal("the task worktree is not registered on its branch");
+				const tip = cleanupTip(runner, repo, ref);
+				if (tip === undefined && !worktreeGone) throw new Refusal("local branch tip cannot be read");
+				if (tip !== undefined && tip !== expected) throw new Refusal(tipMismatch);
+				const before = missing ? undefined : removableCheckout(runner, checkout, branch, attachedCheckouts).at;
+				if (before && before.commit !== expected) throw new Refusal(tipMismatch);
+				if (tip !== undefined && task.state === "DROPPED") {
+					const shared = runner.exec(
+						"git",
+						[
+							"for-each-ref",
+							"--format=%(refname)%00%(symref)",
+							`--contains=${expected}`,
+							"refs/heads",
+							"refs/tags",
+							"refs/remotes",
+						],
+						{ cwd: repo },
+					);
+					const retained = shared.stdout.split("\n").some((entry) => {
+						const [name, symref] = entry.split("\0");
+						return name && name !== ref && symref === "";
+					});
+					if (shared.code !== 0 || shared.stderr.trim() || !retained)
+						throw new Refusal("dropped branch base is not known to be reachable from another ref");
+				}
+				if (!finish) return task.autoCleanup === "started" ? undefined : { type: "auto-cleanup-started", task: id };
+				if (task.autoCleanup !== "started") return undefined;
+				if (!worktreeGone) {
+					removeWorktree(runner, repo, checkout, before);
+					worktreeGone = true;
+				}
+				rmSync(join(dir, "tasks", id, "scratch"), { recursive: true, force: true });
+				if (tip !== undefined) {
+					if (cleanupWorktrees(runner, repo).some((entry) => entry.includes(`branch ${ref}`)))
+						throw new Refusal("the branch is checked out in another worktree");
+					const deleted = runner.exec("git", ["update-ref", "--no-deref", "-d", ref, expected], { cwd: repo });
+					if (deleted.code !== 0) throw new Refusal(deleted.stderr.trim());
+				}
+				return { type: "auto-cleaned", task: id };
+			} finally {
+				release();
+			}
+		}).get(id)!;
+	try {
+		const pending = snapshot.autoCleanup === "started" ? snapshot : update(false);
+		return { task: pending.autoCleanup === "started" ? update(true) : pending, cleanupLine: undefined };
+	} catch (error) {
+		if (error instanceof UncertainRemoval) return refuse(error.message, true);
+		if (!(error instanceof Refusal)) throw error;
+		return refuse(error.message);
+	}
 }
 
 function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -3219,25 +3600,41 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	if (tasks.size === 0) return [...settingsLines, "no tasks"].join("\n");
 	const now = runner.now();
 	const history = (task: Task) => FINISHED.includes(task.state);
+	const behindMain = (task: Task) =>
+		!!task.mergeCommit &&
+		task.handMerge?.onTaskBase !== false &&
+		(behindCount(runner, repo, task.pr!.base, task.mergeCommit) ?? 0) > 0;
 	const listed = [...tasks.values()]
-		.filter((task) => all || !history(task) || task.worktree === "made")
-		.map((task) => (task.pr ? prStatus(dir, runner, repo, by, task) : { task, line: undefined }));
+		.filter((task) => all || !history(task) || task.worktree === "made" || behindMain(task))
+		.map((task) => (task.pr ? prStatus(dir, runner, repo, by, task) : { task, line: undefined, pr: undefined }))
+		.map(({ task, line, pr }) => ({ line, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
 	if (listed.length === 0)
 		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
+	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
 	return [
 		...settingsLines,
 		...listed
 			.sort((a, b) => Number(waitsOnUser(b.task)) - Number(waitsOnUser(a.task)))
-			.flatMap(({ task, line }) => [
+			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
 				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
+				...(task.state === "QUEUED"
+					? waitsFor(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`)
+					: []),
 				...(task.mergeCommit
-					? [`  merge commit ${task.mergeCommit}`, ...mainBehind(runner, repo, task.pr!.base, task.mergeCommit)]
+					? [
+							`  merge commit ${task.mergeCommit}`,
+							...(task.handMerge?.onTaskBase === false
+								? []
+								: mainBehind(runner, repo, task.pr!.base, task.mergeCommit)),
+						]
 					: []),
 				...(overdue(task, now) ? [`  ${late(task)}`] : []),
-				...(task.worktree === "made"
+				...(task.worktree === "made" && !worktreeGone
 					? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]
 					: []),
+				...(task.autoCleanup === "done" ? ["  automatic cleanup: worktree and local branch removed"] : []),
+				...(cleanupLine?.split("\n").map((line, i) => `  ${i === 0 ? "automatic cleanup: " : ""}${line}`) ?? []),
 				...(task.detail?.split("\n").map((line) => `  ${line}`) ?? []),
 				...(task.request
 					? [
