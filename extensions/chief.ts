@@ -497,8 +497,9 @@ export function createChief({
 				const words = args.replace(/^\S+\s+\S+\s*/, "");
 				return words ? ["answer", task, `--words=${words}`] : USAGE;
 			}
+			if (verb === "cleanup") return [verb, task, ...rest];
 			if (rest.length > 0) return USAGE;
-			if (verb === "drop" || verb === "lift" || verb === "cleanup") return [verb, task];
+			if (verb === "drop" || verb === "lift") return [verb, task];
 			if (verb === "approve") {
 				const parts: string[] = [];
 				for (const [part, hint] of [

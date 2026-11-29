@@ -1010,7 +1010,139 @@ test("what only the user may do succeeds when the user types it after /chief, an
 	await a.shutdown();
 });
 
-test("/chief cleanup, typed by the user, removes a task's worktree with real git: refused with untracked or ignored files, never forced, the branch kept", async (t) => {
+test("cleanup removes ignored dependency, build, symlink and env files while keeping the branch", async () => {
+	const r = repository();
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: "t", landing: "branch" },
+		{
+			type: "launch",
+			task: "t",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout: r.worktree,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "t", run: 1 },
+	);
+	const a = session("a", r.repo);
+	await a.chief();
+	writeFileSync(join(r.worktree, ".gitignore"), "node_modules/\ndist/\nlink\n.env\n");
+	git(r.worktree, "add", ".gitignore");
+	git(r.worktree, "commit", "-qm", "ignore outputs");
+	mkdirSync(join(r.worktree, "node_modules"));
+	mkdirSync(join(r.worktree, "dist"));
+	writeFileSync(join(r.worktree, "dist", "output"), "output");
+	symlinkSync("dist", join(r.worktree, "link"));
+	writeFileSync(join(r.worktree, ".env"), "local");
+	const head = git(r.repo, "rev-parse", "wt").trim();
+	await a.chief("cleanup t");
+	assert.equal(existsSync(r.worktree), false);
+	assert.equal(git(r.repo, "rev-parse", "wt").trim(), head);
+	await a.shutdown();
+});
+
+test("cleanup refuses and names a modified tracked file in a real worktree", async () => {
+	const r = repository();
+	writeFileSync(join(r.worktree, "tracked"), "before");
+	git(r.worktree, "add", "tracked");
+	git(r.worktree, "commit", "-qm", "tracked");
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: "t", landing: "branch" },
+		{
+			type: "launch",
+			task: "t",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout: r.worktree,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "t", run: 1 },
+	);
+	writeFileSync(join(r.worktree, "tracked"), "after");
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chief("cleanup t");
+	assert.match(a.notes.at(-1)!.text, /tracked/);
+	assert.equal(readFileSync(join(r.worktree, "tracked"), "utf8"), "after");
+	await a.shutdown();
+});
+
+test("cleanup after a user attached refuses and names an ignored file", async () => {
+	const r = repository();
+	writeFileSync(join(r.worktree, ".gitignore"), "cache\n");
+	git(r.worktree, "add", ".gitignore");
+	git(r.worktree, "commit", "-qm", "ignore cache");
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	const found = { branch: "wt", commit: git(r.worktree, "rev-parse", "HEAD").trim(), tree: "" };
+	r.seed(
+		{ type: "task-added", task: "t", landing: "branch" },
+		{
+			type: "launch",
+			task: "t",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout: r.worktree,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "t", run: 1 },
+		{ type: "run-started", task: "t", run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task: "t", run: 1, exit: 0, found, outcome: "reported" },
+		{ type: "attach", task: "t", holder: GONE, group: 42 },
+		{ type: "detach", task: "t" },
+	);
+	writeFileSync(join(r.worktree, "cache"), "user file");
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chief("cleanup t");
+	assert.match(a.notes.at(-1)!.text, /!! cache/);
+	assert.equal(existsSync(join(r.worktree, "cache")), true);
+	await a.shutdown();
+});
+
+test("/chief cleanup handles three worktrees and reports a refusal without stopping", async () => {
+	const r = repository();
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	for (const [id, branch, checkout] of [
+		["one", "wt", r.worktree],
+		["two", "two", join(r.worktrees, "two")],
+		["three", "three", join(r.worktrees, "three")],
+	]) {
+		if (id !== "one") git(r.repo, "worktree", "add", "-q", "-b", branch, checkout);
+		r.seed(
+			{ type: "task-added", task: id, landing: "branch" },
+			{
+				type: "launch",
+				task: id,
+				run: 1,
+				session: `${id}-1`,
+				model: "m",
+				checkout,
+				as: { branch, commit, tree: "" },
+				launcher: GONE,
+			},
+			{ type: "worktree-created", task: id, run: 1 },
+		);
+	}
+	writeFileSync(join(r.worktrees, "two", "notes"), "untracked");
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chief("cleanup one two three");
+	assert.equal(existsSync(r.worktree), false);
+	assert.equal(existsSync(join(r.worktrees, "two", "notes")), true);
+	assert.equal(existsSync(join(r.worktrees, "three")), false);
+	assert.match(a.notes.at(-1)!.text, /task one:[\s\S]*task two:[\s\S]*notes[\s\S]*task three:/);
+	await a.shutdown();
+});
+
+test("/chief cleanup, typed by the user, refuses untracked files and keeps the branch", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const commit = git(r.repo, "rev-parse", "HEAD").trim();
@@ -1052,15 +1184,11 @@ test("/chief cleanup, typed by the user, removes a task's worktree with real git
 	assert.equal(a.notes.at(-1)!.type, "error");
 	assert.match(
 		a.notes.at(-1)!.text,
-		/^\/chief cleanup: refused: worktree .* which a removal would lose; nothing was removed\. `git status --ignored` lists:\n\?\? notes\.txt\n!! cache\/$/,
+		/^\/chief cleanup: refused: worktree .* which a removal would lose; nothing was removed\. `git status --ignored` lists:\n\?\? notes\.txt$/,
 	);
-	rmSync(join(r.worktree, "notes.txt"));
-	await a.chief("cleanup t");
-	assert.match(a.notes.at(-1)!.text, /lists:\n!! cache\/$/);
 	assert.equal(readFileSync(join(r.worktree, "cache/big"), "utf8"), "x", "nothing was removed");
 	assert.deepEqual(types(), before);
-
-	rmSync(join(r.worktree, "cache"), { recursive: true });
+	rmSync(join(r.worktree, "notes.txt"));
 	await a.chief("cleanup t");
 	assert.deepEqual(a.asUser.at(-1), [...as, "cleanup", "t"]);
 	assert.deepEqual(a.notes.at(-1), {

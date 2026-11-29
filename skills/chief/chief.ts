@@ -1621,6 +1621,19 @@ const IGNORED = [
 ];
 
 function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
+	if (argv.length > 1) {
+		userOnly(caller, "removing a worktree", "the user types `/chief cleanup <task>`");
+		return argv
+			.map((id) => {
+				try {
+					return cleanup([id], runner, cwd, caller, by);
+				} catch (error) {
+					if (!(error instanceof Refusal)) throw error;
+					return `task ${id}: refused: ${error.message}`;
+				}
+			})
+			.join("\n");
+	}
 	const { task: id } = parse(argv, {}, "cleanup <task>");
 	const { repo, dir } = places(runner, cwd);
 	request(dir, runner, by, id, "cleanup");
@@ -1661,9 +1674,18 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 				throw new Refusal(
 					`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
 				);
+			const wasAttached = readFileSync(join(dir, "events.jsonl"), "utf8")
+				.split("\n")
+				.filter(Boolean)
+				.some((line) => {
+					const event = JSON.parse(line);
+					return event.type === "attach" && event.task === id;
+				});
 			const lost = [
 				...now.changes,
-				...ignored.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
+				...(wasAttached
+					? ignored.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : []))
+					: []),
 			];
 			if (lost.length > 0)
 				throw new Refusal(

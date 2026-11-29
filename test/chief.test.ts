@@ -4558,7 +4558,10 @@ test("cleanup refuses with untracked, ignored or changed files present, on anoth
 		],
 		[
 			"ignored",
-			(f, w) => f.ignored.set(w, ["# branch.oid c1", "! node_modules/", "! .env"]),
+			(f, w) => {
+				f.seed({ task: "t", ...attached }, { task: "t", type: "detach" });
+				f.ignored.set(w, ["# branch.oid c1", "! node_modules/", "! .env"]);
+			},
 			/which a removal would lose; nothing was removed\. `git status --ignored` lists:\n!! node_modules\/\n!! \.env$/,
 		],
 		[
