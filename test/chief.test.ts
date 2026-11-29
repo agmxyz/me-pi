@@ -7592,3 +7592,23 @@ for (const change of ["local head", "origin"] as const) {
 		assert.ok(!r.events().some((event) => event.type === "merge-intent"));
 	});
 }
+
+test("a protected merge refuses an origin added after a gate that had none", { timeout: 5000 }, () => {
+	const r = reportedForGate("main");
+	Object.assign(r.forge, { mergeMethods: () => ["merge", "squash", "rebase"] });
+	const exec = r.runner.exec;
+	let origin = false;
+	r.runner.exec = (cmd, args, options) =>
+		!origin && cmd === "git" && args.join(" ") === "config --get remote.origin.url"
+			? { code: 1, stdout: "", stderr: "" }
+			: exec(cmd, args, options);
+	assert.equal(r.gate().code, 0);
+	assert.equal(requestMerge(r).code, 0);
+	assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+	origin = true;
+	r.forge.mergePullRequest = () => assert.fail("a gate without an origin pin cannot authorize a write");
+	const result = r.run("merge", "t");
+	assert.equal(result.code, 1);
+	assert.match(result.out, /origin changed since gate/);
+	assert.ok(!r.events().some((event) => event.type === "merge-intent"));
+});

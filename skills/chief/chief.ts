@@ -2817,7 +2817,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				current.mergeIntent?.id !== intent?.id
 			)
 				throw new Refusal(`task ${id} changed while reading the forge; see status`);
-			if (gate.originPin !== undefined && originMoved(current, runner, repo))
+			if (gate.mergeFacts !== undefined && originMoved(current, runner, repo))
 				throw new Refusal(`origin changed since gate for task ${id}; no merge was attempted`);
 			const local = !intent && current.mergeApproval ? look(runner, current.checkout!) : undefined;
 			if (typeof local === "string") throw new Refusal(`cannot verify the gated checkout for task ${id}`);
@@ -2949,7 +2949,7 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 		attempts: false,
 	});
 	if (task.mergeIntent) {
-		if (gated?.originPin !== undefined && originMoved(task, runner, repo))
+		if (gated?.mergeFacts !== undefined && originMoved(task, runner, repo))
 			return { task, line: "merge intent pending: origin changed since gate; outcome unknown" };
 		const { pr, head, method } = task.mergeIntent;
 		const observed = remote?.pr;
