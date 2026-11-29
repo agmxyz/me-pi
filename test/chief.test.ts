@@ -7461,6 +7461,9 @@ test("a merge request requires a gate and only the gate supplies its action, tar
 			: exec(cmd, args, options);
 	assert.equal(r.gate().code, 0);
 	assert.equal(r.run("request", "t", "--merge", "--reason=Ready", "--action=other", "--target=other").code, 1);
+	for (const pin of ["--head", "--commit", "--pr", "--base"])
+		assert.equal(r.run("request", "t", "--merge", "--reason=Ready", `${pin}=${"f".repeat(40)}`).code, 1);
+	assert.ok(!r.events().some((event) => event.type === "approval-request"));
 	assert.equal(requestMerge(r).code, 0);
 	const pending = r.events().at(-1);
 	assert.equal(pending.action, "merge");

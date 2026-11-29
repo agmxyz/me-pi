@@ -34,6 +34,7 @@ import {
 	type Forge,
 	ForgeUnavailable,
 	githubForge,
+	githubRepo,
 	MERGE_METHODS,
 	type MergeMethod,
 	type PullRequest,
@@ -812,7 +813,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			carriable(e.words, "the approval's words");
 			if (pending.merge) {
 				const { pr, base, head } = pending.merge;
-				if (task.state !== "GATED" || task.gated?.pr !== pr || task.gated.head !== head || task.pr?.base !== base)
+				if (!gatedOn(task, { pr, base, head }))
 					throw new Refusal(`task ${task.id} is no longer gated on the requested commit`);
 				task.mergeApproval = { pr, base, head };
 			}
@@ -2244,6 +2245,9 @@ function pushWarnings(runner: Runner, repo: string, command: string, current: st
 	return warnings;
 }
 
+const gatedOn = (task: Task, pin: { pr: number; base: string; head: string }) =>
+	task.state === "GATED" && task.gated?.pr === pin.pr && task.gated.head === pin.head && task.pr?.base === pin.base;
+
 function fileMergeRequest(argv: string[], runner: Runner, cwd: string, by: Chief): string {
 	const { task: id, values } = parse(argv, { reason: "string" }, "request <task> --merge --reason <reason>");
 	carriable(values.reason, "the request's reason");
@@ -2345,14 +2349,13 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 			throw new Refusal(`request ${values.id} is no longer pending for task ${task}`);
 		if (pending.merge && choice === "approve") {
 			if (current?.mergeIntent) throw new Refusal(`task ${task} has a pending merge intent; see status`);
-			const { pr, head } = pending.merge;
-			if (current?.state !== "GATED" || current.gated?.pr !== pr || current.gated.head !== head)
+			if (!current || !gatedOn(current, pending.merge))
 				throw new Refusal(`task ${task} is no longer gated on the requested commit`);
-			if (current.gated.originPin !== originPin(originUrl(runner, repo)))
+			if (originMoved(current, runner, repo))
 				throw new Refusal(`origin changed since gate for task ${task}; nothing was approved`);
 			const found = look(runner, current.checkout!);
 			if (
-				(typeof found !== "string" && found.at.commit !== head) ||
+				(typeof found !== "string" && found.at.commit !== pending.merge.head) ||
 				(remote && !matchingMergePr(current, remote.pr))
 			) {
 				moved = true;
@@ -2530,6 +2533,9 @@ function originUrl(runner: Runner, repo: string): string | undefined {
 const originPin = (url: string | undefined) =>
 	url === undefined ? undefined : createHash("sha256").update(url).digest("hex");
 
+const originMoved = (task: Task, runner: Runner, repo: string) =>
+	task.gated?.originPin !== originPin(originUrl(runner, repo));
+
 const boxLine = (text: string) => (text.length <= 160 ? text : `${text.slice(0, 157)}...`);
 
 function taskPullRequest(
@@ -2616,11 +2622,7 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	const remote = taskPullRequest(forge, repo, head, { sources: !!rules?.checkSources?.length });
 	const pr = remote?.pr;
 	const origin = originUrl(runner, repo);
-	const github = origin
-		? /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
-				origin,
-			)?.[1]
-		: undefined;
+	const github = origin ? githubRepo(origin) : null;
 	const defaultBranch = issues.length > 0 ? readForge(() => forge.defaultBranch(repo)) : undefined;
 	const facts: string[] = [];
 	let passed = true;
@@ -2670,8 +2672,9 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 		const ci = assessCi(pr?.checks ?? [], pr?.checkSourcesUnknown ? undefined : rules);
 		const checkFacts: string[] = [];
 		for (const { check, result, relevant } of ci.verdicts) {
-			const text = `check ${check.name}: ${result} on attempt ${check.attempt ?? "unknown"}`;
-			checkFacts.push(`check ${boxLine(check.name)}: ${result} on attempt ${check.attempt ?? "unknown"}`);
+			const outcome = `${result} on attempt ${check.attempt ?? "unknown"}`;
+			const text = `check ${check.name}: ${outcome}`;
+			checkFacts.push(`check ${boxLine(check.name)}: ${outcome}`);
 			if (relevant && (ci.hasRequirements || result !== "not passed")) fact(result === "passed", text);
 			else facts.push(`INFO ${text} (not required)`);
 		}
@@ -2814,7 +2817,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				current.mergeIntent?.id !== intent?.id
 			)
 				throw new Refusal(`task ${id} changed while reading the forge; see status`);
-			if (gate.originPin !== undefined && gate.originPin !== originPin(originUrl(runner, repo)))
+			if (originMoved(current, runner, repo))
 				throw new Refusal(`origin changed since gate for task ${id}; no merge was attempted`);
 			const local = !intent && current.mergeApproval ? look(runner, current.checkout!) : undefined;
 			if (typeof local === "string") throw new Refusal(`cannot verify the gated checkout for task ${id}`);
@@ -2826,8 +2829,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				return { type: "head-moved", task: id };
 			}
 			const approval = current.mergeApproval;
-			if (protectedBase && (approval?.head !== gate.head || approval.pr !== gate.pr || approval.base !== base))
-				throw protectionRefusal();
+			if (protectedBase && !(approval && gatedOn(current, approval))) throw protectionRefusal();
 			if (!forge.mergePullRequest) throw new Refusal("the forge cannot pin a merge to the gated commit");
 			if (!methods) throw new Refusal(`allowed merge methods for base ${base} are unknown`);
 			if (remote.pr.state !== "OPEN") throw new Refusal(`PR #${gate.pr} is not open; see status`);
@@ -2947,7 +2949,7 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 		attempts: false,
 	});
 	if (task.mergeIntent) {
-		if (gated?.originPin !== undefined && gated.originPin !== originPin(originUrl(runner, repo)))
+		if (gated?.originPin !== undefined && originMoved(task, runner, repo))
 			return { task, line: "merge intent pending: origin changed since gate; outcome unknown" };
 		const { pr, head, method } = task.mergeIntent;
 		const observed = remote?.pr;

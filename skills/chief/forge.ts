@@ -54,6 +54,11 @@ export interface Forge {
 
 export class ForgeUnavailable extends Error {}
 
+export const githubRepo = (url: string): string | null =>
+	/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
+		url,
+	)?.[1] ?? null;
+
 type Exec = (
 	cmd: string,
 	args: string[],
@@ -76,11 +81,7 @@ export function githubForge(run: Exec): Forge {
 		const remote = exec("git", ["config", "--get", `remote.${name}.url`], { cwd });
 		if (remote.code === 1 && !remote.stderr.trim()) return null;
 		if (remote.code !== 0) throw new ForgeUnavailable(remote.stderr.trim());
-		return (
-			/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
-				remote.stdout.trim(),
-			)?.[1] ?? null
-		);
+		return githubRepo(remote.stdout.trim());
 	}
 	function repo(cwd: string): string | null {
 		const remotes = exec("git", ["remote"], { cwd });

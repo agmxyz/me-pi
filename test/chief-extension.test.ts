@@ -2681,7 +2681,8 @@ test("the merge box separates stored forge facts from the chief's words", async 
 	assert.equal(a.boxes.length, 0);
 	a.keys = [" ", " ", " ", "\x1b"];
 	await a.chief("approve wt");
-	const frames = a.boxes[0]?.join("\n") ?? a.notes.map((note) => note.text).join("\n");
+	assert.ok(a.boxes[0], "the merge box was drawn");
+	const frames = a.boxes[0].join("\n");
 	t.diagnostic(frames);
 	assert.match(frames, /chief: wt wants to merge PR #42 into main/);
 	assert.match(
