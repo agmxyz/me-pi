@@ -7659,10 +7659,25 @@ test(
 		t.diagnostic(status.out);
 		assert.match(status.out, /^t: REPORTED /m);
 		assert.ok(
-			status.out.includes(`PR #42: merged at ${r.head}, not confirmed to hold the checkout's commit; not recorded`),
+			status.out.includes(`PR #42: merged at ${r.head}, not confirmed to hold the checkout's work; not recorded`),
 		);
 		assert.equal(r.events().filter((e) => e.type === "merged").length, 0);
 		r.pr.head = r.gitIn(r.checkout, "rev-parse", "HEAD");
 		assert.match(r.run("status").out, /^t: MERGED /m);
 	},
 );
+
+test("status records no hand merge that lacks the checkout's later or uncommitted work", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	const before = r.events();
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+	writeFileSync(join(r.checkout, "draft.txt"), "unsaved\n");
+	assert.match(r.run("status").out, /not confirmed to hold the checkout's work; not recorded/);
+	assert.deepEqual(r.events(), before);
+	r.gitIn(r.checkout, "add", "draft.txt");
+	r.gitIn(r.checkout, "commit", "-q", "-m", "later change");
+	assert.match(r.run("status").out, /not confirmed to hold the checkout's work; not recorded/);
+	assert.deepEqual(r.events(), before);
+	r.gitIn(r.checkout, "reset", "-q", "--hard", r.head);
+	assert.match(r.run("status").out, /^t: MERGED /m);
+});

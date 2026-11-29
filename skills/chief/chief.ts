@@ -2856,15 +2856,15 @@ function recordHandMerge(
 		const hand = { pr: number, base: pr.base, onTaskBase: pr.base === current.pr!.base };
 		if (DEFER_HAND_MERGE.includes(current.state))
 			return current.observedMerge ? undefined : { type: "hand-merge-observed", task: task.id, mergeCommit, hand };
-		if (!IDLE.includes(current.state) || (current.observedMerge && !checkoutMerged(runner, current, pr.head)))
-			return undefined;
+		if (!IDLE.includes(current.state) || !checkoutMerged(runner, current, pr.head)) return undefined;
 		return { type: "merged", task: task.id, intentId: current.mergeIntent?.id, mergeCommit, hand };
 	}).get(task.id)!;
 }
 
 function checkoutMerged(runner: Runner, task: Task, head: string): boolean {
-	const found = task.checkout ? look(runner, task.checkout) : "no checkout";
-	if (typeof found === "string") return false;
+	if (task.checkout === undefined) return true;
+	const found = look(runner, task.checkout);
+	if (typeof found === "string" || found.at.tree !== "") return false;
 	const { commit } = found.at;
 	return (
 		commit === head ||
@@ -2913,10 +2913,10 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 	if (remote?.pr.state === "MERGED" && !FINISHED.includes(task.state)) {
 		task = recordHandMerge(dir, runner, by, task, remote);
 		if (task.handMerge) return { task, line: handMergeLine(task.handMerge) };
-		if (task.observedMerge && IDLE.includes(task.state))
+		if (IDLE.includes(task.state) && remote.pr.mergeCommit && !checkoutMerged(runner, task, remote.pr.head))
 			return {
 				task,
-				line: `PR #${remote.number}: merged at ${remote.pr.head}, not confirmed to hold the checkout's commit; not recorded`,
+				line: `PR #${remote.number}: merged at ${remote.pr.head}, not confirmed to hold the checkout's work; not recorded`,
 			};
 		if (task.observedMerge) return { task, line: handMergeLine(task.observedMerge, "hand merge observed") };
 		return { task, line: `PR #${remote.number}: merge outcome unknown` };
