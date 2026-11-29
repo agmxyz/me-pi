@@ -6242,3 +6242,36 @@ test("a push request's target branches are read from the command, whatever git o
 		assert.equal(checkedRequest(f, `--command=${command}`).code, 0);
 	assert.deepEqual(read, ["main", "feature"]);
 });
+
+test("a push named only inside quoted text or as another command's argument reads no branch rules", () => {
+	const f = fixture();
+	f.add("t");
+	f.runner.forge = {
+		defaultBranch: () => null,
+		pullRequest: () => null,
+		branchRules: () => ({ prOnly: true, checks: [], upToDate: false }),
+	};
+	for (const command of ['git commit -m "fix; git push origin main"', "echo git push origin main"])
+		assert.equal(checkedRequest(f, `--command=${command}`).code, 0, command);
+});
+
+test("a request for an unknown task is refused before the forge is read", () => {
+	const f = fixture();
+	f.add("other");
+	f.runner.forge = {
+		defaultBranch: () => null,
+		pullRequest: () => null,
+		branchRules: () => assert.fail("an unknown task reads no forge"),
+	};
+	assert.deepEqual(checkedRequest(f, "--command=git push origin main"), {
+		code: 1,
+		out: "refused: there is no task t; add it first",
+	});
+});
+
+test("a request stored before requests were checked replays as not checked", () => {
+	const f = fixture();
+	f.add("t");
+	f.seed({ type: "approval-request", task: "t", id: "old", action: "push", target: "feature", reason: "needed" });
+	assert.equal(storedRequest(f).unchecked, "the request carries no command, so whether it can run was not checked");
+});
