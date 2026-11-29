@@ -44,7 +44,7 @@ Removes the `Thinking...` label, and the blank lines around it, that Pi shows fo
 
 ## `chief`
 
-The user-owned `<repo>.worktrees/.chief/config.json` optionally sets `liveCap` and `setupCommand`; absent keys retain defaults. Setup runs in each newly created worktree with `CHIEF_MAIN_CHECKOUT` set to the main checkout, and failure or untracked changes leave the worktree and branch for a retry. Contracts name task scratch space and protect dependencies prepared by setup. See [setup](setup.md#using-chief) for the configuration and retry-safe example.
+The user-owned `<repo>.worktrees/.chief/config.json` optionally sets `liveCap` and `setupCommand`; absent keys retain defaults. Setup runs in each newly created worktree with `CHIEF_MAIN_CHECKOUT` set to the main checkout, and failure or any git-visible changes leave the worktree and branch for a retry. Contracts name task scratch space and protect dependencies prepared by setup. See [setup](setup.md#using-chief) for the configuration and retry-safe example.
 
 Source: [`extensions/chief.ts`](../extensions/chief.ts) · filter entry: `"extensions/chief.ts"`
 

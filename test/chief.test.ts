@@ -136,6 +136,37 @@ test("setup runs in the new worktree with the main checkout before the wrapper",
 	assert.equal(called, true);
 });
 
+test("setup does not hold the state lock while a user command runs", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "slow", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			assert.match(f.run("status").out, /slow: LAUNCHING/);
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	assert.equal(f.run("launch", "slow", "--model", "m").code, 0);
+});
+
+test("setup cannot switch the task worktree to another branch", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "switch", "--landing", "branch", "--brief", f.brief).code, 0);
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			f.checkouts.set(f.worktree("switch"), { branch: "other", commit: "c0" });
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		return exec(cmd, args, options);
+	};
+	assert.match(f.run("launch", "switch", "--model", "m").out, /branch/);
+	assert.equal(f.wrappers.length, 0);
+});
+
 test("a failed setup keeps its branch and worktree and a round runs setup again", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "retry", "--landing", "branch", "--brief", f.brief).code, 0);

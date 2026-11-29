@@ -29,7 +29,11 @@ export interface Result {
 }
 
 export interface Runner {
-	exec(cmd: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }): Result;
+	exec(
+		cmd: string,
+		args: string[],
+		options?: { cwd?: string; env?: Record<string, string>; timeout?: number },
+	): Result;
 	startWrapper(dir: string, task: string, run: number, checkout: string): number;
 	groupExists(pgid: number): boolean;
 	kill(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
@@ -1475,30 +1479,40 @@ function start(
 	let pid: number | undefined;
 	try {
 		batchFree();
-		if (unmade(task))
+		if (unmade(task)) {
+			const marker = join(dir, "tasks", id, "setup-pending");
 			commit(dir, runner, by, (tasks) => {
 				const now = tasks.get(id)!;
 				if (now.state !== "LAUNCHING" || now.run !== task.run)
 					throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
-				const marker = join(dir, "tasks", id, "setup-pending");
 				makeWorktree(runner, repo, now, existsSync(marker));
 				mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
 				writePrivate(marker, "pending\n");
-				const setup = config(dir).setupCommand;
-				if (setup !== undefined) {
-					const result = runner.exec("sh", ["-c", setup], {
-						cwd: now.checkout,
-						env: { CHIEF_MAIN_CHECKOUT: repo },
-					});
-					if (result.code !== 0)
-						throw new Error(`setup command failed (exit ${result.code}): ${result.stderr.trim()}`);
-					const after = look(runner, now.checkout!);
-					if (typeof after === "string") throw new Error(`setup checkout cannot be read: ${after}`);
-					if (after.changes.length) throw new Error(`setup left the worktree dirty: ${after.changes.join(", ")}`);
-					writePrivate(marker, "prepared\n");
-				}
+				return undefined;
+			});
+			const setup = config(dir).setupCommand;
+			if (setup !== undefined) {
+				const result = runner.exec("sh", ["-c", setup], {
+					cwd: task.checkout,
+					env: { CHIEF_MAIN_CHECKOUT: repo },
+					timeout: 900_000,
+				});
+				if (result.code !== 0)
+					throw new Error(`setup command failed (exit ${result.code}): ${result.stderr.trim().slice(-2000)}`);
+			}
+			const after = look(runner, task.checkout!);
+			if (typeof after === "string") throw new Error(`setup checkout cannot be read: ${after}`);
+			if (after.at.branch !== task.branch || after.at.commit !== task.base)
+				throw new Error(`setup changed the worktree branch or commit: ${after.at.branch} at ${after.at.commit}`);
+			if (after.changes.length) throw new Error(`setup left the worktree dirty: ${after.changes.join(", ")}`);
+			commit(dir, runner, by, (tasks) => {
+				const now = tasks.get(id)!;
+				if (now.state !== "LAUNCHING" || now.run !== task.run)
+					throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
+				if (setup !== undefined) writePrivate(marker, "prepared\n");
 				return { type: "worktree-created", task: id, run: task.run };
 			});
+		}
 		commit(dir, runner, by, (tasks) => {
 			const now = tasks.get(id)!;
 			if (now.state !== "LAUNCHING" || now.run !== task.run)
@@ -2217,7 +2231,7 @@ export const systemRunner: Runner = {
 	now: () => new Date(),
 	exec(cmd, args, options) {
 		const env = options?.env && { ...process.env, ...options.env };
-		const result = spawnSync(cmd, args, { cwd: options?.cwd, env, encoding: "utf8" });
+		const result = spawnSync(cmd, args, { cwd: options?.cwd, env, timeout: options?.timeout, encoding: "utf8" });
 		if (result.error) {
 			const missing = (result.error as NodeJS.ErrnoException).code === "ENOENT";
 			return { code: missing ? 127 : 1, stdout: "", stderr: result.error.message };
