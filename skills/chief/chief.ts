@@ -629,7 +629,9 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		)
 			throw new Refusal(`a request for task ${e.task} has a command, warnings or note that is not text`);
 		if (e.command !== undefined && e.unchecked !== undefined)
-			throw new Refusal(`a request for task ${e.task} carries either a checked command or a note that it was not`);
+			throw new Refusal(
+				`a request for task ${e.task} carries both a checked command and a note that it was not checked; only one is allowed`,
+			);
 		if (task.state === "ACCEPTED" || task.state === "DROPPED") throw new Refusal(`task ${e.task} is ${task.state}`);
 		task.request = {
 			id: e.id,
@@ -1796,34 +1798,65 @@ const UNCHECKED = "the request carries no command, so whether it can run was not
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
 const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
 
+const WRAPPERS = new Set(["sudo", "env", "command", "exec", "time", "nohup", "nice", "xargs"]);
+
 function shellCommands(command: string): string[][] {
 	const commands: string[][] = [[]];
 	let word: string | undefined;
 	let quote: string | undefined;
+	let escaped = false;
+	let comment = false;
 	const end = () => {
 		if (word !== undefined) commands.at(-1)!.push(word);
 		word = undefined;
 	};
-	for (const char of command) {
-		if (quote) {
+	const split = () => {
+		end();
+		commands.push([]);
+	};
+	const chars = [...command];
+	for (let i = 0; i < chars.length; i++) {
+		const char = chars[i];
+		if (comment) {
+			if (char === "\n") {
+				comment = false;
+				split();
+			}
+		} else if (escaped) {
+			word = (word ?? "") + char;
+			escaped = false;
+		} else if (char === "\\" && quote !== "'") escaped = true;
+		else if (quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
+			if (char === "$") i++;
+			quote = undefined;
+			split();
+		} else if (quote) {
 			if (char === quote) quote = undefined;
 			else word += char;
 		} else if (char === '"' || char === "'") {
 			quote = char;
 			word ??= "";
-		} else if (/[;&|\n()]/.test(char)) {
-			end();
-			commands.push([]);
-		} else if (/\s/.test(char)) end();
+		} else if (char === "#" && word === undefined) comment = true;
+		else if (/[;&|\n()]/.test(char)) split();
+		else if (/\s/.test(char)) end();
 		else word = (word ?? "") + char;
 	}
 	end();
-	return commands;
+	return commands.map((words) =>
+		words.filter((w, i) => !/^\d*[<>]/.test(w) && !/^\d*[<>]+$/.test(words[i - 1] ?? "")),
+	);
 }
 
 function pushTargets(command: string, current: string | undefined): string[] {
 	return shellCommands(command).flatMap((words) => {
-		let at = words.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word));
+		let at = 0;
+		while (
+			at < words.length &&
+			(/^[A-Za-z_]\w*=/.test(words[at]) ||
+				WRAPPERS.has(words[at]) ||
+				(at > 0 && WRAPPERS.has(words[at - 1]) && words[at].startsWith("-")))
+		)
+			at++;
 		if (words[at] !== "git" && !words[at]?.endsWith("/git")) return [];
 		for (at++; words[at]?.startsWith("-"); at++) if (GIT_VALUE_OPTIONS.has(words[at])) at++;
 		if (words[at] !== "push") return [];

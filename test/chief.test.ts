@@ -6275,3 +6275,28 @@ test("a request stored before requests were checked replays as not checked", () 
 	f.seed({ type: "approval-request", task: "t", id: "old", action: "push", target: "feature", reason: "needed" });
 	assert.equal(storedRequest(f).unchecked, "the request carries no command, so whether it can run was not checked");
 });
+
+test("a push request reads the branches of every push the shell would run, and none it would not", () => {
+	const f = fixture();
+	f.add("t");
+	const read: string[] = [];
+	f.runner.forge = {
+		defaultBranch: () => null,
+		pullRequest: () => null,
+		branchRules: (_cwd, branch) => {
+			read.push(branch);
+			return null;
+		},
+	};
+	for (const command of [
+		'git commit -m "a \\"; git push origin quoted"',
+		'echo \\"; git push origin one',
+		'echo "$(git push origin two)"',
+		"echo `git push origin three`",
+		"sudo git push origin four",
+		"env X=1 git push origin five",
+		"git push origin six 2>&1 # seven",
+	])
+		assert.equal(checkedRequest(f, `--command=${command}`).code, 0, command);
+	assert.deepEqual(read, ["one", "two", "three", "four", "five", "six"]);
+});
