@@ -267,3 +267,23 @@ test("the GitHub adapter preserves known PR facts when attempt or check source l
 	assert.equal(result.checkSourcesUnknown, true);
 	assert.equal(result.checks[0].attempt, null);
 });
+
+test("GitHub builds a direct head-pinned merge without a subject or body", () => {
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git") return { code: 0, stdout: "https://github.com/owner/repo.git\n", stderr: "" };
+		assert.deepEqual(args, ["pr", "merge", "42", "--repo", "owner/repo", "--squash", "--match-head-commit", "abc"]);
+		return ok(null);
+	});
+	forge.mergePullRequest!("/repo", 42, "abc", "squash");
+});
+
+test("GitHub reports repository merge methods and linear-history restrictions", () => {
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git") return { code: 0, stdout: "https://github.com/owner/repo.git\n", stderr: "" };
+		if (args[1].includes("/rules/")) return ok([{ type: "required_linear_history" }]);
+		if (args[1].endsWith("/protection")) return { code: 1, stdout: "", stderr: "Branch not protected" };
+		return ok({ allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: false });
+	});
+	assert.deepEqual(forge.mergeMethods!("/repo", "spec"), ["merge", "squash"]);
+	assert.deepEqual(forge.branchRules("/repo", "spec")?.mergeMethods, ["squash", "rebase"]);
+});

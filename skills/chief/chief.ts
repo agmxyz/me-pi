@@ -29,7 +29,16 @@ import {
 } from "../../packages/pi-workers/extensions/delegate-env.ts";
 import { classify } from "../../packages/pi-workers/extensions/guard.ts";
 import { unfinishedRun } from "../batch-chief/batch.ts";
-import { type BranchRules, type Forge, ForgeUnavailable, githubForge, type PullRequest, shellWord } from "./forge.ts";
+import {
+	type BranchRules,
+	type Forge,
+	ForgeUnavailable,
+	githubForge,
+	MERGE_METHODS,
+	type MergeMethod,
+	type PullRequest,
+	shellWord,
+} from "./forge.ts";
 
 export interface Result {
 	code: number;
@@ -79,6 +88,7 @@ type State =
 	| "ASKED(user)"
 	| "REPORTED"
 	| "GATED"
+	| "MERGED"
 	| "FAILED"
 	| "ATTACHED"
 	| "ACCEPTED"
@@ -143,6 +153,8 @@ type LifecycleEvent = { at: string; task: string } & (
 	| { type: "stopped"; found?: Checkout }
 	| { type: "checkout-changed"; detail: string; found?: Checkout }
 	| { type: "gate"; gate: GateEvidence }
+	| { type: "merge-intent"; intent: MergeIntent }
+	| { type: "merged"; intentId: string; mergeCommit: string }
 	| { type: "head-moved" }
 	| { type: "gate-ci-failed"; gate: GateEvidence }
 	| { type: "accept"; found: Checkout }
@@ -150,6 +162,13 @@ type LifecycleEvent = { at: string; task: string } & (
 	| { type: "detach"; detail?: string; found?: Checkout }
 	| { type: "escalate" | "drop" | "cap-lifted" | "cleanup" }
 );
+
+interface MergeIntent {
+	id: string;
+	pr: number;
+	head: string;
+	method: MergeMethod;
+}
 
 interface GateEvidence {
 	pr: number;
@@ -238,6 +257,8 @@ interface Task {
 	finding?: { shown?: Checkout };
 	accepted?: string;
 	gated?: GateEvidence;
+	mergeIntent?: MergeIntent;
+	mergeCommit?: string;
 	broken?: string;
 	launcher?: Identity;
 	wrapper?: Identity;
@@ -270,6 +291,8 @@ const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	detach: ["ATTACHED"],
 	accept: ["REPORTED", "GATED"],
 	gate: ["REPORTED"],
+	"merge-intent": ["GATED"],
+	merged: ["GATED"],
 	"head-moved": ["GATED"],
 	"gate-ci-failed": ["REPORTED"],
 	drop: IDLE,
@@ -278,22 +301,39 @@ const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	"checkout-changed": ["REPORTED", "GATED", "FAILED", "ASKED(chief)", "ASKED(user)"],
 };
 
-const COMMAND_EVENTS = ["launch", "cancel", "answer", "escalate", "round", "attach", "accept", "gate", "drop"] as const;
+const COMMAND_EVENTS = [
+	"launch",
+	"cancel",
+	"answer",
+	"escalate",
+	"round",
+	"attach",
+	"accept",
+	"gate",
+	"merge-intent",
+	"drop",
+] as const;
 
 const label = (task: Task) => (task.state === "FAILED" ? `FAILED(${task.reason})` : task.state);
 
-const asked = (type: LifecycleEvent["type"]) => (type === "cap-lifted" ? "lift" : type);
+const asked = (type: LifecycleEvent["type"]) =>
+	type === "cap-lifted" ? "lift" : type === "merge-intent" ? "merge" : type;
 
 function guard(task: Task, type: LifecycleEvent["type"]): void {
-	if (type === "gate" && !task.pr) throw new Refusal(`gate is only for pr tasks, not landing ${task.landing}`);
+	if ((type === "gate" || type === "merge-intent") && !task.pr)
+		throw new Refusal(`${asked(type)} is only for pr tasks, not landing ${task.landing}`);
+	if (task.mergeIntent && !["merge-intent", "merged", "head-moved"].includes(type))
+		throw new Refusal(`task ${task.id} has a pending merge intent; see status`);
 	if (type === "accept" && task.pr) throw new Refusal(notAccepted(task));
 	if (ACCEPTS[type].includes(task.state)) return;
 	const allowed = COMMAND_EVENTS.filter(
 		(command) =>
-			ACCEPTS[command].includes(task.state) && (command !== "gate" || task.pr) && (command !== "accept" || !task.pr),
+			ACCEPTS[command].includes(task.state) &&
+			(!["gate", "merge-intent"].includes(command) || task.pr) &&
+			(command !== "accept" || !task.pr),
 	);
 	throw new Refusal(
-		`task ${task.id} is ${label(task)}: ${asked(type)} is not allowed; allowed commands: ${allowed.join(", ") || "none"}`,
+		`task ${task.id} is ${label(task)}: ${asked(type)} is not allowed; allowed commands: ${allowed.map(asked).join(", ") || "none"}`,
 	);
 }
 
@@ -471,7 +511,25 @@ function fold(task: Task, e: LifecycleEvent): void {
 			ask(e.detail, e.found === undefined ? undefined : named(e.found, "the checkout as found"));
 			break;
 		}
+		case "merge-intent":
+			if (
+				task.mergeIntent ||
+				!task.gated?.head ||
+				task.gated.head !== e.intent.head ||
+				task.gated.pr !== e.intent.pr
+			)
+				throw new Refusal(`merge intent for task ${task.id} does not match its gate`);
+			task.mergeIntent = e.intent;
+			break;
+		case "merged":
+			if (task.mergeIntent?.id !== e.intentId || !e.mergeCommit)
+				throw new Refusal(`merge result for task ${task.id} does not match a pending intent`);
+			delete task.mergeIntent;
+			task.mergeCommit = e.mergeCommit;
+			become("MERGED");
+			break;
 		case "head-moved":
+			delete task.mergeIntent;
 			become("REPORTED");
 			break;
 		case "gate-ci-failed":
@@ -701,7 +759,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			throw new Refusal(
 				`a request for task ${e.task} carries both a checked command and a note that it was not checked; only one is allowed`,
 			);
-		if (task.state === "ACCEPTED" || task.state === "DROPPED") throw new Refusal(`task ${e.task} is ${task.state}`);
+		if (FINISHED.includes(task.state)) throw new Refusal(`task ${e.task} is ${task.state}`);
 		task.request = {
 			id: e.id,
 			action: e.action,
@@ -808,9 +866,18 @@ function places(runner: Runner, cwd: string) {
 
 type Places = ReturnType<typeof places>;
 
-function config(dir: string): { liveCap: number; ciFixCap: number; setupCommand?: string; titlePattern?: RegExp } {
+const MERGE_DEFAULTS = { taskMergeMethod: "squash", specMergeMethod: "merge" } satisfies Record<string, MergeMethod>;
+
+function config(dir: string): {
+	liveCap: number;
+	ciFixCap: number;
+	setupCommand?: string;
+	titlePattern?: RegExp;
+	taskMergeMethod: MergeMethod;
+	specMergeMethod: MergeMethod;
+} {
 	const path = join(dir, "config.json");
-	if (!existsSync(path)) return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP };
+	if (!existsSync(path)) return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP, ...MERGE_DEFAULTS };
 	let value: unknown;
 	try {
 		value = JSON.parse(readFileSync(path, "utf8"));
@@ -821,7 +888,7 @@ function config(dir: string): { liveCap: number; ciFixCap: number; setupCommand?
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Refusal("config.json must be an object");
 	const entries = value as Record<string, unknown>;
 	for (const key of Object.keys(entries))
-		if (key !== "liveCap" && key !== "ciFixCap" && key !== "setupCommand" && key !== "titlePattern")
+		if (!["liveCap", "ciFixCap", "setupCommand", "titlePattern"].includes(key) && !Object.hasOwn(MERGE_DEFAULTS, key))
 			throw new Refusal(`config.json: unknown key ${key}`);
 	for (const key of ["liveCap", "ciFixCap"])
 		if (entries[key] !== undefined && (!Number.isSafeInteger(entries[key]) || Number(entries[key]) < 1))
@@ -839,7 +906,16 @@ function config(dir: string): { liveCap: number; ciFixCap: number; setupCommand?
 			throw new Refusal("config.json: titlePattern must be a valid regular expression");
 		}
 	}
+	const method = (key: keyof typeof MERGE_DEFAULTS): MergeMethod => {
+		const given = entries[key];
+		if (given === undefined) return MERGE_DEFAULTS[key];
+		const match = MERGE_METHODS.find((method) => method === given);
+		if (!match) throw new Refusal(`config.json: ${key} must be one of ${MERGE_METHODS.join(", ")}`);
+		return match;
+	};
 	return {
+		taskMergeMethod: method("taskMergeMethod"),
+		specMergeMethod: method("specMergeMethod"),
 		titlePattern,
 		liveCap: (entries.liveCap as number | undefined) ?? LIVE_CAP,
 		ciFixCap: (entries.ciFixCap as number | undefined) ?? CI_FIX_CAP,
@@ -2518,6 +2594,100 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	return [`task ${id}: GATED at ${task.gated!.head}`, ...facts].join("\n");
 }
 
+function matchingMergePr(task: Task, pr: PullRequest): boolean {
+	return (
+		pr.base === task.pr!.base &&
+		pr.headBranch === task.pr!.head &&
+		pr.head === task.gated!.head &&
+		pr.isCrossRepository === false
+	);
+}
+
+function recordMerge(dir: string, runner: Runner, by: Chief, task: Task, pr: PullRequest | undefined): Task {
+	if (pr?.state !== "MERGED" || !pr.mergeCommit || !matchingMergePr(task, pr)) return task;
+	const mergeCommit = pr.mergeCommit;
+	return commit(dir, runner, by, (tasks) =>
+		tasks.get(task.id)?.mergeIntent?.id === task.mergeIntent!.id
+			? { type: "merged", task: task.id, intentId: task.mergeIntent!.id, mergeCommit }
+			: undefined,
+	).get(task.id)!;
+}
+
+function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
+	const { task: id } = parse(argv, {}, "merge <task>");
+	const { repo, dir } = places(runner, cwd);
+	request(dir, runner, by, id, "merge-intent");
+	const release = acquire(join(dir, "tasks", id, "merge.lock"), 0);
+	try {
+		const initial = request(dir, runner, by, id, "merge-intent");
+		const { base, head } = initial.pr!;
+		const gate = initial.gated!;
+		const forge = forgeOf(runner);
+		const defaultBranch = readForge(() => forge.defaultBranch(repo));
+		const rules = readForge(() => forge.branchRules(repo, base));
+		if (!defaultBranch || !rules || rules.prOnly !== false || base === defaultBranch)
+			throw new Refusal(
+				`base ${base} is protected or its protection is unknown; use the user approval route (#222)`,
+			);
+		const methods = readForge(() => forge.mergeMethods?.(repo, base))?.filter(
+			(method) => rules.mergeMethods?.includes(method) ?? true,
+		);
+		if (!forge.mergePullRequest) throw new Refusal("the forge cannot pin a merge to the gated commit");
+		if (!methods) throw new Refusal(`allowed merge methods for base ${base} are unknown`);
+		const remote = taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false });
+		if (!remote) throw new Refusal(`PR #${gate.pr} could not be read; see status`);
+		let intent = initial.mergeIntent;
+		let mismatch = false;
+		const reserved = commit(dir, runner, by, (tasks) => {
+			const current = tasks.get(id)!;
+			guard(current, "merge-intent");
+			if (
+				current.run !== initial.run ||
+				JSON.stringify(current.gated) !== JSON.stringify(gate) ||
+				current.mergeIntent?.id !== intent?.id
+			)
+				throw new Refusal(`task ${id} changed while reading the forge; see status`);
+			if (!matchingMergePr(current, remote.pr)) {
+				mismatch = true;
+				return { type: "head-moved", task: id };
+			}
+			if (remote.pr.state !== "OPEN") throw new Refusal(`PR #${gate.pr} is not open; see status`);
+			const settings = config(dir);
+			const specHead = [...tasks.values()].some((task) => task.pr?.base === head);
+			const method = intent?.method ?? (specHead ? settings.specMergeMethod : settings.taskMergeMethod);
+			if (!methods.includes(method))
+				throw new Refusal(
+					`base ${base} does not allow ${method}; allowed merge methods: ${methods.join(", ") || "none"}`,
+				);
+			if (intent) return undefined;
+			intent = { id: randomUUID(), pr: gate.pr, head: gate.head, method };
+			return { type: "merge-intent", task: id, intent };
+		}).get(id)!;
+		if (mismatch)
+			throw new Refusal(
+				`PR #${gate.pr} no longer matches the gated base, head branch or commit; task ${id} is now REPORTED`,
+			);
+		try {
+			forge.mergePullRequest(repo, intent!.pr, intent!.head, intent!.method);
+		} catch (error) {
+			if (!(error instanceof ForgeUnavailable)) throw error;
+			throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
+		}
+		const result = recordMerge(
+			dir,
+			runner,
+			by,
+			reserved,
+			taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false })?.pr,
+		);
+		if (result.state !== "MERGED")
+			throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
+		return `task ${id}: MERGED PR #${gate.pr} at ${result.mergeCommit}`;
+	} finally {
+		release();
+	}
+}
+
 function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id } = parse(argv, {}, "accept <task>");
 	const dir = stateDir(runner, cwd);
@@ -2550,7 +2720,7 @@ const overdue = (task: Task, now: Date) =>
 
 const late = (task: Task) => `run ${task.run} is past its deadline of ${task.deadline} minutes; nothing was stopped`;
 
-const FINISHED: State[] = ["ACCEPTED", "DROPPED"];
+const FINISHED: State[] = ["ACCEPTED", "DROPPED", "MERGED"];
 
 const waitsOnUser = (task: Task) =>
 	task.state === "ASKED(user)" || (task.state === "FAILED" && task.failures >= FAILURE_CAP);
@@ -2579,6 +2749,22 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 		sources: !!rules?.checkSources?.length,
 		attempts: false,
 	});
+	if (task.mergeIntent) {
+		const { pr, head, method } = task.mergeIntent;
+		const observed = remote?.pr;
+		const current = recordMerge(dir, runner, by, task, observed);
+		const outcome =
+			observed?.state === "OPEN" && matchingMergePr(task, observed)
+				? "open at the gated commit; merge may retry after fresh checks"
+				: "outcome unknown";
+		return {
+			task: current,
+			line:
+				current.state === "MERGED"
+					? `PR #${pr}: merged`
+					: `merge intent pending: PR #${pr} at ${head} (${method}); ${outcome}`,
+		};
+	}
 	if (gated) {
 		const updated = commit(dir, runner, by, (tasks) => {
 			const current = tasks.get(task.id)!;
@@ -2586,7 +2772,8 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 				current.state !== "GATED" ||
 				current.run !== task.run ||
 				current.gated?.head !== gated.head ||
-				current.gated.pr !== gated.pr
+				current.gated.pr !== gated.pr ||
+				current.mergeIntent !== undefined
 			)
 				return undefined;
 			const found = look(runner, current.checkout!);
@@ -2614,6 +2801,10 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		...(settings.ciFixCap === CI_FIX_CAP ? [] : [`ciFixCap: ${settings.ciFixCap}`]),
 		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
 		...(settings.titlePattern === undefined ? [] : [`titlePattern: ${settings.titlePattern.source}`]),
+		...Object.entries(MERGE_DEFAULTS).flatMap(([key, value]) => {
+			const method = settings[key as keyof typeof MERGE_DEFAULTS];
+			return method === value ? [] : [`${key}: ${method}`];
+		}),
 	];
 	if (tasks.size === 0) return [...settingsLines, "no tasks"].join("\n");
 	const now = runner.now();
@@ -2630,6 +2821,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			.flatMap(({ task, line }) => [
 				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
+				...(task.mergeCommit ? [`  merge commit ${task.mergeCommit}`] : []),
 				...(overdue(task, now) ? [`  ${late(task)}`] : []),
 				...(task.worktree === "made"
 					? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]
@@ -2876,6 +3068,7 @@ const COMMANDS: Record<string, Command> = {
 	escalate,
 	accept,
 	gate,
+	merge,
 	base,
 	request: fileRequest,
 	resolve: resolveRequest,

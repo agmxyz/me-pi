@@ -38,6 +38,8 @@ The user may create `<repo>.worktrees/.chief/config.json`; the chief never write
 
 `titlePattern` is an optional non-empty JavaScript regular expression (without delimiters or flags) for PR titles at the gate; omit it to skip the title check.
 
+`taskMergeMethod` defaults to `squash`; `specMergeMethod` defaults to `merge` for a PR whose head is recorded as another PR task's base. Both accept `merge` (merge commit), `squash`, or `rebase`. `status` shows only non-default methods. The script refuses a method the repository and base rules do not allow. A pending intent retains its original method on retry.
+
 For this repo, to share the main checkout's dependencies without installing in each worktree, use this config (do not commit it):
 
 ```json

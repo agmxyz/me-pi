@@ -3,6 +3,7 @@ export interface BranchRules {
 	checks: string[];
 	checkSources?: { name: string; appId: number }[];
 	upToDate: boolean;
+	mergeMethods?: MergeMethod[];
 }
 
 export interface PullRequest {
@@ -34,7 +35,12 @@ export interface DeliveryCommands {
 export const shellWord = (word: string) =>
 	/^[a-zA-Z0-9_./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 
+export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
+export type MergeMethod = (typeof MERGE_METHODS)[number];
+
 export interface Forge {
+	mergeMethods?(checkout: string, branch: string): MergeMethod[] | null;
+	mergePullRequest?(checkout: string, number: number, head: string, method: MergeMethod): void;
 	deliveryCommands(checkout: string, remote: string, base: string, head: string): DeliveryCommands | null;
 	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
@@ -121,6 +127,7 @@ export function githubForge(run: Exec): Forge {
 			});
 			let classic: {
 				required_pull_request_reviews: unknown;
+				required_linear_history?: { enabled: boolean };
 				required_status_checks: {
 					strict: boolean;
 					contexts: string[];
@@ -147,9 +154,14 @@ export function githubForge(run: Exec): Forge {
 			].filter(
 				(source): source is { name: string; appId: number } => typeof source.appId === "number" && source.appId > 0,
 			);
+			const linear =
+				rules.some((rule) => rule.type === "required_linear_history") ||
+				classic?.required_linear_history?.enabled === true;
 			return {
+				...(linear && { mergeMethods: MERGE_METHODS.filter((method) => method !== "merge") }),
 				prOnly:
-					rules.some((rule) => rule.type === "pull_request") || classic?.required_pull_request_reviews != null,
+					rules.some((rule) => rule.type === "pull_request" || rule.type === "merge_queue") ||
+					classic?.required_pull_request_reviews != null,
 				checks: [
 					...new Set([
 						...checks.flatMap((rule) =>
@@ -164,6 +176,32 @@ export function githubForge(run: Exec): Forge {
 					checks.some((rule) => rule.parameters?.strict_required_status_checks_policy === true) ||
 					classic?.required_status_checks?.strict === true,
 			};
+		},
+		mergeMethods(cwd) {
+			const name = repo(cwd);
+			if (!name) return null;
+			const settings = json<{
+				allow_merge_commit?: boolean;
+				allow_squash_merge?: boolean;
+				allow_rebase_merge?: boolean;
+			}>(cwd, ["api", `repos/${name}`]);
+			const enabled = {
+				merge: settings?.allow_merge_commit,
+				squash: settings?.allow_squash_merge,
+				rebase: settings?.allow_rebase_merge,
+			};
+			if (MERGE_METHODS.some((method) => typeof enabled[method] !== "boolean")) return null;
+			return MERGE_METHODS.filter((method) => enabled[method]);
+		},
+		mergePullRequest(cwd, number, head, method) {
+			const name = repo(cwd);
+			if (!name) throw new ForgeUnavailable("repository unknown");
+			const result = exec(
+				"gh",
+				["pr", "merge", String(number), "--repo", name, `--${method}`, "--match-head-commit", head],
+				{ cwd },
+			);
+			if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
 		},
 		findPullRequest(cwd, head) {
 			const name = remoteRepo(cwd, "origin");
