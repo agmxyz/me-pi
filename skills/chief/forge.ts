@@ -39,8 +39,8 @@ export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
 export type MergeMethod = (typeof MERGE_METHODS)[number];
 
 export interface Forge {
-	mergeMethods?(checkout: string, branch: string): MergeMethod[] | null;
-	mergePullRequest?(checkout: string, number: number, head: string, method: MergeMethod): void;
+	mergeMethods?(checkout: string): MergeMethod[] | null;
+	mergePullRequest?(checkout: string, number: number, head: string, method: MergeMethod): "rejected" | undefined;
 	deliveryCommands(checkout: string, remote: string, base: string, head: string): DeliveryCommands | null;
 	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
@@ -83,10 +83,18 @@ export function githubForge(run: Exec): Forge {
 		}
 		return null;
 	}
+	function parseJson<T>(stdout: string): T {
+		try {
+			return JSON.parse(stdout) as T;
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+			throw new ForgeUnavailable("gh returned malformed JSON");
+		}
+	}
 	function json<T>(cwd: string, args: string[]): T {
 		const result = exec("gh", args, { cwd });
 		if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
-		return JSON.parse(result.stdout) as T;
+		return parseJson<T>(result.stdout);
 	}
 	return {
 		deliveryCommands(cwd, remote, base, head) {
@@ -134,7 +142,7 @@ export function githubForge(run: Exec): Forge {
 					checks?: { context: string; app_id: number | null }[];
 				} | null;
 			} | null = null;
-			if (protection.code === 0) classic = JSON.parse(protection.stdout);
+			if (protection.code === 0) classic = parseJson(protection.stdout);
 			else if (
 				!protection.stderr.includes("Branch not protected") &&
 				!protection.stderr.includes("Branch not found")
@@ -198,10 +206,24 @@ export function githubForge(run: Exec): Forge {
 			if (!name) throw new ForgeUnavailable("repository unknown");
 			const result = exec(
 				"gh",
-				["pr", "merge", String(number), "--repo", name, `--${method}`, "--match-head-commit", head],
+				[
+					"api",
+					"--hostname",
+					"github.com",
+					"--include",
+					"--method",
+					"PUT",
+					`repos/${name}/pulls/${number}/merge`,
+					"-f",
+					`sha=${head}`,
+					"-f",
+					`merge_method=${method}`,
+				],
 				{ cwd },
 			);
+			if (result.code === 1 && /^HTTP\/\S+ (405|409|422)(?:\s|$)/.test(result.stdout)) return "rejected";
 			if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
+			return undefined;
 		},
 		findPullRequest(cwd, head) {
 			const name = remoteRepo(cwd, "origin");

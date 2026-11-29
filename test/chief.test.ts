@@ -7185,6 +7185,7 @@ test("merge pins an unprotected PR without approval or a custom subject or body"
 		mergePullRequest: (...args: unknown[]) => {
 			assert.deepEqual(args, [r.repo, 42, r.head, "squash"]);
 			assert.equal(r.events().at(-1).type, "merge-intent");
+			assert.equal(r.run("add", "other", "--landing", "branch", "--brief", r.brief).code, 0);
 			r.pr.state = "MERGED";
 			r.pr.mergeCommit = mergeSha;
 		},
@@ -7250,11 +7251,14 @@ test("unknown merge intent stays pending without blocking another task", { timeo
 		},
 	});
 	assert.equal(r.run("merge", "t").code, 1);
-	r.forge.pullRequest = () => null;
+	r.forge.pullRequest = () => {
+		throw new ForgeUnavailable("gh returned malformed JSON");
+	};
+	assert.equal(r.run("add", "next", "--landing", "branch", "--brief", r.brief).code, 0);
 	const status = r.run("status");
 	t.diagnostic(status.out);
 	assert.match(status.out, /merge intent pending: PR #42 .*outcome unknown/);
-	assert.equal(r.run("add", "next", "--landing", "branch", "--brief", r.brief).code, 0);
+	assert.match(status.out, /^next: QUEUED/m);
 	assert.equal(r.run("launch", "next", "--model", "m").code, 0);
 	assert.equal(r.events().filter((e) => e.type === "merged").length, 0);
 });
@@ -7299,21 +7303,26 @@ for (const [field, value] of [
 	});
 }
 
-for (const [key, specHead] of [
-	["taskMergeMethod", false],
-	["specMergeMethod", true],
+for (const [name, key, specHead, method] of [
+	["taskMergeMethod overrides its default and is shown in status", "taskMergeMethod", false, "rebase"],
+	["specMergeMethod overrides its default and is shown in status", "specMergeMethod", true, "rebase"],
+	["a spec-head PR defaults to a merge commit", undefined, true, "merge"],
 ] as const) {
-	test(`${key} overrides its default and is shown in status`, { timeout: 5000 }, () => {
+	test(name, { timeout: 5000 }, () => {
 		const r = readyToMerge();
 		if (specHead) {
 			r.gitIn(r.checkout, "push", "-q", "origin", "t");
 			assert.equal(r.run("add", "child", "--landing", "pr", "--base", "t", "--brief", r.brief).code, 0);
 		}
-		writeFileSync(join(r.state, "config.json"), JSON.stringify({ [key]: "rebase" }));
-		assert.match(r.run("status").out, new RegExp(`^${key}: rebase$`, "m"));
+		if (key) {
+			writeFileSync(join(r.state, "config.json"), JSON.stringify({ [key]: method }));
+			assert.match(r.run("status").out, new RegExp(`^${key}: ${method}$`, "m"));
+		} else {
+			assert.doesNotMatch(r.run("status").out, /MergeMethod:/);
+		}
 		Object.assign(r.forge, {
 			mergePullRequest: (...args: unknown[]) => {
-				assert.deepEqual(args, [r.repo, 42, r.head, "rebase"]);
+				assert.deepEqual(args, [r.repo, 42, r.head, method]);
 				r.pr.state = "MERGED";
 				r.pr.mergeCommit = mergeSha;
 			},
@@ -7349,4 +7358,55 @@ test("merge refuses other landings and a PR task that is not gated", { timeout: 
 		t.diagnostic(refusal.out);
 		assert.deepEqual(refusal, { code: 1, out: `refused: merge is only for pr tasks, not landing ${landing}` });
 	}
+});
+
+test("a definite first merge refusal releases the intent and permits a fix round", { timeout: 5000 }, (t) => {
+	const r = readyToMerge();
+	r.forge.mergePullRequest = () => "rejected";
+	const refusal = r.run("merge", "t");
+	t.diagnostic(refusal.out);
+	assert.deepEqual(refusal, { code: 1, out: "refused: forge rejected the merge of PR #42; task t is now REPORTED" });
+	assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+});
+
+test("a protected original base does not mask a retargeted PR", { timeout: 5000 }, (t) => {
+	const r = readyToMerge("main");
+	r.pr.base = "spec";
+	r.forge.mergePullRequest = () => assert.fail("retargeted PR");
+	const refusal = r.run("merge", "t");
+	t.diagnostic(refusal.out);
+	assert.match(refusal.out, /task t is now REPORTED/);
+	assert.match(r.run("status").out, /^t: REPORTED/m);
+});
+
+test("status reports a closed PR with a pending intent without recording a merge", { timeout: 5000 }, (t) => {
+	const r = readyToMerge();
+	r.forge.mergePullRequest = () => {
+		throw new ForgeUnavailable("timed out");
+	};
+	assert.equal(r.run("merge", "t").code, 1);
+	r.pr.state = "CLOSED";
+	const status = r.run("status");
+	t.diagnostic(status.out);
+	assert.match(status.out, /merge intent pending: PR #42 .*closed without merging/);
+	const refusal = r.run("merge", "t");
+	t.diagnostic(refusal.out);
+	assert.match(refusal.out, /PR #42 is not open/);
+	assert.ok(!r.events().some((e) => e.type === "merged"));
+});
+
+test("a changed head on a retry invalidates the gate and does not write again", { timeout: 5000 }, (t) => {
+	const r = readyToMerge();
+	let writes = 0;
+	r.forge.mergePullRequest = () => {
+		writes++;
+		throw new ForgeUnavailable("timed out");
+	};
+	assert.equal(r.run("merge", "t").code, 1);
+	r.pr.head = mergeSha;
+	const refusal = r.run("merge", "t");
+	t.diagnostic(refusal.out);
+	assert.match(refusal.out, /task t is now REPORTED/);
+	assert.doesNotMatch(r.run("status").out, /intent pending/);
+	assert.equal(writes, 1);
 });

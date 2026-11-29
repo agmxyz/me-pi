@@ -271,7 +271,19 @@ test("the GitHub adapter preserves known PR facts when attempt or check source l
 test("GitHub builds a direct head-pinned merge without a subject or body", () => {
 	const forge = githubForge((cmd, args) => {
 		if (cmd === "git") return { code: 0, stdout: "https://github.com/owner/repo.git\n", stderr: "" };
-		assert.deepEqual(args, ["pr", "merge", "42", "--repo", "owner/repo", "--squash", "--match-head-commit", "abc"]);
+		assert.deepEqual(args, [
+			"api",
+			"--hostname",
+			"github.com",
+			"--include",
+			"--method",
+			"PUT",
+			"repos/owner/repo/pulls/42/merge",
+			"-f",
+			"sha=abc",
+			"-f",
+			"merge_method=squash",
+		]);
 		return ok(null);
 	});
 	forge.mergePullRequest!("/repo", 42, "abc", "squash");
@@ -284,6 +296,34 @@ test("GitHub reports repository merge methods and linear-history restrictions", 
 		if (args[1].endsWith("/protection")) return { code: 1, stdout: "", stderr: "Branch not protected" };
 		return ok({ allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: false });
 	});
-	assert.deepEqual(forge.mergeMethods!("/repo", "spec"), ["merge", "squash"]);
+	assert.deepEqual(forge.mergeMethods!("/repo"), ["merge", "squash"]);
 	assert.deepEqual(forge.branchRules("/repo", "spec")?.mergeMethods, ["squash", "rebase"]);
+});
+
+test("malformed PR JSON is a forge read failure", () => {
+	const forge = githubForge((cmd) => ({
+		code: 0,
+		stdout: cmd === "git" ? "git@github.com:owner/repo.git" : "{",
+		stderr: "",
+	}));
+	assert.throws(() => forge.pullRequest("/repo", 42), { message: "gh returned malformed JSON" });
+});
+
+test("GitHub distinguishes HTTP merge rejection from an uncertain write", () => {
+	let reply = { code: 1, stdout: "HTTP/2.0 405 Method Not Allowed\r\n", stderr: "not mergeable" };
+	const forge = githubForge((cmd) =>
+		cmd === "git" ? { code: 0, stdout: "git@github.com:owner/repo.git", stderr: "" } : reply,
+	);
+	assert.equal(forge.mergePullRequest!("/repo", 42, "abc", "squash"), "rejected");
+	reply = { code: 124, stdout: "", stderr: "timed out" };
+	assert.throws(() => forge.mergePullRequest!("/repo", 42, "abc", "squash"), { message: "timed out" });
+});
+
+test("a required merge queue is a PR-only base", () => {
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git") return { code: 0, stdout: "git@github.com:owner/repo.git", stderr: "" };
+		if (args[1].includes("/rules/")) return ok([{ type: "merge_queue" }]);
+		return { code: 1, stdout: "", stderr: "Branch not protected" };
+	});
+	assert.equal(forge.branchRules("/repo", "spec")?.prOnly, true);
 });
