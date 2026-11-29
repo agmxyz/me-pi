@@ -413,6 +413,11 @@ export function createChief({
 										`chief: ${current!.id} wants approval`,
 										`Action: ${display(request.action)}`,
 										`Target: ${display(request.target)}`,
+										...(request.command === undefined ? [] : [`Command: ${display(request.command)}`]),
+										...(request.warnings ?? []).map((warning) => `Warning: ${display(warning)}`),
+										...(request.unchecked === undefined
+											? []
+											: [`Not checked: ${display(request.unchecked)}`]),
 										`Reason: ${display(request.reason)}`,
 									].flatMap((line) =>
 										Array.from({ length: Math.ceil(line.length / columns) }, (_, i) =>

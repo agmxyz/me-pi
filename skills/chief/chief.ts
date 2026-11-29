@@ -21,7 +21,13 @@ import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
-import { ENV_GUARD, ENV_UNATTENDED, GUARD_OFF } from "../../packages/pi-workers/extensions/delegate-env.ts";
+import {
+	ENV_GUARD,
+	ENV_UNATTENDED,
+	GUARD_OFF,
+	isWorkerProcess,
+} from "../../packages/pi-workers/extensions/delegate-env.ts";
+import { classify } from "../../packages/pi-workers/extensions/guard.ts";
 import { unfinishedRun } from "../batch-chief/batch.ts";
 import { type Forge, ForgeUnavailable, githubForge, shellWord } from "./forge.ts";
 
@@ -152,6 +158,9 @@ interface ApprovalRequest {
 	action: string;
 	target: string;
 	reason: string;
+	command?: string;
+	warnings?: string[];
+	unchecked?: string;
 }
 
 interface Approval {
@@ -638,8 +647,27 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	if (e.type === "approval-request") {
 		if (![e.id, e.action, e.target, e.reason].every((part) => typeof part === "string" && part.trim()))
 			throw new Refusal(`a request for task ${e.task} must name an id, an action, a target and a reason`);
+		if (
+			(e.command !== undefined && typeof e.command !== "string") ||
+			(e.unchecked !== undefined && typeof e.unchecked !== "string") ||
+			(e.warnings !== undefined &&
+				!(Array.isArray(e.warnings) && e.warnings.every((warning) => typeof warning === "string")))
+		)
+			throw new Refusal(`a request for task ${e.task} has a command, warnings or note that is not text`);
+		if (e.command !== undefined && e.unchecked !== undefined)
+			throw new Refusal(
+				`a request for task ${e.task} carries both a checked command and a note that it was not checked; only one is allowed`,
+			);
 		if (task.state === "ACCEPTED" || task.state === "DROPPED") throw new Refusal(`task ${e.task} is ${task.state}`);
-		task.request = { id: e.id, action: e.action, target: e.target, reason: e.reason };
+		task.request = {
+			id: e.id,
+			action: e.action,
+			target: e.target,
+			reason: e.reason,
+			...(e.command !== undefined && { command: e.command }),
+			...(e.warnings !== undefined && { warnings: e.warnings }),
+			...(e.command === undefined && { unchecked: e.unchecked ?? UNCHECKED }),
+		};
 		task.requestOrder = ++log.requestCount;
 		delete task.denial;
 		return;
@@ -1379,16 +1407,21 @@ function parse(
 	}
 }
 
-function checkInPlace(runner: Runner, cwd: string, branch: string): void {
-	let rules: ReturnType<Forge["branchRules"]>;
+function branchRules(runner: Runner, cwd: string, branch: string): ReturnType<Forge["branchRules"]> | ForgeUnavailable {
 	try {
-		rules = forgeOf(runner).branchRules(cwd, branch);
+		return forgeOf(runner).branchRules(cwd, branch);
 	} catch (error) {
-		if (!(error instanceof ForgeUnavailable)) throw error;
-		throw new Refusal(
-			`cannot read branch rules for ${branch}: ${error.message}; the token may lack permission to read branch protection`,
-		);
+		if (error instanceof ForgeUnavailable) return error;
+		throw error;
 	}
+}
+
+function checkInPlace(runner: Runner, cwd: string, branch: string): void {
+	const rules = branchRules(runner, cwd, branch);
+	if (rules instanceof ForgeUnavailable)
+		throw new Refusal(
+			`cannot read branch rules for ${branch}: ${rules.message}; the token may lack permission to read branch protection`,
+		);
 	if (rules?.prOnly) throw new Refusal(`branch ${branch} requires a PR; use the pr landing`);
 }
 
@@ -1940,20 +1973,155 @@ function escalate(argv: string[], runner: Runner, cwd: string, _caller: Caller, 
 	return `task ${id}: ASKED(user)`;
 }
 
+const UNCHECKED = "the request carries no command, so whether it can run was not checked";
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
+const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
+
+const WRAPPERS = new Set(["sudo", "env", "command", "exec", "time", "nohup", "nice", "xargs"]);
+
+function shellCommands(command: string): string[][] {
+	const commands: string[][] = [[]];
+	let word: string | undefined;
+	let quote: string | undefined;
+	let escaped = false;
+	let comment = false;
+	const outer: { quote: string | undefined; closer: string; depth: number }[] = [];
+	const end = () => {
+		if (word !== undefined) commands.at(-1)!.push(word);
+		word = undefined;
+	};
+	const split = () => {
+		end();
+		commands.push([]);
+	};
+	const chars = [...command];
+	for (let i = 0; i < chars.length; i++) {
+		const char = chars[i];
+		if (comment) {
+			if (char === "\n") {
+				comment = false;
+				split();
+			}
+		} else if (escaped) {
+			word = (word ?? "") + char;
+			escaped = false;
+		} else if (char === "\\" && quote !== "'") escaped = true;
+		else if (
+			(char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
+			(char === ")" && quote === undefined && outer.at(-1)?.closer === ")" && outer.at(-1)!.depth === 0)
+		) {
+			quote = outer.pop()!.quote;
+			split();
+		} else if (quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
+			if (char === "$") i++;
+			outer.push({ quote, closer: char === "$" ? ")" : "`", depth: 0 });
+			quote = undefined;
+			split();
+		} else if (quote) {
+			if (char === quote) quote = undefined;
+			else word += char;
+		} else if (char === '"' || char === "'") {
+			quote = char;
+			word ??= "";
+		} else if (char === "#" && word === undefined) comment = true;
+		else if (/[;&|\n()]/.test(char)) {
+			const frame = outer.at(-1);
+			if (frame?.closer === ")") frame.depth += char === "(" ? 1 : char === ")" ? -1 : 0;
+			split();
+		} else if (/\s/.test(char)) end();
+		else word = (word ?? "") + char;
+	}
+	end();
+	return commands.map((words) =>
+		words.filter((w, i) => !/^\d*[<>]/.test(w) && !/^\d*[<>]+$/.test(words[i - 1] ?? "")),
+	);
+}
+
+function pushTargets(command: string, current: string | undefined): string[] {
+	return shellCommands(command).flatMap((words) => {
+		let at = 0;
+		while (
+			at < words.length &&
+			(/^[A-Za-z_]\w*=/.test(words[at]) ||
+				WRAPPERS.has(words[at]) ||
+				(at > 0 && WRAPPERS.has(words[at - 1]) && words[at].startsWith("-")))
+		)
+			at++;
+		if (words[at] !== "git" && !words[at]?.endsWith("/git")) return [];
+		for (at++; words[at]?.startsWith("-"); at++) if (GIT_VALUE_OPTIONS.has(words[at])) at++;
+		if (words[at] !== "push") return [];
+		const rest = words.slice(at + 1);
+		const positional = rest.filter((word, i) => !word.startsWith("-") && !PUSH_VALUE_OPTIONS.has(rest[i - 1]));
+		const refspecs = rest.some((word) => word === "--repo" || word.startsWith("--repo="))
+			? positional
+			: positional.slice(1);
+		if (!refspecs.length) return current ? [current] : [];
+		return refspecs.map((refspec) => {
+			const target = (refspec.split(":").pop() ?? "").replace(/^\+/, "").replace(/^refs\/heads\//, "");
+			return target === "HEAD" ? (current ?? "") : target;
+		});
+	});
+}
+
+function pushWarnings(runner: Runner, repo: string, command: string, current: string | undefined): string[] {
+	const warnings: string[] = [];
+	for (const branch of new Set(pushTargets(command, current).filter(Boolean))) {
+		const rules = branchRules(runner, repo, branch);
+		if (rules instanceof ForgeUnavailable)
+			warnings.push(
+				`the forge's rules for branch ${branch} could not be read (${rules.message}): whether a direct push to it is allowed is not known`,
+			);
+		else if (rules?.prOnly)
+			throw new Refusal(
+				`branch ${branch} requires a PR, so a direct push to it is refused before the user is asked; the route is the pr landing`,
+			);
+	}
+	return warnings;
+}
+
 function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const parts = { action: "string", target: "string", reason: "string" } as const;
-	const { task, values } = parse(argv, parts, "request <task> --action <action> --target <target> --reason <reason>");
+	const { task, values, given } = parse(
+		argv,
+		parts,
+		"request <task> --action <action> --target <target> --reason <reason> [--command <the exact command>]",
+		["command"],
+	);
 	for (const part of Object.keys(parts)) carriable(values[part], `the request's ${part}`);
-	const dir = stateDir(runner, cwd);
+	const command = given.command?.trim();
+	if (given.command !== undefined && !command) throw new Refusal("the request's command cannot be empty");
+	if (command !== undefined) carriable(command, "the request's command");
+	const { repo, dir } = places(runner, cwd);
 	settle(dir, runner, by);
-	commit(dir, runner, by, () => ({
-		type: "approval-request",
-		task,
-		id: randomUUID(),
-		action: values.action.trim(),
-		target: values.target.trim(),
-		reason: values.reason.trim(),
-	}));
+	const known = replay(dir).tasks.get(task);
+	if (!known) throw new Refusal(`there is no task ${task}; add it first`);
+	const branch = known.branch;
+	const forgeWarnings = command === undefined ? [] : pushWarnings(runner, repo, command, branch);
+	commit(dir, runner, by, (tasks, lease) => {
+		const base = {
+			type: "approval-request" as const,
+			task,
+			id: randomUUID(),
+			action: values.action.trim(),
+			target: values.target.trim(),
+			reason: values.reason.trim(),
+		};
+		if (command === undefined) return { ...base, unchecked: UNCHECKED };
+		if (tasks.get(task)?.branch !== branch)
+			throw new Refusal(`task ${task} changed branch while its request was checked; file it again`);
+		const risk = lease?.unguarded
+			? undefined
+			: classify(command, () => branch, { historyRewrites: isWorkerProcess(runEnv(false)) });
+		const warnings = [
+			...(risk
+				? [
+						`guard would block this command in the task's next run (${risk}): that run needs guard off in the chief's session (/guard off)`,
+					]
+				: []),
+			...forgeWarnings,
+		];
+		return { ...base, command, ...(warnings.length && { warnings }) };
+	});
 	return `task ${task}: request filed; no approval was recorded`;
 }
 
@@ -2523,6 +2691,13 @@ export function main(
 	}
 }
 
+function runEnv(unguarded: boolean): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = { ...process.env, [ENV_UNATTENDED]: "1" };
+	if (unguarded) env[ENV_GUARD] = GUARD_OFF;
+	else delete env[ENV_GUARD];
+	return env;
+}
+
 async function startPi(
 	taskDir: string,
 	runDir: string,
@@ -2530,9 +2705,7 @@ async function startPi(
 ) {
 	const prompt = readFileSync(join(taskDir, "contract.md"), "utf8");
 	const files: number[] = [];
-	const env: NodeJS.ProcessEnv = { ...process.env, [ENV_UNATTENDED]: "1" };
-	if (task.unguarded) env[ENV_GUARD] = GUARD_OFF;
-	else delete env[ENV_GUARD];
+	const env = runEnv(task.unguarded);
 	try {
 		files.push(openSync(join(runDir, "stream.jsonl"), "w", 0o600));
 		files.push(openSync(join(runDir, "stderr.log"), "w", 0o600));
