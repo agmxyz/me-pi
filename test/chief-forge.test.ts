@@ -23,6 +23,7 @@ const pr = {
 	headRefName: "slice-2-docs",
 	headRefOid: "c83742ca279f38150985e1955f84f554ed97dbd9",
 	mergeCommit: { oid: "4e050f84a95ca111f8aa7e31c14ac7b345b3ad8b" },
+	mergedAt: "2026-11-29T00:00:00Z",
 	mergeable: "UNKNOWN",
 	state: "MERGED",
 	statusCheckRollup: [
@@ -90,6 +91,7 @@ test("GitHub adapter reads recorded default branch, rules and PR including attem
 		body: "## Summary",
 		files: ["GLOSSARY.md"],
 		mergeCommit: pr.mergeCommit.oid,
+		mergedAt: pr.mergedAt,
 		checks: [
 			{
 				name: "check (ubuntu-latest, node 22.19)",

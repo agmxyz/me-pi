@@ -18,6 +18,7 @@ export interface PullRequest {
 	body: string;
 	files: string[];
 	mergeCommit: string | null;
+	mergedAt?: string;
 	checks: { name: string; status: string; conclusion: string | null; attempt: number | null; appId?: number }[];
 }
 
@@ -285,6 +286,7 @@ export function githubForge(run: Exec): Forge {
 				body: string;
 				files: { path: string }[];
 				mergeCommit: { oid: string } | null;
+				mergedAt: string | null;
 				statusCheckRollup: (
 					| {
 							__typename: "CheckRun";
@@ -302,7 +304,7 @@ export function githubForge(run: Exec): Forge {
 				"--repo",
 				`github.com/${name}`,
 				"--json",
-				"state,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,body,files,mergeCommit,title,isCrossRepository",
+				"state,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,body,files,mergeCommit,mergedAt,title,isCrossRepository",
 			]);
 			if (
 				!pr ||
@@ -398,6 +400,7 @@ export function githubForge(run: Exec): Forge {
 				body: pr.body,
 				files: pr.files.map((file) => file.path),
 				mergeCommit: pr.mergeCommit?.oid ?? null,
+				...(typeof pr.mergedAt === "string" && { mergedAt: pr.mergedAt }),
 				checks,
 			};
 		},

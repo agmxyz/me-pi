@@ -236,6 +236,7 @@ type Unstamped<E> = E extends unknown ? Omit<E, "at"> : never;
 
 interface Task {
 	id: string;
+	addedAt: string;
 	landing: Landing;
 	pr?: PrFields;
 	state: State;
@@ -536,13 +537,17 @@ function fold(task: Task, e: LifecycleEvent): void {
 			task.mergeIntent = e.intent;
 			break;
 		case "hand-merge-observed":
-			if (!task.pr || task.observedMerge || !e.mergeCommit)
+			if (!validHandMerge(task, e.hand) || task.observedMerge || !e.mergeCommit)
 				throw new Refusal(`invalid hand merge observation for task ${task.id}`);
 			task.observedMerge = { ...e.hand, mergeCommit: e.mergeCommit };
 			break;
 		case "merged":
-			if (task.mergeIntent?.id !== e.intentId || !e.mergeCommit || (!e.hand && !e.intentId) || !task.pr)
-				throw new Refusal(`merge result for task ${task.id} does not match a pending intent`);
+			if (
+				task.mergeIntent?.id !== e.intentId ||
+				!e.mergeCommit ||
+				(e.hand === undefined ? !e.intentId : !validHandMerge(task, e.hand))
+			)
+				throw new Refusal(`invalid merge result for task ${task.id}`);
 			delete task.mergeIntent;
 			task.mergeCommit = e.mergeCommit;
 			task.handMerge = e.hand;
@@ -763,6 +768,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			throw new Refusal(`task ${e.task} has landing ${e.landing}, which takes no base, head branch or issues`);
 		tasks.set(e.task, {
 			id: e.task,
+			addedAt: e.at,
 			landing: e.landing,
 			...(pr && { pr }),
 			deadline,
@@ -2796,6 +2802,28 @@ function landedLine(runner: Runner, repo: string, task: Task): string {
 const prLine = ({ base, head, issues }: PrFields) =>
 	`base ${base}, head branch ${head}, ${issues.length ? `issues ${issues.map((n) => `#${n}`).join(", ")}` : "no issues"}`;
 
+function validHandMerge(task: Task, hand: HandMerge): boolean {
+	return !!(
+		task.pr &&
+		hand &&
+		Number.isSafeInteger(hand.pr) &&
+		hand.pr > 0 &&
+		typeof hand.base === "string" &&
+		hand.base &&
+		hand.onTaskBase === (hand.base === task.pr.base) &&
+		(!task.mergeIntent || hand.pr === task.mergeIntent.pr)
+	);
+}
+
+function confirmsObservation(observed: NonNullable<Task["observedMerge"]>, number: number, pr: PullRequest) {
+	return (
+		pr.state === "MERGED" &&
+		observed.pr === number &&
+		observed.base === pr.base &&
+		observed.mergeCommit === pr.mergeCommit
+	);
+}
+
 function recordHandMerge(
 	dir: string,
 	runner: Runner,
@@ -2810,7 +2838,8 @@ function recordHandMerge(
 		!mergeCommit ||
 		!pr.base ||
 		pr.isCrossRepository !== false ||
-		pr.headBranch !== task.pr!.head
+		pr.headBranch !== task.pr!.head ||
+		(!task.mergeIntent && !task.gated && !(Date.parse(pr.mergedAt ?? "") > Date.parse(task.addedAt)))
 	)
 		return task;
 	return commit(dir, runner, by, (tasks) => {
@@ -2821,10 +2850,7 @@ function recordHandMerge(
 			current.gated?.pr !== task.gated?.pr ||
 			current.gated?.head !== task.gated?.head ||
 			current.mergeIntent?.id !== task.mergeIntent?.id ||
-			(current.observedMerge &&
-				(current.observedMerge.pr !== number ||
-					current.observedMerge.base !== pr.base ||
-					current.observedMerge.mergeCommit !== mergeCommit))
+			(current.observedMerge && !confirmsObservation(current.observedMerge, number, pr))
 		)
 			return undefined;
 		const hand = { pr: number, base: pr.base, onTaskBase: pr.base === current.pr!.base };
@@ -2835,22 +2861,21 @@ function recordHandMerge(
 	}).get(task.id)!;
 }
 
-function handMergeLine(hand: HandMerge, outcome: string): string {
+function handMergeLine(hand: HandMerge, outcome = "merged"): string {
 	return `PR #${hand.pr}: ${outcome} into ${hand.base}${hand.onTaskBase ? "" : " (not the task's base)"}`;
 }
 
 function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Task) {
-	if (task.handMerge) return { task, line: handMergeLine(task.handMerge, "merged by hand") };
+	if (task.handMerge) return { task, line: handMergeLine(task.handMerge) };
 	const gated = task.state === "GATED" ? task.gated : undefined;
 	const forge = forgeOf(runner);
 	const { base, head } = task.pr!;
 	const rules = readForge(() => forge.branchRules(repo, base));
-	const remote = taskPullRequest(forge, repo, head, {
-		pinned: task.mergeIntent?.pr ?? task.observedMerge?.pr ?? gated?.pr,
-		unique: true,
-		sources: !!rules?.checkSources?.length,
-		attempts: false,
-	});
+	const pinned = task.mergeIntent?.pr ?? task.observedMerge?.pr ?? task.gated?.pr;
+	const reads = { sources: !!rules?.checkSources?.length, attempts: false };
+	const remote = taskPullRequest(forge, repo, head, { pinned, unique: true, ...reads });
+	if (task.observedMerge && (!remote || !confirmsObservation(task.observedMerge, remote.number, remote.pr)))
+		return { task, line: `PR #${task.observedMerge.pr}: hand merge observation not confirmed` };
 	if (task.mergeIntent) {
 		const { pr, head, method } = task.mergeIntent;
 		const observed = remote?.pr;
@@ -2858,7 +2883,7 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 			observed && remote && !matchingMergePr(task, observed)
 				? recordHandMerge(dir, runner, by, task, remote)
 				: recordMerge(dir, runner, by, task, observed);
-		if (current.handMerge) return { task: current, line: handMergeLine(current.handMerge, "merged by hand") };
+		if (current.handMerge) return { task: current, line: handMergeLine(current.handMerge) };
 		const outcome =
 			observed?.state === "OPEN" && matchingMergePr(task, observed)
 				? "open at the gated commit; merge may retry after fresh checks"
@@ -2876,7 +2901,7 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 	if (remote?.pr.state === "CLOSED") return { task, line: `PR #${remote.number}: closed without merging` };
 	if (remote?.pr.state === "MERGED" && !FINISHED.includes(task.state)) {
 		task = recordHandMerge(dir, runner, by, task, remote);
-		if (task.handMerge) return { task, line: handMergeLine(task.handMerge, "merged by hand") };
+		if (task.handMerge) return { task, line: handMergeLine(task.handMerge) };
 		if (task.observedMerge) return { task, line: handMergeLine(task.observedMerge, "hand merge observed") };
 		return { task, line: `PR #${remote.number}: merge outcome unknown` };
 	}
@@ -2899,9 +2924,12 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 		});
 		task = updated.get(task.id)!;
 	}
-	if (!remote) return { task, line: "PR unknown: CI unknown; mergeability unknown" };
-	const { status: ci } = assessCi(remote.pr.checks, remote.pr.checkSourcesUnknown ? undefined : rules);
-	return { task, line: `PR #${remote.number}: CI ${ci}; mergeability ${remote.pr.mergeable}` };
+	const display = remote ?? (pinned === undefined ? taskPullRequest(forge, repo, head, reads) : undefined);
+	if (!display || (!remote && display.pr.state !== "OPEN"))
+		return { task, line: "PR unknown: CI unknown; mergeability unknown" };
+	const { number, pr } = display;
+	const { status: ci } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
+	return { task, line: `PR #${number}: CI ${ci}; mergeability ${pr.mergeable}` };
 }
 
 function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
