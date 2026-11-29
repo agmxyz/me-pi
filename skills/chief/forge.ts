@@ -18,6 +18,7 @@ export interface PullRequest {
 	body: string;
 	files: string[];
 	mergeCommit: string | null;
+	mergedAt?: string;
 	checks: { name: string; status: string; conclusion: string | null; attempt: number | null; appId?: number }[];
 }
 
@@ -44,7 +45,7 @@ export interface Forge {
 	deliveryCommands(checkout: string, remote: string, base: string, head: string): DeliveryCommands | null;
 	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
-	findPullRequest(checkout: string, head: string): number | null;
+	findPullRequest(checkout: string, head: string, options?: { unique?: boolean }): number | null;
 	pullRequest(
 		checkout: string,
 		number: number,
@@ -53,6 +54,11 @@ export interface Forge {
 }
 
 export class ForgeUnavailable extends Error {}
+
+export const githubRepo = (url: string): string | null =>
+	/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
+		url,
+	)?.[1] ?? null;
 
 type Exec = (
 	cmd: string,
@@ -76,11 +82,7 @@ export function githubForge(run: Exec): Forge {
 		const remote = exec("git", ["config", "--get", `remote.${name}.url`], { cwd });
 		if (remote.code === 1 && !remote.stderr.trim()) return null;
 		if (remote.code !== 0) throw new ForgeUnavailable(remote.stderr.trim());
-		return (
-			/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
-				remote.stdout.trim(),
-			)?.[1] ?? null
-		);
+		return githubRepo(remote.stdout.trim());
 	}
 	function repo(cwd: string): string | null {
 		const remotes = exec("git", ["remote"], { cwd });
@@ -243,10 +245,11 @@ export function githubForge(run: Exec): Forge {
 			if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
 			return undefined;
 		},
-		findPullRequest(cwd, head) {
+		findPullRequest(cwd, head, { unique = false } = {}) {
 			const name = remoteRepo(cwd, "origin");
 			if (!name) return null;
-			const candidates = json<{ number: number; state: string; isCrossRepository: boolean }[]>(cwd, [
+			const limit = 100;
+			const listed = json<{ number: number; state: string; isCrossRepository: boolean }[]>(cwd, [
 				"pr",
 				"list",
 				"--repo",
@@ -256,10 +259,16 @@ export function githubForge(run: Exec): Forge {
 				"--state",
 				"all",
 				"--limit",
-				"100",
+				String(limit),
 				"--json",
 				"number,state,isCrossRepository",
-			]).filter((pr) => !pr.isCrossRepository);
+			]);
+			const candidates = listed.filter((pr) => !pr.isCrossRepository);
+			if (unique) {
+				if (listed.length >= limit || candidates.length > 1)
+					throw new ForgeUnavailable(`multiple pull requests or incomplete results for ${head}`);
+				return candidates[0]?.number ?? null;
+			}
 			const open = candidates.filter((pr) => pr.state === "OPEN");
 			if (open.length > 1) throw new ForgeUnavailable(`multiple open pull requests for ${head}`);
 			return open[0]?.number ?? candidates[0]?.number ?? null;
@@ -278,6 +287,7 @@ export function githubForge(run: Exec): Forge {
 				body: string;
 				files: { path: string }[];
 				mergeCommit: { oid: string } | null;
+				mergedAt: string | null;
 				statusCheckRollup: (
 					| {
 							__typename: "CheckRun";
@@ -295,7 +305,7 @@ export function githubForge(run: Exec): Forge {
 				"--repo",
 				`github.com/${name}`,
 				"--json",
-				"state,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,body,files,mergeCommit,title,isCrossRepository",
+				"state,headRefOid,headRefName,baseRefName,mergeable,statusCheckRollup,body,files,mergeCommit,mergedAt,title,isCrossRepository",
 			]);
 			if (
 				!pr ||
@@ -391,6 +401,7 @@ export function githubForge(run: Exec): Forge {
 				body: pr.body,
 				files: pr.files.map((file) => file.path),
 				mergeCommit: pr.mergeCommit?.oid ?? null,
+				...(typeof pr.mergedAt === "string" && { mergedAt: pr.mergedAt }),
 				checks,
 			};
 		},
