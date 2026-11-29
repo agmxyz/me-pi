@@ -108,3 +108,22 @@ test("a GitHub remote named upstream is recognised", () => {
 	});
 	assert.equal(forge.defaultBranch("/repo"), "main");
 });
+
+test("an unpublished branch has no classic protection", () => {
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git")
+			return { code: 0, stdout: args[0] === "remote" ? "origin" : "git@github.com:agmxyz/me-pi.git", stderr: "" };
+		if (args[1].includes("/rules/")) return ok([]);
+		return { code: 1, stdout: "", stderr: "gh: Branch not found (HTTP 404)" };
+	});
+	assert.deepEqual(forge.branchRules("/repo", "new-branch"), { prOnly: false, checks: [], upToDate: false });
+});
+
+test("an expected status context is pending", () => {
+	const forge = githubForge((cmd, args) =>
+		cmd === "git"
+			? { code: 0, stdout: args[0] === "remote" ? "origin" : "git@github.com:agmxyz/me-pi.git", stderr: "" }
+			: ok({ ...pr, statusCheckRollup: [{ __typename: "StatusContext", context: "ci", state: "EXPECTED" }] }),
+	);
+	assert.equal(forge.pullRequest("/repo", 210)?.checks[0].status, "PENDING");
+});

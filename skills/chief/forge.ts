@@ -38,6 +38,7 @@ export function githubForge(exec: Exec): Forge {
 		if (names.includes("origin")) names.unshift(...names.splice(names.indexOf("origin"), 1));
 		for (const name of names) {
 			const remote = exec("git", ["config", "--get", `remote.${name}.url`], { cwd });
+			if (remote.code === 1) continue;
 			if (remote.code !== 0) throw new ForgeUnavailable(remote.stderr.trim());
 			const match =
 				/^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(
@@ -78,7 +79,10 @@ export function githubForge(exec: Exec): Forge {
 				required_status_checks: { strict: boolean; contexts: string[] } | null;
 			} | null = null;
 			if (protection.code === 0) classic = JSON.parse(protection.stdout);
-			else if (!protection.stderr.includes("Branch not protected"))
+			else if (
+				!protection.stderr.includes("Branch not protected") &&
+				!protection.stderr.includes("Branch not found")
+			)
 				throw new ForgeUnavailable(protection.stderr.trim());
 			return {
 				prOnly:
@@ -131,8 +135,8 @@ export function githubForge(exec: Exec): Forge {
 				if (check.__typename === "StatusContext")
 					return {
 						name: check.context,
-						status: check.state === "PENDING" ? "PENDING" : "COMPLETED",
-						conclusion: check.state === "PENDING" ? null : check.state,
+						status: ["PENDING", "EXPECTED"].includes(check.state) ? "PENDING" : "COMPLETED",
+						conclusion: ["PENDING", "EXPECTED"].includes(check.state) ? null : check.state,
 						attempt: null,
 					};
 				const run = /\/actions\/runs\/(\d+)/.exec(check.detailsUrl ?? "")?.[1];
