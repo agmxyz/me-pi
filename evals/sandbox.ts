@@ -13,7 +13,6 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 
-/** `extensions-only` loads the me-pi package alone; `full-rig` adds GLOBAL_AGENTS.md, skills, extra packages and extensions. */
 export type Policy = "extensions-only" | "full-rig";
 
 export interface Coordinator {
@@ -23,27 +22,18 @@ export interface Coordinator {
 }
 
 export interface SandboxOptions {
-	/** Git repository that holds `ref` (the me-pi checkout). It is cloned, never modified. */
 	repo: string;
 	ref: string;
 	policy: Policy;
 	coordinator: Coordinator;
-	/** Written as the sandbox's delegate.json. */
 	pool: object;
-	/** An eval credential file, linked as the sandbox's auth.json. Never the live `~/.pi/agent/auth.json`. */
 	auth?: string;
-	/** full-rig only: extra skill directories, linked by absolute path. */
 	skills?: string[];
-	/** full-rig only: extra package sources (`npm:` or git URL specs, or local paths), loaded before me-pi as the live rig does. */
 	packages?: string[];
-	/** full-rig only: extension files copied into the sandbox's extensions directory. */
 	extensions?: string[];
-	/** Directories put on the allowlisted PATH, in front of the system ones. */
 	path?: string[];
 	piVersion: string;
-	/** The real home: auth and package paths under its `.pi/` are refused. */
 	realHome: string;
-	/** Parent of the sandbox root; defaults to the OS temp directory. */
 	root?: string;
 }
 
@@ -51,16 +41,9 @@ export interface Sandbox {
 	root: string;
 	home: string;
 	agentDir: string;
-	/**
-	 * The sandbox's TMPDIR, under `/tmp` rather than inside `root`: a deep temp root leaves no room for the Unix sockets
-	 * a target creates under TMPDIR (macOS caps socket paths near 104 bytes). Owned by the sandbox; see `removeSandbox`.
-	 */
 	tmp: string;
-	/** The copy Pi loads me-pi from: a repo of one commit, `ref`'s tree without the synthetic suite, and no history. */
 	src: string;
-	/** The commit `ref` resolved to in `repo`: what the run records. `src` has its own single commit, `HEAD`. */
 	commit: string;
-	/** The whole environment for Pi; nothing else is inherited. */
 	env: Record<string, string>;
 }
 
@@ -81,7 +64,6 @@ function refuseLive(path: string, realHome: string, what: string): string {
 	return real;
 }
 
-/** Clones `ref` at its commit into `dest`, with no remote, so nothing in it can reach the source repository. */
 export function cloneAt(repo: string, ref: string, dest: string): string {
 	const commit = git(repo, "rev-parse", "--verify", `${ref}^{commit}`);
 	execFileSync("git", ["clone", "--quiet", "--local", "--no-checkout", repo, dest], { stdio: "ignore" });
@@ -90,18 +72,12 @@ export function cloneAt(repo: string, ref: string, dest: string): string {
 	return commit;
 }
 
-/** Every directory a sandbox owns: its processes are found by these, and `removeSandbox` deletes them. */
 export const sandboxDirs = (s: Sandbox) => [s.root, s.tmp];
 
 export function removeSandbox(s: Sandbox) {
 	for (const dir of sandboxDirs(s)) rmSync(dir, { recursive: true, force: true });
 }
 
-/**
- * Builds one isolated Pi home under a new temp root, with a short TMPDIR of its own: HOME, TMPDIR, and PI_CODING_AGENT_DIR (= $HOME/.pi/agent, where
- * delegate.json and the worker auth fence also resolve) all point inside the sandbox, and Pi loads me-pi from a clone of `ref`
- * through settings, as workers do. No `install.sh`, live settings, or live checkout is touched.
- */
 export function createSandbox(opts: SandboxOptions): Sandbox {
 	const fullRig = opts.policy === "full-rig";
 	const auth = opts.auth && refuseLive(opts.auth, opts.realHome, "auth");
@@ -111,14 +87,10 @@ export function createSandbox(opts: SandboxOptions): Sandbox {
 	const root = mkdtempSync(join(opts.root ?? tmpdir(), "me-pi-eval-"));
 	const home = join(root, "home");
 	const agentDir = join(home, ".pi", "agent");
-	// `/tmp/mpe-XXXXXX` (15 bytes), not its resolved `/private/tmp/…` on macOS: the short path is the point. The sweep
-	// resolves it when matching working directories.
 	const tmp = mkdtempSync("/tmp/mpe-");
 	const src = join(root, "src");
 	mkdirSync(agentDir, { recursive: true });
 	const commit = cloneAt(opts.repo, opts.ref, src);
-	// The synthetic suite's hidden tests and references are the runner's oracle: no agent may read them from me-pi,
-	// in the tree or in git's objects. The clone's history holds them, so `src` restarts as one commit without them.
 	rmSync(join(src, "evals", "synth"), { recursive: true, force: true });
 	rmSync(join(src, ".git"), { recursive: true, force: true });
 	const id = ["-c", "user.name=me-pi eval", "-c", "user.email=eval@invalid", "-c", "commit.gpgsign=false"];
@@ -141,7 +113,6 @@ export function createSandbox(opts: SandboxOptions): Sandbox {
 				defaultThinkingLevel: opts.coordinator.thinking,
 				enableInstallTelemetry: false,
 				lastChangelogVersion: opts.piVersion,
-				// The clone holds `.agents/skills`, so Pi 1.6 asks to trust it and never reaches the prompt; the live rig trusts me-pi.
 				defaultProjectTrust: "always",
 			},
 			null,
@@ -185,10 +156,6 @@ export function createSandbox(opts: SandboxOptions): Sandbox {
 	};
 }
 
-/**
- * Copies a fixture, then `overlay` (if given) over it, into a fresh git repo whose first commit is identical across
- * runs.
- */
 export function fixtureRepo(fixture: string, dest: string, env: Record<string, string>, overlay?: string): string {
 	cpSync(fixture, dest, { recursive: true });
 	if (overlay) cpSync(overlay, dest, { recursive: true });

@@ -1,13 +1,8 @@
-// Minimal one-line footer: "folder (branch)  ctx%/window (auto)" left, "model • thinking" right.
-// "(auto)" is Pi's default compaction point; "(auto 50%)" a setting that moves it for this model (see /autocompact).
-// Extension statuses (e.g. delegate jobs) still get their own line when present.
 import { basename } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { compactionLabel } from "./autocompact.ts";
 
-// Same token format and 70/90% colour thresholds as Pi's built-in footer
-// (dist/modes/interactive/components/footer.js, not exported); copied, so they can drift from Pi.
 function formatTokens(count: number): string {
 	if (count < 1000) return `${count}`;
 	if (count < 10_000) return `${(count / 1000).toFixed(1)}k`;
@@ -19,8 +14,6 @@ function formatTokens(count: number): string {
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		if (!ctx.hasUI) return;
-		// Recomputed only when the model or the session's compaction settings change (a model switch, the settings menu's
-		// auto-compact toggle, a reload); a broken setting warns once per change.
 		let labelFor: string | undefined;
 		let label: string | undefined;
 		const compaction = () => {

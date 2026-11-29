@@ -99,7 +99,6 @@ test(
 );
 
 test("each worker keeps one persona across progress, widget rerenders, and the rebuttal round", async (t) => {
-	// Math.random is the randomness seam: per worker, one skin tone, then (non-scouts) chef or farmer.
 	const draws = [0, 0, 0.99, 0.9];
 	t.mock.method(Math, "random", () => draws.shift() ?? 0.5);
 	const { tool } = setup(t, {
@@ -133,7 +132,6 @@ test("each worker keeps one persona across progress, widget rerenders, and the r
 		"the widget showed the rebuttal round",
 	);
 	for (const line of rows) {
-		// Each worker keeps its own persona next to its model.
 		if (line.includes("claude-haiku-5-5")) assert.ok(line.startsWith("🧑🏻‍🍳 claude-haiku-5-5"), line);
 		else assert.ok(line.startsWith("🧑🏿‍🌾 claude-opus-5-5"), line);
 	}
@@ -155,7 +153,6 @@ test("a scout worker is an elf in progress and the widget", async (t) => {
 	assert.match(live.content[0].text, /^🧝🏽 \S+ @\w+ turn \d+ .*· what do your elf-eyes see\?$/mu);
 	const rows = ui.snapshots.flat().filter((line) => line.startsWith("🧝"));
 	assert.ok(rows.length, "the widget showed the scout");
-	// Emoji, then the model alone: no role or provider prefix.
 	for (const line of rows) assert.match(line, /^🧝🏽 [^\s/]+ @\w+ .*· what do your elf-eyes see\?$/u);
 });
 
@@ -320,7 +317,6 @@ test("background: returns a job id at once, then delivers the answer as a messag
 	assert.deepEqual(statuses, [], "no footer status line: the activity widget shows running jobs");
 });
 
-// ME_PI_UNATTENDED does not decide either way: the refusal holds with it unset and set, and the test below starts jobs with it set.
 for (const unattended of [undefined, "1"])
 	test(`background: print and JSON modes refuse a job and launch no worker; a foreground call then runs (ME_PI_UNATTENDED=${unattended})`, async (t) => {
 		const marker = scratch("background-refusal-marker");
@@ -328,7 +324,6 @@ for (const unattended of [undefined, "1"])
 			env: { FAKE_PI_MARKER: marker, ME_PI_UNATTENDED: unattended },
 		});
 		assert.equal(process.env.ME_PI_UNATTENDED, unattended);
-		// The fake worker appends a line once it has read its prompt.
 		const launches = () => (existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n").length : 0);
 		const ctxFor = (mode: string) => ({ ...CTX, mode, hasUI: false, ui: {} });
 		for (const mode of ["print", "json"]) {
@@ -349,7 +344,6 @@ for (const unattended of [undefined, "1"])
 		await commands.delegate.handler("status", cmd);
 		assert.match(notes[0][0], /^Running: none\nLast calls: none$/m, "the refused calls recorded no job and no call");
 
-		// The same session's foreground calls are unaffected, with background unset or false.
 		for (const mode of ["print", "json"])
 			for (const params of [
 				{ role: "scout", task: "x" },
@@ -360,7 +354,6 @@ for (const unattended of [undefined, "1"])
 				assert.equal(foreground.details.background, undefined);
 				assert.match(text(foreground), /DONE/, "the worker's answer came back in the tool result");
 			}
-		// Four workers ran to their answers after the refusals: a worker of a refused call would add a fifth line.
 		assert.equal(launches(), 4, "only the four foreground calls launched a worker");
 		assert.equal(messages.length, 0, "no background answer was delivered");
 	});

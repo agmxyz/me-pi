@@ -357,7 +357,6 @@ test("a rate-limited worker does not fall back through its pool", async (t) => {
 });
 
 test("quota and usage-limit failures do not fall through the pool", async (t) => {
-	// One setup, so its env restore runs once; each case only swaps the error text.
 	const { tool } = setup(t, {
 		config: {
 			version: 3,
@@ -604,7 +603,6 @@ test("a retry after the tool deadline retains the deadline stop and a competing 
 			FAKE_PI_RETRY_DELAY: "1000",
 			FAKE_PI_MARKER: delayedMarker,
 		},
-		// Tool deadline 100 ms, hard kill 10 s: the retry 1 s after spawn is always >= 900 ms past the first and about 9 s, less spawn time, before the second.
 		limits: { timeoutSecs: 10, wrapUpShare: 0.01 },
 	});
 	const deadline = await run(delayed.tool, {

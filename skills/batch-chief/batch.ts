@@ -1,8 +1,3 @@
-/**
- * The batch-chief helper: `node batch.ts <command>`. One run's state lives in `events.jsonl` under
- * `<repo>.worktrees/.batch/<run-id>/` and is rebuilt from it on every command; this module owns the row states
- * and their transition table.
- */
 import { spawn, spawnSync } from "node:child_process";
 import {
 	appendFileSync,
@@ -26,7 +21,6 @@ export interface Result {
 	stderr: string;
 }
 
-/** Every external effect goes through here: `git`, `gh`, `herdr` and the chief's script (code 127 when the tool is missing), and the clock. */
 export interface Runner {
 	exec(cmd: string, args: string[], options?: { cwd?: string; timeoutMs?: number }): Result;
 	startTimer(dir: string, ticket: string, deadline: string): number;
@@ -40,7 +34,6 @@ const TIMER_ABSENCES = 2;
 const TIMER_MAX_ERRORS = 3;
 const timerWake = (ticket: string) => `[timer ${ticket}] LOOK: run batch.ts status`;
 
-/** One watcher poll, with consecutive definite absences and failed delivery checks carried between polls. */
 export function timerDecision(input: {
 	running: boolean;
 	deadline: number;
@@ -60,7 +53,6 @@ export function timerDecision(input: {
 		tries = 0;
 	}
 	misses = absent ? misses + 1 : 0;
-	// Once refused, send when the dialog closes even if the coordinator returned: the line carries no content.
 	if (now < expected && misses < TIMER_ABSENCES && tries === 0) return { action: "wait", misses, tries, late };
 	if (!blocker) return { action: "send", misses, tries, late };
 	tries++;
@@ -69,24 +61,10 @@ export function timerDecision(input: {
 }
 
 type State = "QUEUED" | "RUNNING" | "ASKED" | "REPORTED" | "GATED" | "MERGED" | "LEFT_OPEN" | "DROPPED";
-/** Coordinator rounds; the first is the one `launch` starts, the rest are what `round` reopens a row with. */
 const ROUNDS = ["task", "review", "fix", "update"] as const;
 type Round = (typeof ROUNDS)[number];
 const LATER_ROUNDS = ROUNDS.filter((r) => r !== "task");
-/**
- * The events.jsonl format this helper writes; a run with a version outside `READS` is refused. Bump it when an older
- * helper would ignore a new field or event that changes a refusal or an effect (as `live` changes what `merge` allows);
- * an optional field that only adds display text (as `approve`'s `question`) needs none. A run keeps its preflight's
- * version: this helper appends to an older run only events and fields that version has, which holds for version 1
- * because `live` and `live-result` exist only on a row its preflight named with `live`.
- */
 const VERSION = 2;
-/**
- * The versions this helper reads. `1` is kept for runs the version-1 helper started that are still open (their
- * `current` pointer is set) when the skill updates: such a log is a version-2 log without live checks, so it replays
- * unchanged. Drop `1` from `READS`, with `v1-events.jsonl` and its tests, once no version-1 run can be open: the
- * first release after every user has ended or set aside their version-1 runs.
- */
 const READS = [1, VERSION];
 const LIVE_MODES = ["before-merge", "after-merge"] as const;
 type LiveMode = (typeof LIVE_MODES)[number];
@@ -103,7 +81,6 @@ interface Launch {
 	report: string;
 }
 
-/** A row's id: a ticket number, or a label for work without an issue (see `rowId`). */
 type RowId = number | string;
 
 interface Row {
@@ -111,26 +88,21 @@ interface Row {
 	state: State;
 	round?: Round;
 	owner?: "chief" | "user";
-	/** The gated head SHA while GATED. */
 	sha?: string;
 	deadline?: string;
 	deadlineMinutes?: number;
 	lastAt: string;
 	launch?: Launch;
-	/** When `launch` was recorded; while it equals `lastAt` the row has not moved since, so its contract may be written. */
 	launchedAt?: string;
 	chiefAnswers: number;
-	/** A merge intent with no observed result yet. */
 	intent?: { sha: string; at: string };
 	commit?: string | null;
-	/** The row's live check, named at preflight; `result` holds only a result at the row's current `sha`. */
 	live?: { mode: LiveMode; result?: { sha: string; result: "pass" | "fail"; evidence: string; at: string } };
 }
 
 interface Rules {
 	requiredChecks: string[];
 	upToDate: boolean;
-	/** Null when no rule restricts the merge method. */
 	mergeMethods: string[] | null;
 }
 
@@ -148,9 +120,7 @@ interface PreflightEvent {
 	check: string;
 	chiefPane: string;
 	tickets: RowId[];
-	/** The rows with a live check and when it runs; rows not named have none. */
 	live?: { ticket: RowId; mode: LiveMode }[];
-	/** The run of another version this preflight set aside, with the user's words that it is finished and cleaned up. */
 	setAside?: { run: string; version: unknown; user: string };
 }
 
@@ -158,7 +128,6 @@ interface ApproveEvent {
 	at: string;
 	type: "approve";
 	quote: string;
-	/** What the user's words answered; optional display text, so no version bump (see `VERSION`). */
 	question?: string;
 	action: string;
 	tickets: RowId[];
@@ -173,7 +142,6 @@ interface NoteEvent {
 	text: string;
 }
 
-/** Events that move one row, one payload per type; `apply` folds each. */
 type RowEvent = { at: string; ticket: RowId } & (
 	| { type: "launch"; launch: Launch; deadline: number }
 	| { type: "report"; path: string; status: "DONE" | "BLOCKED"; source: "event" | "status" }
@@ -182,12 +150,10 @@ type RowEvent = { at: string; ticket: RowId } & (
 	| { type: "escalate" }
 	| { type: "gate"; sha: string; judged: string }
 	| { type: "round"; round: Round; deadline: number }
-	/** `head` is the observed PR head, or null when `merge` ran update-branch and the new head is not known yet. */
 	| { type: "head-moved"; head: string | null; reason: "pr-head" | "update-branch" }
 	| { type: "merge-intent"; sha: string }
 	| { type: "merged"; commit: string | null }
 	| { type: "leave-open" }
-	/** A live check's result, against the row's gated SHA (for a merged row, the SHA it was gated and merged at). */
 	| { type: "live-result"; sha: string; result: "pass" | "fail"; evidence: string }
 	| { type: "drop"; user: string }
 );
@@ -203,26 +169,16 @@ interface Run {
 	notes: NoteEvent[];
 }
 
-/** A command refused for a reason the chief can act on; exit code 1. */
 class Refusal extends Error {}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Transition table: which event a row accepts; `apply` decides what it becomes. Which events are recorded is decided
-// by the commands: `reconcile` records `report`, `merged` and `head-moved` from what it observes, `merge` records
-// `merge-intent`, `head-moved` and `merged`.
 
 type RowEventType = RowEvent["type"];
 
 interface Transition {
-	/** Whether a row in this state accepts the event. */
 	accepts: (row: Row) => boolean;
-	/** The command `status` lists while the row accepts the event (none when it returns undefined), or null. */
 	usage: ((row: Row) => string | undefined) | null;
-	/** Why `event` refuses it: the step that records it instead; null when `event` records it. */
 	recordedBy: string | null;
 }
 
-/** Every row event, in table order (the order refusals and `status` list them in), with the states it leaves from. */
 const TRANSITIONS: Record<RowEventType, Transition> = {
 	launch: {
 		accepts: (r) => r.state === "QUEUED",
@@ -296,12 +252,10 @@ function liveResultUsage(ticket: RowId, result = "<pass|fail>"): string {
 	return `live ${ticket} --result ${result} --evidence "<text or path>"`;
 }
 
-/** Whether a merged `after-merge` row still owes its live check result; it keeps the run open. */
 const liveOwed = (row: Row) => row.state === "MERGED" && row.live?.mode === "after-merge" && !row.live.result;
 
 const isRowEvent = (type: string): type is RowEventType => Object.hasOwn(TRANSITIONS, type);
 
-/** The exhaustiveness check of a switch: a case left out makes its value reach here and fails `tsc`. */
 function unreachable(value: never): never {
 	throw new Error(`unhandled case ${JSON.stringify(value)}`);
 }
@@ -348,7 +302,6 @@ function next(row: Row): string {
 	}
 }
 
-/** Throws a Refusal naming the row's state and the events it accepts when `type` is not one of them. */
 function check(row: Row, type: RowEventType): void {
 	if (accepted(row).includes(type)) return;
 	if (type === "answer" && row.state === "ASKED" && row.owner === "chief")
@@ -358,7 +311,6 @@ function check(row: Row, type: RowEventType): void {
 	throw new Refusal(where(row));
 }
 
-/** The row's state and the events it accepts, as every refusal names them. */
 function where(row: Row): string {
 	return `#${row.ticket} is ${label(row)}; it accepts: ${accepted(row).join(", ") || "nothing"}`;
 }
@@ -373,7 +325,6 @@ function running(row: Row, round: Round, minutes: number, at: string): void {
 	row.deadline = new Date(Date.parse(at) + minutes * 60_000).toISOString();
 }
 
-/** Applies one checked row event. */
 function apply(row: Row, e: RowEvent): void {
 	check(row, e.type);
 	switch (e.type) {
@@ -430,21 +381,16 @@ function apply(row: Row, e: RowEvent): void {
 		default:
 			unreachable(e);
 	}
-	// A live result goes stale exactly as the gate does: whatever clears or moves the gated SHA clears it.
 	if (row.live?.result && row.live.result.sha !== row.sha) row.live.result = undefined;
 	row.lastAt = e.at;
 }
 
-/** The commands status lists for a row; an event with no usage, or none in this state, is left out. */
 function allowedCommands(row: Row): string[] {
 	return accepted(row).flatMap((type) => {
 		const usage = TRANSITIONS[type].usage?.(row);
 		return usage ? [usage] : [];
 	});
 }
-
-// ---------------------------------------------------------------------------------------------------------------
-// The run directory.
 
 function mainCheckout(runner: Runner, dir: string): string {
 	const out = runner.exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: dir });
@@ -468,10 +414,6 @@ function readEvents(dir: string): unknown[] {
 		});
 }
 
-/**
- * Rebuilds the run from its events; an event the table refuses means the log was edited by hand. A run whose
- * preflight carries another format version is refused before any event is read as this version's.
- */
 function rebuild(id: string, dir: string): Run {
 	const [first, ...rest] = readEvents(dir) as Event[];
 	if (first?.type !== "preflight") throw new Error(`${dir}/events.jsonl does not start with a preflight event`);
@@ -497,7 +439,6 @@ function otherVersion(id: string, version: unknown): string {
 	return `run ${id} was written by another version of the helper: its events.jsonl has version ${version ?? "none"}; this helper writes version ${VERSION} and reads ${READS.join(", ")}. Finish that run with the helper that wrote it`;
 }
 
-/** The format version a run's first event carries, read without replaying the run's events. */
 function logVersion(dir: string): unknown {
 	const path = join(dir, "events.jsonl");
 	const first = readFileSync(path, "utf8").split("\n", 1)[0];
@@ -515,7 +456,6 @@ function fold(run: Run, e: Event): void {
 	else apply(rowOf(run, e.ticket), e);
 }
 
-/** Checks `e` against the current state, then appends it: a refused event is never written. */
 function record(run: Run, e: ApproveEvent | NoteEvent | RowEvent): void {
 	fold(run, e);
 	appendFileSync(join(run.dir, "events.jsonl"), `${JSON.stringify(e)}\n`);
@@ -535,16 +475,8 @@ function rowOf(run: Run, ticket: unknown): Row {
 	return row;
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Commands.
-
 const LABEL_MAX = 32;
 
-/**
- * A row id as given on the command line: digits without a leading zero are a ticket number; a label starts with a
- * lowercase letter and holds lowercase letters and digits in hyphen-separated words, at most 32 characters, so it is
- * never a number or an option and is safe in a shell word and a file name.
- */
 function rowId(text: string | undefined, what: string): RowId {
 	if (text && /^[1-9]\d*$/.test(text)) return Number(text);
 	if (text && text.length <= LABEL_MAX && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(text)) return text;
@@ -559,7 +491,6 @@ function ticketList(text: string | undefined, what: string): RowId[] {
 	return tickets;
 }
 
-/** `--live <n>:<before-merge|after-merge>[,...]`: each entry names a row of `tickets` once. */
 function liveList(text: string, tickets: RowId[]): { ticket: RowId; mode: LiveMode }[] {
 	const entries = text.split(",").map((entry) => {
 		const match = /^([^:]+):(.*)$/.exec(entry.trim());
@@ -621,12 +552,6 @@ function parseRules(json: string): Rules {
 	return result;
 }
 
-/**
- * Why the repo's current run is unfinished, or undefined when it has none or that run is finished: a row that is
- * not terminal, a live check still owed, or a log of another helper version, which is never replayed here and so
- * cannot be told to be finished. `preflight` starts no new run over one, and the chief (`skills/chief/chief.ts`)
- * supervises nothing in the repo beside one.
- */
 export function unfinishedRun(repo: string): string | undefined {
 	const batch = batchDir(repo);
 	const pointer = join(batch, "current");
@@ -644,16 +569,8 @@ export function unfinishedRun(repo: string): string | undefined {
 	return undefined;
 }
 
-/** The chief's script, beside this skill in the repo; a copy of this skill alone has none. */
 const CHIEF_SCRIPT = join(import.meta.dirname, "..", "chief", "chief.ts");
 
-/**
- * Why no batch may start while the chief (`skills/chief/chief.ts`) has work in the repo, or undefined: a chief task
- * with a live run, an unexplained one included, whether or not any session holds the chief lease. The chief's state
- * is the chief script's to read (`state`, which needs no lease and changes nothing); state that cannot be read is
- * a reason too, never taken as no live run. Where the chief keeps its log is asked of nobody: a copy of this skill
- * without the chief's script beside it must still start a batch in a repo the chief never worked in.
- */
 function chiefBusy(runner: Runner, repo: string): string | undefined {
 	const log = join(`${repo}.worktrees`, ".chief", "events.jsonl");
 	if (!existsSync(log)) return undefined;
@@ -710,7 +627,6 @@ function preflight(argv: string[], runner: Runner, cwd: string): string {
 		const old = join(batch, id);
 		const version = logVersion(old);
 		if (!READS.includes(version as number)) {
-			// Another version's events are never replayed through this table; the user vouches the run is finished.
 			if (typeof setAsideWords !== "string")
 				throw new Refusal(
 					`${otherVersion(id, version)}; run preflight again with --set-aside-old-run "<user's words>" only after the user confirms it is finished and cleaned up, to start a new run without checking it`,
@@ -761,11 +677,8 @@ function preflight(argv: string[], runner: Runner, cwd: string): string {
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, "events.jsonl"), `${JSON.stringify(event)}\n`);
 	writeFileSync(pointer, `${id}\n`);
-	// Asked again now that the run is published. The chief looks for a published run again once its reservation is
-	// in its log: of a preflight and a reservation made at the same moment, at least one sees the other.
 	const since = chiefBusy(runner, repo);
 	if (since) {
-		// Only this run's own pointer is taken back.
 		if (existsSync(pointer) && readFileSync(pointer, "utf8").trim() === id) {
 			if (previous === undefined) unlinkSync(pointer);
 			else writeFileSync(pointer, previous);
@@ -782,10 +695,6 @@ function preflight(argv: string[], runner: Runner, cwd: string): string {
 	].join("\n");
 }
 
-/**
- * Reads a report's first `Status` line (`Status: DONE` or a `Status` heading followed by its value): the status when
- * the value is exactly DONE or BLOCKED (optionally bold), else the value as written, which is not a finished report.
- */
 function reportStatus(path: string): { status?: "DONE" | "BLOCKED"; value: string } {
 	const lines = readFileSync(path, "utf8").split("\n");
 	for (let i = 0; i < lines.length; i++) {
@@ -810,7 +719,6 @@ function reportEvent(at: string, ticket: RowId, path: string, source: "event" | 
 
 const normalise = (text: string) => text.replace(/\s+/g, " ").trim();
 
-/** A brief line as `--basis` must quote it: whitespace normalised, a leading list or heading marker dropped. */
 const briefLine = (line: string) => normalise(normalise(line).replace(/^(?:#+|[-*+]|\d+[.)])\s+/, ""));
 
 function event(argv: string[], runner: Runner, cwd: string): string {
@@ -954,7 +862,6 @@ function approve(argv: string[], runner: Runner, cwd: string): string {
 	return `approval recorded: ${action} ${tickets.map((t) => `#${t}`).join(", ")}${e.inferred ? " (inferred: confirm with the user before acting)" : ""}`;
 }
 
-/** The rows owning `--prs`, in its order: each launched row's branch is looked up on GitHub for its PR number. */
 function prRows(run: Run, runner: Runner, text: string): RowId[] {
 	const prs = text.split(",").map((p) => p.trim().replace(/^#/, ""));
 	if (prs.some((p) => !/^[1-9]\d*$/.test(p)))
@@ -990,13 +897,8 @@ function note(argv: string[], runner: Runner, cwd: string): string {
 	return `note recorded: ${kind} #${ticket}\nledger: ${writeLedger(run, "note", runner.now())}`;
 }
 
-/**
- * Where the chief points a launched coordinator's `ME_PI_STATUS_LOG`. The coordinator's delegate extension appends
- * `STOPPED`, `WARNING` and `BUDGET` lines to it; they are signals for the chief, which `status` shows and never acts on.
- */
 const statusLogPath = (dir: string, ticket: RowId) => join(dir, `status-${ticket}.log`);
 
-/** Reconciles one row with the outside, which wins, and returns the lines to show under it. */
 function reconcile(run: Run, row: Row, runner: Runner): string[] {
 	const lines: string[] = [];
 	const log = statusLogPath(run.dir, row.ticket);
@@ -1036,7 +938,6 @@ function reconcile(run: Run, row: Row, runner: Runner): string[] {
 	return lines;
 }
 
-/** The lines under a row that the event log alone determines, shown by both `status` and the ledger. */
 function logLines(row: Row): string[] {
 	const lines = row.intent
 		? [`merge intent at ${row.intent.sha} pending since ${row.intent.at}: the PR is not merged`]
@@ -1066,10 +967,6 @@ function deadlineText(row: Row, now: Date): string {
 	return `${row.deadline}${now.getTime() > Date.parse(row.deadline) ? " OVERDUE" : ""}`;
 }
 
-/**
- * Prints the run and each row with its launch facts, allowed commands and observed outside. It checks pane processes;
- * a coordinator line such as `ATTEMPT FAILED` is the chief's to read, and only a report file moves a row.
- */
 function status(argv: string[], runner: Runner, cwd: string): string {
 	parse(argv, {});
 	const run = currentRun(runner, cwd);
@@ -1105,10 +1002,6 @@ function status(argv: string[], runner: Runner, cwd: string): string {
 	return out.join("\n");
 }
 
-/**
- * Regenerates `ledger.md` from the run and returns its path. `outside` holds what `status` observed outside per row;
- * `note` checks nothing outside, so its ledger says so in place of those facts.
- */
 function writeLedger(run: Run, by: "status" | "note", now: Date, outside?: Map<RowId, string[]>): string {
 	const ledger = join(run.dir, "ledger.md");
 	writeFileSync(ledger, renderLedger(run, by, now, outside));
@@ -1157,9 +1050,6 @@ function renderLedger(run: Run, by: "status" | "note", now: Date, outside?: Map<
 	return lines.join("\n");
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Effect commands: each fetches what it decides on, and records only what it observed.
-
 const PR_FIELDS =
 	"number,state,headRefOid,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,body,files,url,mergeCommit";
 function launched(row: Row): Launch {
@@ -1174,7 +1064,6 @@ function viewPr(run: Run, row: Row, runner: Runner): any {
 	return JSON.parse(view.stdout);
 }
 
-/** A check's name and whether it passed, for both shapes `statusCheckRollup` carries. */
 function checkResult(c: any): { name: string; passed: boolean; result: string } {
 	if (c?.__typename === "StatusContext")
 		return { name: c.context, passed: c.state === "SUCCESS", result: String(c.state).toLowerCase() };
@@ -1183,11 +1072,6 @@ function checkResult(c: any): { name: string; passed: boolean; result: string } 
 	return { name: c?.name, passed, result: String(done ? c.conclusion : c?.status).toLowerCase() };
 }
 
-/**
- * Failures of the checks on the PR head (`statusCheckRollup` is the head commit's): every required check must be
- * present and passed, and no other reported check may be failing or pending. Unknown rules require at least one
- * check.
- */
 function checkFailures(pr: any, rules: Rules | "unknown"): string[] {
 	const checks = ((pr.statusCheckRollup ?? []) as any[]).map(checkResult);
 	const required = rules === "unknown" ? [] : rules.requiredChecks;
@@ -1210,16 +1094,13 @@ function gitIn(runner: Runner, dir: string, ...args: string[]): Result {
 	return runner.exec("git", ["-C", dir, ...args]);
 }
 
-/** The porcelain status lines of a worktree, or a Refusal when git cannot read it. */
 function dirtyLines(runner: Runner, worktree: string): string[] {
 	const out = gitIn(runner, worktree, "status", "--porcelain");
 	if (out.code !== 0) throw new Refusal(`git status failed in ${worktree}: ${out.stderr.trim()}`);
 	return out.stdout.split("\n").filter((l) => l.trim());
 }
 
-/** Printed last by a passing `gate`: how the chief puts the gate's decisions to the user. */
 const RECOMMEND_REMINDER = "Put one recommended action beside each decision you put to the user.";
-/** Printed by a passing `gate` and by `merge`, so friction is recorded while it is fresh. */
 const NOTE_REMINDER = 'Record any friction now: batch.ts note --kind <kind> --ticket <n> "<what>".';
 
 function gate(argv: string[], runner: Runner, cwd: string): string {
@@ -1336,11 +1217,6 @@ function merge(argv: string[], runner: Runner, cwd: string): string {
 	return `#${row.ticket} is MERGED as ${commit}\n${NOTE_REMINDER}`;
 }
 
-/**
- * `live <n> start` puts a clone of the main checkout at the gated SHA in `<run dir>/live/<n>/` (a clone, not a
- * worktree, so no other checkout's lock holds it up); an existing clean clone is fetched and reused, nothing is
- * deleted. `live <n> --result <pass|fail> --evidence <text>` records the result against the row's gated SHA.
- */
 function live(argv: string[], runner: Runner, cwd: string): string {
 	const { values, positionals } = parse(argv, { result: "string", evidence: "string" });
 	const run = currentRun(runner, cwd);
@@ -1389,7 +1265,6 @@ function liveStart(run: Run, row: Row, runner: Runner): string {
 	].join("\n");
 }
 
-/** Whether a live Pi runs in the pane; `undefined` when the pane is gone. */
 function piInPane(runner: Runner, pane: string): boolean | undefined {
 	const info = runner.exec("herdr", ["pane", "process-info", "--pane", pane]);
 	if (info.code !== 0) {
@@ -1402,12 +1277,10 @@ function piInPane(runner: Runner, pane: string): boolean | undefined {
 	return procs.some((p: any) => /(^|\/)pi$/.test(p?.argv0 ?? ""));
 }
 
-/** Whether pane text shows an open dialog: a select hint, or a `guard` confirm title (`Allow <risk>?`). */
 export function dialogVisible(screen: string): boolean {
 	return /enter select/.test(screen) || /^\s*Allow .+\?\s*$/m.test(screen);
 }
 
-/** Why the chief may not type into the pane now, or `undefined` when a prompt is safe. */
 function promptBlocker(runner: Runner, pane: string): string | undefined {
 	const live = piInPane(runner, pane);
 	if (!live)
@@ -1419,10 +1292,6 @@ function promptBlocker(runner: Runner, pane: string): string | undefined {
 	return undefined;
 }
 
-// Watcher protocol, outside the events.jsonl format version: `watch <run dir> <n> <deadline ISO>`;
-// pid file `timers/<n>-<deadline ISO with colons replaced by hyphens>.pid`; log lines
-// `<time ISO> #<n> <what>` in timers.log. Identity is row and deadline. Changes to any of these
-// must keep working for watchers already running, each living at most until its deadline plus 20 polls.
 const timerPath = (dir: string, ticket: RowId, deadline: string) =>
 	join(dir, "timers", `${ticket}-${deadline.replaceAll(":", "-")}.pid`);
 
@@ -1453,7 +1322,6 @@ function timerPids(dir: string, ticket: RowId): number[] {
 		.flatMap((name) => livePid(join(timers, name)) ?? []);
 }
 
-/** Replays the log without reconciling or writing it; only timers.log records watcher effects. */
 export function timerPoll(
 	dir: string,
 	ticket: string,
@@ -1473,9 +1341,7 @@ export function timerPoll(
 	let absent = false;
 	try {
 		absent = piInPane(watcherRunner, row.launch!.pane) !== true;
-	} catch {
-		/* Unknown is not absent. */
-	}
+	} catch {}
 	const input = {
 		running: true,
 		deadline: Date.parse(row.deadline),
@@ -1511,9 +1377,7 @@ export function timerPoll(
 			}
 			try {
 				log(outcome);
-			} catch {
-				/* Delivery may have occurred; a logging failure must not trigger another attempt. */
-			}
+			} catch {}
 		}
 	}
 	return decision;
@@ -1543,9 +1407,7 @@ export async function watch(
 						join(dir, "timers.log"),
 						`${runner.now().toISOString()} #${ticket} ${what}: ${(error as Error).message}\n`,
 					);
-				} catch {
-					/* A logging failure must not prevent retrying the poll. */
-				}
+				} catch {}
 				if (errors >= TIMER_MAX_ERRORS) return;
 			}
 		}
@@ -1556,16 +1418,12 @@ export async function watch(
 					join(dir, "timers.log"),
 					`${runner.now().toISOString()} #${ticket} exit-with-error: ${(error as Error).message}\n`,
 				);
-		} catch {
-			/* Logging cannot prevent cleanup. */
-		}
+		} catch {}
 	} finally {
 		try {
 			const path = timerPath(dir, ticket, deadline);
 			if (readFileSync(path, "utf8").trim() === String(process.pid)) unlinkSync(path);
-		} catch {
-			/* Missing or unremovable pid files do not warrant a log line. */
-		}
+		} catch {}
 	}
 }
 
@@ -1578,7 +1436,6 @@ function prompt(argv: string[], runner: Runner, cwd: string): string {
 	if (!text) throw new Refusal("prompt needs the text to send");
 	const pane = launched(row).pane;
 	const contractFile = contractPath(run, row);
-	// Only the task round needs it: later rounds follow a report, which the contract made the coordinator write.
 	if (row.state === "RUNNING" && row.round === "task" && !existsSync(contractFile))
 		throw new Refusal(
 			`#${row.ticket} has no contract at ${contractFile}; write it before prompting the coordinator: batch.ts ${CONTRACT_USAGE(row.ticket)}`,
@@ -1590,19 +1447,11 @@ function prompt(argv: string[], runner: Runner, cwd: string): string {
 	return `sent to #${row.ticket} in pane ${pane}`;
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// The coordinator contract: CONTRACT.md beside this file is its only text; `contract` fills the placeholders its
-// table names and holds no copy of it.
-
 const CONTRACT_USAGE = (ticket: RowId) =>
 	`contract ${ticket} [--check "<cmd>"] [--lenses "<text>"] --skill <name> --setup "<cmd>"`;
 
 const contractPath = (run: Run, row: Row) => join(run.dir, `contract-${row.ticket}.md`);
 
-/**
- * The parts of CONTRACT.md `contract` uses: the placeholder table (first column to its default cell), the
- * placeholders it declares kept as written, and the two blocks.
- */
 function contractSource(): {
 	table: Map<string, string | undefined>;
 	kept: Set<string>;
@@ -1611,7 +1460,6 @@ function contractSource(): {
 } {
 	const path = join(import.meta.dirname, "CONTRACT.md");
 	const lines = readFileSync(path, "utf8").split("\n");
-	/** The cells of each row of the table whose header starts with `| <first> |`; `\|` is a pipe inside a cell. */
 	const rows = (first: string) => {
 		const head = lines.findIndex((l) => new RegExp(`^\\|\\s*${first}\\s*\\|`).test(l));
 		if (head < 0) throw new Error(`${path} has no | ${first} | table`);
@@ -1625,7 +1473,6 @@ function contractSource(): {
 	for (const [, first, , fallback] of rows("Placeholder"))
 		for (const name of names(first)) table.set(name, fallback || undefined);
 	const kept = new Set(rows("Kept as written").flatMap(([, first]) => names(first)));
-	/** The fenced markdown block under `heading`, with its fence lines; it closes at its own fence's length. */
 	const block = (heading: string) => {
 		const at = lines.indexOf(heading);
 		const open = lines.findIndex((l, i) => i > at && /^`{3,}markdown$/.test(l));
@@ -1642,18 +1489,11 @@ function contractSource(): {
 	};
 }
 
-/** Replaces each placeholder of `values` in `text` in one pass, so a value (a user's quote) is never filled itself. */
 function fill(text: string, values: Map<string, string>): string {
 	const names = [...values.keys()].map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 	return text.replace(new RegExp(names.join("|"), "g"), (name) => values.get(name)!);
 }
 
-/**
- * `contract <n>` writes `<run dir>/contract-<n>.md` from CONTRACT.md: its contract block, then `## Report template`
- * with the template block, every placeholder of the table filled from the run, the row's launch and the user's
- * approvals. It runs only between `launch` and the row's next event, so the coordinator's contract is fixed once the
- * row has moved; a rerun there rewrites the run's own derived file.
- */
 function contract(argv: string[], runner: Runner, cwd: string): string {
 	const { values, positionals } = parse(argv, { check: "string", lenses: "string", skill: "string", setup: "string" });
 	const check = typeof values.check === "string" ? values.check : undefined;
@@ -1728,10 +1568,7 @@ function contract(argv: string[], runner: Runner, cwd: string): string {
 		throw new Refusal(
 			`contract for #${row.ticket} not written: ${[...missing].map(([name, reason]) => `${name}: ${reason}`).join("; ")}`,
 		);
-	// The table's default lenses name <review point>: a default taken from the table is filled itself.
 	if (!option("lenses")) filled.set("<lenses>", fill(filled.get("<lenses>")!, filled));
-	// A placeholder in the text that neither table declares would reach the coordinator unfilled. The unfilled text
-	// is read, so a user's quote holding `<...>` is not taken for one.
 	const left = new Set(
 		[...body.matchAll(/<[^<>\n]+>/g)].map((m) => m[0]).filter((name) => !table.has(name) && !kept.has(name)),
 	);
@@ -1745,11 +1582,6 @@ function contract(argv: string[], runner: Runner, cwd: string): string {
 	return `contract for #${row.ticket} written to ${path}`;
 }
 
-/**
- * The approvals of `run` matching `matches` that cover `row` and were recorded without `--inferred`. When some cover it
- * but every one is inferred, `why` is the refusal: an inferred scope never authorises an action until the user confirms
- * it. `what` names the action in that refusal.
- */
 function confirmedApprovals(
 	run: Run,
 	row: Row,
@@ -1766,11 +1598,6 @@ function confirmedApprovals(
 	return { confirmed };
 }
 
-/**
- * The coordinator's authorised actions: one line per approval recorded without `--inferred` that covers the row,
- * except `merge`, which stays the chief's. None, or only inferred ones, is a reason to refuse, as `launch` and
- * `merge` refuse an inferred scope.
- */
 function authorisedActions(run: Run, row: Row): { lines?: string; why?: string } {
 	const { confirmed, why } = confirmedApprovals(run, row, undefined, (a) => a.action !== "merge");
 	if (why) return { why };
@@ -1787,10 +1614,6 @@ function authorisedActions(run: Run, row: Row): { lines?: string; why?: string }
 
 const QUIT_POLLS = 15;
 
-/**
- * Releases one terminal row's resources in order; returns the lines to print, why anything was left, and the local
- * branch it kept because the PR is not merged.
- */
 function cleanRow(
 	run: Run,
 	row: Row,
@@ -1848,15 +1671,9 @@ function cleanRow(
 	return { lines, kept };
 }
 
-/** The run's own directories that `cleanup` removes once every coordinator has quit; nothing else is ever removed. */
 const DISPOSABLE = ["scratch", "live"];
-/** The first format version whose contract made `DISPOSABLE` the run's: an older run's are listed, never removed. */
 const DISPOSABLE_SINCE = 2;
 
-/**
- * The run directory as a real path, refused unless it is a real directory directly inside the real batch directory:
- * the deletion roots are built from it alone, never from report, event or command-line text.
- */
 function realRunDir(run: Run): string {
 	const batch = realpathSync(dirname(run.dir));
 	if (basename(run.dir) !== run.id || ["", ".", ".."].includes(run.id) || run.id.includes(sep))
@@ -1867,7 +1684,6 @@ function realRunDir(run: Run): string {
 	return dir;
 }
 
-/** Whether `path` is a symlink, dangling or not (`existsSync` follows links and misses a dangling one). */
 function isLink(path: string): boolean {
 	try {
 		return lstatSync(path).isSymbolicLink();
@@ -1876,16 +1692,11 @@ function isLink(path: string): boolean {
 	}
 }
 
-/** Throws unless `path` lies strictly inside `root` and its parent is the real, unlinked directory `parent`. */
 function assertInside(root: string, parent: string, path: string): void {
 	if (!path.startsWith(`${root}${sep}`) || dirname(path) !== parent || realpathSync(parent) !== parent)
 		throw new Error(`${path} does not resolve inside ${root}; nothing more is removed`);
 }
 
-/**
- * Removes everything below the real directory `dir` bottom-up. Each entry is read with `lstat`, so a symlink is
- * unlinked as a file and never followed; containment is checked again right before each removal.
- */
 function removeBelow(root: string, dir: string): void {
 	for (const name of readdirSync(dir)) {
 		const path = join(dir, name);
@@ -1898,10 +1709,6 @@ function removeBelow(root: string, dir: string): void {
 	}
 }
 
-/**
- * Removes the run's `scratch/` and `live/` (or lists them on a dry run): a root that is a symlink is unlinked, a
- * directory is emptied with `removeBelow` and removed. Returns the lines to print and the roots it could not remove.
- */
 function removeDisposable(
 	run: Run,
 	dryRun: boolean,
@@ -1925,7 +1732,6 @@ function removeDisposable(
 			kind = st.isSymbolicLink() ? "symlink" : st.isDirectory() ? "directory" : "file";
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-			// The coordinators are already gone: report what is left rather than lose the outcome.
 			lines.push(`  left: ${shown}: ${(error as Error).message}`);
 			left.push(`${shown}: not checked: ${(error as Error).message}`);
 			continue;
@@ -1953,7 +1759,6 @@ function removeDisposable(
 	return { lines, left };
 }
 
-/** The entries of a report's `## Scratch paths left` section as written, without `none`; read, never resolved. */
 function scratchPathsLeft(path: string): string[] {
 	if (!existsSync(path)) return [];
 	const lines = readFileSync(path, "utf8").split("\n");
@@ -1966,7 +1771,6 @@ function scratchPathsLeft(path: string): string[] {
 		.filter((entry) => entry && !/^none\.?$/i.test(entry));
 }
 
-/** What `cleanup` hands to the user without touching it: remote branches of merged rows, scratch paths, a behind base. */
 function handOver(run: Run, runner: Runner): string[] {
 	const repo = run.preflight.repo;
 	const base = run.preflight.base;
@@ -1994,7 +1798,6 @@ function handOver(run: Run, runner: Runner): string[] {
 		);
 	else if (sha !== head.stdout.trim()) {
 		const ancestor = runner.exec("git", ["merge-base", "--is-ancestor", sha, "HEAD"], { cwd: repo });
-		// Exit 1: origin's head is not in HEAD; "not a valid commit": origin has a commit this checkout never fetched.
 		if (ancestor.code === 1 || /not a valid (commit|object)/i.test(ancestor.stderr))
 			items.push(`main checkout ${repo} is behind origin/${base} (${sha}); pull it before the next batch`);
 		else if (ancestor.code !== 0)
@@ -2009,7 +1812,6 @@ function cleanup(argv: string[], runner: Runner, cwd: string): string {
 	const run = currentRun(runner, cwd);
 	const out: string[] = [dryRun ? "cleanup --dry-run: nothing is changed" : "cleanup"];
 	const left: string[] = [];
-	/** Rows whose coordinator was not confirmed gone, or whose resources failed a check: scratch and live stay. */
 	let unsettled = false;
 	for (const row of run.rows.values()) {
 		if (!row.launch) continue;
@@ -2036,10 +1838,8 @@ function cleanup(argv: string[], runner: Runner, cwd: string): string {
 	for (const row of owed)
 		left.push(`#${row.ticket} live check (after-merge) owed: run it, then batch.ts ${liveResultUsage(row.ticket)}`);
 	out.push("Run directory:");
-	// Like `handOver`'s items, listed for the user and no reason to keep the run: this run's contract never gave them away.
 	const notOwned: string[] = [];
 	if (owed.length) {
-		// The owed check runs from its clone: live stays, scratch goes once the coordinators are gone.
 		const root = join(run.dir, "live");
 		if (existsSync(root) || isLink(root)) out.push(`  kept: ${root}: a live check is owed`);
 	}
@@ -2063,7 +1863,6 @@ function cleanup(argv: string[], runner: Runner, cwd: string): string {
 		out.push(...removed.lines);
 		left.push(...removed.left);
 	}
-	// Listed for the user, never removed, and no reason to keep the run: the helper does not own them.
 	const handed = [...notOwned, ...handOver(run, runner)];
 	out.push(
 		"Notes:",
@@ -2075,7 +1874,6 @@ function cleanup(argv: string[], runner: Runner, cwd: string): string {
 	if (finished && !dryRun) {
 		const pointer = join(dirname(run.dir), "current");
 		try {
-			// A preflight since this cleanup began has made another run the current one: that pointer is its own.
 			if (readFileSync(pointer, "utf8").trim() !== run.id) throw new Error("it names another run by now");
 			unlinkSync(pointer);
 			out.push(`current run cleared: ${pointer} removed; ${run.dir} stays; the next batch starts with preflight`);
@@ -2100,7 +1898,6 @@ const COMMANDS: Record<string, (argv: string[], runner: Runner, cwd: string) => 
 	cleanup,
 };
 
-/** Runs one helper command; exit code 1 is a refusal the chief can act on, 2 an unexpected failure. */
 export function main(argv: string[], runner: Runner, cwd: string): { code: number; out: string } {
 	const [command, ...rest] = argv;
 	const handler = command ? COMMANDS[command] : undefined;
@@ -2125,9 +1922,7 @@ const systemRunner: Runner = {
 					join(dir, "timers.log"),
 					`${new Date().toISOString()} #${ticket} exit-with-error: spawn: ${error.message}\n`,
 				);
-			} catch {
-				/* The spawn failure cannot be logged. */
-			}
+			} catch {}
 		});
 		if (!child.pid) throw new Error("could not spawn watcher");
 		child.unref();

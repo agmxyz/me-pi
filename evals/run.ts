@@ -1,7 +1,3 @@
-/**
- * Manual routing evals: each attempt is a natural request in a fresh, isolated Pi, scored from its session log.
- * Real model calls and real spend; never part of `npm run check`. See evals/README.md.
- */
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, platform, release } from "node:os";
@@ -152,12 +148,10 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 				: verdicts.some((v) => v.result === "fail")
 					? "fail"
 					: "unknown";
-	// Read from the source repo at the recorded commit: the sandbox copy has no history, so its hashes would not match.
 	const git = (path: string) =>
 		execFileSync("git", ["-C", repo, "rev-parse", `${a.sandbox.commit}:${path}`], {
 			encoding: "utf8",
 		}).trim();
-	// Refs before the pi-workers package move keep their extensions at the root; drop this once no compared ref predates it.
 	const extensionsTree = () => {
 		const moved = spawnSync("git", [
 			"-C",
@@ -211,10 +205,8 @@ async function main() {
 			return;
 		}
 		if (!opt.auth) throw new Error("--auth <eval auth.json> is required for a real run; use --dry-run without one");
-		// One serial check refreshes the shared eval login before parallel attempts could race to rotate it.
 		for (const s of sandboxes.values())
 			execFileSync(pi, ["auth", "check", "--provider", spec.coordinator.provider], { env: s.env, stdio: "inherit" });
-		// Interleave refs so provider drift during the sweep hits each ref alike.
 		const queue: Attempt[] = [];
 		for (let n = 1; n <= Number(opt.n); n++)
 			for (const scenario of scenarios)

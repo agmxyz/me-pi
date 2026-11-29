@@ -80,7 +80,6 @@ test("workers drop coordinator-only policy and unlisted skills", (t) => {
 	});
 	assert.equal(unlisted.skills.length, 3, "no allowlist keeps every skill");
 
-	// A policy file still using the pre-0.3.0 writer marker reaches workers as it did read-only ones.
 	const legacy = {
 		contextFiles: [
 			{
@@ -135,7 +134,6 @@ test("readOnlySkills reaches read-only workers and is validated", async (t) => {
 test("role implement or a check fails with the migration error through Pi's tool path, before any worker starts", async (t) => {
 	const marker = scratch("implement-call-marker");
 	const { tool } = setup(t, { env: { FAKE_PI_MODE: "success", FAKE_PI_MARKER: marker } });
-	// As Pi's tool-definition wrapper hands a registered tool to its agent loop.
 	const agentTool = {
 		...tool,
 		execute: (id: string, params: unknown, signal?: AbortSignal) => tool.execute(id, params, signal, undefined, CTX),
@@ -339,7 +337,6 @@ test("worker and scout pools select their first model; an exact model never fall
 		[SONNET, "high"],
 	]);
 
-	// Exhausting the cap on the first attempt fails without further attempts.
 	const costMarker = scratch("pool-cost-marker");
 	const capped = setup(t, {
 		config,

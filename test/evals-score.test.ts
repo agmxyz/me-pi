@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Assertion, check, parseSession } from "../evals/score.ts";
 
-/** Builds a session JSONL from turns of `["user", text]`, `["say", text]`, or `["call", name, args, resultText?, isError?]`. */
 function session(...steps: any[][]): string {
 	const lines: object[] = [{ type: "session", version: 3 }];
 	let n = 0;

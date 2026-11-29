@@ -281,7 +281,6 @@ test("rebuttals keep each run's exact model without cross-model fallback", async
 		[undefined, undefined],
 		"round 1 succeeds on both models, so the rebuttal runs",
 	);
-	// Round 2 reuses each run's dispatched model; HAIKU's rate limit is reported, not moved to OPUS or SONNET.
 	assert.deepEqual(
 		defaultResult.details.round2.map((r) => [r.requested.model, r.requested.thinking]),
 		exactPair,
@@ -450,7 +449,6 @@ test("a failure is one line plus a bounded partial answer; stderr stays out of t
 		task: "x",
 	});
 	assert.match(text(missing), /^✗ could not start pi: spawn .*no-such-pi ENOENT/);
-	// Pi's footer reads usage.cost.total from every tool result that has a usage, so a worker that reported none has no usage.
 	assert.equal("usage" in missing, false);
 });
 
@@ -559,7 +557,6 @@ test("an infra retry that times out names the limit and keeps the deadline", { t
 	const attempt = res.details.round1[0];
 	assert.equal(attempt.infraRetries?.length, 1);
 	assert.equal(attempt.provenance?.length, 2);
-	// A clock restarted on retry ends near 4000ms (1s first attempt + 3s); 500ms below that leaves CI room.
 	assert.ok(elapsed < 3500, `${elapsed}ms: the retry kept the first attempt's deadline`);
 });
 
@@ -605,7 +602,6 @@ test("an infra retry gets the caps left after the first attempt's spend", { time
 	);
 	assert.equal(readFileSync(echoMarker, "utf8").trim().split("\n").length, 2, "two launches");
 	assert.equal(JSON.parse(text(echoed).split("\n")[0]).cost, 4 - 0.002);
-	// $4.999 is above the $4.998 left after the first attempt's $0.002 but below the $5 cap.
 	const marker = scratch("retry-then-expensive-remaining-marker");
 	const capped = await run(
 		setup(t, {
@@ -628,7 +624,6 @@ test("a delegate.json costCapUsd is the hard cost cap", { timeout: 20000 }, asyn
 	});
 	const timedOut = await run(under.tool, { role: "general", task: "x" });
 	assert.match(text(timedOut), /^✗ stopped: timeout after 1\.5s\n/);
-	// $11 is past the $9.60 wrap-up share of the $12 cap but under the cap itself.
 	const facts = timedOut.details.round1[0].provenance[0].stopFacts.map((f) => [f.cause, f.resource]);
 	assert.deepEqual(
 		facts.filter(([, resource]) => resource.endsWith("cost")),
@@ -721,7 +716,6 @@ test(
 		const started = Date.now();
 		const bounded = await run(escaped.tool, { role: "scout", task: "x" });
 		assert.ok(Date.now() - started < 4000);
-		// The answer was complete, so it counts; the stray pipe holder is noted in the details.
 		assert.equal(bounded.isError, false, text(bounded));
 		assert.match(text(bounded), /^leader done\n/);
 		assert.match(
@@ -809,7 +803,6 @@ test("package-default guidelines retain delegation capabilities and safety, not 
 	);
 	const { tool } = setup(t);
 	assert.match(tool.description, /^Run read-only Pi workers: none of them edits the checkout\./);
-	// The schema owns the general-role default and the output directory rule.
 	assert.match(tool.parameters.properties.role.description, /^Omit for general/);
 	const advertised = [
 		tool.description,

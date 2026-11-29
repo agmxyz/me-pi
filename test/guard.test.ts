@@ -20,7 +20,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["git push origin", onMain, "push to main/master"],
 		["git push origin HEAD", onMain, "push to main/master"],
 		["git push origin main 2>&1 | tail", onFeature, "push to main/master"],
-		// A redirect is not a refspec: these push the current branch (#93).
 		["git push origin 2>&1", onMain, "push to main/master"],
 		["git push origin 2>&1 | tail -3", onMain, "push to main/master"],
 		["git push origin >/dev/null 2>&1", onMain, "push to main/master"],
@@ -37,26 +36,21 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["git checkout -- src 2>&1", onFeature, "discard changes (git checkout)"],
 		["git restore src 2>&1", onFeature, "discard changes (git restore)"],
 		["git branch -D old 2>&1", onFeature, "git branch -D"],
-		// A redirect glued to an option or a refspec keeps the part before it.
 		["git push origin main&>/dev/null", onFeature, "push to main/master"],
 		["git push --force&>/dev/null origin x", onFeature, "force push"],
 		["git push -f&>x origin x", onFeature, "force push"],
 		["git reset --hard&>x", onFeature, "git reset --hard"],
 		["git clean -fd&>x", onFeature, "git clean -f"],
 		["git push origin main|&tee log", onFeature, "push to main/master"],
-		// Quoted `<>` can't be told from a redirect: the words are read whole.
 		['git push origin "a>b:main"', onFeature, "push to main/master"],
 		["git push origin 'x<y>:main'", onFeature, "push to main/master"],
-		// A quote elsewhere in the command doesn't hide a glued redirect.
 		['git push origin "x" --force&>log', onFeature, "force push"],
 		['git push -f&>x "origin" x', onFeature, "force push"],
 		['git push "origin" main&>log', onFeature, "push to main/master"],
 		['git reset --hard&>x -- "a"', onFeature, "git reset --hard"],
 		['git clean -fd&>x "p"', onFeature, "git clean -f"],
-		// Each reading is judged on its own: the whole-word reading never hides the current-branch push.
 		['git push "origin"&>x', onMain, "push to main/master"],
 		['git push "origin" 2>&1', onMain, "push to main/master"],
-		// Each command after a redirect is still judged.
 		["git push origin >&2; git push --force", onFeature, "force push"],
 		["git push origin &>/dev/null && git reset --hard", onFeature, "git reset --hard"],
 		["git push origin &>/dev/null && rm -rf ~", onFeature, "recursive rm"],
@@ -69,14 +63,12 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["rtk proxy git push origin main", onFeature, "push to main/master"],
 		["GIT_SSH_COMMAND='ssh -i k' git push origin main", onFeature, "push to main/master"],
 		["git push origin feature/x && git push origin main", onFeature, "push to main/master"],
-		// Quotes, subshells, and `sh -c` must not hide the branch.
 		['bash -c "git push origin main"', onFeature, "push to main/master"],
 		["sh -c 'git push origin main'", onFeature, "push to main/master"],
 		["(git push origin main)", onFeature, "push to main/master"],
 		["echo $(git push origin main)", onFeature, "push to main/master"],
 		['git push origin "main"', onFeature, "push to main/master"],
 		["git push origin 'master'", onFeature, "push to main/master"],
-		// A bare push from another directory targets an unknown branch.
 		["cd ../other && git push", onFeature, "push after changing directory or branch (target unknown)"],
 		["git -C ../other push", onFeature, "push after changing directory or branch (target unknown)"],
 		["git push --force origin feature/x", onFeature, "force push"],
@@ -137,7 +129,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["rm -rf dist*", onFeature, "recursive rm"],
 		[`rm -rf "\${TMPDIR:?}"/*`, onFeature, "recursive rm"],
 		["rm -rf /var/folders/ab/cd/T/x*", onFeature, "recursive rm"],
-		// A redirect containing `&` or `|` does not end rm's arguments; later words are still targets (#88).
 		...[
 			"rm -rf dist 2>&1 /Users",
 			`rm -rf "\${TMPDIR:?}/x" &>/dev/null /Users`,
@@ -150,7 +141,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 			"rm -rf dist >|log /Users",
 			"rm -rf dist 2>&- /Users",
 			'rm -rf dist ">" /Users',
-			// A redirect glued to a temp root: rm gets the root (`/tmp/`).
 			"rm -rf /tmp/&>/dev/null",
 			"rm -rf /tmp/&>>log",
 			`rm -rf "\${TMPDIR:?}/"&>/dev/null`,
@@ -158,14 +148,12 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 			"rm -rf /var/folders/ab/cd/T/&>/dev/null",
 			"rm -rf /tmp/>/dev/null",
 			"rm -rf /tmp/>&2",
-			// A redirect glued to the recursive flag: rm still gets `-rf`.
 			"rm -rf&>/dev/null /Users",
 			"rm -f --recursive&>/dev/null /Users",
 			"rm -R&>x /Users",
 			"rm -rf>/dev/null /Users",
 			"rm -r>log /Users",
 		].map((command) => [command, onFeature, "recursive rm"]),
-		// `${TMPDIR:?}` only catches an unset TMPDIR, not one the command rebinds first (#77).
 		...[
 			`TMPDIR=/ rm -rf "\${TMPDIR:?}/Users"`,
 			`export TMPDIR=/; rm -rf "\${TMPDIR:?}/Users"`,
@@ -177,7 +165,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 			`typeset TMPDIR=/; rm -rf "\${TMPDIR:?}/Users"`,
 			`read TMPDIR <<< /; rm -rf "\${TMPDIR:?}/Users"`,
 			`printf -v TMPDIR /; rm -rf "\${TMPDIR:?}/Users"`,
-			// A quote-split prefix (`TMP""DIR=/ rm`) is a failing command, not an assignment; builtins take it.
 			`export TMP''DIR=/; rm -rf "\${TMPDIR:?}/Users"`,
 			`declare -x TM"P"DIR=/; rm -rf "\${TMPDIR:?}/Users"`,
 			`export TMP""DIR=/; rm -rf "\${TMPDIR:?}/Users"`,
@@ -186,7 +173,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 			`env -i rm -rf "\${TMPDIR:?}/Users"`,
 			`sudo rm -rf "\${TMPDIR:?}/Users"`,
 			`/usr/bin/sudo rm -rf "\${TMPDIR:?}/Users"`,
-			// Privilege wrappers may reset the environment; they rebind TMPDIR wherever they appear.
 			`doas true; rm -rf "\${TMPDIR:?}/Users"`,
 			`su -l x; rm -rf "\${TMPDIR:?}/Users"`,
 			`runuser -u x true; rm -rf "\${TMPDIR:?}/Users"`,
@@ -197,7 +183,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 			`source ./vars; rm -rf "\${TMPDIR:?}/Users"`,
 			`. ./vars; rm -rf "\${TMPDIR:?}/Users"`,
 			`cd /tmp/x && . vars && rm -rf "\${TMPDIR:?}/Users"`,
-			// `.` followed by a redirect still sources.
 			`.>/dev/null ./v; rm -rf "\${TMPDIR:?}/Users"`,
 			`.>>x ./v; rm -rf "\${TMPDIR:?}/Users"`,
 			`.>|x ./v; rm -rf "\${TMPDIR:?}/Users"`,
@@ -213,10 +198,8 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["/bin/rm -rf ~/src", onFeature, "recursive rm"],
 		["find . -name x -exec rm -rf {} \\;", onFeature, "recursive rm"],
 		["find . -name x -print0 | xargs -0 rm -rf", onFeature, "recursive rm"],
-		// The branch is read before the command runs; switching first hides the target.
 		["git checkout main && git push", onFeature, "push after changing directory or branch (target unknown)"],
 		["git switch main; git push origin HEAD", onFeature, "push after changing directory or branch (target unknown)"],
-		// Other spellings of a command position.
 		["/usr/bin/git push origin main", onFeature, "push to main/master"],
 		['bash -lc "git push origin main"', onFeature, "push to main/master"],
 		['zsh -c "git push origin main"', onFeature, "push to main/master"],
@@ -227,7 +210,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["{ git push origin main; }", onFeature, "push to main/master"],
 		["bash <<EOF\ngit push origin main\nEOF", onFeature, "push to main/master"],
 		["git commit -F - <<EOF && git push origin main\nmsg\nEOF", onFeature, "push to main/master"],
-		// A python/node heredoc stays scanned unless its body is plain text to the interpreter.
 		["python3 - <<EOF\n$(rm -rf ~)\nEOF", onFeature, "recursive rm"],
 		["python3 - <<\\EOF\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		["python3 - <<'EOF' | sh\nrm -rf ~\nEOF", onFeature, "recursive rm"],
@@ -236,7 +218,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["source <(node - <<'EOF'\nrm -rf ~\nEOF\n)", onFeature, "recursive rm"],
 		["python3 - <<'EOF'\nprint(1)\nEOF\nrm -rf ~", onFeature, "recursive rm"],
 		["python3 - <<'EOF' && rm -rf ~\nprint(1)\nEOF", onFeature, "recursive rm"],
-		// Only an opening program heredoc counts: not one inside quotes or another heredoc, piped on, or a written file.
 		["echo \"\npython3 - <<'EOF'\n$(rm -rf ~)\nEOF\n\"", onFeature, "recursive rm"],
 		["wc -l <<X\npython3 - <<'EOF'\n$(rm -rf ~)\nEOF\nX", onFeature, "recursive rm"],
 		["cat <<'X'\npython3 - <<'EOF'\nX\nrm -rf ~\nEOF", onFeature, "recursive rm"],
@@ -252,7 +233,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["cat > run.sh <<'EOF' && sh run.sh\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		["cat > x <<EOF\n$(rm -rf ~)\nEOF", onFeature, "recursive rm"],
 		["tee x <<'EOF' | sh\nrm -rf ~\nEOF", onFeature, "recursive rm"],
-		// The body ends where bash ends it, and the rest of the command must not run the output or the file.
 		["bash <<X && python3 - <<'EOF'\nrm -rf ~\nX\nprint(1)\nEOF", onFeature, "recursive rm"],
 		["python3 - <<'EOF'\nEOF\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		["cat > f <<'EOF'\n\nEOF\nrm -rf ~\nEOF", onFeature, "recursive rm"],
@@ -269,7 +249,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["cat > run.sh <<'EOF'\nrm -rf ~\nEOF\nchmod +x run.sh && ./run.sh", onFeature, "recursive rm"],
 		["python3 - <<'EOF' > out.sh\nrm -rf ~\nEOF\n. ./out.sh", onFeature, "recursive rm"],
 		["python3 - <<'EOF' && rm -rf ~\nprint(1)\nEOF", onFeature, "recursive rm"],
-		// Only an opening program heredoc counts: not one inside quotes or another heredoc, piped on, or a written file.
 		["echo \"\npython3 - <<'EOF'\n$(rm -rf ~)\nEOF\n\"", onFeature, "recursive rm"],
 		["wc -l <<X\npython3 - <<'EOF'\n$(rm -rf ~)\nEOF\nX", onFeature, "recursive rm"],
 		["cat <<'X'\npython3 - <<'EOF'\nX\nrm -rf ~\nEOF", onFeature, "recursive rm"],
@@ -278,14 +257,12 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["cat > run.sh <<'EOF'\nrm -rf ~\nEOF\nchmod +x r*.sh && ./r*.sh", onFeature, "recursive rm"],
 		["cat > Makefile <<'EOF'\nx:\n\trm -rf ~\nEOF\nmake x", onFeature, "recursive rm"],
 		["python3 - <<'EOF'\nx = 1\nEOF\ngit push -f origin main", onFeature, "force push"],
-		// History rewrites and other discards.
 		["git commit --amend --no-edit", onFeature, "history rewrite (commit --amend)"],
 		["git rebase -i HEAD~3", onFeature, "history rewrite (rebase)"],
 		["git filter-repo --path x", onFeature, "history rewrite (filter-repo)"],
 		["git switch -f main", onFeature, "discard changes (git switch)"],
 		["git stash drop", onFeature, "git stash drop"],
 		["git stash clear", onFeature, "git stash clear"],
-		// Nested commands and command substitution inside a message still run.
 		['git log --format="$(git push origin main)"', onFeature, "push to main/master"],
 		['git commit -m "$(git push origin main)"', onFeature, "push to main/master"],
 		['git commit -m "\x60rm -rf src\x60"', onFeature, "recursive rm"],
@@ -298,9 +275,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 	}
 });
 
-// Each row was a bypass reported in a guard PR's review or fix; a guard change adds each new one here.
-// #95's rows come from that draft PR's review corpus and review rounds. Rows are checked in both modes
-// (`historyRewrites: false` and `true`).
 test("must-ask regressions: past bypasses still ask", () => {
 	for (const [command, branch, source] of [
 		["python3 - <<'EOF' | sh\nrm -rf ~\nEOF", onFeature, "#83"],
@@ -520,7 +494,6 @@ test("a git -c value with quotes is read in linear time", () => {
 	assert.ok(performance.now() - started < 1000, "GIT_GLOBALS backtracks");
 });
 
-// Git options and env that run a command ask in both modes; routine forms of the same commands stay quiet (#115).
 test("git options and env that don't run a command stay quiet in both modes", () => {
 	for (const command of [
 		"git fetch",
@@ -573,13 +546,11 @@ test("allows feature pushes, PRs, and routine commands", () => {
 	for (const [command, branch] of [
 		["git push", onFeature],
 		["git push -u origin feature/x", onFeature],
-		// Redirects after a feature push don't make it a main push (#93).
 		["git push origin feature/x 2>&1", onMain],
 		["git push -u origin feature/x >/dev/null 2>&1", onMain],
 		["git push origin 2>&1 | tail -3", onFeature],
 		["git push origin &>/dev/null", onFeature],
 		['git push origin ">" 2>&1', onFeature],
-		// bash runs `git push origin y` here (the redirect ends at `x`): a push of branch y, not of main.
 		['git push origin&>x "y"', onMain],
 		['git commit -m "a>b" 2>&1', onMain],
 		["rm -rf dist 2>&1", onMain],
@@ -606,7 +577,6 @@ test("allows feature pushes, PRs, and routine commands", () => {
 		["rm notes.txt", onMain],
 		["rm -f notes.txt", onMain],
 		["rm -rf dist", onMain],
-		// A plain relative path: git holds its committed state.
 		["rm -rf src", onMain],
 		["rm -rf dist src", onMain],
 		["rm -rf ./packages/pi-workers/dist/", onMain],
@@ -640,7 +610,6 @@ test("allows feature pushes, PRs, and routine commands", () => {
 		["git checkout main", onFeature],
 		["rmdir empty-dir", onMain],
 		[`git commit -m "$(cat <<'EOF'\nfix: git push origin main and rm -rf src\nEOF\n)"`, onFeature],
-		// An opening quoted heredoc fed to python or node is a program: shell words in its strings are text.
 		["cd /tmp/x && python3 - <<'EOF'\ns = '[\"rm -rf /tmp/x/$y\", onFeature]'\nEOF", onFeature],
 		[`python3 - <<'EOF'\nprint("\`rm -rf ~\`")\nEOF`, onFeature],
 		["node - <<'EOF'\nconst c = `git push -f origin main`;\nEOF", onFeature],
@@ -649,7 +618,6 @@ test("allows feature pushes, PRs, and routine commands", () => {
 		["python3 - <<'EOF'\nprint(1)\nEOF\nnode --test x 2>&1 | grep ok", onFeature],
 		["cd /tmp/x && python3 - <<'EOF'\nrm -rf ~\nEOF\nnpx biome check --write . && npm test", onFeature],
 		["python3 - <<-'EOF'\n\trm -rf ~\n\tEOF", onFeature],
-		// A blank line inside the body does not end it.
 		["python3 - <<'EOF'\np = 1\n\nprint('rm -rf ~')\nEOF", onFeature],
 	]) {
 		assert.equal(classify(command, branch), undefined, `expected allowed: ${command}`);
@@ -703,14 +671,12 @@ test("confirms with UI, blocks without UI or on refusal", async (t) => {
 	assert.equal(await handler({ ...event, toolName: "read", input: { path: "x" } }, { cwd, hasUI: false }), undefined);
 });
 
-// Rejects instead of hanging when `promise` does not settle in time.
 const within = (promise, label, ms = 2000) => {
 	const timeout = Promise.withResolvers();
 	const timer = setTimeout(() => timeout.reject(new Error(`${label}: not settled within ${ms} ms`)), ms);
 	return Promise.race([promise, timeout.promise]).finally(() => clearTimeout(timer));
 };
 
-// A confirm that records its options and stays pending until the test answers it.
 const pendingConfirm = () => {
 	const entry = Promise.withResolvers();
 	const answer = Promise.withResolvers();
@@ -730,7 +696,6 @@ test("confirm gets the turn's abort signal and an abort while it is open blocks 
 	const result = handler(event, { cwd: process.cwd(), hasUI: true, signal: ac.signal, ui: { confirm: fake.confirm } });
 	const opts = await within(fake.entry, "confirm entry");
 	assert.equal(opts?.signal, ac.signal);
-	// Like Pi's dialog: an aborted signal closes it with no answer.
 	opts.signal.addEventListener("abort", () => fake.answer(false), { once: true });
 	ac.abort();
 	const outcome = await within(result, "handler");
@@ -763,18 +728,15 @@ test("history rewrites: classify skips them with historyRewrites: false, and onl
 		assert.match(classify(command, onFeature) ?? "", /history rewrite|git branch -D/, command);
 		assert.equal(classify(command, onFeature, { historyRewrites: false }), undefined, command);
 	}
-	// A resumed rebase without an editor override runs nothing new.
 	for (const command of ["git rebase --continue", "git rebase --abort"]) {
 		assert.equal(classify(command, onFeature, { historyRewrites: false }), undefined, command);
 	}
-	// Other risks in the same command still count.
 	for (const [command, label] of [
 		["git commit --amend --no-edit && git push -f", "force push"],
 		["git rebase main && git push origin main", "push to main/master"],
 		["git branch -D old; rm -rf ~", "recursive rm"],
 		["git commit --amend -m x && git reset --hard", "git reset --hard"],
 		["git filter-branch --subdirectory-filter sub HEAD && git clean -fd", "git clean -f"],
-		// filter-repo expires every reflog and prunes by default: it always asks.
 		["git filter-repo --path x", "history rewrite (filter-repo)"],
 	]) {
 		assert.equal(classify(command, onFeature, { historyRewrites: false }), label, command);
@@ -828,8 +790,6 @@ test("/guard toggles enforcement for the session", async (t) => {
 	assert.equal(notes.pop(), "usage: /guard [on|off]");
 });
 
-// Restores ME_PI_UNATTENDED, ME_PI_RUN and ME_PI_GUARD after test `t` and unsets ME_PI_RUN and ME_PI_GUARD (a main
-// session, started as any is); returns a setter for ME_PI_UNATTENDED (undefined: unset).
 const unattendedEnv = (t) => {
 	const saved = {
 		ME_PI_UNATTENDED: process.env.ME_PI_UNATTENDED,
@@ -958,7 +918,6 @@ test("kept: without ME_PI_UNATTENDED=1 the guard confirms, denies headless, togg
 	}
 });
 
-// What guard asks about in a main session with no UI, by kind; each blocks there.
 const RISKY = [
 	"git reset --hard",
 	"git push origin main",
@@ -1011,7 +970,6 @@ test("started off: only the value `off` starts a session off, and the session it
 		const { handler } = setup();
 		assert.equal((await handler(bashCall("git reset --hard"), { cwd, hasUI: false }))?.block, true, `"${value}"`);
 	}
-	// Read once, when the session starts: the variable changing afterwards changes nothing.
 	delete process.env.ME_PI_GUARD;
 	const { handler } = setup();
 	process.env.ME_PI_GUARD = "off";
@@ -1035,7 +993,6 @@ test("started off: /guard on turns it on; /guard off in an unattended session is
 	const notes = [];
 	const ctx = { cwd, hasUI: false, ui: { notify: (message) => notes.push(message) } };
 
-	// Attended: the session toggles as any does.
 	setFlag(undefined);
 	process.env.ME_PI_GUARD = "off";
 	const attended = setup();
@@ -1046,7 +1003,6 @@ test("started off: /guard on turns it on; /guard off in an unattended session is
 	assert.deepEqual(notes.splice(0), ["guard off"]);
 	assert.equal(await attended.handler(push, ctx), undefined);
 
-	// Unattended and started off: `/guard off` is refused and says why guard is off; it stays as its launcher set it.
 	setFlag("1");
 	const unattended = setup();
 	await unattended.command.handler("off", ctx);
@@ -1055,7 +1011,6 @@ test("started off: /guard on turns it on; /guard off in an unattended session is
 		"guard off",
 	]);
 	assert.equal(await unattended.handler(push, ctx), undefined);
-	// Turned on there, it cannot be turned off again.
 	await unattended.command.handler("on", ctx);
 	assert.deepEqual(notes.splice(0), ["guard on"]);
 	await unattended.command.handler("off", ctx);
@@ -1087,7 +1042,6 @@ test("another extension reads the session's guard state: asked for, and said aft
 	await session.command.handler("on", ctx);
 	assert.deepEqual(said(session), [{ enabled: false }, { enabled: true }]);
 
-	// A refused `off` says the state as it stays.
 	setFlag("1");
 	const unattended = setup();
 	await unattended.command.handler("off", ctx);

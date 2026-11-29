@@ -143,7 +143,6 @@ test("/delegate status: the set with availability, missing tools, running and re
 	assert.match(after, /\nRunning: none\n/, "a finished call leaves the running list");
 	assert.match(after, /\nLast 1 calls, \$0\.0020:\n {2}\d\d:\d\d \u2713 general claude-haiku-5-5 \$0\.0020 \d+s$/);
 
-	// A reloaded instance keeps the history.
 	const reloaded = setup(t, { config: modelSet([HAIKU, OPUS]), keepHistory: true });
 	const kept = commandCtx();
 	await reloaded.commands.delegate.handler("", kept.ctx);

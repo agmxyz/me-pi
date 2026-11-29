@@ -1,0 +1,51 @@
+# The chief extension wakes the chief session only to read `status`, shows run activity and its label for display alone, and blocks its `edit` and `write` under the repo outside the notes area
+
+While a session holds the chief lease, the chief extension looks on a timer for runs that ended or went past their deadline, and wakes the chief session between turns with one message that carries nothing of the task, its run or how it ended: only the command to read the script's `status`. A wake is sent only while the session is idle, after the lease is read just before, so no queued wake reaches a session displaced in the meantime; messages that only inform the session start no turn. While a run is live, the session shows a widget with one row per live task and the last tool its coordinator called, read from the run's stream at each look the way `watch` reads a watch's stream; that text is the widget's alone and goes into no message, notification or entry, and a failure to read a stream is the row's to show, never the look's. The session labels the editor's top border with the chief, repo and generation, laid over the border's last run of `─` so what Pi drew there (its embedded working spinner, or `↑ N more`) stays; an editor another extension set is wrapped rather than replaced, and on release the editor is restored only if nobody replaced it since. The extension blocks the session's `edit` and `write` tool calls whose path resolves under the repo's main checkout or its worktrees directory, except inside the chief's notes area, with paths resolved as Pi would resolve them, links followed, so that no path means something different to the block than to Pi.
+
+## Rules
+
+### Wake
+
+- `wake` sends `Read the chief's status: ...` with `triggerTurn: true` and nothing of the task; activity text never goes into it.
+- `Held.isIdle`: a wake is sent only between turns; a session busy in a turn is woken at the first look after it, so no wake waits in a queue past a takeover.
+- `look` reads the lease just before waking; a session that no longer holds it is not woken, stops looking, and is the chief no more.
+- `wake` marks runs as woken-for only once the message was sent; a wake that could not be sent is tried again at the next look.
+- `look` sends the wake before `showActivity`, so nothing of the widget's can keep a wake from being sent.
+- At claim, runs already over or overdue are recorded as seen: they are not news, and the new chief is told to read `status` now.
+- The timer callback catches a look's error and notifies it (once per distinct message): thrown from a timer it would end Pi; the next look tries again.
+- `tell`, the `GUARD_STATE_EVENT` handler and the `/chief <command>` handler send messages that start no turn.
+- `/chief` with no arguments in the chief session calls `tell` again: what the session was told may have been compacted away.
+- `tell`'s message is drawn by the TUI as one line from its `details` until expanded; the model is given the full content.
+
+### Activity widget
+
+- `Activity` is display text only; `read` is where the next read starts, `tool` is kept when a read finds none, `stale` marks a capped read that may have passed a newer call, and `unknown` marks a capped read that found none while none is known.
+- `follow` catches its own errors into `seen.error`: the wake does not wait for the widget.
+- A run that has not created its stream yet is quiet from its run directory's last change.
+- `activityRow` shows a still `⏵` instead of a spinner for a row that is quiet (no growth for `QUIET_MS`), unreadable, or unknown, so a stuck run does not look busy.
+- The redraw timer only redraws for spinners and ages; it reads nothing.
+
+### Editor badge
+
+- `ChiefEditor` sets `embedWorkingStatus: true`, so Pi embeds its working spinner in the top border, and the label goes after it.
+- `labelBorder` keeps one `─` after what Pi drew so the label does not touch it, and leaves the line as it is when the label does not fit.
+- `showBadge` wraps an editor another extension set: only its top border is drawn over, in a copy of its lines, so none it keeps is changed.
+- An editor that wraps the chief's editor after it is restored keeps drawing it, but it then draws no label (`badge !== drawn`).
+- `hideBadge` restores the previous editor only when the current one is still the chief's factory; an extension that replaced it since keeps it.
+- Pi's text components pad each line to the width (tests trim them).
+
+### Write block
+
+- `blocked` allows a path outside the repo and worktrees directory, or inside the notes area; everything else under them, including the rest of the chief's state (log, briefs, run reports), is refused.
+- The notes area is the directory of that name, not what a link there leads to: a notes directory that is itself a link into the repo opens nothing, and a link out of the notes area into the repo is the repo.
+- `~` and `file:` are not expanded by `writeTarget`, so that no path is read differently here than by Pi; such paths are refused with a request for an absolute path.
+- A path that cannot be resolved (a dangling link) cannot be told to be outside the repo, and is refused.
+- The `tool_call` handler ignores a call with no string path: Pi refuses the call itself.
+
+## Consequences
+
+- The chief must call `status` to learn anything; the wake leaks no stream or task content into the conversation, and stream content cannot reach the model through the chief extension.
+- A session in a long turn is woken late rather than with a stale queued message.
+- The badge disappears with the footer counts on release, loss of the lease, or session end.
+- The chief keeps its working notes under the notes area; any change to the repo is a task's.
+- `bash` is not covered by this block.

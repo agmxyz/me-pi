@@ -1,11 +1,6 @@
-/**
- * Worker OS process lifecycle: spawn in its own process group, prompt on stdin, JSON-line framing of stdout,
- * stderr capture, group kill, and exit handling. Interpreting records belongs to the caller.
- */
 import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
 
-// Live worker process groups, shared by reloaded module instances, killed when the main process exits.
 const GROUPS_KEY = Symbol.for("me-pi.delegate.groups");
 
 function liveGroups(): Set<number> {
@@ -13,7 +8,6 @@ function liveGroups(): Set<number> {
 	if (!shared[GROUPS_KEY]) {
 		const groups = new Set<number>();
 		shared[GROUPS_KEY] = groups;
-		// Runs inside process.on("exit"): synchronous only, so warnings go straight to fd 2.
 		process.on("exit", () => {
 			for (const pid of groups) {
 				const failure = killGroup(pid);
@@ -24,7 +18,6 @@ function liveGroups(): Set<number> {
 	return shared[GROUPS_KEY];
 }
 
-/** SIGKILLs a worker's process group; returns an error message, or undefined when killed or gone. */
 function killGroup(pid: number): string | undefined {
 	try {
 		process.kill(-pid, "SIGKILL");
@@ -39,32 +32,21 @@ export interface WorkerProcessOptions {
 	args: string[];
 	env: NodeJS.ProcessEnv;
 	cwd: string;
-	/** Written to stdin, which is then closed. */
 	stdin: string;
-	/** Timing, passed by the caller so its limits stay the single source. */
 	exitGraceMs: number;
-	/** Each stdout JSON-object line, synchronously in the data handler; it may call stop(). */
 	onRecord: (record: Record<string, any>) => void;
-	/** A non-empty stdout line that is not a JSON object. */
 	onMalformed: (line: string) => void;
 	onStderr: (chunk: string) => void;
-	/** A failed group kill; the process may still be running. */
 	onKillFailure: (message: string) => void;
-	/**
-	 * Called once, after the trailing partial line is flushed. `problem` is set when the process could not
-	 * start or exited while something outside its group still held its output pipes.
-	 */
 	onExit: (code: number | null, problem?: string) => void;
 }
 
 export interface WorkerProcess {
 	pid: number | undefined;
-	/** Kills the group once; returns false when already stopped, finished, or never started. */
 	stop(): boolean;
 }
 
 export function startWorkerProcess(opts: WorkerProcessOptions): WorkerProcess {
-	// Detached: the worker leads its own process group, so one SIGKILL stops its children too.
 	const proc = spawn(opts.command, opts.args, {
 		cwd: opts.cwd,
 		detached: true,
@@ -119,10 +101,9 @@ export function startWorkerProcess(opts: WorkerProcessOptions): WorkerProcess {
 	proc.stderr.on("data", (chunk: string) => {
 		if (!finished) opts.onStderr(chunk);
 	});
-	proc.stdin.on("error", () => {}); // EPIPE when the worker dies before reading; exit reports why.
+	proc.stdin.on("error", () => {});
 	proc.stdin.end(opts.stdin);
 	proc.on("exit", (code) => {
-		// Leftover children in the group are killed; a process outside it may still hold the pipes.
 		if (pid !== undefined) killGroup(pid);
 		exitTimer = setTimeout(() => finish(code, "worker exited but its output pipes stayed open"), opts.exitGraceMs);
 	});

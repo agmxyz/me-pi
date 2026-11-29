@@ -42,7 +42,7 @@ Node ≥22.19.
 
 ```sh
 npm ci
-npm run check                    # lint, typecheck, tests, installer test
+npm run check                    # lint, comment ratchet, typecheck, tests, installer test
 npm run fix                      # apply Biome fixes
 node --test test/guard.test.ts   # one test file
 ```

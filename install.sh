@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Install me-pi: link repo-owned policy and skills into live Pi/agent directories, then register packages.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd -P)"
@@ -12,7 +11,6 @@ if ! command -v pi >/dev/null 2>&1; then
   exit 1
 fi
 
-# Refuse a policy collision before creating directories or changing Pi/RTK state.
 POLICY_SOURCE="$REPO/GLOBAL_AGENTS.md"
 POLICY_DESTINATION="$PI_AGENT/AGENTS.md"
 if [ -e "$POLICY_DESTINATION" ] || [ -L "$POLICY_DESTINATION" ]; then
@@ -24,7 +22,6 @@ fi
 
 SKILLS_SOURCE="$REPO/skills"
 SKILLS_DESTINATION="$PI_AGENT/skills"
-# This checks literal destination paths only; Pi's loader remains authoritative for frontmatter-name collisions elsewhere.
 GLOBAL_SKILLS_DESTINATION="$HOME/.agents/skills"
 if [ -L "$SKILLS_DESTINATION" ]; then
   echo "✗ $SKILLS_DESTINATION is a link; refusing to add skill pointers through it." >&2
@@ -73,8 +70,6 @@ install_skill_pointer() {
   fi
 }
 
-# Pi's example directory: next to the resolved pi binary (fake/npm-global layout)
-# or inside the managed install's current release.
 find_pi_example() {
   local name="$1" pi_real candidate version
   local relative="examples/extensions/$name"
@@ -87,8 +82,6 @@ find_pi_example() {
   printf '%s\n' "$candidate"
 }
 
-# Copies a Pi example once; later runs never overwrite it (it may hold local edits) but report
-# when it differs from the installed Pi's example, e.g. after a Pi upgrade.
 install_pi_example() {
   local name="$1" destination="$PI_AGENT/extensions/$1" source
   source="$(find_pi_example "$name" || true)"
@@ -110,8 +103,6 @@ install_skill_pointer implement-me-pi
 install_skill_pointer ticket-readiness
 install_skill_pointer batch-chief
 
-# Register the root Pi package first. The old extensions-directory source has a
-# separate identity, so remove it only after the root registration succeeds.
 pi install "$REPO"
 configured_packages="$(pi list)"
 if printf '%s\n' "$configured_packages" | grep -Fq -- "$REPO/extensions"; then

@@ -1,9 +1,3 @@
-/**
- * Attempt ledger: interprets one worker attempt's Pi event records (tool capture, effect and stop provenance,
- * provider-retry correlation, usage and cost) into its RunResult. The caller owns the
- * process, timers, and abort signal; it feeds records here and asks the ledger to settle the result.
- */
-
 import {
 	type AttemptProvenance,
 	bashExitCode,
@@ -39,17 +33,14 @@ const WORKER_TOOL_LABELS = new Set([
 ]);
 
 export interface RunResult {
-	/** The model and thinking this run was started with (the model id Pi reports may lack the provider). */
 	requested: { model?: string; thinking: string };
 	web: boolean;
-	/** With `output: true`: the worker's own fresh directory, and the files it holds after the run. */
 	outDir?: string;
 	files?: string[];
 	model?: string;
 	output: string;
 	failure?: string;
 	failureClass?: FailureClass;
-	/** Failures of earlier attempts that were retried on the same model as infra failures. */
 	infraRetries?: string[];
 	provenance?: AttemptProvenance[];
 	toolCallCount?: number;
@@ -71,7 +62,6 @@ export function classifyProviderError(message: string | undefined): FailureClass
 	return INFRA_FAILURE.test(message) ? "infra" : "model/task";
 }
 
-/** Adds numeric fields of a Pi usage object (including nested `cost`) into `total`. */
 export function addUsage(total: Record<string, any>, usage: Record<string, any> | undefined) {
 	for (const [key, value] of Object.entries(usage ?? {})) {
 		if (typeof value === "number") total[key] = (total[key] ?? 0) + value;
@@ -83,13 +73,8 @@ export function addUsage(total: Record<string, any>, usage: Record<string, any> 
 }
 
 export interface AttemptBudget {
-	/** The role's configured time limit, named in the timeout message; retries keep `hardDeadline`, so time left shrinks. */
 	limitSecs: number;
 	hardDeadline: number;
-	/**
-	 * The configured cost cap, named in the cost-cap message; retries lower `hardCostCapUsd` by what was spent.
-	 * null cost fields mean the cost cap is off: no cost fact or stop.
-	 */
 	limitCostUsd: number | null;
 	hardCostCapUsd: number | null;
 	toolDeadline: number;
@@ -97,7 +82,6 @@ export interface AttemptBudget {
 	toolCalls: number | null;
 }
 
-/** Whether `cost` reached `cap`; a null cap (cost cap off) is never reached. */
 const reached = (cost: number, cap: number | null): boolean => cap !== null && cost >= cap;
 
 function toolLabel(name: string): string {
@@ -117,25 +101,17 @@ export interface AttemptLedgerOptions {
 	onProgress: (r: RunResult) => void;
 }
 
-/**
- * One attempt's interpretation of Pi events. Records are handled synchronously in arrival order; a hard cost cap
- * reached while handling one calls the attached kill before `record` returns.
- */
 export interface AttemptLedger {
 	readonly result: RunResult;
 	readonly provenance: AttemptProvenance;
-	/** How the ledger stops the worker; without one (no pid), `stop` does nothing. */
 	attach(kill: (() => void) | undefined): void;
 	record(event: any): void;
 	malformed(): void;
 	stderr(chunk: string): void;
 	killFailure(failure: string): void;
 	parentFact(cause: StopFact["cause"], resource: StopResource, effect?: StopFact["effect"]): StopFact;
-	/** Stops the worker once, unless the attempt already stopped or finished. */
 	stop(reason: string, fact?: StopFact): void;
-	/** Flushes unclosed calls, unknown effects, and pending progress; later stops are ignored (records are not guarded, as before). */
 	close(): void;
-	/** Derives the failure and its class from the exit and the events seen; call after `close`. */
 	settle(code: number | null, problem?: string): RunResult;
 }
 
@@ -251,8 +227,6 @@ export function createAttemptLedger({
 			provenance.complete = false;
 			return;
 		}
-		// Pi's update event proves only that a tool reported partial output, not whether its side effects
-		// completed or partially occurred. Keep the effect unknown unless its final owner boundary says otherwise.
 		calls[0].partialResultObserved = true;
 	};
 	const endToolEffect = (event: EventRecord) => {
@@ -444,7 +418,6 @@ export function createAttemptLedger({
 				resource: "provider",
 				effect: "unknown",
 			});
-			// A budget already spent when Pi classifies a retry is retained as a stop fact, so the attempt is not replayed.
 			const now = Date.now();
 			if (now >= budget.hardDeadline) retainParentFact("hard-timeout", "hard-time");
 			if (now >= budget.toolDeadline) retainParentFact("wrap-up-limit", "tool-time");
@@ -462,7 +435,6 @@ export function createAttemptLedger({
 		if (typeof msg.model === "string") result.model = msg.model;
 		const text = (Array.isArray(msg.content) ? msg.content : []).filter((p: any) => p?.type === "text");
 		if (text.length) result.output = text.map((p: any) => p.text).join("\n");
-		// Only the latest reply decides: Pi may retry after a transient error and then answer.
 		lastStopReason = msg.stopReason;
 		latestAssistantError =
 			msg.stopReason === "error" &&
@@ -474,8 +446,6 @@ export function createAttemptLedger({
 		providerErrorClass = msg.stopReason === "error" ? classifyProviderError(msg.errorMessage) : undefined;
 		const bad = ["error", "aborted", "length"].includes(msg.stopReason);
 		result.failure = bad ? msg.errorMessage || `model stopped: ${msg.stopReason}` : undefined;
-		// Keep a final "stop" reply even over cap. For continuing replies, retain every spent dimension before
-		// enforcing hard cost: stopping the child may prevent its later auto_retry_start event.
 		if (msg.stopReason !== "stop") {
 			const currentCost = costOf(result.usage);
 			if (reached(currentCost, budget.toolCostCapUsd)) retainParentFact("wrap-up-limit", "tool-cost");
@@ -502,14 +472,10 @@ export function createAttemptLedger({
 		clearProgressTimer();
 	};
 	const settle = (code: number | null, problem?: string): RunResult => {
-		// Derive the child's own tail before appending delegate diagnostics; appended text must not become the
-		// reported child failure when the worker crashes without a final answer.
 		const lastStderr = result.stderr.trim().split("\n").at(-1)?.slice(0, 300);
-		// A final answer ("stop") counts even if a stop or stray pipe holder came after it.
 		const answered = lastStopReason === "stop" && !result.failure && Boolean(result.output.trim());
 		if (problem) provenance.complete = false;
 		if (answered) {
-			// Kept for the details only: what happened after the answer was complete.
 			const after = [problem, stopped && `stopped: ${stopped}`, code !== 0 && `exit ${code}`].filter(Boolean);
 			if (after.length) result.stderr += `\ndelegate: after the final answer: ${after.join("; ")}`;
 		} else if (problem) result.failure = problem;
@@ -518,7 +484,6 @@ export function createAttemptLedger({
 		else if (code !== 0) result.failure = `exit ${code}: ${result.failure ?? (lastStderr || "no error message")}`;
 		else if (!result.failure)
 			result.failure = result.output.trim() ? "worker ended without a final answer" : "worker produced no answer";
-		// Our own stops (limits, cancellation) are never infra, whatever the provider said before them.
 		if (result.failure) result.failureClass = (!stopped && !problem && providerErrorClass) || "model/task";
 		return result;
 	};
@@ -545,10 +510,6 @@ export function createAttemptLedger({
 	};
 }
 
-/**
- * An infra failure is retried on the same model only when its attempt is fully accounted for and did nothing but
- * replay-safe reads; the only stop allowed is Pi's own exhausted retry. Any write, Bash call, or other stop keeps it.
- */
 export function infraRetryable(r: RunResult): boolean {
 	const last = r.provenance?.at(-1);
 	return (
@@ -560,7 +521,6 @@ export function infraRetryable(r: RunResult): boolean {
 	);
 }
 
-/** The latest attempt's result, with every attempt's provenance, usage, time, and tool history. */
 export function mergeAttempts(previous: RunResult, next: RunResult): RunResult {
 	const usage = {};
 	addUsage(usage, previous.usage);

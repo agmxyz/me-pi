@@ -5,8 +5,6 @@ import { join } from "node:path";
 import test, { mock } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 
-// The on/off choice is saved under the agent dir: keep HOME, TMPDIR and the agent dir in a temp dir,
-// never the real ~/.pi.
 const ROOT = mkdtempSync(join(tmpdir(), "steps-test-"));
 const AGENT_DIR = join(ROOT, "agent");
 process.env.HOME = ROOT;
@@ -17,7 +15,6 @@ const SETTINGS = join(AGENT_DIR, "steps.json");
 
 const { default: registerSteps } = await import("../extensions/steps.ts");
 
-// Register against a fake Pi; `show()` renders the widget as plain text. `branch` is the session's entries.
 function setup({ mode = "tui", branch = [] as any[] } = {}) {
 	let tool: any;
 	let widget: any;
@@ -78,10 +75,8 @@ function setup({ mode = "tui", branch = [] as any[] } = {}) {
 	};
 }
 
-// A `plan` tool result as it sits in session history.
 const planResult = (details: any) => ({ type: "message", message: { role: "toolResult", toolName: "plan", details } });
 
-// A fixed clock: `wait(ms)` moves time forward for the step timer.
 let now = 0;
 const wait = (ms: number) => {
 	now += ms;
@@ -300,7 +295,6 @@ test("a resumed plan stays hidden until the model picks it up, then resumes from
 test("restore ignores entries that are not plans and clamps done", async () => {
 	for (const [branch, expected] of [
 		[[planResult({ steps: ["A", "B", "C"], done: 1 }), planResult({ steps: "not a list" })], "✓ A\n● B · 0s\n○ C"],
-		// done past the end clamps to finished, and a finished plan clears at the next prompt.
 		[[planResult({ steps: ["A", "B"], done: 7 })], "(hidden)"],
 		[[planResult({ steps: ["X", "Y"] })], "● X · 0s\n○ Y"],
 	] as const) {
@@ -331,7 +325,6 @@ test("a plan call that starts a step leaves its heading in the transcript; any o
 	const s = setup();
 	const tool = s.tool();
 	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
-	/** The transcript lines of one `plan` call: its call line, then its result. */
 	const drawn = async (params: any) => {
 		const context = { state: {} as any, outputPad: 1, isError: false };
 		const result = await s.plan(params);

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Drive an interactive Pi for live tests: a throwaway one in detached tmux, or an existing herdr pane.
-# Targets: tmux:<session> (from `start`) or herdr:<pane-id>.
 set -euo pipefail
 
 usage() {
@@ -34,7 +32,6 @@ screen() {
   esac
 }
 
-# tmux cannot report Pi's state: settled means the screen stopped changing (the delegate widget ticks).
 settle() {
   local target="$1" last="" now stable=0 waited=0
   while [ "$waited" -lt "$TIMEOUT_S" ]; do
@@ -68,7 +65,6 @@ cmd_start() {
     shift; command="$(printf '%q ' "$@")"
   fi
   tm new-session -d -s "$session" -x 200 -y 60 -c "$cwd" "$command"
-  # A failed start prints no target, so nothing else could stop the session.
   trap "tm kill-session -t '$session' 2>/dev/null" EXIT
   local target="tmux:$session" waited=0
   until screen "$target" | grep -q 'ctrl+c/ctrl+d'; do
@@ -84,8 +80,6 @@ cmd_ask() {
   local target="$1" prompt="$2"
   case "$(backend "$target")" in
     herdr)
-      # A prompt sent while Pi is still reloading is dropped (agent_prompt_stalled): retry only that, once.
-      # Any other failure may have delivered the prompt, and a resend would pay for it twice.
       local out
       if ! out="$(herdr agent prompt "$(id "$target")" "$prompt" --wait --timeout $((TIMEOUT_S * 1000)) 2>&1)"; then
         [[ "$out" == *agent_prompt_stalled* ]] || { printf '%s\n' "$out" >&2; exit 1; }
@@ -102,7 +96,6 @@ cmd_cmd() {
   local target="$1" command="$2"
   send_line "$target" "$command"
   sleep 1
-  # Autocomplete can take the first Enter; a second one on an empty editor is harmless.
   case "$(backend "$target")" in
     tmux) tm send-keys -t "$(id "$target")" Enter ;;
     herdr) herdr pane send-keys "$(id "$target")" Enter ;;

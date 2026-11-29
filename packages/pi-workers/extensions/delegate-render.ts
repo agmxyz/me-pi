@@ -1,22 +1,14 @@
-/**
- * TUI rendering for delegate: call preview, live progress, and collapsed/expanded Markdown results.
- * The model never sees this; it gets the tool's text content. Every line is cut to the terminal width.
- */
-
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Box, type Component, Container, Markdown, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
 
-/** The emoji and phrase a running worker shows; picked once per worker so rerenders keep it. */
 export interface Persona {
 	emoji: string;
 	phrase: string;
 }
 
-/** The five Fitzpatrick skin-tone modifiers, light to dark. */
 export const SKIN_TONES = ["\u{1F3FB}", "\u{1F3FC}", "\u{1F3FD}", "\u{1F3FE}", "\u{1F3FF}"] as const;
 
-/** Scouts are elves; every other worker is a chef or a farmer. Each gets a random skin tone. */
 export function pickPersona(role: string, random: () => number = Math.random): Persona {
 	const pick = <T>(items: readonly T[]): T => items[Math.min(items.length - 1, Math.floor(random() * items.length))];
 	const tone = pick(SKIN_TONES);
@@ -27,7 +19,6 @@ export function pickPersona(role: string, random: () => number = Math.random): P
 	]);
 }
 
-// Views from older sessions carry no persona.
 const DEFAULT_PERSONA: Persona = { emoji: "🧑‍🍳", phrase: "" };
 
 export interface RunView {
@@ -37,7 +28,6 @@ export interface RunView {
 	web: boolean;
 	done: boolean;
 	failure?: string;
-	/** Set when round 2 failed and the round-1 answer is shown instead. */
 	round2Failure?: string;
 	turns: number;
 	cost: number;
@@ -53,13 +43,10 @@ export interface DelegateView {
 	stage: "Workers" | "Rebuttal" | "Done";
 	web: boolean;
 	runs: RunView[];
-	/** Totals and notes (round-1 file, skipped rebuttal) under the final result. */
 	footer?: string;
 }
 
-/** Safe, prompt-independent details for one active worker in the main-session widget. */
 export interface ActivityWidgetRow {
-	/** Background job id (bg3), the handle /delegate cancel takes; absent when no cancellable job exists yet. */
 	job?: string;
 	worker: number;
 	workerCount: number;
@@ -78,7 +65,6 @@ const stripWidgetControls = (value: string) =>
 		.replace(/\s+/g, " ")
 		.trim();
 
-/** A compact, prompt-free activity panel; its caller supplies only sanitized worker metadata. */
 export function activityWidget(rows: () => readonly ActivityWidgetRow[], theme: Theme): Component {
 	return {
 		render(width: number): string[] {
@@ -126,7 +112,6 @@ class Lines implements Component {
 		this.ellipsis = ellipsis;
 	}
 	render(width: number): string[] {
-		// A line break inside a line has no width but still moves the cursor: flatten it first.
 		return this.lines.map((line) =>
 			truncateToWidth(line.replace(/[\r\n\t]/g, " "), Math.max(1, width), this.ellipsis ?? "..."),
 		);
@@ -134,7 +119,6 @@ class Lines implements Component {
 	invalidate(): void {}
 }
 
-/** `anthropic/claude-haiku-5-5` as `claude-haiku-5-5`. */
 export const shortModel = (model: string) => model.split("/").pop() ?? model;
 const firstLine = (text: string) =>
 	text
@@ -142,7 +126,6 @@ const firstLine = (text: string) =>
 		.map((l) => l.trim())
 		.find((l) => l && !l.startsWith("```")) ?? "";
 const FALLBACK_LINES = 5;
-// A collapsed preview is plain text: drop bold and code marks and a heading's leading #s.
 const plainPreview = (text: string) =>
 	firstLine(text)
 		.replace(/\*\*|`/g, "")
@@ -153,7 +136,6 @@ function icon(run: RunView, fg: Fg): string {
 	return run.failure || run.round2Failure ? fg("error", "✗") : fg("success", "✓");
 }
 
-/** `✓ haiku-5-5 @low web $0.0017 6s`, plus the file count with `output`. */
 function runHeader(run: RunView, fg: Fg): string {
 	const web = run.web ? " web" : "";
 	const files = run.files ? ` · ${run.files.length} file${run.files.length === 1 ? "" : "s"}` : "";
@@ -167,7 +149,6 @@ function problem(run: RunView): string | undefined {
 	return undefined;
 }
 
-/** Live progress, one line per run; also the plain text that non-TUI modes show. */
 export function progressLines(view: DelegateView, fg: Fg = plain, expanded = false): string[] {
 	const header = fg("toolTitle", view.stage) + (view.web ? fg("muted", " [web]") : "");
 	const runs = view.runs.flatMap((r) => {
@@ -198,12 +179,6 @@ export function renderCall(args: any, theme: Theme, context?: RenderStatus): Com
 	return new Lines([line], ellipsis);
 }
 
-/**
- * A background job's answer, delivered as a `delegate` custom message: collapsed, one line naming the job plus the
- * collapsed result (one line per run) and the answer's BLOCKED lines, which need the reader; expanded, the full
- * result. A view-less handback (an error path) shows its first lines and then the BLOCKED lines, so one may show twice.
- * Indented by `outputPad`, like a tool result; Pi's custom message component adds the blank line above.
- */
 export function renderHandback(
 	text: string,
 	details: any,
@@ -213,7 +188,6 @@ export function renderHandback(
 ): Component {
 	const fg: Fg = theme.fg.bind(theme);
 	const [head = "", ...rest] = text.split("\n");
-	// Sessions from before `details.job` existed carry the job only in the content's first line.
 	const old = /^Background delegate job (\S+?)( failed)?:$/.exec(head);
 	const job = typeof details?.job === "string" ? details.job : old?.[1];
 	const failed = typeof details?.failed === "boolean" ? details.failed : Boolean(old?.[2]);
@@ -234,7 +208,6 @@ export function renderHandback(
 			: [];
 		box.addChild(new Lines([...blocked.kept.map((l) => fg("warning", l)), ...more]));
 	}
-	// Pi's box keeps its padding on a terminal narrower than both sides of it: cut what it draws to the width.
 	return {
 		render: (width) => box.render(width).map((line) => truncateToWidth(line, Math.max(1, width), "...")),
 		invalidate: () => box.invalidate(),
@@ -251,7 +224,6 @@ export function renderResult(
 	const ellipsis = truncationEllipsis(theme, context);
 	const view: DelegateView | undefined = result.details?.view;
 	if (!view) {
-		// Calls without a view: show wrapped text, capped to FALLBACK_LINES when collapsed.
 		const lines = result.content
 			.map((c) => c.text ?? "")
 			.join("\n")

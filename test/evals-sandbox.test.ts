@@ -23,7 +23,6 @@ const ID = {
 	GIT_CONFIG_NOSYSTEM: "1",
 };
 
-/** A temp me-pi-shaped repo, plus a fake real home whose `.pi/agent/auth.json` must never be linked. */
 function fixture(t: any) {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "evals-sandbox-")));
 	const saved = {
@@ -68,7 +67,6 @@ function fixture(t: any) {
 		root: dir,
 		...over,
 	});
-	// The sandbox TMPDIR lives under /tmp, outside the fixture dir: every sandbox made is removed after the test.
 	const made: Sandbox[] = [];
 	t.after(() => {
 		for (const s of made) removeSandbox(s);
@@ -96,10 +94,8 @@ test("a full-rig sandbox loads me-pi from a remote-less clone and keeps every pa
 	for (const p of [s.home, s.src]) assert.ok(p.startsWith(`${s.root}/`), p);
 	assert.equal(execFileSync("git", ["-C", s.src, "remote"], { encoding: "utf8" }).trim(), "");
 	assert.equal(s.commit, execFileSync("git", ["-C", f.repo, "rev-parse", "main"], { encoding: "utf8" }).trim());
-	// The synthetic suite's oracle is deleted from the clone Pi loads; the rest of evals stays.
 	assert.ok(!existsSync(join(s.src, "evals", "synth")));
 	assert.ok(existsSync(join(s.src, "evals", "keep.ts")));
-	// Nor can it be read back from git: the copy is one commit with no history and no object of the source repo.
 	const inSrc = (...args: string[]) => execFileSync("git", ["-C", s.src, ...args], { encoding: "utf8" }).trim();
 	assert.equal(inSrc("rev-list", "--all", "--count"), "1");
 	assert.equal(inSrc("status", "--porcelain"), "");

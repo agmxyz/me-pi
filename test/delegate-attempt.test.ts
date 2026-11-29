@@ -7,8 +7,6 @@ const { createAttemptLedger, infraRetryable, mergeAttempts } = await import(
 );
 const { TOOL_PROVENANCE_DETAIL_KEY } = await import("../packages/pi-workers/extensions/delegate-provenance.ts");
 
-// Array-fed ledger tests: synthetic Pi event records mirroring the fake-pi provenance modes in the harness.
-
 const MODEL = "anthropic/claude-test";
 const FAR = Date.now() + 3_600_000;
 const BUDGET = {

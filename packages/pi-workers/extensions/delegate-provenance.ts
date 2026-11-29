@@ -23,9 +23,6 @@ export type StopResource =
 export type EffectState = "not-started" | "denied" | "completed" | "partial" | "unknown";
 export type StopOwner = "delegate-parent" | "delegate-worker" | "guard" | "pi-runtime";
 
-/** Small owner-emitted stop fact. Cause is intentionally independent from the exhausted resource.
- * A correlated parent-owned Bash `tool-failure/completed` records a reported ordinary command exit; it never implies replay safety.
- */
 export interface StopFact {
 	owner: StopOwner;
 	jobId: string;
@@ -36,7 +33,6 @@ export interface StopFact {
 	effect: EffectState;
 }
 
-/** Outcome of one tool call. `completed` records the reported tool termination; only explicitly safe reads are replay-safe. */
 export interface ToolEffectFact {
 	owner: "pi-runtime";
 	jobId: string;
@@ -45,11 +41,9 @@ export interface ToolEffectFact {
 	toolName: string;
 	effect: EffectState;
 	replaySafe: boolean;
-	/** Pi observed partial tool output; this does not classify side effects. */
 	partialResultObserved?: true;
 }
 
-/** Pi's structured auto_retry_start is the only available generic transient-provider verdict. */
 export interface ProviderRetryFact {
 	owner: "pi-runtime";
 	jobId: string;
@@ -70,7 +64,6 @@ export interface AttemptProvenance {
 	providerRetry?: ProviderRetryFact;
 }
 
-/** Stored in tool-execution-end result details by the owning worker extension. */
 export const TOOL_PROVENANCE_DETAIL_KEY = "__mePiDelegateProvenance";
 
 export function isStopFact(value: unknown): value is StopFact {
@@ -125,13 +118,8 @@ export function isProviderRetryFact(value: unknown): value is ProviderRetryFact 
 	);
 }
 
-/**
- * What a provider error says about the failure, never about effects: `infra` (provider HTTP/transport trouble),
- * `account` (quota, key, or billing limit; retrying cannot help), or `model/task`.
- */
 export type FailureClass = "infra" | "account" | "model/task";
 
-/** Names an infra or account failure and any same-model retries; a model/task failure needs no extra line. */
 export function failureClassLine(r: { failureClass?: FailureClass; infraRetries?: string[] }): string {
 	const retries = r.infraRetries?.length ?? 0;
 	const retried = retries ? `; retried ${retries}× on the same model` : "";
@@ -152,7 +140,6 @@ export function eventField(record: EventRecord | undefined, key: string): { pres
 	return { present: true, value: record[key] };
 }
 
-// Only the canonical status authorizes completion; known aliases can veto it, never replace it.
 export function bashStatuses(resultValue: unknown): { exitCode?: number; diagnostics: string[] } {
 	const result = eventRecord(resultValue);
 	const structured = eventRecord(result?.structuredContent);
@@ -179,7 +166,6 @@ export function bashStatuses(resultValue: unknown): { exitCode?: number; diagnos
 			.map(([name, field]) => {
 				const value = field.value;
 				if (typeof value === "number") return `${name}=${value}`;
-				// Only short numeric strings are useful status evidence; never serialize arbitrary metadata.
 				if (typeof value === "string")
 					return `${name}=string:${value.length <= 3 && /^\d+$/.test(value) ? value : "[REDACTED]"}`;
 				if (typeof value === "boolean" || value === null) return `${name}=${String(value)}`;
@@ -201,14 +187,11 @@ export function toolResultText(result: EventRecord | undefined): string | undefi
 	return text.length ? text.join("\n") : undefined;
 }
 
-// Read-only tools: a call, even a failed one, has no side effects.
 export const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "Skill"]);
 
-// Pi's edit tool throws these before it writes the file (core/tools/edit.js and edit-diff.js).
 const EDIT_REJECTED_BEFORE_WRITE =
 	/^(?:Could not find (?:the exact text|edits\[\d+\]) in |Found \d+ occurrences of |(?:edits\[\d+\]\.)?oldText must not be empty in |No changes made to |edits\[\d+\] and edits\[\d+\] overlap in |Could not edit file: |Edit tool input is invalid\.)/;
 
-/** A failed read-only tool call, or an edit its tool rejected before writing, had no effect. */
 export function failedWithoutEffect(toolName: string, result: unknown): boolean {
 	if (READ_ONLY_TOOLS.has(toolName)) return true;
 	return toolName === "edit" && EDIT_REJECTED_BEFORE_WRITE.test(toolResultText(eventRecord(result)) ?? "");
