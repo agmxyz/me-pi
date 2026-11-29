@@ -386,6 +386,12 @@ test("a failing setup names its output file and quotes its bounded tail", () => 
 	assert.ok(result.out.length < 2200);
 });
 
+test("the setup guide documents this repo's setup command and that it must be safe to run twice", () => {
+	const guide = readFileSync(join(import.meta.dirname, "../docs/setup.md"), "utf8");
+	assert.ok(guide.includes(`ln -s \\"$CHIEF_MAIN_CHECKOUT/node_modules\\" node_modules`));
+	assert.match(guide, /must be safe to run twice/);
+});
+
 test("the chief skill leaves its config to the user", () => {
 	const skill = readFileSync(join(import.meta.dirname, "../skills/chief/SKILL.md"), "utf8");
 	assert.match(skill, /The config is the user's; never write it\./);
