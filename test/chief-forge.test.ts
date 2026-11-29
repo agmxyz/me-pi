@@ -101,7 +101,7 @@ test("commit status contexts are retained as checks", () => {
 
 test("a GitHub remote named upstream is recognised", () => {
 	const forge = githubForge((cmd, args) => {
-		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "upstream\n", stderr: "" };
+		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin\nupstream\n", stderr: "" };
 		if (cmd === "git" && args.at(-1) === "remote.origin.url") return { code: 1, stdout: "", stderr: "" };
 		if (cmd === "git") return { code: 0, stdout: "https://github.com/agmxyz/me-pi.git", stderr: "" };
 		return ok({ default_branch: "main" });
@@ -125,5 +125,10 @@ test("an expected status context is pending", () => {
 			? { code: 0, stdout: args[0] === "remote" ? "origin" : "git@github.com:agmxyz/me-pi.git", stderr: "" }
 			: ok({ ...pr, statusCheckRollup: [{ __typename: "StatusContext", context: "ci", state: "EXPECTED" }] }),
 	);
-	assert.equal(forge.pullRequest("/repo", 210)?.checks[0].status, "PENDING");
+	assert.deepEqual(forge.pullRequest("/repo", 210)?.checks[0], {
+		name: "ci",
+		status: "PENDING",
+		conclusion: null,
+		attempt: null,
+	});
 });
