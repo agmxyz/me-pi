@@ -7633,3 +7633,29 @@ test("status leaves a merge intent created during its forge read to the next sta
 	assert.match(r.run("status").out, /^t: MERGED /m);
 	assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
 });
+
+test("status does not finalise a hand merge whose head lacks the run's last commit", { timeout: 5000 }, (t) => {
+	const r = reportedForGate();
+	assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+	const owner = { pid: 987654, start: "fake start" };
+	appendFileSync(
+		join(r.state, "events.jsonl"),
+		`${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", task: "t", type: "run-started", run: 2, wrapper: owner, pi: owner })}\n`,
+	);
+	const exec = r.runner.exec;
+	r.runner.exec = (cmd, args, opts) =>
+		cmd === "ps" && args.includes("pgid=")
+			? { code: 0, stdout: "987654 987654 1 S fake start\n", stderr: "" }
+			: exec(cmd, args, opts);
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
+	assert.match(r.run("status").out, /hand merge observed into main/);
+	r.runner.exec = exec;
+	r.gitIn(r.checkout, "commit", "-q", "--allow-empty", "-m", "later change");
+	const later = r.gitIn(r.checkout, "rev-parse", "HEAD");
+	completePrRun(r, 2, "DONE");
+	const status = r.run("status");
+	t.diagnostic(status.out);
+	assert.match(status.out, /^t: REPORTED /m);
+	assert.ok(status.out.includes(`PR #42: merged at ${r.head}, not at the task's last commit ${later}; not recorded`));
+	assert.equal(r.events().filter((e) => e.type === "merged").length, 0);
+});

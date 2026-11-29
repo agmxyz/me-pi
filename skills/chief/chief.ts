@@ -2856,10 +2856,12 @@ function recordHandMerge(
 		const hand = { pr: number, base: pr.base, onTaskBase: pr.base === current.pr!.base };
 		if (DEFER_HAND_MERGE.includes(current.state))
 			return current.observedMerge ? undefined : { type: "hand-merge-observed", task: task.id, mergeCommit, hand };
-		if (!IDLE.includes(current.state)) return undefined;
+		if (!IDLE.includes(current.state) || lastCommit(current) !== pr.head) return undefined;
 		return { type: "merged", task: task.id, intentId: current.mergeIntent?.id, mergeCommit, hand };
 	}).get(task.id)!;
 }
+
+const lastCommit = (task: Task) => task.left?.commit ?? task.gated?.head;
 
 function handMergeLine(hand: HandMerge, outcome = "merged"): string {
 	return `PR #${hand.pr}: ${outcome} into ${hand.base}${hand.onTaskBase ? "" : " (not the task's base)"}`;
@@ -2902,6 +2904,12 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 	if (remote?.pr.state === "MERGED" && !FINISHED.includes(task.state)) {
 		task = recordHandMerge(dir, runner, by, task, remote);
 		if (task.handMerge) return { task, line: handMergeLine(task.handMerge) };
+		const last = lastCommit(task);
+		if (IDLE.includes(task.state) && remote.pr.mergeCommit && last && last !== remote.pr.head)
+			return {
+				task,
+				line: `PR #${remote.number}: merged at ${remote.pr.head}, not at the task's last commit ${last}; not recorded`,
+			};
 		if (task.observedMerge) return { task, line: handMergeLine(task.observedMerge, "hand merge observed") };
 		return { task, line: `PR #${remote.number}: merge outcome unknown` };
 	}
