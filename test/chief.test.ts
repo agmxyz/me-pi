@@ -19,8 +19,9 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
+import { classify } from "../packages/pi-workers/extensions/guard.ts";
 import { main, type Result, type Runner, systemRunner, wrap } from "../skills/chief/chief.ts";
-import { ForgeUnavailable } from "../skills/chief/forge.ts";
+import { ForgeUnavailable, githubForge } from "../skills/chief/forge.ts";
 
 test("a chief files a pending request without creating an approval", () => {
 	const f = fixture();
@@ -530,7 +531,12 @@ function fixture() {
 	const ignored = new Map<string, string[]>();
 	const failing: { add?: string; remove?: string; ignored?: string } = {};
 	const runner: Runner = {
-		forge: { branchRules: () => null, defaultBranch: () => null, pullRequest: () => null },
+		forge: {
+			...githubForge(systemRunner.exec),
+			branchRules: () => null,
+			defaultBranch: () => null,
+			pullRequest: () => null,
+		},
 		startWrapper(dir, task, run, checkout) {
 			wrappers.push({ dir, task, run, checkout });
 			procs.set(4242, { pgid: 4242, start: START });
@@ -5837,6 +5843,7 @@ for (const stage of ["add", "launch"] as const) {
 			const f = fixture();
 			let calls = 0;
 			f.runner.forge = {
+				...githubForge(systemRunner.exec),
 				defaultBranch: () => null,
 				pullRequest: () => null,
 				branchRules: () => {
@@ -5864,6 +5871,7 @@ test("in-place launch refuses when the branch changes after the forge read", () 
 	const f = fixture();
 	assert.equal(f.run("add", "t", "--landing", "in-place", "--brief", f.brief).code, 0);
 	f.runner.forge = {
+		...githubForge(systemRunner.exec),
 		defaultBranch: () => null,
 		pullRequest: () => null,
 		branchRules: () => {
@@ -6165,6 +6173,7 @@ function remoteRepo(options: { remote?: boolean } = {}) {
 	const runner: Runner = {
 		...systemRunner,
 		forge: {
+			...githubForge(() => ({ code: 0, stdout: "https://github.com/agmxyz/me-pi.git\n", stderr: "" })),
 			defaultBranch: () => {
 				forgeCalls.push("defaultBranch");
 				return null;
@@ -6304,7 +6313,7 @@ test("pr landing: launch fetches and cuts the worktree from the remote's base, w
 	assert.deepEqual([launch.checkout, launch.as], [worktree, { branch: "t", commit: tip, tree: "" }]);
 	assert.ok(r.events().some((e) => e.type === "worktree-created"));
 	const contract = readFileSync(join(r.state, "tasks", "t", "contract.md"), "utf8");
-	assert.ok(contract.includes(`The landing is \`branch\`: your work is one or more commits on \`t\``));
+	assert.ok(contract.includes("The landing is `pr`:"));
 	assert.ok(contract.includes(`from \`${tip}\``));
 	assert.match(r.run("status").out, new RegExp(`^ {2}worktree ${worktree}, on branch t made from ${tip}$`, "m"));
 });
@@ -6378,7 +6387,7 @@ test("pr landing: accept is refused on a pr task, and records nothing", () => {
 	const before = readFileSync(join(r.state, "events.jsonl"), "utf8");
 	assert.deepEqual(r.run("accept", "t"), {
 		code: 1,
-		out: "refused: task t has landing pr, which accept does not end: PR delivery is not built yet, so the task stays REPORTED",
+		out: "refused: task t has landing pr, which accept does not end, so the task stays REPORTED",
 	});
 	assert.equal(readFileSync(join(r.state, "events.jsonl"), "utf8"), before);
 	assert.match(r.run("status").out, /^t: REPORTED \(landing pr, run 1\)\n {2}base main, head branch t, no issues$/m);
@@ -6453,6 +6462,174 @@ test("pr landing: a launch that cannot read or fetch the remote makes no worktre
 	r.runner.exec = exec;
 	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
 	assert.equal(existsSync(join(`${r.repo}.worktrees`, "t")), true);
+});
+
+function prContract(r: ReturnType<typeof remoteRepo>) {
+	return readFileSync(join(r.state, "tasks/t/contract.md"), "utf8");
+}
+
+test("pr contract authorizes named delivery and defines the exact-head CI loop", { timeout: 5000 }, () => {
+	const r = remoteRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--issue", "219", "--issue", "220").code, 0);
+	writeFileSync(join(r.state, "config.json"), '{"ciFixCap":5}');
+	const launched = r.run("launch", "t", "--model", "m");
+	assert.equal(launched.code, 0, launched.out);
+	const contract = prContract(r);
+	for (const line of [
+		"`git push -u origin t`",
+		'`gh pr create --repo agmxyz/me-pi --base main --head t --title "$title" --body-file "$body"`',
+		"The title follows the repo's commit convention",
+		"Closes #219\nCloses #220",
+		"No approval is needed for this push or pull request",
+		"up to 5 CI fixes per run",
+		"once per head commit, whatever the reason",
+		"Its first line is exactly `DONE`, `BLOCKED` or `RED`.",
+		"five minutes",
+		"exact head commit",
+		"`git merge --no-edit FETCH_HEAD`",
+	])
+		assert.ok(contract.includes(line), line);
+	assert.match(r.run("status").out, /^ciFixCap: 5$/m);
+});
+
+test("pr launch refuses a missing delivery adapter before creating a worktree", { timeout: 5000 }, () => {
+	const r = remoteRepo();
+	assert.ok(r.runner.forge);
+	r.runner.forge.deliveryCommands = () => null;
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	const launched = r.run("launch", "t", "--model", "m");
+	assert.match(launched.out, /no pull request delivery adapter for origin/);
+	assert.equal(launched.code, 1);
+	assert.equal(existsSync(join(`${r.repo}.worktrees`, "t")), false);
+	assert.equal(existsSync(join(r.state, "tasks/t/contract.md")), false);
+});
+
+test("pr contract uses the adapter commands and part-of lines for a non-default base", { timeout: 5000 }, () => {
+	const r = remoteRepo();
+	r.advance("spec", "spec base");
+	assert.ok(r.runner.forge);
+	Object.assign(r.runner.forge, {
+		deliveryCommands: () => ({
+			open: "forge open",
+			find: "forge find",
+			head: "forge head",
+			checks: "forge checks",
+			wait: "forge wait",
+			runs: "forge runs",
+			jobs: "forge jobs",
+			rerun: "forge rerun",
+		}),
+	});
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief, "--issue", "219").code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	const contract = prContract(r);
+	for (const command of ["open", "find", "head", "checks", "wait", "runs", "jobs", "rerun"])
+		assert.ok(contract.includes(`\`forge ${command}\``));
+	assert.doesNotMatch(contract, /gh pr|Closes #219/);
+	assert.match(contract, /^Part of #219$/m);
+	assert.match(contract, /up to 3 CI fixes per run/);
+	assert.doesNotMatch(r.run("status").out, /ciFixCap/);
+});
+
+function completePrRun(r: ReturnType<typeof remoteRepo>, run: number, report: string) {
+	const at = "2026-11-27T10:00:00.000Z";
+	const worktree = join(`${r.repo}.worktrees`, "t");
+	const runDir = join(r.state, `tasks/t/runs/${run}`);
+	const found = { branch: "t", commit: r.gitIn(worktree, "rev-parse", "HEAD"), tree: "" };
+	const event = {
+		at,
+		task: "t",
+		type: "run-started",
+		run,
+		wrapper: { pid: 1, start: "x" },
+		pi: { pid: 2, start: "y" },
+	};
+	appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(event)}\n`);
+	writeFileSync(join(runDir, "stream.jsonl"), SETTLED.map((e) => JSON.stringify(e)).join("\n"));
+	writeFileSync(join(runDir, "stderr.log"), "");
+	writeFileSync(join(runDir, "checkout.json"), JSON.stringify(found));
+	writeFileSync(join(runDir, "report.md"), `${report}\nCI attempts\n`);
+	writeFileSync(join(runDir, "exit"), "0\n");
+	assert.equal(r.run("reconcile").code, 0);
+}
+
+function launchedPr() {
+	const r = remoteRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	return r;
+}
+
+test("a RED pr report records FAILED(ci) and the round continues its session", { timeout: 5000 }, () => {
+	const r = launchedPr();
+	completePrRun(r, 1, "RED");
+	assert.match(r.run("status").out, /^t: FAILED\(ci\) \(landing pr, run 1\)/m);
+	assert.equal(r.run("round", "t").code, 0);
+	assert.equal(
+		r.events().find((e) => e.type === "round").session,
+		r.events().find((e) => e.type === "launch").session,
+	);
+	assert.match(prContract(r), /This run continues your session/);
+});
+
+test("consecutive RED pr reports require the user's lift, but DONE resets the count", { timeout: 5000 }, () => {
+	for (const reports of [
+		["RED", "RED"],
+		["RED", "DONE", "RED"],
+	]) {
+		const r = launchedPr();
+		const message = join(r.dir, "message");
+		writeFileSync(message, "Check the result again.\n");
+		for (const [i, report] of reports.entries()) {
+			if (i > 0) assert.equal(r.run("round", "t", "--message", message).code, 0);
+			completePrRun(r, i + 1, report);
+			assert.match(r.run("status").out, report === "RED" ? /FAILED\(ci\)/ : /REPORTED/);
+		}
+		const next = r.run("round", "t");
+		if (reports.length === 2) {
+			assert.equal(next.code, 1);
+			assert.match(next.out, /FAILED 2 runs in a row: a further round waits until the user lifts the cap/);
+		} else assert.equal(next.code, 0, next.out);
+	}
+});
+
+test("none, in-place and branch retain their landing instructions and two report lines", { timeout: 5000 }, () => {
+	for (const landing of ["none", "in-place", "branch"]) {
+		const f = fixture();
+		assert.equal(f.run("add", "t", "--landing", landing, "--brief", f.brief).code, 0);
+		const launched = f.run("launch", "t", "--model", "m");
+		assert.equal(launched.code, 0, launched.out);
+		const contract = readFileSync(join(f.state, "tasks/t/contract.md"), "utf8");
+		assert.ok(contract.includes(`The landing is \`${landing}\`:`));
+		assert.match(contract, /Its first line is exactly `DONE` or `BLOCKED`\./);
+		assert.doesNotMatch(contract, /git push|gh pr|report RED/);
+	}
+});
+
+test("guard allows the unattended pr contract's named push and pull request commands", { timeout: 5000 }, () => {
+	const contract = prContract(launchedPr());
+	for (const prefix of ["git push", "gh pr create"]) {
+		const command = [...contract.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]).find((line) => line.startsWith(prefix));
+		assert.ok(command, prefix);
+		assert.equal(
+			classify(command, () => "t", { historyRewrites: false }),
+			undefined,
+			command,
+		);
+	}
+});
+
+test("guard still flags protected, forced and target-unknown pushes for an unattended coordinator", () => {
+	for (const [command, verdict] of [
+		["git push origin main", "push to main/master"],
+		["git push --force origin t", "force push"],
+		["cd elsewhere && git push", "push after changing directory or branch (target unknown)"],
+	])
+		assert.equal(
+			classify(command, () => "t", { historyRewrites: false }),
+			verdict,
+			command,
+		);
 });
 
 const checkedRequest = (f: ReturnType<typeof fixture>, ...extra: string[]) =>
