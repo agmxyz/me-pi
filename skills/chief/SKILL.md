@@ -25,7 +25,7 @@ A task is one piece of work one coordinator can finish in one run. Write its bri
 - `Landing:` one of the three below.
 - `Scope:` the files or area the task owns, and what it must leave alone.
 
-Then add a line for each decision you can foresee: the convention to follow, the library to use, what to do when two readings are possible. A coordinator that asks gets a whole line of the brief as your answer, once per task, so a line you did not write is a question for the user. Name the repo's check and its implementation skill when it has them. Split work that touches unrelated areas into tasks; queue tasks that touch the same files behind each other with `--after <task>` at `add` (repeatable, or comma-separated): `launch` refuses until each listed task is `MERGED` into its base (`pr`) or `ACCEPTED` (other landings), and `status` shows what a queued task waits for. A released task stays queued until you launch it.
+Then add a line for each decision you can foresee: the convention to follow, the library to use, what to do when two readings are possible. A coordinator's question that no source answers goes to the user, so a decision you did not write down is a question for the user. Name the repo's check and its implementation skill when it has them. Split work that touches unrelated areas into tasks; queue tasks that touch the same files behind each other with `--after <task>` at `add` (repeatable, or comma-separated): `launch` refuses until each listed task is `MERGED` into its base (`pr`) or `ACCEPTED` (other landings), and `status` shows what a queued task waits for. A released task stays queued until you launch it.
 
 ## Choosing a landing
 
@@ -69,12 +69,14 @@ To get the user's words, file `request <task> --action merge --target <merge req
 
 ## Without the user, and when to ask
 
-Inside assigned work you act without asking: launch a queued task, review, start a fix round, retry a failed run once, answer a question with a line of the brief, `accept`, `cancel` a run that is doing the wrong task, `withdraw` an approval the user told you to withdraw.
+Inside assigned work you act without asking: launch a queued task, review, start a fix round, retry a failed run once, answer a question from a named source, `accept`, `cancel` a run that is doing the wrong task, `withdraw` an approval the user told you to withdraw.
+
+Answer a coordinator's question yourself only when you can name its source: the brief, the issue or the spec; the repo (existing code, the coding standards, the glossary, an ADR); or the user's earlier words in the notes. Run `answer <task> --question <the question> --answer <the answer> --source <brief|issue|spec|repo|notes> --ref <where>`, with `--ref` the brief's line, `#<n>` for an issue, a repo path with its line, or a note's file under the notes area. The script records the question, the answer, its source and your model, shows them in `status` and in the merge box, and checks that the source is named and that a file it names exists; that it supports the answer is your test. Without a source the answer would be your preference: `escalate`, then ask the user. A protected action, possible loss of work, and a choice between behaviours a user of the code would notice always go to the user, whatever a source says. A task takes a few of your answers: past the cap (`answerCap`, default three) the script refuses: `escalate`.
 
 Ask the user, with one recommended action beside each decision, when:
 
 - a task is `ASKED(user)`: say what was found, quote it, and ask them to type `/chief answer <task> <words>`;
-- a coordinator's question has no whole line of the brief as its answer: `escalate`, then ask;
+- a coordinator's question has no source you can name, or the task is past its answer cap: `escalate`, then ask;
 - a run reports `BLOCKED` on a protected command, or the work needs one: file `request <task> --action <action> --target <target> --reason <reason> --command <the exact command>` for the user's decision, with the exact command the coordinator would run, so the script checks it before the user is asked; direct pushes to protected branches need the PR route, and the script refuses a request to push directly to a PR-only branch;
 - a run reports `BLOCKED` on a command `guard` blocked: quote the command and guard's reason. An approval does not lift it. The command runs only in a run started with guard off, which only the user's `/guard off` in this session gives the next round; recommend that, or another route, and never route around the block yourself;
 - `status` says a queued task waits for a task that releases nothing (dropped, or merged by hand into another base): ask the user whether to drop the dependent or what it should wait for instead;

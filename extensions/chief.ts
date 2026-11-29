@@ -28,7 +28,7 @@ import {
 	type GuardQuery,
 	type GuardState,
 } from "../packages/pi-workers/extensions/guard.ts";
-import { type Caller, main, runDirOf, type StateView, systemRunner } from "../skills/chief/chief.ts";
+import { answerLines, type Caller, main, runDirOf, type StateView, systemRunner } from "../skills/chief/chief.ts";
 import { readLastTool, sanitize, type ToolCall } from "./lib/pi-stream.ts";
 
 const KEY = "chief";
@@ -448,6 +448,15 @@ export function createChief({
 													`Head: ${display(request.merge.head)}`,
 													...request.merge.facts.map((fact) => display(fact)),
 													"What the chief decided on this task:",
+													...(current!.answers?.length
+														? answerLines(current!.answers, display).flatMap(
+																({ head, asked, answered }, i) => [
+																	`Answer ${i + 1} (${head})`,
+																	...(asked === undefined ? [] : [`Asked: ${asked}`]),
+																	`Answered: ${answered}`,
+																],
+															)
+														: ["No answer by the chief on this task."]),
 													"The chief's own words:",
 													`Review: ${display(request.merge.review)}`,
 													`Reason: ${display(request.reason)}`,

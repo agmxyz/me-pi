@@ -77,6 +77,25 @@ test("the chief skill re-reviews an unreviewed fix only when it touches code or 
 	assert.doesNotMatch(skill, /a fix or corrective commit that no reviewer checked/);
 });
 
+test("the chief skill answers a coordinator only from a named source, and sends the rest to the user", () => {
+	const asking = skill.slice(skill.indexOf("## Without the user, and when to ask")).split(/^## /m)[1];
+	assert.match(
+		asking,
+		/Answer a coordinator's question yourself only when you can name its source: the brief, the issue or the spec; the repo \(existing code, the coding standards, the glossary, an ADR\); or the user's earlier words in the notes/,
+	);
+	assert.match(
+		asking,
+		/`answer <task> --question <the question> --answer <the answer> --source <brief\|issue\|spec\|repo\|notes> --ref <where>`/,
+	);
+	assert.match(asking, /Without a source the answer would be your preference: `escalate`, then ask the user/);
+	assert.match(
+		asking,
+		/A protected action, possible loss of work, and a choice between behaviours a user of the code would notice always go to the user, whatever a source says/,
+	);
+	assert.match(asking, /past the cap \(`answerCap`, default three\) the script refuses: `escalate`/);
+	assert.doesNotMatch(skill, /whole line of the brief|line of the brief/);
+});
+
 test("the chief skill accepts a pr task without a forge adapter only after a round merges on the user's own words", () => {
 	assert.match(
 		reviewing,
