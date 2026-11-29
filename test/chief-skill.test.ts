@@ -56,7 +56,7 @@ const reviewing = skill.slice(skill.indexOf("## Reviewing a result")).split(/^##
 test("the chief skill accepts a run only on its check's quoted exit code", () => {
 	assert.match(
 		reviewing,
-		/In a repo with a check, accept only when the report quotes that check, run alone with no pipe, with its exit code and result line/,
+		/When the brief names the repo's check, accept only when the report quotes that check, run alone with no pipe, with its exit code and result line: without that exit code the check is not met/,
 	);
 });
 
