@@ -4,6 +4,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	CustomEditor,
+	DynamicBorder,
 	type ExtensionAPI,
 	type ExtensionUIContext,
 	type KeybindingsManager,
@@ -37,7 +38,9 @@ const INTERVAL = 5_000;
 
 const ACTIVITY = "chief-activity";
 const MAX_ROWS = 4;
-const BOX_ROWS = 5;
+const BOX_ROWS = 9;
+const FRAME_ROWS = 4;
+const APPROVE_KEY = "ctrl+alt+a";
 const QUIET_MS = 60_000;
 const REDRAW_MS = 120;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -119,22 +122,36 @@ export function activityRow(task: Pick<StateView["tasks"][number], "id" | "run">
 	return [`${glyph} ${sanitize(task.id, 40)}  run ${task.run}`, since, tool, quiet].filter(Boolean).join(" · ");
 }
 
-function tally(tasks: StateView["tasks"]): [string, number][] {
+const FINISHED = ["ACCEPTED", "DROPPED"];
+
+const UNFINISHED: Record<string, string> = {
+	LAUNCHING: "running",
+	RUNNING: "running",
+	STOPPING: "stopping",
+	"ASKED(user)": "waiting on you",
+	"ASKED(chief)": "waiting on the chief",
+	ATTACHED: "attached",
+	REPORTED: "reported",
+	FAILED: "failed",
+	QUEUED: "queued",
+};
+
+const ORDER = Object.values(UNFINISHED);
+
+function tally(tasks: StateView["tasks"]): string {
 	const counts = new Map<string, number>();
 	for (const task of tasks) {
-		const state = sanitize(task.state.replace(/\(.*$/, "").toLowerCase(), 20);
-		counts.set(state, (counts.get(state) ?? 0) + 1);
+		const state = task.state.replace(/^FAILED\(.*$/, "FAILED");
+		if (FINISHED.includes(state)) continue;
+		const label = UNFINISHED[state] ?? sanitize(state.toLowerCase(), 20);
+		counts.set(label, (counts.get(label) ?? 0) + 1);
 	}
-	return [...counts];
+	const rank = (label: string) => (ORDER.includes(label) ? ORDER.indexOf(label) : ORDER.length);
+	return [...counts]
+		.sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+		.map(([label, count]) => `${count} ${label}`)
+		.join(" · ");
 }
-
-const joined = (counts: [string, number][]) => counts.map(([state, count]) => `${count} ${state}`).join(" · ");
-
-const others = (tasks: StateView["tasks"]) =>
-	joined(tally(tasks.filter((task) => !task.live)).sort(([a], [b]) => a.localeCompare(b)));
-
-const counts = (tasks: StateView["tasks"]) =>
-	joined(tally(tasks).sort(([a, x], [b, y]) => y - x || a.localeCompare(b)));
 
 export interface Badge {
 	name: string;
@@ -267,15 +284,16 @@ export function createChief({
 
 		const showBadge = (chief: Held, tasks: StateView["tasks"]) => {
 			if (!ui) return;
-			const waiting = tasks.filter((task) => task.request).length;
-			ui.setStatus(
-				KEY,
-				["🐙 chief", counts(tasks), waiting ? `${waiting} ${waiting === 1 ? "approval" : "approvals"} waiting` : ""]
-					.filter(Boolean)
-					.join(" · "),
-			);
-			if (badge) return;
 			const { theme } = ui;
+			const waiting = tasks.filter((task) => task.request).length;
+			const approvals =
+				waiting > 0 &&
+				theme.fg(
+					"warning",
+					theme.bold(`${waiting} ${waiting === 1 ? "approval" : "approvals"} waiting (${APPROVE_KEY})`),
+				);
+			ui.setStatus(KEY, ["🐙 chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · "));
+			if (badge) return;
 			const name = sanitize(basename(chief.places.repo), 40);
 			const label: Relabel = (line, border) =>
 				badge !== drawn
@@ -308,7 +326,7 @@ export function createChief({
 			const live = tasks.filter((task) => task.live && activity.has(task.id));
 			const rows = live.slice(0, MAX_ROWS).map((task) => activityRow(task, activity.get(task.id)!, now));
 			const more = live.length > MAX_ROWS ? [`+${live.length - MAX_ROWS} more`] : [];
-			const rest = others(tasks);
+			const rest = tally(tasks.filter((task) => !task.live));
 			return { rows, dim: [...more, ...(rest ? [rest] : [])] };
 		};
 
@@ -388,7 +406,7 @@ export function createChief({
 				while (current?.request && held === chief) {
 					const request = current.request;
 					const choice = await dialogs.custom<"approve" | "deny" | "note" | undefined>(
-						(tui, _theme, keys, done) => {
+						(tui, theme, keys, done) => {
 							let offset = 0;
 							let total = 0;
 							let page = 1;
@@ -401,6 +419,12 @@ export function createChief({
 									/[\u007f-\uffff]/g,
 									(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
 								);
+							const rule = new DynamicBorder((text) => theme.fg("borderAccent", text));
+							const key = (name: string) => theme.fg("accent", theme.bold(`[${name}]`));
+							const wrap = (line: string, columns: number) =>
+								Array.from({ length: Math.ceil(line.length / columns) }, (_, i) =>
+									line.slice(i * columns, (i + 1) * columns),
+								);
 							return {
 								render: (width) => {
 									if (width !== previousWidth || tui.terminal.rows !== previousRows) offset = 0;
@@ -409,8 +433,10 @@ export function createChief({
 									previousColumns = tui.terminal.columns;
 									rendered = true;
 									const columns = Math.max(1, width);
+									const title = wrap(`chief: ${current!.id} wants approval`, columns).map((line) =>
+										theme.fg("accent", theme.bold(line)),
+									);
 									const lines = [
-										`chief: ${current!.id} wants approval`,
 										`Action: ${display(request.action)}`,
 										`Target: ${display(request.target)}`,
 										...(request.command === undefined ? [] : [`Command: ${display(request.command)}`]),
@@ -419,24 +445,23 @@ export function createChief({
 											? []
 											: [`Not checked: ${display(request.unchecked)}`]),
 										`Reason: ${display(request.reason)}`,
-									].flatMap((line) =>
-										Array.from({ length: Math.ceil(line.length / columns) }, (_, i) =>
-											line.slice(i * columns, (i + 1) * columns),
-										),
-									);
-									page = Math.min(BOX_ROWS, tui.terminal.rows) - 1;
-									total = lines.length;
-									if (page < 1) return [truncateToWidth("[Esc] Later", width, "…")];
-									return [
-										...lines.slice(offset, offset + page),
-										truncateToWidth(
-											offset + page < total
-												? "[space] More  [Esc] Later"
-												: "[a] Approve  [d] Deny  [n] Note  [Esc] Later",
-											width,
-											"…",
-										),
-									];
+									].flatMap((line) => wrap(line, columns));
+									const rows = Math.min(BOX_ROWS, tui.terminal.rows);
+									const framed = rows - title.length - FRAME_ROWS >= 1;
+									const heading = framed ? title : [];
+									const paged = framed ? lines : [...title, ...lines];
+									page = rows - heading.length - (framed ? FRAME_ROWS : 1);
+									total = paged.length;
+									if (page < 1) return [truncateToWidth(`${key("Esc")} Later`, width, "…")];
+									const hint =
+										offset + page < total
+											? `${key("space")} More  ${key("Esc")} Later`
+											: `${key("a")} Approve  ${key("d")} Deny  ${key("n")} Note  ${key("Esc")} Later`;
+									const visible = paged.slice(offset, offset + page);
+									const keyRow = truncateToWidth(hint, width, "…");
+									if (!framed) return [...visible, keyRow];
+									const [border] = rule.render(width);
+									return [border, ...heading, ...visible, "", keyRow, border];
 								},
 								handleInput: (data) => {
 									if (keys.matches(data, "tui.select.cancel")) done(undefined);
@@ -459,7 +484,10 @@ export function createChief({
 								invalidate() {},
 							};
 						},
-						{ overlay: true, overlayOptions: { width: "100%", maxHeight: BOX_ROWS } },
+						{
+							overlay: true,
+							overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: BOX_ROWS },
+						},
 					);
 					if (!choice || held !== chief) return;
 					const note = choice === "note" ? (await dialogs.input("Approval note"))?.trim() : "";
@@ -525,7 +553,7 @@ export function createChief({
 				if (task.request && !notified.has(task.request.id)) {
 					notified.add(task.request.id);
 					ui?.notify(
-						`task ${task.id} requests approval; type /chief approve ${task.id} or press ctrl+alt+a`,
+						`task ${task.id} requests approval; type /chief approve ${task.id} or press ${APPROVE_KEY}`,
 						"info",
 					);
 				}
@@ -659,7 +687,7 @@ export function createChief({
 			if (!pending) return dialogs.notify("no approval request is waiting", "info");
 			return requestBox(chief, pending, dialogs);
 		};
-		pi.registerShortcut("ctrl+alt+a", {
+		pi.registerShortcut(APPROVE_KEY, {
 			description: "Open the oldest chief approval request",
 			handler: (ctx) => openOldest(ctx.ui),
 		});
