@@ -128,6 +128,7 @@ function fixture() {
 	const ignored = new Map<string, string[]>();
 	const failing: { add?: string; remove?: string; ignored?: string } = {};
 	const runner: Runner = {
+		forge: { branchRules: () => null },
 		startWrapper(dir, task, run, checkout) {
 			wrappers.push({ dir, task, run, checkout });
 			procs.set(4242, { pgid: 4242, start: START });
@@ -5414,3 +5415,32 @@ test("no run is reserved while a batch-chief run is unfinished, whoever was the 
 	cleared();
 	assert.equal(f.run("round", "t").code, 0);
 });
+
+test("in-place refuses a PR-only branch at add", () => {
+	const f = fixture();
+	f.runner.forge = { branchRules: () => ({ prOnly: true, checks: [], upToDate: false }) };
+	assert.match(f.run("add", "forge", "--landing", "in-place", "--brief", f.brief).out, /pr/);
+});
+
+for (const stage of ["add", "launch"] as const) {
+	for (const scenario of ["no forge", "PR-only", "unprotected", "offline"] as const) {
+		test(`in-place ${stage}: ${scenario}`, () => {
+			const f = fixture();
+			let calls = 0;
+			f.runner.forge = {
+				branchRules: () => {
+					calls++;
+					if (stage === "launch" && calls === 1) return null;
+					if (scenario === "offline") throw new Error("offline");
+					if (scenario === "no forge") return null;
+					return { prOnly: scenario === "PR-only", checks: [], upToDate: false };
+				},
+			};
+			const added = f.run("add", "t", "--landing", "in-place", "--brief", f.brief);
+			const result = stage === "add" ? added : f.run("launch", "t", "--model", "test/model");
+			if (scenario === "PR-only") assert.match(result.out, /pr/);
+			else if (scenario === "offline") assert.match(result.out, /offline/);
+			else assert.equal(result.code, 0, result.out);
+		});
+	}
+}

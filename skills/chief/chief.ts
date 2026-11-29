@@ -21,6 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { ENV_GUARD, ENV_UNATTENDED, GUARD_OFF } from "../../packages/pi-workers/extensions/delegate-env.ts";
 import { unfinishedRun } from "../batch-chief/batch.ts";
+import { type Forge, githubForge } from "./forge.ts";
 
 export interface Result {
 	code: number;
@@ -29,6 +30,7 @@ export interface Result {
 }
 
 export interface Runner {
+	forge?: Forge;
 	exec(cmd: string, args: string[], options?: { cwd?: string; env?: Record<string, string> }): Result;
 	startWrapper(dir: string, task: string, run: number, checkout: string): number;
 	groupExists(pgid: number): boolean;
@@ -1220,6 +1222,16 @@ function parse(argv: string[], options: Record<string, "string">, usage: string,
 	}
 }
 
+function checkInPlace(runner: Runner, cwd: string, branch: string): void {
+	let rules: ReturnType<Forge["branchRules"]>;
+	try {
+		rules = (runner.forge ?? githubForge(runner.exec.bind(runner))).branchRules(cwd, branch);
+	} catch (error) {
+		throw new Refusal(`cannot read branch rules: ${(error as Error).message}`);
+	}
+	if (rules?.prOnly) throw new Refusal("branch requires a PR; use the pr landing");
+}
+
 function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task, values, given } = parse(
 		argv,
@@ -1235,6 +1247,11 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 		throw new Refusal(`task id ${JSON.stringify(task)} must match [a-z0-9][a-z0-9-]*`);
 	const landing = LANDINGS.find((known) => known === values.landing);
 	if (!landing) throw new Refusal(`landing ${values.landing} is not built; built landings: ${LANDINGS.join(", ")}`);
+	if (landing === "in-place") {
+		const now = look(runner, cwd);
+		if (typeof now === "string") throw new Refusal(`checkout ${cwd} cannot be read: ${now}`);
+		checkInPlace(runner, cwd, now.at.branch);
+	}
 	if (!existsSync(values.brief)) throw new Refusal(`there is no brief at ${values.brief}`);
 	const brief = readFileSync(values.brief, "utf8");
 	const dir = stateDir(runner, cwd);
@@ -1497,6 +1514,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	return start(at, runner, by, id, "launch", ({ task, session, launcher }) => {
 		const now = look(runner, here);
 		if (typeof now === "string") throw new Refusal(`checkout ${here} cannot be read: ${now}`);
+		if (task.landing === "in-place") checkInPlace(runner, here, now.at.branch);
 		const reserved = { type: "launch" as const, task: id, run: task.run + 1, session, model: values.model, launcher };
 		if (task.landing !== "branch") return { ...reserved, checkout: here, as: now.at };
 		const checkout = join(realpathSync(at.worktrees), id);
