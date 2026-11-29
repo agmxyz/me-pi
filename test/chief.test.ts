@@ -7410,3 +7410,32 @@ test("a changed head on a retry invalidates the gate and does not write again", 
 	assert.doesNotMatch(r.run("status").out, /intent pending/);
 	assert.equal(writes, 1);
 });
+
+test("a retry does not write again when the matching PR's CI turns red", { timeout: 5000 }, (t) => {
+	const r = readyToMerge();
+	let writes = 0;
+	r.forge.mergePullRequest = () => {
+		writes++;
+		throw new ForgeUnavailable("timed out");
+	};
+	assert.equal(r.run("merge", "t").code, 1);
+	r.pr.checks[0].conclusion = "FAILURE";
+	const refusal = r.run("merge", "t");
+	t.diagnostic(refusal.out);
+	assert.match(refusal.out, /retry requires a mergeable PR with passing CI on the gated commit/);
+	assert.equal(writes, 1);
+	assert.match(r.run("status").out, /merge intent pending/);
+});
+
+test("merge takes no base override and refuses an adapter without a head pin", { timeout: 5000 }, (t) => {
+	const r = readyToMerge();
+	r.forge.mergePullRequest = () => assert.fail("unexpected merge");
+	const override = r.run("merge", "t", "--base", "main");
+	t.diagnostic(override.out);
+	assert.equal(override.code, 1);
+	delete r.forge.mergePullRequest;
+	const unpinnable = r.run("merge", "t");
+	t.diagnostic(unpinnable.out);
+	assert.deepEqual(unpinnable, { code: 1, out: "refused: the forge cannot pin a merge to the gated commit" });
+	assert.ok(!r.events().some((e) => e.type === "merge-intent"));
+});

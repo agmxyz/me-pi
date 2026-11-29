@@ -2644,7 +2644,11 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 			: readForge(() => forge.mergeMethods?.(repo))?.filter(
 					(method) => rules.mergeMethods?.includes(method) ?? true,
 				);
-		const remote = taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false });
+		const remote = taskPullRequest(forge, repo, head, {
+			pinned: gate.pr,
+			attempts: false,
+			sources: !!initial.mergeIntent && !!rules?.checkSources?.length,
+		});
 		const protectionRefusal = () =>
 			new Refusal(`base ${base} is protected or its protection is unknown; use the user approval route (#222)`);
 		if (!remote)
@@ -2668,6 +2672,14 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 			if (!forge.mergePullRequest) throw new Refusal("the forge cannot pin a merge to the gated commit");
 			if (!methods) throw new Refusal(`allowed merge methods for base ${base} are unknown`);
 			if (remote.pr.state !== "OPEN") throw new Refusal(`PR #${gate.pr} is not open; see status`);
+			if (
+				intent &&
+				(remote.pr.mergeable !== "MERGEABLE" ||
+					assessCi(remote.pr.checks, remote.pr.checkSourcesUnknown ? undefined : rules).status !== "passed")
+			)
+				throw new Refusal(
+					`PR #${gate.pr} retry requires a mergeable PR with passing CI on the gated commit; intent pending`,
+				);
 			const settings = config(dir);
 			const specHead = [...tasks.values()].some((task) => task.pr?.base === head);
 			const method = intent?.method ?? (specHead ? settings.specMergeMethod : settings.taskMergeMethod);

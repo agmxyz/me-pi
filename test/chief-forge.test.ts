@@ -40,6 +40,7 @@ test("GitHub adapter reads recorded default branch, rules and PR including attem
 	const exec = (cmd: string, args: string[]) => {
 		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin\n", stderr: "" };
 		if (cmd === "git") return { code: 0, stdout: "git@github.com:agmxyz/me-pi.git\n", stderr: "" };
+		if (args[0] === "api") assert.deepEqual(args.slice(-2), ["--hostname", "github.com"]);
 		if (args.includes("repos/agmxyz/me-pi")) return ok({ default_branch: "main" });
 		if (args.includes("repos/agmxyz/me-pi/rules/branches/main")) return ok(rules);
 		if (args.includes("repos/agmxyz/me-pi/branches/main/protection"))
@@ -64,7 +65,10 @@ test("GitHub adapter reads recorded default branch, rules and PR including attem
 				},
 			]);
 		}
-		if (args[0] === "pr") return ok(pr);
+		if (args[0] === "pr") {
+			assert.equal(args[args.indexOf("--repo") + 1], "github.com/agmxyz/me-pi");
+			return ok(pr);
+		}
 		throw new Error(args.join(" "));
 	};
 	const forge = githubForge(exec);
@@ -112,7 +116,11 @@ test("classic branch protection contributes PR and required checks", () => {
 		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin\n", stderr: "" };
 		if (cmd === "git") return { code: 0, stdout: "https://github.com/agmxyz/me-pi.git", stderr: "" };
 		if (args[1].includes("/rules/")) return ok([]);
-		return ok({ required_pull_request_reviews: {}, required_status_checks: { strict: true, contexts: ["ci"] } });
+		return ok({
+			url: "https://api.github.com/repos/agmxyz/me-pi/branches/main/protection",
+			required_pull_request_reviews: {},
+			required_status_checks: { strict: true, contexts: ["ci"] },
+		});
 	});
 	assert.deepEqual(forge.branchRules("/repo", "main"), { prOnly: true, checks: ["ci"], upToDate: true });
 });
@@ -229,7 +237,7 @@ test("GitHub finds the same-repo PR by head even if retargeted and refuses ambig
 			"pr",
 			"list",
 			"--repo",
-			"agmxyz/me-pi",
+			"github.com/agmxyz/me-pi",
 			"--head",
 			"task",
 			"--state",
@@ -326,4 +334,13 @@ test("a required merge queue is a PR-only base", () => {
 		return { code: 1, stdout: "", stderr: "Branch not protected" };
 	});
 	assert.equal(forge.branchRules("/repo", "spec")?.prOnly, true);
+});
+
+test("empty JSON objects are not evidence of an unprotected base or readable PR", () => {
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git") return { code: 0, stdout: "git@github.com:owner/repo.git", stderr: "" };
+		return ok(args[1]?.includes("/rules/") ? [] : {});
+	});
+	assert.throws(() => forge.branchRules("/repo", "spec"), { message: "gh returned invalid branch protection" });
+	assert.throws(() => forge.pullRequest("/repo", 42), { message: "gh returned invalid pull request evidence" });
 });
