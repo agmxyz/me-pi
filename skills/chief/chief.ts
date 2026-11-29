@@ -177,6 +177,7 @@ interface GateEvidence {
 	review: string;
 	facts: string[];
 	mergeFacts?: string[];
+	originPin?: string;
 }
 
 interface Brought {
@@ -2251,6 +2252,7 @@ function fileMergeRequest(argv: string[], runner: Runner, cwd: string, by: Chief
 	commit(dir, runner, by, (tasks) => {
 		const task = tasks.get(id);
 		if (task?.state !== "GATED" || !task.gated || !task.pr) throw new Refusal(`task ${id} is not gated`);
+		if (task.mergeIntent) throw new Refusal(`task ${id} has a pending merge intent; see status`);
 		const { pr, head, review, mergeFacts } = task.gated;
 		if (!mergeFacts) throw new Refusal(`task ${id} was gated without merge box evidence; round and gate again`);
 		return {
@@ -2259,8 +2261,8 @@ function fileMergeRequest(argv: string[], runner: Runner, cwd: string, by: Chief
 			id: randomUUID(),
 			action: "merge",
 			target: `PR #${pr}`,
-			reason: values.reason.trim(),
-			merge: { pr, head, base: task.pr.base, review, facts: mergeFacts },
+			reason: boxLine(values.reason.trim()),
+			merge: { pr, head, base: task.pr.base, review: boxLine(review), facts: mergeFacts },
 		};
 	});
 	return `task ${id}: merge request filed; no approval was recorded`;
@@ -2342,9 +2344,12 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 		if (!pending || pending.id !== values.id)
 			throw new Refusal(`request ${values.id} is no longer pending for task ${task}`);
 		if (pending.merge && choice === "approve") {
+			if (current?.mergeIntent) throw new Refusal(`task ${task} has a pending merge intent; see status`);
 			const { pr, head } = pending.merge;
 			if (current?.state !== "GATED" || current.gated?.pr !== pr || current.gated.head !== head)
 				throw new Refusal(`task ${task} is no longer gated on the requested commit`);
+			if (current.gated.originPin !== originPin(originUrl(runner, repo)))
+				throw new Refusal(`origin changed since gate for task ${task}; nothing was approved`);
 			const found = look(runner, current.checkout!);
 			if (
 				(typeof found !== "string" && found.at.commit !== head) ||
@@ -2517,6 +2522,16 @@ function readForge<T>(read: () => T): T | undefined {
 	}
 }
 
+function originUrl(runner: Runner, repo: string): string | undefined {
+	const origin = runner.exec("git", ["config", "--get", "remote.origin.url"], { cwd: repo });
+	return origin.code === 0 ? origin.stdout.trim() : undefined;
+}
+
+const originPin = (url: string | undefined) =>
+	url === undefined ? undefined : createHash("sha256").update(url).digest("hex");
+
+const boxLine = (text: string) => (text.length <= 160 ? text : `${text.slice(0, 157)}...`);
+
 function taskPullRequest(
 	forge: Forge,
 	repo: string,
@@ -2600,13 +2615,12 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	const rules = readForge(() => forge.branchRules(repo, base));
 	const remote = taskPullRequest(forge, repo, head, { sources: !!rules?.checkSources?.length });
 	const pr = remote?.pr;
-	const origin = runner.exec("git", ["config", "--get", "remote.origin.url"], { cwd: repo });
-	const github =
-		origin.code === 0
-			? /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
-					origin.stdout.trim(),
-				)?.[1]
-			: undefined;
+	const origin = originUrl(runner, repo);
+	const github = origin
+		? /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
+				origin,
+			)?.[1]
+		: undefined;
 	const defaultBranch = issues.length > 0 ? readForge(() => forge.defaultBranch(repo)) : undefined;
 	const facts: string[] = [];
 	let passed = true;
@@ -2657,7 +2671,7 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 		const checkFacts: string[] = [];
 		for (const { check, result, relevant } of ci.verdicts) {
 			const text = `check ${check.name}: ${result} on attempt ${check.attempt ?? "unknown"}`;
-			checkFacts.push(text);
+			checkFacts.push(`check ${boxLine(check.name)}: ${result} on attempt ${check.attempt ?? "unknown"}`);
 			if (relevant && (ci.hasRequirements || result !== "not passed")) fact(result === "passed", text);
 			else facts.push(`INFO ${text} (not required)`);
 		}
@@ -2678,6 +2692,7 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 						review,
 						facts,
 						...(passed && {
+							originPin: originPin(origin),
 							mergeFacts: [
 								...checkFacts.slice(0, 4),
 								...(checkFacts.length > 4 ? [`${checkFacts.length - 4} more checks`] : []),
@@ -2783,7 +2798,9 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 			sources: !!initial.mergeIntent && !!rules?.checkSources?.length,
 		});
 		const protectionRefusal = () =>
-			new Refusal(`base ${base} is protected or its protection is unknown; use the user approval route (#222)`);
+			new Refusal(
+				`base ${base} is protected or its protection is unknown; use the user approval route: request ${id} --merge --reason <reason>`,
+			);
 		if (!remote)
 			throw protectedBase ? protectionRefusal() : new Refusal(`PR #${gate.pr} could not be read; see status`);
 		let intent = initial.mergeIntent;
@@ -2797,7 +2814,14 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				current.mergeIntent?.id !== intent?.id
 			)
 				throw new Refusal(`task ${id} changed while reading the forge; see status`);
-			if (!matchingMergePr(current, remote.pr)) {
+			if (gate.originPin !== undefined && gate.originPin !== originPin(originUrl(runner, repo)))
+				throw new Refusal(`origin changed since gate for task ${id}; no merge was attempted`);
+			const local = !intent && current.mergeApproval ? look(runner, current.checkout!) : undefined;
+			if (typeof local === "string") throw new Refusal(`cannot verify the gated checkout for task ${id}`);
+			if (
+				!matchingMergePr(current, remote.pr) ||
+				(local && (local.at.commit !== gate.head || local.at.branch !== head))
+			) {
 				mismatch = true;
 				return { type: "head-moved", task: id };
 			}
@@ -2923,6 +2947,8 @@ function prStatus(dir: string, runner: Runner, repo: string, by: Chief, task: Ta
 		attempts: false,
 	});
 	if (task.mergeIntent) {
+		if (gated?.originPin !== undefined && gated.originPin !== originPin(originUrl(runner, repo)))
+			return { task, line: "merge intent pending: origin changed since gate; outcome unknown" };
 		const { pr, head, method } = task.mergeIntent;
 		const observed = remote?.pr;
 		const current = recordMerge(dir, runner, repo, by, task, observed);

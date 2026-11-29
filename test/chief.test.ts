@@ -7281,7 +7281,7 @@ for (const [name, protection] of [
 		const result = r.run("merge", "t");
 		t.diagnostic(result.out);
 		assert.equal(result.code, 1);
-		assert.match(result.out, /use the user approval route \(#222\)/);
+		assert.match(result.out, /use the user approval route: request t --merge/);
 		assert.ok(!r.events().some((e) => e.type === "merge-intent"));
 	});
 }
@@ -7562,5 +7562,30 @@ for (const checkout of ["clean and idle", "dirty", "on another branch", "running
 		assert.equal(r.gitIn(r.repo, "branch", "--show-current"), branch);
 		assert.equal(r.gitIn(r.repo, "status", "--porcelain"), tree);
 		if (checkout !== "clean and idle") assert.match(r.run("status").out, /main checkout: main is 1 commit behind/);
+	});
+}
+
+test("an unresolved merge intent cannot be displaced by a second merge box", { timeout: 5000 }, () => {
+	const r = readyToMerge("main");
+	assert.equal(requestMerge(r).code, 0);
+	assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+	r.forge.mergePullRequest = () => {
+		throw new ForgeUnavailable("timeout");
+	};
+	assert.match(r.run("merge", "t").out, /intent pending/);
+	assert.match(requestMerge(r).out, /pending merge intent/);
+	assert.match(r.run("status").out, /merge intent pending/);
+});
+
+for (const change of ["local head", "origin"] as const) {
+	test(`a protected merge refuses a changed ${change} after approval`, { timeout: 5000 }, () => {
+		const r = readyToMerge("main");
+		assert.equal(requestMerge(r).code, 0);
+		assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+		if (change === "local head") r.gitIn(r.checkout, "commit", "--allow-empty", "-m", "moved again");
+		else r.gitIn(r.repo, "remote", "set-url", "origin", `${r.origin}-different`);
+		r.forge.mergePullRequest = () => assert.fail("an old gate cannot authorize a write");
+		assert.equal(r.run("merge", "t").code, 1);
+		assert.ok(!r.events().some((event) => event.type === "merge-intent"));
 	});
 }
