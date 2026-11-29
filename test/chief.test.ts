@@ -8736,3 +8736,28 @@ test(
 		assert.equal(r.writes.length, 1);
 	},
 );
+
+test(
+	"update: an attach between the moved head and the fast-forward keeps the fast-forward for status",
+	{ timeout: 10000 },
+	(t) => {
+		const r = behindGated();
+		r.forge.updateBranch = (...args: unknown[]) => {
+			r.writes.push(args);
+			throw new ForgeUnavailable("timed out");
+		};
+		assert.match(r.run("merge", "t").out, /update intent pending/);
+		const intent = r.events().at(-1).intent;
+		const newHead = r.mergeBaseIn();
+		const moved = { at: "2026-11-29T10:00:00.000Z", task: "t", type: "head-moved", update: intent.id, to: newHead };
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(moved)}\n`);
+		r.runner.hasTerminal = () => true;
+		r.runner.openSession = () => 0;
+		const attached = main(["attach", "t"], r.runner, r.repo);
+		t.diagnostic(attached.out);
+		assert.match(attached.out, /REPORTED/);
+		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), r.gatedHead);
+		assert.match(r.run("status").out, /^t: REPORTED/m);
+		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), newHead);
+	},
+);

@@ -408,7 +408,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			delete task.mergeApproval;
 		}
 		if (state !== "GATED" && state !== "ATTACHED" && state !== "MERGED") delete task.gated;
-		if (state !== "REPORTED") delete task.forward;
+		if (state !== "REPORTED" && state !== "ATTACHED") delete task.forward;
 		task.state = state;
 		task.reason = reason;
 		task.detail = detail;
@@ -2996,7 +2996,7 @@ function fastForwardTask(dir: string, runner: Runner, repo: string, by: Chief, t
 	);
 	return commit(dir, runner, by, (tasks) => {
 		const current = tasks.get(task.id)!;
-		if (current.forward?.to !== to || current.forward.from !== from) return undefined;
+		if (current.state !== "REPORTED" || current.forward?.to !== to || current.forward.from !== from) return undefined;
 		const found = look(runner, current.checkout!);
 		let why =
 			typeof found === "string"
