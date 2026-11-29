@@ -1246,8 +1246,19 @@ test("/chief cleanup handles three worktrees and reports a refusal without stopp
 	writeFileSync(join(r.worktrees, "two", "notes"), "untracked");
 	const a = session("a", r.repo);
 	await a.chief();
+	const refused = main(
+		["--session", "a", "--generation", "1", "cleanup", "one", "two", "three"],
+		systemRunner,
+		r.repo,
+	);
+	assert.equal(refused.code, 1);
+	assert.equal(existsSync(r.worktree), true);
 	await a.chief("cleanup one two three");
 	assert.equal(a.notes.at(-1)!.type, "error");
+	assert.match(
+		a.sent.at(-1)!.message.content,
+		/The user typed `\/chief cleanup one two three`:[\s\S]*task one:[\s\S]*task two:[\s\S]*task three:/,
+	);
 	assert.equal(existsSync(r.worktree), false);
 	assert.equal(existsSync(join(r.worktrees, "two", "notes")), true);
 	assert.equal(existsSync(join(r.worktrees, "three")), false);
