@@ -75,7 +75,7 @@ remove_stale_skill_link() {
   if [ -L "$destination" ] && [ ! -e "$destination" ]; then
     rm "$destination"
     echo "✓ removed stale skill link $destination"
-  elif [ -e "$destination" ] || [ -L "$destination" ]; then
+  elif [ -e "$destination" ]; then
     echo "⚠ $destination is not a stale link; left unchanged. Remove it yourself if it is the retired $1 skill."
   fi
 }

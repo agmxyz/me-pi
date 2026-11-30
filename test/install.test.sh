@@ -371,6 +371,7 @@ fi
 
 check "fresh install prints next steps" grep -Fq 'Next steps (docs/setup.md#after-install)' "$TMP/fresh.out"
 check "fresh install warns without delegate.json" grep -Fq "no $PI_AGENT/delegate.json" "$TMP/fresh.out"
+check "fresh install reports nothing about a batch-chief entry it did not find" assert_file_lacks_text "$TMP/fresh.out" "batch-chief"
 check "fresh global AGENTS link" assert_link "$PI_AGENT/AGENTS.md" "$FIXTURE/GLOBAL_AGENTS.md"
 check "both repo skills linked once at user level" assert_skill_links "$PI_AGENT" "$FIXTURE"
 mkdir -p "$TMP/target-project-one" "$TMP/target-project-two"
@@ -551,7 +552,6 @@ check "existing correct global AGENTS link remains valid" assert_link "$PRELINK_
 check "existing correct global AGENTS link registers packages" assert_packages_registered "$PRELINK_AGENT/settings.json" "$FIXTURE"
 check "existing correct global AGENTS link permits normal Pi and RTK setup" assert_single_install_logs
 
-check "fresh install reports nothing about a batch-chief entry it did not find" assert_file_lacks_text "$TMP/fresh.out" "batch-chief"
 for kind in stale-link live-link directory; do
   HOME_RETIRED="$TMP/home-retired-$kind"
   RETIRED_AGENT="$HOME_RETIRED/.pi/agent"
