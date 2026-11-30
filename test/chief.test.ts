@@ -1767,16 +1767,20 @@ function gitRepo() {
 	writeFileSync(brief, BRIEF);
 	const raw = (...argv: string[]) =>
 		new Promise<{ code: number | null; out: string }>((resolve) => {
-			const child = spawn(process.execPath, [SCRIPT, ...argv], {
+			const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", SCRIPT, ...argv], {
 				cwd: repo,
 				env,
-				stdio: ["ignore", "pipe", "ignore"],
+				stdio: ["ignore", "pipe", "pipe"],
 			});
 			let out = "";
+			let err = "";
 			child.stdout.on("data", (chunk) => {
 				out += chunk;
 			});
-			child.once("close", (code) => resolve({ code, out: out.trim() }));
+			child.stderr.on("data", (chunk) => {
+				err += chunk;
+			});
+			child.once("close", (code) => resolve({ code, out: `${out}${err}`.trim() }));
 		});
 	let claim: ReturnType<typeof raw> | undefined;
 	const chief = async (...argv: string[]) => {
@@ -9652,3 +9656,27 @@ test(
 		assert.match(r.run("merge", "t").out, /use the user approval route/);
 	},
 );
+
+test("a failure of the script run as a process shows its stderr in the failed assertion, without node:sqlite's experimental warning", async () => {
+	const g = gitRepo();
+	const crashed = await g.raw("wrap", join(g.repo, "no-such-state"), "t", "1");
+	const refused = await g.raw("--session", "s", "status");
+	assert.equal(crashed.code, 1);
+	assert.equal(refused.code, 1);
+	assert.throws(
+		() =>
+			assert.deepEqual(
+				[crashed, refused],
+				[
+					{ code: 1, out: "" },
+					{ code: 1, out: "" },
+				],
+			),
+		(error: Error) => {
+			assert.match(error.message, /ENOENT[^\n]*no-such-state\/tasks\/t\/run\.lock/);
+			assert.match(error.message, /refused: status is the chief's/);
+			assert.doesNotMatch(error.message, /ExperimentalWarning|--trace-warnings/);
+			return true;
+		},
+	);
+});
