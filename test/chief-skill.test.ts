@@ -325,9 +325,9 @@ test("the slice-1 pages keep their rules and point to the slice-2 sections that 
 	assert.match(slice1, /Woken when a run ends, by a message that says only to read `status`\./);
 	assert.match(slice1, /`🐙 chief · <counts>`, every task by state as the last look saw it/);
 	pointsTo(slice1, "slice-2.md#live-checks-and-answers", /whole line of the brief, once per task/);
-	pointsTo(slice1, "slice-2.md#requests-and-approvals", /approval box/);
+	pointsTo(slice1, "slice-2.md#requests-and-approvals", /replaced the approve dialog as the only way to approve/);
 	pointsTo(slice1, "slice-2.md#requests-and-approvals", /answered approval wakes the chief/);
-	pointsTo(slice1, "slice-2.md#ordering-intake-and-status", /footer/);
+	pointsTo(slice1, "slice-2.md#ordering-intake-and-status", /replaced the footer's counts of every task by state/);
 
 	const machines = page("docs/chief/state-machines.md");
 	assert.match(machines, /ASKED\(chief\) --answer \(brief line, once\)--> RUNNING/);

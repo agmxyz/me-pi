@@ -97,10 +97,10 @@ As built (#186), a round after `FAILED(launch)` starts a new session too: nothin
 - `answer <task> --words <text>` is the user's answer, the only event that leaves `ASKED(user)`. The script takes it only from a caller that says it is the user; run as a process the script never is, and the extension is that caller when the user types `/chief answer <task> <words>` (#191).
 - `round <task> [--message <file>]` starts a run on a `REPORTED` or `FAILED` task. A `REPORTED` task needs the message (a fix, a review's findings); a `FAILED` task without one is retried, and the retry is brought what the failed run was brought.
 - A task that asked, with no run `REPORTED` since, has an open question: a round on it takes no message, so a failed run opens no second answer. The retry brings the answer already given.
-
-**2026-11-30:** Slice 2 replaced the answer rule above, a whole line of the brief, once per task (here and in the lifecycle's `answer` edge): the chief answers from a named source (brief, issue, spec, repo or the user's notes), each answer recorded with its source, up to a cap per task (`answerCap`, default three), and sends the rest to the user. See [Live checks and answers](slice-2.md#live-checks-and-answers) in the slice 2 spec.
 - After two `FAILED` runs with no `REPORTED` or `ASKED` run between them, whatever the failure's reason and whatever the round was for, `round` is refused until a `cap-lifted` event, which is the user's to record (`/chief lift <task>`, #191) and starts the count again. The count is the task's: a second task added with the same brief starts its own, which the script does not prevent.
 - Each run writes its report to `runs/<n>/report.md`; the contract of run `n` names that path.
+
+**2026-11-30:** Slice 2 replaced the answer rule above, a whole line of the brief, once per task (here, in the lifecycle's `answer` edge and in The chief session's "an answer from the brief"), with one on trial until the acceptance run (#230): the chief answers from a named source (brief, issue, spec, repo or the user's earlier words in notes), each answer recorded with its source, up to a cap per task (`answerCap`, default three), and sends the rest to the user. See [Live checks and answers](slice-2.md#live-checks-and-answers) in the slice 2 spec.
 
 **Result.** Read both, never one:
 - Process exit status: 143 or 137 means signalled; non-zero with an empty stream means the invocation failed.
@@ -219,7 +219,7 @@ As built (#190), in `extensions/chief.ts`, which the root package loads:
 
 **2026-11-30:** Since #283 an ended or overdue run is no longer the only thing that wakes the chief: an answered approval wakes the chief too. Once the script records the user's answer from the approval box, or a typed `/chief approve <task>`, the chief is sent one message quoting the script's output, which starts a turn, after the running one if the chief is busy. See [Requests and approvals](slice-2.md#requests-and-approvals) in the slice 2 spec.
 
-**2026-11-30:** Slice 2 replaced the footer's counts of every task by state, and the activity widget's line counting every task that is not live: both count only unfinished tasks (finished means `ACCEPTED` or `DROPPED`), and the footer shows `nothing unfinished` when there are none and puts the approvals waiting first, with the key that opens them (`1 approval waiting (ctrl+alt+a)`). See [Ordering, intake and status](slice-2.md#ordering-intake-and-status) and [Requests and approvals](slice-2.md#requests-and-approvals) in the slice 2 spec.
+**2026-11-30:** Slice 2 replaced the footer's counts of every task by state, and the activity widget's line counting every task that is not live: both count only unfinished tasks (finished means `ACCEPTED` or `DROPPED`), in a fixed order (running, stopping, waiting on you, waiting on the chief, attached, reported, failed, queued) instead of the largest count first or alphabetical order, and the footer shows `nothing unfinished` when there are none and puts the approvals waiting first, with the key that opens them (`1 approval waiting (ctrl+alt+a)`). See [Ordering, intake and status](slice-2.md#ordering-intake-and-status) and [Requests and approvals](slice-2.md#requests-and-approvals) in the slice 2 spec.
 
 ## The skill
 
