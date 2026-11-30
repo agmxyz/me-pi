@@ -340,6 +340,17 @@ test("the slice-1 pages keep their rules and point to the slice-2 sections that 
 	pointsTo(adr, "../chief/slice-2.md#live-checks-and-answers", /whole line of the brief, once per task/);
 });
 
+test("the spec page's status section says finished includes merged and that the footer and widget count from the state view", () => {
+	const spec = page("docs/chief/slice-2.md");
+	const section = spec.slice(
+		spec.indexOf("## Ordering, intake and status"),
+		spec.indexOf("## Live checks and answers"),
+	);
+	assert.match(section, /As built \(#214\): finished means `ACCEPTED` or `DROPPED`/);
+	assert.match(section, /\*\*2026-11-30:\*\* [^\n]*finished means `ACCEPTED`, `DROPPED` or `MERGED`/);
+	assert.match(section, /\*\*2026-11-30:\*\* [^\n]*`finished` and `waitsOnUser`[^\n]*footer[^\n]*widget/);
+});
+
 test("the spec page's on-trial and proposed markers say what was built", () => {
 	const spec = page("docs/chief/slice-2.md");
 	assert.doesNotMatch(spec, /\*\*\(proposed\)\*\*/);
