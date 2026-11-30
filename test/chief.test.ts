@@ -9267,3 +9267,388 @@ test("no adapter: a run that follows no DONE report gets no merge line, though t
 	assert.doesNotMatch(prContract(r), /Merge it with/);
 	assert.ok(prContract(r).includes('"merge it"; it approves no merge in this run'));
 });
+
+const asUser = (r: ReturnType<typeof remoteRepo>, ...args: string[]) =>
+	main(["--session", "s", "--generation", "1", ...args], r.runner, r.repo, "user");
+
+const fileGreen = (r: ReturnType<typeof remoteRepo>, tasks: string, words = "merge them when green") =>
+	r.run("request", tasks, "--merge-when-green", `--words=${words}`);
+
+function greenOn(r: ReturnType<typeof remoteRepo>, words = "merge t when green") {
+	const filed = fileGreen(r, "t", words);
+	assert.equal(filed.code, 0, filed.out);
+	const resolved = asUser(r, "resolve", "t", `--id=${r.events().at(-1).id}`, "--choice=approve");
+	assert.equal(resolved.code, 0, resolved.out);
+}
+
+const taskBlock = (status: string, id: string) => {
+	const lines = status.split("\n");
+	const start = lines.findIndex((line) => line.startsWith(`${id}: `));
+	assert.ok(start >= 0, `status lists task ${id}`);
+	const end = lines.findIndex((line, i) => i > start && !line.startsWith(" "));
+	return lines.slice(start, end === -1 ? undefined : end);
+};
+
+const GREEN_IN_FORCE = (words: string) =>
+	`  merge when green: approved by the user, with no commit pinned; the user's words: ${JSON.stringify(words)}`;
+
+const voids = (r: ReturnType<typeof remoteRepo>) =>
+	r
+		.events()
+		.filter((e) => e.type === "merge-when-green-voided")
+		.map(({ at: _at, ...e }) => e);
+
+test(
+	"merge when green: one keypress on one request records the approval on each named task and on no other",
+	{ timeout: 5000 },
+	(t) => {
+		const r = remoteRepo();
+		for (const id of ["a", "b", "c"]) assert.equal(r.run("add", id, "--landing", "pr", "--brief", r.brief).code, 0);
+		assert.deepEqual(fileGreen(r, "a,b", "merge a and b when green"), {
+			code: 0,
+			out: "tasks a, b: merge-when-green request filed; no approval was recorded",
+		});
+		const requests = r.events().filter((e) => e.type === "approval-request");
+		assert.equal(requests.length, 1);
+		const [request] = requests;
+		assert.equal(request.task, "a");
+		assert.equal(request.action, "merge when green");
+		assert.equal(request.target, "tasks a, b");
+		assert.deepEqual(request.green.tasks, [
+			{ id: "a", base: "main", head: "a" },
+			{ id: "b", base: "main", head: "b" },
+		]);
+		assert.ok(!r.run("status").out.includes("merge when green: approved"));
+		assert.equal(
+			main(
+				["--session", "s", "--generation", "1", "resolve", "a", `--id=${request.id}`, "--choice=approve"],
+				r.runner,
+				r.repo,
+			).code,
+			1,
+		);
+		const resolved = asUser(r, "resolve", "a", `--id=${request.id}`, "--choice=approve");
+		assert.deepEqual(resolved, { code: 0, out: "task a: request approved" });
+		const status = r.run("status").out;
+		t.diagnostic(status);
+		for (const id of ["a", "b"])
+			assert.ok(taskBlock(status, id).includes(GREEN_IN_FORCE("merge a and b when green")));
+		assert.ok(!taskBlock(status, "c").some((line) => line.includes("merge when green")));
+		assert.ok(!status.includes("approved: action"));
+		assert.ok(!r.events().some((e) => e.type === "approval"));
+		assert.equal(asUser(r, "resolve", "a", `--id=${request.id}`, "--choice=approve").code, 1);
+	},
+);
+
+test("merge when green: a request names distinct, unfinished pr tasks that exist", { timeout: 5000 }, () => {
+	const r = remoteRepo();
+	assert.equal(r.run("add", "a", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(r.run("add", "n", "--landing", "none", "--brief", r.brief).code, 0);
+	assert.match(fileGreen(r, "a,a").out, /^refused: .*names task a twice/);
+	assert.match(fileGreen(r, "a,zzz").out, /^refused: there is no task zzz/);
+	assert.match(fileGreen(r, "a,n").out, /^refused: task n has landing none/);
+	assert.match(fileGreen(r, "a", "").out, /^refused: /);
+	assert.match(r.run("request", "a", "--merge-when-green").out, /^refused: --words is required/);
+	assert.ok(!r.events().some((e) => e.type === "approval-request"));
+});
+
+test(
+	"merge when green: an approval unlocks a protected merge at the gate, pinned to the gated commit, and status lists the merge made without a box",
+	{ timeout: 5000 },
+	(t) => {
+		const r = readyToMerge("main");
+		const writes: unknown[][] = [];
+		r.forge.mergePullRequest = (...args: unknown[]) => {
+			writes.push(args);
+			r.pr.state = "MERGED";
+			r.pr.mergeCommit = mergeSha;
+		};
+		assert.match(r.run("merge", "t").out, /use the user approval route/);
+		greenOn(r);
+		const merged = r.run("merge", "t");
+		t.diagnostic(merged.out);
+		assert.deepEqual(merged, {
+			code: 0,
+			out: `task t: MERGED PR #42 at ${mergeSha}, without a box, on the user's merge-when-green approval`,
+		});
+		assert.deepEqual(writes, [[r.repo, 42, r.head, "squash"]]);
+		assert.equal(r.events().find((e) => e.type === "merge-intent").intent.head, r.head);
+		const status = r.run("status").out;
+		t.diagnostic(status);
+		assert.ok(
+			taskBlock(status, "t").includes(
+				`  merged without a box, on the user's merge-when-green approval; the user's words: "merge t when green"`,
+			),
+		);
+	},
+);
+
+test("merge when green: it merges no head the gate did not see", { timeout: 5000 }, () => {
+	const r = readyToMerge("main");
+	greenOn(r);
+	r.forge.mergePullRequest = () => assert.fail("a head the gate did not see was merged");
+	r.pr.head = "1".repeat(40);
+	const result = r.run("merge", "t");
+	assert.equal(result.code, 1);
+	assert.match(result.out, /no longer matches the gated base, head branch or commit/);
+	assert.ok(!r.events().some((e) => e.type === "merge-intent"));
+});
+
+test(
+	"merge when green: the task waiting on the user voids it, as an event that replays the same",
+	{ timeout: 5000 },
+	(t) => {
+		const r = readyToMerge("main");
+		greenOn(r);
+		assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+		completePrRun(r, 2, "BLOCKED");
+		assert.deepEqual(voids(r), []);
+		assert.equal(r.run("escalate", "t").code, 0);
+		assert.deepEqual(voids(r), [{ type: "merge-when-green-voided", task: "t", why: "asked-user" }]);
+		const line =
+			"  merge when green: voided, the task waited on the user (ASKED(user)); only a new approval from the user restores it";
+		const status = r.run("status").out;
+		t.diagnostic(status);
+		assert.ok(taskBlock(status, "t").includes(line));
+		assert.equal(r.run("release").code, 0);
+		assert.equal(main(["--session", "again", "claim"], r.runner, r.repo).code, 0);
+		const replayed = main(["--session", "again", "--generation", "2", "status"], r.runner, r.repo).out;
+		assert.ok(taskBlock(replayed, "t").includes(line));
+		assert.equal(voids(r).length, 1);
+	},
+);
+
+test("merge when green: two failed runs in a row void it", { timeout: 5000 }, (t) => {
+	const r = reportedForGate();
+	greenOn(r);
+	r.pr.checks[0].conclusion = "FAILURE";
+	assert.match(r.gate().out, /now FAILED\(ci\)/);
+	assert.deepEqual(voids(r), []);
+	assert.equal(r.run("round", "t").code, 0);
+	completePrRun(r, 2, "DONE");
+	assert.match(r.gate().out, /now FAILED\(ci\)/);
+	assert.deepEqual(voids(r), [{ type: "merge-when-green-voided", task: "t", why: "failed-twice" }]);
+	const status = r.run("status").out;
+	t.diagnostic(status);
+	assert.ok(
+		taskBlock(status, "t").includes(
+			"  merge when green: voided, the task failed twice in a row; only a new approval from the user restores it",
+		),
+	);
+});
+
+test("merge when green: the chief's hold voids it alone, and a held task needs the box", { timeout: 5000 }, (t) => {
+	const r = readyToMerge("main");
+	greenOn(r);
+	r.forge.mergePullRequest = () => assert.fail("a held task merged without a box");
+	const held = r.run("hold", "t", "--reason", "a Medium finding is unresolved");
+	assert.deepEqual(held, {
+		code: 0,
+		out: "task t: merge when green is voided; a merge into a protected base needs the user's box again",
+	});
+	assert.deepEqual(voids(r), [
+		{ type: "merge-when-green-voided", task: "t", why: "hold", reason: "a Medium finding is unresolved" },
+	]);
+	assert.match(r.run("merge", "t").out, /use the user approval route/);
+	assert.match(
+		r.run("hold", "t", "--reason", "again").out,
+		/^refused: task t has no merge-when-green approval in force/,
+	);
+	assert.match(r.run("hold", "t").out, /^refused: --reason is required/);
+	const status = r.run("status").out;
+	t.diagnostic(status);
+	assert.ok(
+		taskBlock(status, "t").includes(
+			'  merge when green: voided, the chief called hold: "a Medium finding is unresolved"; only a new approval from the user restores it',
+		),
+	);
+	assert.equal(requestMerge(r).code, 0);
+	assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+	r.forge.mergePullRequest = () => {
+		r.pr.state = "MERGED";
+		r.pr.mergeCommit = mergeSha;
+	};
+	assert.deepEqual(r.run("merge", "t"), { code: 0, out: `task t: MERGED PR #42 at ${mergeSha}` });
+});
+
+test("merge when green: a voided approval is not revived by a later successful run", { timeout: 5000 }, (t) => {
+	const r = readyToMerge("main");
+	greenOn(r);
+	assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+	completePrRun(r, 2, "BLOCKED");
+	assert.equal(r.run("escalate", "t").code, 0);
+	const answered = asUser(r, "answer", "t", "--words", "go on");
+	assert.equal(answered.code, 0, answered.out);
+	completePrRun(r, 3, "DONE");
+	assert.equal(r.gate().code, 0);
+	r.forge.mergePullRequest = () => assert.fail("a voided approval merged after a later run");
+	const refused = r.run("merge", "t");
+	t.diagnostic(refused.out);
+	assert.match(refused.out, /use the user approval route/);
+	assert.ok(taskBlock(r.run("status").out, "t").some((line) => line.startsWith("  merge when green: voided")));
+	greenOn(r, "merge t when green, again");
+	r.forge.mergePullRequest = () => {
+		r.pr.state = "MERGED";
+		r.pr.mergeCommit = mergeSha;
+	};
+	assert.equal(r.run("merge", "t").code, 0);
+});
+
+test("merge when green: it survives a branch update, while a pinned approval does not", { timeout: 20000 }, (t) => {
+	for (const kind of ["pinned", "merge when green"] as const) {
+		const r = behindGated();
+		if (kind === "pinned") {
+			assert.equal(requestMerge(r).code, 0);
+			assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+		} else greenOn(r);
+		const updated = r.run("merge", "t");
+		assert.equal(updated.code, 0, updated.out);
+		assert.match(updated.out, /was behind base main/);
+		assert.equal(r.gate().code, 0);
+		const newHead = r.pr.head;
+		assert.notEqual(newHead, r.gatedHead);
+		const writes: unknown[][] = [];
+		r.forge.mergePullRequest = (...args: unknown[]) => {
+			writes.push(args);
+			r.pr.state = "MERGED";
+			r.pr.mergeCommit = mergeSha;
+		};
+		const result = r.run("merge", "t");
+		t.diagnostic(`${kind}: ${result.out}`);
+		if (kind === "pinned") {
+			assert.equal(result.code, 1);
+			assert.match(result.out, /use the user approval route/);
+			assert.deepEqual(writes, []);
+		} else {
+			assert.equal(result.code, 0, result.out);
+			assert.deepEqual(writes, [[r.repo, 42, newHead, "squash"]]);
+		}
+	}
+});
+
+test("merge when green: the manual approve command cannot create it", { timeout: 5000 }, () => {
+	const r = readyToMerge("main");
+	r.forge.mergePullRequest = () => assert.fail("a manual approval merged into a protected base");
+	for (const action of ["merge when green", "Merge-When-Green", " merge  when_green "]) {
+		const manual = asUser(r, "approve", "t", `--action=${action}`, "--target=PR #42", "--words=yes");
+		assert.equal(manual.code, 1, manual.out);
+		assert.match(manual.out, /^refused: merge when green is approved only in the user's approval box/);
+	}
+	assert.ok(!r.events().some((e) => e.type === "approval"));
+	const asked = r.run("request", "t", "--action=merge when green", "--target=PR #42", "--reason=the user said so");
+	assert.match(asked.out, /^refused: a merge-when-green request for task t is the script's/);
+	assert.match(r.run("merge", "t").out, /use the user approval route/);
+	assert.equal(fileGreen(r, "t").code, 0);
+	assert.equal(r.run("resolve", "t", `--id=${r.events().at(-1).id}`, "--choice=approve").code, 1);
+	assert.match(r.run("merge", "t").out, /use the user approval route/);
+});
+
+test(
+	"merge when green: a void drops a pending request naming the task, so a stale keypress restores nothing",
+	{ timeout: 5000 },
+	() => {
+		const r = readyToMerge("main");
+		assert.equal(r.run("add", "b", "--landing", "pr", "--brief", r.brief).code, 0);
+		greenOn(r);
+		assert.equal(fileGreen(r, "b,t").code, 0);
+		const stale = r.events().at(-1).id;
+		assert.equal(r.run("hold", "t", "--reason", "scope grew").code, 0);
+		assert.equal(JSON.parse(main(["state"], r.runner, r.repo).out).tasks[1].request, undefined);
+		assert.match(asUser(r, "resolve", "b", `--id=${stale}`, "--choice=approve").out, /no longer pending/);
+		assert.ok(taskBlock(r.run("status").out, "t").some((line) => line.startsWith("  merge when green: voided")));
+		r.forge.mergePullRequest = () => assert.fail("a stale keypress restored a held approval");
+		assert.match(r.run("merge", "t").out, /use the user approval route/);
+	},
+);
+
+test("merge when green: an approval given while the task waits on the user is void at once", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+	completePrRun(r, 2, "BLOCKED");
+	assert.equal(r.run("escalate", "t").code, 0);
+	greenOn(r);
+	assert.deepEqual(voids(r), [{ type: "merge-when-green-voided", task: "t", why: "asked-user" }]);
+});
+
+test("merge when green: a gate recorded without a box snapshot cannot use it", { timeout: 5000 }, () => {
+	const r = readyToMerge("main");
+	greenOn(r);
+	const events = readFileSync(join(r.state, "events.jsonl"), "utf8").split("\n");
+	const gate = events.findIndex((line) => line.includes('"type":"gate"'));
+	const old = JSON.parse(events[gate]);
+	delete old.gate.mergeFacts;
+	delete old.gate.originPin;
+	events[gate] = JSON.stringify(old);
+	writeFileSync(join(r.state, "events.jsonl"), events.join("\n"));
+	r.forge.mergePullRequest = () => assert.fail("a gate without a snapshot merged into a protected base");
+	assert.match(r.run("merge", "t").out, /use the user approval route/);
+});
+
+test(
+	"merge when green: a timed-out write is recorded once by status as a merge made without a box",
+	{ timeout: 5000 },
+	(t) => {
+		const r = readyToMerge("main");
+		greenOn(r);
+		r.forge.mergePullRequest = () => {
+			r.pr.state = "MERGED";
+			r.pr.mergeCommit = mergeSha;
+			throw new ForgeUnavailable("timed out");
+		};
+		assert.match(r.run("merge", "t").out, /outcome unknown; intent pending/);
+		assert.equal(r.events().find((e) => e.type === "merge-intent").intent.greenWords, "merge t when green");
+		const status = r.run("status").out;
+		t.diagnostic(status);
+		assert.match(status, /^t: MERGED/m);
+		assert.ok(taskBlock(status, "t").some((line) => line.startsWith("  merged without a box")));
+		assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
+	},
+);
+
+test("merge when green: a hold before a retry of a pending intent refuses the retry", { timeout: 5000 }, () => {
+	const r = readyToMerge("main");
+	greenOn(r);
+	r.forge.mergePullRequest = () => {
+		throw new ForgeUnavailable("timed out");
+	};
+	assert.match(r.run("merge", "t").out, /intent pending/);
+	assert.equal(r.run("hold", "t", "--reason", "a High finding").code, 0);
+	r.forge.mergePullRequest = () => assert.fail("a held approval retried a write");
+	assert.match(r.run("merge", "t").out, /use the user approval route/);
+});
+
+test(
+	"merge when green: an automatic void the log lacks is written by the next command, once",
+	{ timeout: 5000 },
+	() => {
+		const r = reportedForGate();
+		greenOn(r);
+		assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+		completePrRun(r, 2, "BLOCKED");
+		const escalated = { at: "2026-11-29T10:00:00.000Z", task: "t", type: "escalate" };
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(escalated)}\n`);
+		assert.deepEqual(voids(r), []);
+		assert.match(r.run("status").out, /merge when green: voided, the task waited on the user/);
+		r.run("status");
+		assert.deepEqual(voids(r), [{ type: "merge-when-green-voided", task: "t", why: "asked-user" }]);
+	},
+);
+
+test(
+	"merge when green: a manual approval of that action recorded before #224 replays, and merges nothing",
+	{ timeout: 5000 },
+	() => {
+		const r = readyToMerge("main");
+		const old = {
+			at: "2026-11-29T10:00:00.000Z",
+			task: "t",
+			type: "approval",
+			action: "merge when green",
+			target: "PR #42",
+			words: "yes",
+		};
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(old)}\n`);
+		r.forge.mergePullRequest = () => assert.fail("a manual approval merged into a protected base");
+		assert.match(r.run("merge", "t").out, /use the user approval route/);
+	},
+);

@@ -2822,3 +2822,64 @@ test("the merge box says the chief decided nothing when the task has no chief an
 	assert.match(frames, /What the chief decided on this task:\n(?:.*\n)*?.*No answer by the chief on this task\./);
 	await a.shutdown();
 });
+
+test("the merge-when-green box lists each named task in full, escaped, before one key approves them all", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const tasks = ["a", "b", "c"].map((id) => ({ id, base: "main", head: `${id}-branch` }));
+	r.seed(
+		...tasks.map(({ id, head }) => ({ type: "task-added", task: id, landing: "pr", base: "main", head, issues: [] })),
+		{ type: "task-added", task: "other", landing: "pr", base: "main", head: "other", issues: [] },
+	);
+	const a = session("a", r.repo);
+	await a.chief();
+	const words = "merge a, b and c when green\u202e";
+	const filed = script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"a,b,c",
+		"--merge-when-green",
+		`--words=${words}`,
+	);
+	assert.equal(filed.code, 0, filed.out);
+	a.steps = [
+		{ key: "a", width: 60, rows: 9 },
+		...Array.from({ length: 4 }, () => ({ key: " ", width: 60, rows: 9 })),
+		{ key: "a", width: 60, rows: 9 },
+	];
+	await a.chief("approve a");
+	const pages = a.frames.map((frame) => body(frame));
+	t.diagnostic(a.frames.map((frame) => frame.join("\n")).join("\n\n"));
+	const last = a.frames.findIndex((frame) => keyRow(frame)!.startsWith("[a] Approve"));
+	assert.ok(last > 0, "the box was paged before an approving key");
+	for (const frame of a.frames.slice(0, last)) assert.equal(keyRow(frame), "[space] More  [Esc] Later");
+	for (const page of pages) assert.equal(page[0], "chief: tasks a, b, c want to merge when green");
+	assert.deepEqual(a.frames[0], a.frames[1], "an approving key on the first page changed nothing");
+	assert.equal(
+		pages
+			.slice(1, last + 1)
+			.flatMap((page) => page.slice(1))
+			.join(""),
+		[
+			'Action: "merge when green"',
+			"Each task below merges into its base at its gate without a box, pinned to the gated commit, until voided.",
+			'Task "a": PR from "a-branch" into "main"',
+			'Task "b": PR from "b-branch" into "main"',
+			'Task "c": PR from "c-branch" into "main"',
+			`The user's words, as the chief filed them: "merge a, b and c when green\\u202e"`,
+		].join(""),
+	);
+	assert.ok(!a.frames.flat().some((line) => line.includes("\u202e")));
+	const resolution = r.events().find((event) => event.type === "request-resolved");
+	assert.deepEqual([resolution.task, resolution.choice, resolution.action], ["a", "approve", "merge when green"]);
+	assert.equal(resolution.words, words);
+	const status = script(r.repo, "--session", "a", "--generation", "1", "status").out;
+	t.diagnostic(status);
+	assert.equal((status.match(/merge when green: approved by the user/g) ?? []).length, 3);
+	assert.doesNotMatch(status.slice(status.indexOf("other: ")), /merge when green/);
+	await a.shutdown();
+});

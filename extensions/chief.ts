@@ -438,11 +438,23 @@ export function createChief({
 									const title = wrap(
 										request.merge
 											? `chief: ${current!.id} wants to merge PR #${request.merge.pr} into ${display(request.merge.base).slice(1, -1)}`
-											: `chief: ${current!.id} wants approval`,
+											: request.green
+												? `chief: ${display(request.target).slice(1, -1)} want to merge when green`
+												: `chief: ${current!.id} wants approval`,
 										columns,
 									).map((line) => theme.fg("accent", theme.bold(line)));
+									const green = request.green && [
+										`Action: ${display(request.action)}`,
+										"Each task below merges into its base at its gate without a box, pinned to the gated commit, until voided.",
+										...request.green.tasks.map(
+											({ id, base, head }) =>
+												`Task ${display(id)}: PR from ${display(head)} into ${display(base)}`,
+										),
+										`The user's words, as the chief filed them: ${display(request.green.words)}`,
+									];
 									const lines = (
-										request.merge
+										green ??
+										(request.merge
 											? [
 													"Fetched by the script:",
 													`Head: ${display(request.merge.head)}`,
@@ -472,7 +484,7 @@ export function createChief({
 														? []
 														: [`Not checked: ${display(request.unchecked)}`]),
 													`Reason: ${display(request.reason)}`,
-												]
+												])
 									).flatMap((line) => wrap(line, columns));
 									const rows = Math.min(maxRows, tui.terminal.rows);
 									const framed = rows - title.length - FRAME_ROWS >= 1;
