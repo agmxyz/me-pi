@@ -77,7 +77,7 @@ export async function processesWith(marker: string): Promise<number[]> {
 
 const inside = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
 
-const code = (err: unknown) => (err as NodeJS.ErrnoException).code;
+export const code = (err: unknown) => (err as NodeJS.ErrnoException).code;
 export const alive = (pid: number) => {
 	try {
 		process.kill(pid, 0);

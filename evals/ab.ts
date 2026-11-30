@@ -38,7 +38,7 @@ import {
 	type Task,
 	tick,
 } from "./ab-task.ts";
-import { liveSnapshot, panePid, piCommand, piLive, sha, socketOf, sweepProcesses } from "./live.ts";
+import { code, liveSnapshot, panePid, piCommand, piLive, sha, socketOf, sweepProcesses } from "./live.ts";
 import {
 	type Coordinator,
 	cloneAt,
@@ -230,7 +230,11 @@ async function cleanup() {
 	for (const pid of shells)
 		try {
 			process.kill(-pid, "SIGKILL");
-		} catch {}
+		} catch (err) {
+			if (code(err) === "ESRCH") continue;
+			console.error(`⚠ kill of shell group ${pid} failed: ${(err as Error).message}`);
+			for (const s of roots) survived.add(s.root);
+		}
 	for (const s of roots) rmSync(socketOf(s), { force: true });
 	rmSync(targets, { recursive: true, force: true });
 	for (const s of roots)
