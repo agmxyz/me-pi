@@ -146,7 +146,7 @@ Where a ticket and this page differ, the ticket wins. How replacing a pending me
 Gaps the acceptance run found (2026-11-30):
 
 - Fixed in the run: an answered approval did not wake the chief (PR #283; shown live on PR #289).
-- Open: after a branch update nothing wakes the chief when CI finishes on the new head (the chief polled the forge for about two and a half minutes).
+- Open: after a branch update nothing wakes the chief when CI finishes on the new head (the chief polled the forge for about two and a half minutes). **2026-11-30:** Fixed after the run: the `state` view marks the task `waitsForCi`, and the extension reads CI through `chief.ts ci` every 30 seconds while it waits and wakes the chief once per finished head ([ADR 0019](../adr/0019-chief-extension-session.md)).
 - Open: `status` and void approvals (#209 item 5 in the map below).
 - Open: after the script fast-forwards the main checkout, `git status` there says `ahead N`: the remote-tracking ref is not moved.
 - Open: the contract of a conflict round lists the earlier merge approval, which reads as leave to merge; both coordinators declined, citing the landing rule.
