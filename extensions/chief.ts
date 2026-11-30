@@ -140,7 +140,16 @@ const LABELS: Record<string, string> = {
 	QUEUED: "queued",
 };
 
-const ORDER = Object.values(LABELS).toSpliced(3, 0, WAITING_ON_USER);
+const ORDER = [
+	"running",
+	"stopping",
+	WAITING_ON_USER,
+	"waiting on the chief",
+	"attached",
+	"reported",
+	"failed",
+	"queued",
+];
 
 function tally(tasks: StateView["tasks"]): string {
 	const counts = new Map<string, number>();
