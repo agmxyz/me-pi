@@ -27,6 +27,8 @@ any non-terminal except RUNNING --drop (user's words)--> DROPPED
 - Optional `after: [task ids]` makes `launch` wait for dependencies.
 - No `CLOSED` state; cleanup is a separate command.
 
+**2026-11-30:** Slice 2 replaced the chief's answer rule in the `answer` edge above, a whole line of the brief, once per task: the chief answers from a named source (brief, issue, spec, repo or the user's notes), each answer recorded with its source, up to a cap per task, and sends the rest to the user. See [Live checks and answers](slice-2.md#live-checks-and-answers) in the slice 2 spec.
+
 ## Runs
 Logged as `run-started` (run id, pid, start time, report path, deadline) and `run-ended` (exit code, reason, spend). Only liveness is derived. Each run has its own report file; exit 0 with no file is `FAILED(no_report)`.
 
@@ -34,6 +36,8 @@ Logged as `run-started` (run id, pid, start time, report path, deadline) and `ru
 - The model never sets a state; it calls guarded commands, as `TRANSITIONS` did at `batch.ts:226` (`me-pi@8f9a81f`).
 - Wakes carry no information; the chief reads `status`.
 - Approvals are scoped events copied into the contract at launch.
+
+**2026-11-30:** Since #283 an ended or overdue run is no longer the only thing that wakes the chief: an answered approval wakes the chief too, with one message quoting the script's output for that answer, which grants nothing. See [Requests and approvals](slice-2.md#requests-and-approvals) in the slice 2 spec.
 
 ## Superseded in part, 2026-11-27
 The [Slice 1 spec](slice-1.md) is later than this page and differs from it: a launch reservation state, results read from the stream as well as the exit status, a fresh session after a lost run, one repo lock for the log, user-only commands, and the agreed cuts. Reasons: [review](review.md), [spikes](spikes.md).
