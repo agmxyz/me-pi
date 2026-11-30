@@ -109,7 +109,7 @@ test("the chief skill answers a guard block itself only by not running the comma
 	);
 	assert.match(
 		asking,
-		/^- a run reports `BLOCKED` on a command `guard` blocked, and you cannot answer it by not running the command: quote the command and guard's reason\. An approval does not lift it\./m,
+		/^- a run reports `BLOCKED` on a command `guard` blocked that only running it would settle: quote the command and guard's reason\. An approval does not lift it\./m,
 	);
 	assert.match(asking, /never route around the block yourself;/);
 });
@@ -371,6 +371,12 @@ test("ADR 0047 records the answer rule the acceptance run confirmed, with the us
 		lifecycle,
 		/^\*\*2026-11-30:\*\* [^\n]*\(#230\)[^\n]*\[ADR 0047\]\(0047-chief-answers-from-a-named-source\.md\)/m,
 	);
+	for (const path of ["docs/chief/slice-1.md", "docs/chief/state-machines.md"])
+		assert.match(
+			page(path),
+			/^\*\*2026-11-30:\*\* The acceptance run \(#230\) settled that rule in \[ADR 0047\]\(\.\.\/adr\/0047-chief-answers-from-a-named-source\.md\)\.$/m,
+			path,
+		);
 });
 
 test("the spec page's status section says finished includes merged and that the footer and widget count from the state view", () => {
@@ -397,6 +403,14 @@ test("the spec page's on-trial and proposed markers say what was built", () => {
 	assert.match(
 		spec,
 		/\*\*2026-11-30:\*\* Settled by \[ADR 0047\]\(\.\.\/adr\/0047-chief-answers-from-a-named-source\.md\) after the acceptance run \(#230\), with one widening: the chief may answer a guard block itself only when the answer is to not run the command at all and a named source decides the question; any wish to run a blocked command still goes to the user\. Built by #227 and carried into the chief skill by #229/,
+	);
+	assert.match(
+		spec,
+		/a new ADR records it \(0009 is now the chief lease ADR\)\. \*\*2026-11-30:\*\* Done: the user ruled on the run's one answer, and ADR 0047 records the rule\./,
+	);
+	assert.match(
+		spec,
+		/dropping a task\. \*\*2026-11-30:\*\* Since \[ADR 0047\]\([^)]+\) the chief answers a guard block itself when a named source decides it and the answer is to not run the command; running a blocked command stays the user's\./,
 	);
 	assert.match(spec, /Not built: a fixed coordinator model/);
 	assert.match(spec, /Planned as #231, not built:/);

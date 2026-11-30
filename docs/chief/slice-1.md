@@ -102,6 +102,8 @@ As built (#186), a round after `FAILED(launch)` starts a new session too: nothin
 
 **2026-11-30:** Slice 2 replaced the answer rule above, a whole line of the brief, once per task (here, in the lifecycle's `answer` edge and in The chief session's "an answer from the brief"), with a new rule, on trial until the acceptance run (#230): the chief answers from a named source (brief, issue, spec, repo or the user's earlier words in notes), each answer recorded with its source, up to a cap per task (`answerCap`, default three), and sends the rest to the user. See [Live checks and answers](slice-2.md#live-checks-and-answers) in the slice 2 spec.
 
+**2026-11-30:** The acceptance run (#230) settled that rule in [ADR 0047](../adr/0047-chief-answers-from-a-named-source.md).
+
 **Result.** Read both, never one:
 - Process exit status: 143 or 137 means signalled; non-zero with an empty stream means the invocation failed.
 - The stream: a completed run ends with `agent_settled`, not aborted; the last assistant message's stop reason tells success (`stop`) from provider error or abort, and a failed reply is `FAILED(provider)` whether or not the stream goes on to settle. Pi exits 0 on a failed reply in JSON mode.
