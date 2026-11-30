@@ -9657,6 +9657,27 @@ test(
 	},
 );
 
+test("the state view names the chief's state directory beside its notes area", () => {
+	const f = fixture();
+	const view = JSON.parse(f.raw("state").out);
+	assert.equal(view.stateDir, f.state);
+	assert.equal(view.notes, join(f.state, "notes"));
+});
+
+test("a run wrapper that cannot be spawned leaves the task FAILED(launch) with the spawn error", () => {
+	const f = fixture();
+	f.add("t");
+	const missing = join(f.state, "no-such-checkout");
+	f.runner.startWrapper = (dir, task, run) => systemRunner.startWrapper(dir, task, run, missing);
+	const launched = f.run("launch", "t", "--model", "m");
+	assert.equal(launched.code, 2);
+	assert.match(launched.out, /^error: could not start the run wrapper: .*ENOENT/);
+	assert.match(
+		f.run("status").out,
+		/^t: FAILED\(launch\) \(landing none, run 1\)\n {2}could not start the run wrapper: .*ENOENT/,
+	);
+});
+
 test("a failure of the script run as a process shows its stderr in the failed assertion, without node:sqlite's experimental warning", async () => {
 	const g = gitRepo();
 	const crashed = await g.raw("wrap", join(g.repo, "no-such-state"), "t", "1");

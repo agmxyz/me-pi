@@ -4052,6 +4052,7 @@ export function answerLines(
 export interface StateView {
 	repo: string;
 	worktrees: string;
+	stateDir: string;
 	notes: string;
 	lease?: {
 		session: string;
@@ -4088,6 +4089,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 	const view: StateView = {
 		repo,
 		worktrees,
+		stateDir: dir,
 		notes: join(dir, "notes"),
 		...(batch && { batch }),
 		...(held && {
@@ -4448,7 +4450,11 @@ export const systemRunner: Runner = {
 				stdio: ["ignore", log, log],
 			});
 			child.on("error", () => {});
-			if (!child.pid) throw new Error("could not start the run wrapper");
+			if (!child.pid) {
+				const spawnError = spawnSync(process.execPath, ["--version"], { cwd: checkout, stdio: "ignore" }).error;
+				const cause = spawnError ? `: ${spawnError.message}` : "";
+				throw new Error(`could not start the run wrapper${cause}`);
+			}
 			child.unref();
 			return child.pid;
 		} finally {
