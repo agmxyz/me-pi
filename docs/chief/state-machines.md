@@ -27,7 +27,7 @@ any non-terminal except RUNNING --drop (user's words)--> DROPPED
 - Optional `after: [task ids]` makes `launch` wait for dependencies.
 - No `CLOSED` state; cleanup is a separate command.
 
-**2026-11-30:** Slice 2 replaced the chief's answer rule in the `answer` edge above, a whole line of the brief, once per task, with one on trial until the acceptance run (#230): the chief answers from a named source (brief, issue, spec, repo or the user's earlier words in notes), each answer recorded with its source, up to a cap per task, and sends the rest to the user. See [Live checks and answers](slice-2.md#live-checks-and-answers) in the slice 2 spec.
+**2026-11-30:** Slice 2 replaced the chief's answer rule in the `answer` edge above, a whole line of the brief, once per task, with a new rule, on trial until the acceptance run (#230): the chief answers from a named source (brief, issue, spec, repo or the user's earlier words in notes), each answer recorded with its source, up to a cap per task, and sends the rest to the user. See [Live checks and answers](slice-2.md#live-checks-and-answers) in the slice 2 spec.
 
 ## Runs
 Logged as `run-started` (run id, pid, start time, report path, deadline) and `run-ended` (exit code, reason, spend). Only liveness is derived. Each run has its own report file; exit 0 with no file is `FAILED(no_report)`.
