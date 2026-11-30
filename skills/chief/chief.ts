@@ -305,6 +305,7 @@ interface Task {
 	addedAt: string;
 	landing: Landing;
 	pr?: PrFields;
+	prNumber?: number;
 	noAdapter?: true;
 	after?: string[];
 	state: State;
@@ -354,6 +355,7 @@ interface Task {
 	pi?: Identity;
 	since?: string;
 	deadline: number;
+	finishedInGeneration?: number;
 	others?: Identity[];
 	prior?: Pick<Task, "state" | "reason" | "detail">;
 	attached?: { holder: Identity; group: number };
@@ -642,6 +644,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (!validHandMerge(task, e.hand) || task.observedMerge || !e.mergeCommit)
 				throw new Refusal(`invalid hand merge observation for task ${task.id}`);
 			task.observedMerge = { ...e.hand, mergeCommit: e.mergeCommit };
+			task.prNumber = e.hand.pr;
 			break;
 		case "merged":
 			if (
@@ -656,6 +659,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			delete task.updateIntent;
 			task.mergeCommit = e.mergeCommit;
 			task.handMerge = e.hand;
+			if (e.hand) task.prNumber = e.hand.pr;
 			delete task.observedMerge;
 			delete task.request;
 			become("MERGED");
@@ -710,6 +714,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 		case "gate": {
 			if (!task.pr) throw new Refusal(`gate is only for pr tasks, not landing ${task.landing}`);
 			reviewLine(e.gate.review);
+			task.prNumber = e.gate.pr;
 			if (e.type === "gate-ci-failed") {
 				task.failures += 1;
 				task.gateFailed = true;
@@ -927,6 +932,8 @@ function waitLine(dependency: Task): string {
 
 const waitsFor = (tasks: Map<string, Task>, task: Task) =>
 	(task.after ?? []).map((id) => tasks.get(id)!).filter((dependency) => !released(dependency));
+
+const heldBack = (tasks: Map<string, Task>, task: Task) => (task.state === "QUEUED" ? waitsFor(tasks, task) : []);
 
 function ordered(tasks: Map<string, Task>, task: Task): void {
 	const waiting = waitsFor(tasks, task);
@@ -1163,7 +1170,9 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		guard(task, e.type);
 		free(tasks, task, task.checkout);
 	}
+	const wasFinished = finished(task);
 	fold(task, e);
+	if (!wasFinished && finished(task)) task.finishedInGeneration = log.lease?.generation;
 	lapse(tasks, task);
 }
 
@@ -3963,9 +3972,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
 				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
-				...(task.state === "QUEUED"
-					? waitsFor(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`)
-					: []),
+				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
 				...(task.mergeCommit
 					? [
 							`  merge commit ${task.mergeCommit}`,
@@ -4050,6 +4057,10 @@ export interface StateView {
 		writing: boolean;
 		finished: boolean;
 		waitsOnUser: boolean;
+		finishedThisGeneration: boolean;
+		landing: Landing;
+		after?: { id: string; holds: boolean }[];
+		pr?: { base: string; head: string; number?: number };
 		request?: ApprovalRequest;
 		requestOrder?: number;
 		answers?: ChiefAnswer[];
@@ -4081,6 +4092,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 		}),
 		tasks: [...tasks.values()].map((task) => {
 			const live = LIVE.includes(task.state) || task.state === "STOPPING";
+			const holding = heldBack(tasks, task);
 			return {
 				id: task.id,
 				state: label(task),
@@ -4091,6 +4103,18 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 				writing: live && task.checkout === here,
 				finished: finished(task),
 				waitsOnUser: waitsOnUser(task),
+				finishedThisGeneration: finished(task) && !!held && task.finishedInGeneration === held.generation,
+				landing: task.landing,
+				...(task.after && {
+					after: task.after.map((id) => ({ id, holds: holding.some((other) => other.id === id) })),
+				}),
+				...(task.pr && {
+					pr: {
+						base: task.pr.base,
+						head: task.pr.head,
+						...(task.prNumber !== undefined && { number: task.prNumber }),
+					},
+				}),
 				...(task.request && { request: task.request, requestOrder: task.requestOrder }),
 				...(task.answers.length && { answers: task.answers }),
 			};

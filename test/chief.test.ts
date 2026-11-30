@@ -6067,6 +6067,92 @@ test("state: each task says whether it is finished and whether it waits on the u
 	assert.deepEqual({ state, finished, waitsOnUser }, { state: "MERGED", finished: true, waitsOnUser: false });
 });
 
+test(
+	"state: a queued task lists the tasks it waits for, and one merged into its base no longer holds it back",
+	{
+		timeout: 5000,
+	},
+	() => {
+		const r = mergeableAfter("spec");
+		assert.equal(r.run("add", "d", "--landing", "none", "--brief", r.brief, "--after", "t").code, 0);
+		const dependent = () => JSON.parse(main(["state"], r.runner, r.repo).out).tasks[1];
+		assert.deepEqual(dependent().after, [{ id: "t", holds: true }]);
+		assert.equal(r.run("add", "e", "--landing", "none", "--brief", r.brief, "--after", "t").code, 0);
+		assert.equal(main(["--session", "s", "--generation", "1", "drop", "e"], r.runner, r.repo, "user").code, 0);
+		assert.deepEqual(JSON.parse(main(["state"], r.runner, r.repo).out).tasks[2].after, [{ id: "t", holds: false }]);
+		assert.equal(r.gate().code, 0);
+		r.forge.mergePullRequest = () => {
+			Object.assign(r.pr, { state: "MERGED", mergeCommit: r.advance("spec", "merged t") });
+		};
+		assert.equal(r.run("merge", "t").code, 0);
+		assert.deepEqual(dependent().after, [{ id: "t", holds: false }]);
+		assert.equal(taskState(r).after, undefined);
+	},
+);
+
+test(
+	"state: a pr task carries its landing, base, head branch and, once a gate recorded it, its PR number; another landing carries none",
+	{
+		timeout: 5000,
+	},
+	() => {
+		const r = reportedForGate("spec");
+		assert.equal(r.run("add", "other", "--landing", "branch", "--brief", r.brief).code, 0);
+		const view = () => JSON.parse(main(["state"], r.runner, r.repo).out).tasks;
+		const [before, other] = view();
+		assert.deepEqual([before.landing, before.pr], ["pr", { base: "spec", head: "t" }]);
+		assert.deepEqual([other.landing, other.pr], ["branch", undefined]);
+		assert.equal(r.gate().code, 0);
+		assert.deepEqual(view()[0].pr, { base: "spec", head: "t", number: 42 });
+		r.pr.head = "1".repeat(40);
+		assert.match(r.run("status").out, /^t: REPORTED /m);
+		assert.deepEqual(view()[0].pr, { base: "spec", head: "t", number: 42 });
+	},
+);
+
+test(
+	"state: a task finished in the current chief generation is marked so, and no longer once the lease is claimed again",
+	{
+		timeout: 5000,
+	},
+	() => {
+		const r = readyToMerge();
+		assert.equal(taskState(r).finishedThisGeneration, false);
+		Object.assign(r.forge, {
+			mergePullRequest: () => Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha }),
+		});
+		assert.equal(r.run("merge", "t").code, 0);
+		assert.deepEqual([taskState(r).state, taskState(r).finishedThisGeneration], ["MERGED", true]);
+		assert.equal(r.run("release").code, 0);
+		assert.equal(taskState(r).finishedThisGeneration, false);
+		assert.equal(main(["--session", "next", "claim"], r.runner, r.repo).code, 0);
+		assert.deepEqual([taskState(r).finished, taskState(r).finishedThisGeneration], [true, false]);
+		const next = (...argv: string[]) =>
+			main(["--session", "next", "--generation", "2", ...argv], r.runner, r.repo, "user");
+		assert.equal(next("add", "d", "--landing", "none", "--brief", r.brief).code, 0);
+		assert.equal(next("drop", "d").code, 0);
+		const dropped = JSON.parse(main(["state"], r.runner, r.repo).out).tasks[1];
+		assert.deepEqual([dropped.state, dropped.finishedThisGeneration], ["DROPPED", true]);
+	},
+);
+
+test("state reads the log alone: it calls no forge command", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	assert.equal(r.gate().code, 0);
+	const calls: string[] = [];
+	for (const name of Object.keys(r.forge) as (keyof typeof r.forge)[])
+		Object.assign(r.forge, {
+			[name]: () => {
+				calls.push(name);
+				throw new ForgeUnavailable("state must not read the forge");
+			},
+		});
+	const state = main(["state"], r.runner, r.repo);
+	assert.equal(state.code, 0, state.out);
+	assert.equal(JSON.parse(state.out).tasks[0].pr.number, 42);
+	assert.deepEqual(calls, []);
+});
+
 test("status: the approvals of a dropped or accepted task are not printed by default, and `--all` prints them", async () => {
 	const g = gitRepo();
 	git(g, "commit", "-q", "--allow-empty", "-m", "first");
