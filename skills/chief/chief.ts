@@ -346,7 +346,7 @@ interface Task {
 	mergeIntent?: MergeIntent;
 	updateIntent?: UpdateIntent;
 	forward?: { pr: number; from: string; to: string };
-	updated?: { from: string; to: string };
+	updated?: { pr: number; from: string; to: string };
 	mergeCommit?: string;
 	handMerge?: HandMerge;
 	observedMerge?: HandMerge & { mergeCommit: string };
@@ -683,7 +683,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			become("REPORTED");
 			if (intent && e.update !== undefined) {
 				task.forward = { pr: intent.pr, from: intent.head, to: e.to! };
-				task.updated = { from: intent.head, to: e.to! };
+				task.updated = { pr: intent.pr, from: intent.head, to: e.to! };
 			}
 			break;
 		}
@@ -4137,7 +4137,7 @@ const waitsForCi = (task: Task) => task.state === "REPORTED" && task.updated !==
 export interface CiRead {
 	task: string;
 	head?: string;
-	ci: ReturnType<typeof assessCi>["status"] | "unavailable";
+	ci: string;
 	finished: boolean;
 }
 
@@ -4150,7 +4150,7 @@ function ciRead(argv: string[], runner: Runner, cwd: string): string {
 	const reads = waiting.map((task): CiRead => {
 		const rules = readForge(() => forge.branchRules(repo, task.pr!.base));
 		const pr = readForge(() =>
-			forge.pullRequest(repo, task.prNumber!, { sources: !!rules?.checkSources?.length, attempts: false }),
+			forge.pullRequest(repo, task.updated!.pr, { sources: !!rules?.checkSources?.length, attempts: false }),
 		);
 		if (!rules || !pr) return { task: task.id, ci: "unavailable", finished: false };
 		const { status } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);

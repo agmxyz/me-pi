@@ -830,7 +830,7 @@ function ciSession(r: ReturnType<typeof repository>) {
 				task: task.id,
 				head: forge.head,
 				ci: forge.ci,
-				finished: forge.ci !== "pending",
+				finished: forge.ci === "passed" || forge.ci === "failed",
 			}));
 			return { code: 0, out: JSON.stringify(reads) };
 		},
@@ -977,6 +977,35 @@ test("a CI read that fails wakes nobody, shows nothing, keeps the look going, an
 	forge.fail = false;
 	await tick(t, CI_LOOKS + 1);
 	assert.equal(forge.reads, 3);
+	assert.equal(a.wakes().length, 1);
+	await a.shutdown();
+});
+
+test("a CI read the forge cannot answer keeps a finished head that waits for the chief's turn", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	let ci = "passed";
+	const a = session("a", r.repo, {
+		reconcile: async (argv, cwd) =>
+			argv[0] === "ci"
+				? {
+						code: 0,
+						out: JSON.stringify([
+							ci === "unavailable"
+								? { task: "t", ci, finished: false }
+								: { task: "t", head: "2".repeat(40), ci, finished: true },
+						]),
+					}
+				: main(argv, systemRunner, cwd),
+	});
+	await a.chief();
+	a.idle = false;
+	await tick(t, CI_LOOKS);
+	ci = "unavailable";
+	await tick(t, CI_LOOKS);
+	a.idle = true;
+	await tick(t);
 	assert.equal(a.wakes().length, 1);
 	await a.shutdown();
 });

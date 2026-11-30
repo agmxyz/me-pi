@@ -701,6 +701,7 @@ export function createChief({
 				.then(({ code, out }) => {
 					if (code !== 0 || held !== chief) return;
 					for (const read of JSON.parse(out) as CiRead[]) {
+						if (read.ci === "unavailable") continue;
 						const update = updates.get(read.task);
 						if (read.finished && read.head && update) chief.ciDone.set(read.task, { update, head: read.head });
 						else chief.ciDone.delete(read.task);
