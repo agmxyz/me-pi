@@ -4449,8 +4449,9 @@ export const systemRunner: Runner = {
 			});
 			child.on("error", () => {});
 			if (!child.pid) {
-				const probe = spawnSync(process.execPath, ["--version"], { cwd: checkout, stdio: "ignore" });
-				throw new Error(`could not start the run wrapper${probe.error ? `: ${probe.error.message}` : ""}`);
+				const spawnError = spawnSync(process.execPath, ["--version"], { cwd: checkout, stdio: "ignore" }).error;
+				const cause = spawnError ? `: ${spawnError.message}` : "";
+				throw new Error(`could not start the run wrapper${cause}`);
 			}
 			child.unref();
 			return child.pid;
