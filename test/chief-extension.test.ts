@@ -1428,6 +1428,159 @@ test("a box opened by a chief that loses its lease cannot record a choice", asyn
 	await a.shutdown();
 });
 
+function boxRequest(t: { mock: { timers: { enable(options: object): void } } }) {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const request = () =>
+		assert.equal(
+			script(
+				r.repo,
+				"--session",
+				"a",
+				"--generation",
+				"1",
+				"request",
+				"t",
+				"--action=publish",
+				"--target=artifact",
+				"--reason=needed",
+			).code,
+			0,
+		);
+	return { r, request };
+}
+
+const ANSWERED = { triggerTurn: true, deliverAs: "followUp" };
+
+test("approving in the box sends the chief the script's answer and starts a turn", async (t) => {
+	const { r, request } = boxRequest(t);
+	const a = session("a", r.repo);
+	await a.chief();
+	request();
+	const sent = a.sent.length;
+	a.keys = [" ", "a"];
+	await a.chief("approve t");
+	assert.deepEqual(a.sent.slice(sent), [
+		{
+			message: {
+				customType: "chief",
+				content: "The user answered the approval box of task t: task t: request approved",
+				display: true,
+			},
+			options: ANSWERED,
+		},
+	]);
+	await a.shutdown();
+});
+
+test("denying in the box sends the chief the script's answer and starts a turn", async (t) => {
+	const { r, request } = boxRequest(t);
+	const a = session("a", r.repo);
+	await a.chief();
+	request();
+	const sent = a.sent.length;
+	a.keys = [" ", "d"];
+	await a.chief("approve t");
+	assert.deepEqual(
+		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
+		[["The user answered the approval box of task t: task t: request denied", ANSWERED]],
+	);
+	await a.shutdown();
+});
+
+test("approving with a note in the box sends the chief the script's answer, not the note, and starts a turn", async (t) => {
+	const { r, request } = boxRequest(t);
+	const a = session("a", r.repo);
+	await a.chief();
+	request();
+	const sent = a.sent.length;
+	a.keys = [" ", "n"];
+	a.inputs = ["ship it, then tell me"];
+	await a.chief("approve t");
+	assert.equal(r.events().at(-1).words, "ship it, then tell me");
+	assert.deepEqual(
+		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
+		[["The user answered the approval box of task t: task t: request approved", ANSWERED]],
+	);
+	await a.shutdown();
+});
+
+test("a box left with Escape, an empty note or a failed answer sends the chief nothing, and only the answer recorded later does", async (t) => {
+	const { r, request } = boxRequest(t);
+	const a = session("a", r.repo);
+	await a.chief();
+	request();
+	const sent = a.sent.length;
+	a.keys = ["\x1b"];
+	await a.chief("approve t");
+	a.keys = [" ", "n"];
+	a.inputs = ["  "];
+	await a.chief("approve t");
+	a.fail = "resolve";
+	a.keys = [" ", "a"];
+	await assert.rejects(a.chief("approve t"), /error: boom/);
+	a.fail = undefined;
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request);
+	a.keys = [" ", "a"];
+	await a.chief("approve t");
+	assert.deepEqual(
+		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
+		[["The user answered the approval box of task t: task t: request approved", ANSWERED]],
+	);
+	await a.shutdown();
+});
+
+test("an answer given while the chief is in a turn is sent at once as a follow-up, which Pi delivers after that turn, and never again", async (t) => {
+	const { r, request } = boxRequest(t);
+	const a = session("a", r.repo);
+	await a.chief();
+	request();
+	const sent = a.sent.length;
+	a.idle = false;
+	a.keys = [" ", "a"];
+	await a.chief("approve t");
+	const answered = [["The user answered the approval box of task t: task t: request approved", ANSWERED]];
+	assert.deepEqual(
+		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
+		answered,
+	);
+	await tick(t, 2);
+	a.idle = true;
+	await tick(t, 2);
+	assert.deepEqual(
+		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
+		answered,
+	);
+	await a.shutdown();
+});
+
+test("an approval the user types with /chief approve <task> sends the chief the script's answer and starts a turn", async (t) => {
+	const { r } = boxRequest(t);
+	const a = session("a", r.repo);
+	await a.chief();
+	const sent = a.sent.length;
+	a.inputs = ["git branch -D", "branch old-spike", "yes, delete it"];
+	await a.chief("approve t");
+	assert.deepEqual(
+		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
+		[
+			[
+				'The user typed `/chief approve t`: task t: the user approved action "git branch -D" on target "branch old-spike"; the contract of the task\'s next run holds it',
+				ANSWERED,
+			],
+		],
+	);
+	a.inputs = ["git clean", undefined];
+	await a.chief("approve t");
+	assert.equal(a.sent.length, sent + 1);
+	await a.shutdown();
+});
+
 test("activation and the skill tell the chief to file an approval request", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -1506,7 +1659,7 @@ test("what only the user may do succeeds when the user types it after /chief, an
 		a.sent.at(-1)!.message.content,
 		/^The user typed `\/chief approve t`: task t: the user approved action/,
 	);
-	assert.equal(a.sent.at(-1)!.options, undefined);
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
 
 	a.inputs = ["git clean", undefined];
 	await a.chief("approve t");
