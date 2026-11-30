@@ -7,10 +7,10 @@ import { test } from "node:test";
 
 const EVALS = join(import.meta.dirname, "..", "evals");
 
-test("run refuses a ref that predates the pi-workers package move, naming the ref and the path", (t) => {
+function fixture(t: any) {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "evals-run-")));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const env = {
+	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		HOME: dir,
 		TMPDIR: dir,
@@ -19,12 +19,17 @@ test("run refuses a ref that predates the pi-workers package move, naming the re
 		GIT_AUTHOR_EMAIL: "t@invalid",
 		GIT_COMMITTER_NAME: "t",
 		GIT_COMMITTER_EMAIL: "t@invalid",
+		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_CONFIG_NOSYSTEM: "1",
 	};
+	for (const key of ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"]) delete env[key];
 	const repo = join(dir, "repo");
 	cpSync(EVALS, join(repo, "evals"), { recursive: true, filter: (src) => !src.includes(join("evals", "synth")) });
 	mkdirSync(join(repo, "extensions"));
 	writeFileSync(join(repo, "extensions", "delegate.ts"), "\n");
+	mkdirSync(join(repo, "skills"));
+	writeFileSync(join(repo, "skills", ".keep"), "");
+	writeFileSync(join(repo, "GLOBAL_AGENTS.md"), "policy\n");
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
 	git("init", "-q", "-b", "main");
 	git("add", "-A");
@@ -36,14 +41,38 @@ test("run refuses a ref that predates the pi-workers package move, naming the re
 	const pi = join(dir, "pi");
 	writeFileSync(pi, "#!/bin/sh\necho pi 0.0.0\n");
 	chmodSync(pi, 0o755);
+	const run = (...refs: string[]) =>
+		spawnSync(
+			process.execPath,
+			[
+				join(repo, "evals", "run.ts"),
+				...refs.flatMap((r) => ["--ref", r]),
+				"--pi",
+				pi,
+				"--out",
+				join(dir, "out.jsonl"),
+			],
+			{ cwd: repo, env, encoding: "utf8", timeout: 30_000 },
+		);
+	return { before, run };
+}
 
-	const run = spawnSync(
-		process.execPath,
-		[join(repo, "evals", "run.ts"), "--ref", "main", "--ref", before, "--pi", pi, "--out", join(dir, "out.jsonl")],
-		{ cwd: repo, env, encoding: "utf8", timeout: 30_000 },
-	);
+test("run refuses a ref that predates the pi-workers package move, naming the ref and the path", (t) => {
+	const { before, run } = fixture(t);
 
-	assert.notEqual(run.status, 0);
-	assert.match(run.stderr, new RegExp(`ref ${before} has no packages/pi-workers/extensions`));
-	assert.doesNotMatch(run.stderr, /ref main has no/);
+	const result = run("main", before);
+
+	assert.notEqual(result.status, 0);
+	assert.match(result.stderr, new RegExp(`ref ${before} has no packages/pi-workers/extensions`));
+	assert.doesNotMatch(result.stderr, /ref main has no/);
+});
+
+test("run refuses an unknown ref with git's own error, not as one that predates the move", (t) => {
+	const { run } = fixture(t);
+
+	const result = run("no-such-ref");
+
+	assert.notEqual(result.status, 0);
+	assert.match(result.stderr, /rev-parse --verify no-such-ref/);
+	assert.doesNotMatch(result.stderr, /has no packages\/pi-workers\/extensions/);
 });

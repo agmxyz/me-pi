@@ -48,9 +48,13 @@ const piVersion = execFileSync(pi, ["--version"], { encoding: "utf8" }).trim().s
 const pool = JSON.parse(readFileSync(join(HERE, "pools", `${spec.pool}.json`), "utf8"));
 const refs = opt.ref?.length ? opt.ref : ["HEAD"];
 const EXTENSIONS = "packages/pi-workers/extensions";
-for (const ref of refs)
-	if (spawnSync("git", ["-C", repo, "cat-file", "-e", `${ref}:${EXTENSIONS}`]).status !== 0)
+for (const ref of refs) {
+	const commit = execFileSync("git", ["-C", repo, "rev-parse", "--verify", `${ref}^{commit}`], {
+		encoding: "utf8",
+	}).trim();
+	if (spawnSync("git", ["-C", repo, "cat-file", "-e", `${commit}:${EXTENSIONS}`]).status !== 0)
 		throw new Error(`ref ${ref} has no ${EXTENSIONS}; evals only compare refs after the pi-workers package move`);
+}
 const sweep = new Date().toISOString().replace(/[:.]/g, "-");
 const out =
 	opt.out ?? join(process.env.XDG_STATE_HOME ?? join(realHome, ".local", "state"), "me-pi-evals", `${sweep}.jsonl`);
