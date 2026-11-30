@@ -410,7 +410,7 @@ test("the spec page's on-trial and proposed markers say what was built", () => {
 	);
 	assert.match(
 		spec,
-		/dropping a task\. \*\*2026-11-30:\*\* Since \[ADR 0047\]\([^)]+\) the chief answers a guard block itself when a named source decides it and the answer is to not run the command; running a blocked command stays the user's\./,
+		/dropping a task\. \*\*2026-11-30:\*\* Since \[ADR 0047\]\([^)]+\) the chief may answer a guard block itself only when a named source decides it and the answer is to not run the command; running a blocked command stays the user's\./,
 	);
 	assert.match(spec, /Not built: a fixed coordinator model/);
 	assert.match(spec, /Planned as #231, not built:/);
