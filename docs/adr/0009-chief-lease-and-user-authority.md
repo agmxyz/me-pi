@@ -2,6 +2,8 @@
 
 Each command that changes the chief's state must come from the session and generation that hold the chief lease, checked under the repo lock every time the log is read. A lease names a session, a generation that only grows, and the holder process's identity. `/chief` claims the repo's chief lease for this session and Pi's process; the lease is released when the session ends, is reloaded or is replaced. Liveness of the holder is judged from the process table, and a live holder is never displaced without the user: the claim is refused, and the user is shown the holder as it is now and asked to confirm a takeover that names the holder's generation. Some actions belong to the user alone: approving a protected action, dropping a task, lifting the retry cap, removing a task's worktree, answering in the user's words, recording guard state, and taking over a live lease. `skills/chief/chief.ts` takes them only when the calling extension code passes the `user` caller, which happens only in Pi's own process for a command the user typed or a dialog the user confirmed; no tool call reaches that code. Nothing a process can say (an option, an env var) makes it the user, so a model's `bash`, which reaches the script only as a process, cannot take these actions. Runs belong to the repo, not the lease, so they continue across a takeover.
 
+**2026-11-30:** Since #231 retired `batch-chief`, the chief no longer reads `.batch`: an unfinished batch run no longer skips the reuse of a lease or blocks a claim, and `/chief` no longer reports a batch started under an idle chief, so the three batch rules under Claim and takeover no longer hold. The rest stands.
+
 ## Rules
 
 ### Callers and user authority

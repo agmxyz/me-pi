@@ -2,6 +2,8 @@
 
 The chief must tell whether a run is still alive without trusting a bare pid, which the system reuses. Reconcile and `cancel` work out who owns a run that has not ended by looking up the processes the log names in the process table. A recorded pid counts as the run's process only while the process holding it has the recorded start time. Pi starts each coordinator command in a process group of its own, so the run's processes are a closure: the wrapper, Pi, the processes `cancel` recorded, every member of their groups, and every child, including processes the log never recorded. When the process table cannot be read, or a start time was never recorded, the chief does not guess: the run is `unexplained`, neither alive nor over, and blocked. Cancelling a run must stop every process it started, including those that escape the process group or outlive their parent, and must never signal on behalf of a chief that has been displaced: the cancel is in the log before any signal is sent, signals are sent only while the repo lock is held, and each process seen belonging to the run is recorded so a later look can still find it after its parent and group are gone. All external effects go through the `Runner` interface so tests can stand in for them.
 
+**2026-11-30:** Since #231 retired `batch-chief`, the chief no longer runs the batch helper, so "the batch helper" in the first rule under External effects no longer holds. The rest stands.
+
 ## Rules
 
 ### External effects

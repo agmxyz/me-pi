@@ -2,6 +2,8 @@
 
 `cleanup` frees a run's resources without ever deleting something it does not own. It removes only `scratch/` and `live/` under the real run directory, and only once every coordinator has quit. It never follows a symlink. It lists remote branches, scratch paths a report names, and a behind base for the user without touching them. It clears only its own run's current pointer.
 
+**2026-11-30:** The `batch-chief` skill this record describes was retired by #231; its helper and tests are gone, and the record stays as history.
+
 ## Rules
 
 - `DISPOSABLE` (`scratch`, `live`) are the only directories `cleanup` removes, once every coordinator has quit. Nothing else is ever removed.
