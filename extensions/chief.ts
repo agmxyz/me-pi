@@ -127,7 +127,7 @@ export function activityRow(task: Pick<StateView["tasks"][number], "id" | "run">
 	return [`${glyph} ${sanitize(task.id, 40)}  run ${task.run}`, since, tool, quiet].filter(Boolean).join(" · ");
 }
 
-const WAITING = "waiting on you";
+const WAITING_ON_USER = "waiting on you";
 
 const LABELS: Record<string, string> = {
 	LAUNCHING: "running",
@@ -140,14 +140,14 @@ const LABELS: Record<string, string> = {
 	QUEUED: "queued",
 };
 
-const ORDER = Object.values(LABELS).toSpliced(3, 0, WAITING);
+const ORDER = Object.values(LABELS).toSpliced(3, 0, WAITING_ON_USER);
 
 function tally(tasks: StateView["tasks"]): string {
 	const counts = new Map<string, number>();
 	for (const task of tasks) {
 		if (task.finished) continue;
 		const state = task.state.replace(/^FAILED\(.*$/, "FAILED");
-		const label = task.waitsOnUser ? WAITING : (LABELS[state] ?? sanitize(state.toLowerCase(), 20));
+		const label = task.waitsOnUser ? WAITING_ON_USER : (LABELS[state] ?? sanitize(state.toLowerCase(), 20));
 		counts.set(label, (counts.get(label) ?? 0) + 1);
 	}
 	const rank = (label: string) => (ORDER.includes(label) ? ORDER.indexOf(label) : ORDER.length);
