@@ -104,3 +104,10 @@ test("the chief skill calls hold on a task merging when green when its work grew
 	assert.match(skill, /`request <task>\[,<task>\.\.\.\] --merge-when-green --words <the user's sentence>`/);
 	assert.match(skill, /Only a new approval from the user in the box restores it/);
 });
+
+test("the chief skill accepts a pr task without a forge adapter only after a round merges on the user's own words", () => {
+	assert.match(
+		reviewing,
+		/For a `pr` task on a remote without a forge adapter, the script makes no call to the forge, and `gate` and `merge` refuse it\. Accept it only after all four, in this order:\n1\. a report shows the pipeline green on the exact head commit;\n2\. the user says, in their own words, to merge it; approving in the box without a note is not enough;\n3\. a round, whose contract quotes those words, merges it and reports the merge request's state and the merge commit, each with the command output;\n4\. then `accept`\.\nUntil then it stays `REPORTED` and its dependents stay queued\. Never merge it yourself, and leave its worktree to the user's `\/chief cleanup`\./,
+	);
+});
