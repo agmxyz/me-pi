@@ -732,6 +732,7 @@ test("state reads the log for a session that is not the chief, and records nothi
 		finished: false,
 		waitsOnUser: false,
 		finishedThisGeneration: false,
+		waitsForCi: false,
 		landing: "none",
 	}));
 	const lease = { session: "a", generation: 1, pid: process.pid, process: "live" };
@@ -803,6 +804,244 @@ test("a wake is sent only between turns, so none waits in a queue past a takeove
 	await tick(t, 3);
 	assert.equal(a.wakes().length, 1);
 	assert.match(a.notes.at(-1)!.text, /no longer holds the chief lease/);
+});
+
+const CI_LOOKS = 6;
+
+function updatedTask(r: ReturnType<typeof repository>, task: string) {
+	const gated = gatedTask(r, task);
+	const head = (gated.at(-1) as { gate: { head: string } }).gate.head;
+	return [
+		...gated,
+		{ type: "update-intent", task, intent: { id: "u1", pr: 42, head } },
+		{ type: "head-moved", task, update: "u1", to: "2".repeat(40) },
+	];
+}
+
+function ciSession(r: ReturnType<typeof repository>) {
+	const forge = { reads: 0, ci: "pending", head: "2".repeat(40), fail: false };
+	const a = session("a", r.repo, {
+		reconcile: async (argv, cwd) => {
+			if (argv[0] !== "ci") return main(argv, systemRunner, cwd);
+			forge.reads++;
+			if (forge.fail) return { code: 2, out: "error: timed out" };
+			const waiting = JSON.parse(script(cwd, "state").out).tasks.filter((task: any) => task.waitsForCi);
+			const reads = waiting.map((task: any) => ({
+				task: task.id,
+				head: forge.head,
+				ci: forge.ci,
+				finished: forge.ci === "passed" || forge.ci === "failed",
+			}));
+			return { code: 0, out: JSON.stringify(reads) };
+		},
+	});
+	return { a, forge };
+}
+
+for (const ci of ["passed", "failed"]) {
+	test(`after the script updated a pr task, the chief is woken once with the status wake when CI ${ci} on its new head`, async (t) => {
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const r = repository();
+		r.seed(...updatedTask(r, "t"));
+		const { a, forge } = ciSession(r);
+		await a.chief();
+		forge.ci = ci;
+		await tick(t, CI_LOOKS);
+		assert.equal(forge.reads, 1);
+		await tick(t);
+		const wakes = a.wakes();
+		assert.equal(wakes.length, 1);
+		assert.deepEqual(wakes[0].options, { triggerTurn: true });
+		assert.match(
+			wakes[0].message.content,
+			/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. Only the user approves/,
+		);
+		assert.doesNotMatch(wakes[0].message.content, /\bt\b|42|passed|failed|2222/);
+		await a.shutdown();
+	});
+}
+
+test("while CI is pending on the updated head the chief is not woken, and the forge is read once per six looks", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	const { a, forge } = ciSession(r);
+	await a.chief();
+	await tick(t, CI_LOOKS * 3);
+	assert.equal(forge.reads, 3);
+	assert.deepEqual(a.wakes(), []);
+	assert.deepEqual(r.events().slice(-1)[0].type, "lease-claimed", "the read records nothing");
+	await a.shutdown();
+});
+
+test("CI that finished on one head wakes the chief once however many looks read it, and a new head wakes it again", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	const { a, forge } = ciSession(r);
+	await a.chief();
+	forge.ci = "passed";
+	await tick(t, CI_LOOKS * 4);
+	assert.equal(forge.reads, 4);
+	assert.equal(a.wakes().length, 1);
+	forge.head = "3".repeat(40);
+	await tick(t, CI_LOOKS + 1);
+	assert.equal(a.wakes().length, 2);
+	await tick(t, CI_LOOKS * 2);
+	assert.equal(a.wakes().length, 2);
+	await a.shutdown();
+});
+
+test("no task waits for CI: the look makes no forge read, a gated task waits for none, and an update starts the reads", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...gatedTask(r, "g"));
+	const { a, forge } = ciSession(r);
+	await a.chief();
+	await tick(t, CI_LOOKS * 3);
+	assert.equal(forge.reads, 0);
+	assert.equal(a.calls.includes("reconcile (child)"), false);
+	assert.deepEqual(a.wakes(), []);
+	const head = r.events().find((e) => e.type === "gate").gate.head;
+	r.seed(
+		{ type: "update-intent", task: "g", intent: { id: "u1", pr: 42, head } },
+		{ type: "head-moved", task: "g", update: "u1", to: "2".repeat(40) },
+	);
+	await tick(t, CI_LOOKS);
+	assert.equal(forge.reads, 1);
+	await a.shutdown();
+});
+
+test("CI that finishes while the chief is busy wakes it at the first look after its turn, once", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	const { a, forge } = ciSession(r);
+	await a.chief();
+	a.idle = false;
+	forge.ci = "passed";
+	await tick(t, CI_LOOKS * 2);
+	assert.deepEqual(a.wakes(), []);
+	a.idle = true;
+	await tick(t);
+	assert.equal(a.wakes().length, 1);
+	await tick(t, CI_LOOKS * 2);
+	assert.equal(a.wakes().length, 1);
+	await a.shutdown();
+});
+
+test("CI that finished on an earlier update the chief gated in the meantime wakes nobody after a later update", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	const { a, forge } = ciSession(r);
+	await a.chief();
+	a.idle = false;
+	forge.ci = "passed";
+	await tick(t, CI_LOOKS);
+	assert.equal(forge.reads, 1);
+	const first = "2".repeat(40);
+	r.seed(
+		{ type: "gate", task: "t", gate: { pr: 42, head: first, review: "ok", facts: [], mergeFacts: [] } },
+		{ type: "update-intent", task: "t", intent: { id: "u2", pr: 42, head: first } },
+		{ type: "head-moved", task: "t", update: "u2", to: "3".repeat(40) },
+	);
+	forge.ci = "pending";
+	forge.head = "3".repeat(40);
+	a.idle = true;
+	await tick(t, CI_LOOKS - 1);
+	assert.deepEqual(a.wakes(), []);
+	await tick(t, CI_LOOKS);
+	assert.equal(forge.reads, 2);
+	assert.deepEqual(a.wakes(), []);
+	forge.ci = "passed";
+	await tick(t, CI_LOOKS + 1);
+	assert.equal(a.wakes().length, 1);
+	await a.shutdown();
+});
+
+test("a CI read that fails wakes nobody, shows nothing, keeps the look going, and is tried at the next slower look", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	const { a, forge } = ciSession(r);
+	await a.chief();
+	forge.ci = "passed";
+	forge.fail = true;
+	const notes = a.notes.length;
+	await tick(t, CI_LOOKS * 2);
+	assert.equal(forge.reads, 2);
+	assert.deepEqual(a.wakes(), []);
+	assert.equal(a.notes.length, notes);
+	assert.ok(a.widget(), "the widget is still drawn");
+	forge.fail = false;
+	await tick(t, CI_LOOKS + 1);
+	assert.equal(forge.reads, 3);
+	assert.equal(a.wakes().length, 1);
+	await a.shutdown();
+});
+
+test("a CI read the forge cannot answer keeps a finished head that waits for the chief's turn", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	let ci = "passed";
+	const a = session("a", r.repo, {
+		reconcile: async (argv, cwd) =>
+			argv[0] === "ci"
+				? {
+						code: 0,
+						out: JSON.stringify([
+							ci === "unavailable"
+								? { task: "t", ci, finished: false }
+								: { task: "t", head: "2".repeat(40), ci, finished: true },
+						]),
+					}
+				: main(argv, systemRunner, cwd),
+	});
+	await a.chief();
+	a.idle = false;
+	await tick(t, CI_LOOKS);
+	ci = "unavailable";
+	await tick(t, CI_LOOKS);
+	a.idle = true;
+	await tick(t);
+	assert.equal(a.wakes().length, 1);
+	await a.shutdown();
+});
+
+test("a CI answer the extension cannot read is shown as the look's error, and wakes nobody", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	const a = session("a", r.repo, {
+		reconcile: async (argv, cwd) => (argv[0] === "ci" ? { code: 0, out: "not json" } : main(argv, systemRunner, cwd)),
+	});
+	await a.chief();
+	await tick(t, CI_LOOKS + 1);
+	assert.deepEqual(a.wakes(), []);
+	assert.equal(a.notes.at(-1)!.type, "error");
+	assert.match(a.notes.at(-1)!.text, /^chief: the look for ended runs failed: .*JSON/);
+	await a.shutdown();
+});
+
+test("a CI read that hangs does not hold up the five-second look", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	let reads = 0;
+	const a = session("a", r.repo, {
+		reconcile: async (argv, cwd) => {
+			if (argv[0] !== "ci") return main(argv, systemRunner, cwd);
+			reads++;
+			return new Promise<Answer>(() => {});
+		},
+	});
+	await a.chief();
+	await tick(t, CI_LOOKS * 3);
+	assert.equal(reads, 1, "one read at a time");
+	assert.equal(a.calls.filter((call) => call === "state").length >= CI_LOOKS * 3, true);
+	await a.shutdown();
 });
 
 test("a session displaced while a look reconciles is not woken", async (t) => {

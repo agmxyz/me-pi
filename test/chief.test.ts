@@ -6185,6 +6185,23 @@ test("state reads the log alone: it calls no forge command", { timeout: 5000 }, 
 	assert.deepEqual(calls, []);
 });
 
+test("state: a pr task the script updated waits for CI until it is gated again", { timeout: 10000 }, () => {
+	const r = behindGated();
+	assert.equal(taskState(r).waitsForCi, false);
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.deepEqual([taskState(r).state, taskState(r).waitsForCi], ["REPORTED", r.pr.head]);
+	assert.match(r.run("status").out, /^t: REPORTED/m);
+	assert.equal(taskState(r).waitsForCi, r.pr.head, "status changes nothing of it");
+	assert.equal(r.gate().code, 0);
+	assert.deepEqual([taskState(r).state, taskState(r).waitsForCi], ["GATED", false]);
+
+	const other = reportedForGate();
+	assert.equal(other.gate().code, 0);
+	other.pr.head = "1".repeat(40);
+	assert.match(other.run("status").out, /^t: REPORTED/m);
+	assert.equal(taskState(other).waitsForCi, false, "a head that moved without the script's update is not waited on");
+});
+
 test("status: the approvals of a dropped or accepted task are not printed by default, and `--all` prints them", async () => {
 	const g = gitRepo();
 	git(g, "commit", "-q", "--allow-empty", "-m", "first");
@@ -9245,6 +9262,58 @@ test(
 		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), r.gatedHead);
 		assert.match(r.run("status").out, /^t: REPORTED/m);
 		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), newHead);
+	},
+);
+
+const ciCheck = (r: ReturnType<typeof reportedForGate>) => {
+	const read = main(["ci"], r.runner, r.repo);
+	assert.equal(read.code, 0, read.out);
+	return JSON.parse(read.out);
+};
+
+test(
+	"ci: reads the forge only for a task waiting for CI, and says whether the checks on its PR's head finished",
+	{
+		timeout: 10000,
+	},
+	() => {
+		const r = behindGated();
+		const reads: string[] = [];
+		for (const name of Object.keys(r.forge) as (keyof typeof r.forge)[]) {
+			const real = r.forge[name] as (...args: unknown[]) => unknown;
+			Object.assign(r.forge, {
+				[name]: (...args: unknown[]) => {
+					reads.push(name);
+					return real(...args);
+				},
+			});
+		}
+		assert.deepEqual(ciCheck(r), []);
+		assert.deepEqual(reads, [], "no task waits for CI: no forge call");
+		assert.equal(r.run("merge", "t").code, 0);
+		r.pr.checks = [{ name: "ci", status: "IN_PROGRESS", conclusion: null, attempt: 1 }];
+		reads.length = 0;
+		const events = r.events().length;
+		const read = (ci: string, finished: boolean, head = r.pr.head) => [{ task: "t", head, ci, finished }];
+		assert.deepEqual(ciCheck(r), read("pending", false));
+		assert.deepEqual(reads.sort(), ["branchRules", "pullRequest"]);
+		assert.equal(r.events().length, events, "the read records nothing");
+		r.pr.checks = [{ name: "ci", status: "COMPLETED", conclusion: "FAILURE", attempt: 1 }];
+		assert.deepEqual(ciCheck(r), read("failed", true));
+		r.pr.checks = [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS", attempt: 1 }];
+		assert.deepEqual(ciCheck(r), read("passed", true));
+		const updated = r.pr.head;
+		r.pr.head = r.gatedHead;
+		assert.deepEqual(ciCheck(r), read("passed", false, r.gatedHead), "CI on the head before the update is not news");
+		r.pr.head = updated;
+		r.pr.checks = [];
+		r.forge.branchRules = () => ({ checks: [], prOnly: true, upToDate: true });
+		assert.deepEqual(ciCheck(r), read("not passed", false), "no check has started yet: not finished");
+		r.forge.pullRequest = () => {
+			throw new ForgeUnavailable("offline");
+		};
+		assert.deepEqual(ciCheck(r), [{ task: "t", ci: "unavailable", finished: false }]);
+		assert.equal(main(["ci", "extra"], r.runner, r.repo).code, 1);
 	},
 );
 
