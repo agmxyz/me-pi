@@ -2870,7 +2870,7 @@ test("the merge-when-green box lists each named task in full, escaped, before on
 			'Task "a": PR from "a-branch" into "main"',
 			'Task "b": PR from "b-branch" into "main"',
 			'Task "c": PR from "c-branch" into "main"',
-			'Words: "merge a, b and c when green\\u202e"',
+			`The user's words, as the chief filed them: "merge a, b and c when green\\u202e"`,
 		].join(""),
 	);
 	assert.ok(!a.frames.flat().some((line) => line.includes("\u202e")));

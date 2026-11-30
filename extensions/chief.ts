@@ -450,7 +450,7 @@ export function createChief({
 											({ id, base, head }) =>
 												`Task ${display(id)}: PR from ${display(head)} into ${display(base)}`,
 										),
-										`Words: ${display(request.green.words)}`,
+										`The user's words, as the chief filed them: ${display(request.green.words)}`,
 									];
 									const lines = (
 										green ??
