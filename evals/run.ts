@@ -47,6 +47,10 @@ const pi = opt.pi ?? execFileSync("sh", ["-c", "command -v pi"], { encoding: "ut
 const piVersion = execFileSync(pi, ["--version"], { encoding: "utf8" }).trim().split(/\s+/).pop()!;
 const pool = JSON.parse(readFileSync(join(HERE, "pools", `${spec.pool}.json`), "utf8"));
 const refs = opt.ref?.length ? opt.ref : ["HEAD"];
+const EXTENSIONS = "packages/pi-workers/extensions";
+for (const ref of refs)
+	if (spawnSync("git", ["-C", repo, "cat-file", "-e", `${ref}:${EXTENSIONS}`]).status !== 0)
+		throw new Error(`ref ${ref} has no ${EXTENSIONS}; evals only compare refs after the pi-workers package move`);
 const sweep = new Date().toISOString().replace(/[:.]/g, "-");
 const out =
 	opt.out ?? join(process.env.XDG_STATE_HOME ?? join(realHome, ".local", "state"), "me-pi-evals", `${sweep}.jsonl`);
@@ -152,16 +156,6 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 		execFileSync("git", ["-C", repo, "rev-parse", `${a.sandbox.commit}:${path}`], {
 			encoding: "utf8",
 		}).trim();
-	const extensionsTree = () => {
-		const moved = spawnSync("git", [
-			"-C",
-			repo,
-			"cat-file",
-			"-e",
-			`${a.sandbox.commit}:packages/pi-workers/extensions`,
-		]);
-		return git(moved.status === 0 ? "packages/pi-workers/extensions" : "extensions");
-	};
 	return {
 		sweep,
 		attempt: id,
@@ -178,7 +172,7 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 			expect: sha(JSON.stringify(a.scenario.expect)),
 			fixture,
 			pool: sha(JSON.stringify(pool)),
-			extensions: extensionsTree(),
+			extensions: git(EXTENSIONS),
 			globalAgents: git("GLOBAL_AGENTS.md"),
 			skills: git("skills"),
 			extraSkills: opt.skill,
