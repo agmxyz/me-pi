@@ -73,6 +73,7 @@ Extensions under test read and write Pi settings, files under the agent dir, git
 - An infra retry gets the cap left after the first attempt's spend: a $4.999 cost is above the $4.998 left after a $0.002 first attempt but below the $5 cap.
 - A $11 cost is past the $9.60 wrap-up share (0.8) of a $12 cap but under the cap itself, so only the wrap-up cost limit fires.
 - Wrap-up cost is compared with a tolerance because 0.8 × 12 is 9.600000000000001 in floating point (`test/delegate-worker-guards.test.ts`).
+- Added on 2026-11-30 by [#233](https://github.com/agmxyz/me-pi/issues/233): in `test/chief.test.ts`, every wait for the detached wrapper or the fake pi goes through `waitUntil` with the one deadline `WAIT_MS` (60 s, four times the longest fixed loop it replaced, 300 × 50 ms), so a slow machine gets the margin, not a flake. Its test with a 200 ms deadline asserts failure under 2000 ms: one more read and one 50 ms poll past the deadline, with over 1.5 s left for a loaded CI.
 
 ## Consequences
 
