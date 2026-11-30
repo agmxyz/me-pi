@@ -2235,6 +2235,7 @@ function contract(
 					"- The worktree's dependencies were prepared by the repo's setup command and may be shared with other checkouts. Do not install, upgrade or remove dependencies through what it prepared. If the task changes a dependency manifest or lockfile, first replace what it prepared with a real, private copy and say so in the report.",
 				]
 			: []),
+		"- If `node_modules` in your checkout is a symbolic link, run no `npm ci`, `npm install` or other command that writes into it: through such a link `npm ci` emptied the link's target, another checkout's dependencies, and then replaced the link with a real directory, and `npm install` replaced the link with a real directory. If a dependency is missing, report `BLOCKED` naming it; the user installs it in the main checkout.",
 		"- When you changed files, get an independent review of the change before you report: a read-only reviewer that is not you.",
 		"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
 		"- Do not use background delegate jobs: this run ends with your last reply, and their answers would be lost.",

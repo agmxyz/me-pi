@@ -332,7 +332,7 @@ test("contract names task scratch and shared dependencies before the run", () =>
 	assert.ok(contract.includes(scratch));
 	assert.match(contract, /dependencies.*may be shared/i);
 	assert.match(contract, /private copy/i);
-	assert.doesNotMatch(contract, /npm|yarn|pnpm|pip(?!e)/);
+	assert.doesNotMatch(contract.split("\n").find((line) => /may be shared/.test(line)) ?? "", /npm|yarn|pnpm|pip(?!e)/);
 });
 
 test("repository ignore file ignores a dependency-directory symlink without local excludes", () => {
@@ -5915,6 +5915,35 @@ test("the contract tells the coordinator to run the repo's check alone, with no 
 		),
 		rules,
 	);
+});
+
+const LINKED_DEPENDENCIES =
+	"- If `node_modules` in your checkout is a symbolic link, run no `npm ci`, `npm install` or other command that writes into it: through such a link `npm ci` emptied the link's target, another checkout's dependencies, and then replaced the link with a real directory, and `npm install` replaced the link with a real directory. If a dependency is missing, report `BLOCKED` naming it; the user installs it in the main checkout.";
+
+function rulesOf(f: ReturnType<typeof fixture>, id: string) {
+	const contract = readFileSync(join(f.state, "tasks", id, "contract.md"), "utf8");
+	return contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
+}
+
+test("the contract of a task whose checkout has a linked node_modules forbids installing through the link", () => {
+	const f = fixture();
+	f.add("t");
+	symlinkSync(mkdtempSync(join(ROOT, "modules-")), join(f.repo, "node_modules"));
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	assert.ok(rulesOf(f, "t").includes(LINKED_DEPENDENCIES), rulesOf(f, "t"));
+});
+
+test("the contract of a task whose checkout has a real node_modules, or none, carries the same conditional rule", () => {
+	const f = fixture();
+	f.add("none");
+	assert.equal(existsSync(join(f.repo, "node_modules")), false);
+	assert.equal(f.run("launch", "none", "--model", "m").code, 0);
+	assert.ok(rulesOf(f, "none").includes(LINKED_DEPENDENCIES), rulesOf(f, "none"));
+	const g = fixture();
+	g.add("real");
+	mkdirSync(join(g.repo, "node_modules"));
+	assert.equal(g.run("launch", "real", "--model", "m").code, 0);
+	assert.ok(rulesOf(g, "real").includes(LINKED_DEPENDENCIES), rulesOf(g, "real"));
 });
 
 test("a round on an accepted task stays refused and records nothing", async () => {

@@ -6,7 +6,7 @@ Whether a coordinator run is guarded is decided once, at reservation, from the g
 
 ### Who owns and records the state
 
-- What guard blocks is guard's alone to say; `skills/chief/chief.ts` names no command, and the contract's rules name none either.
+- What guard blocks is guard's alone to say; `skills/chief/chief.ts` names no command, and the contract's rules name none either. **2026-11-30:** Except one line on a linked `node_modules`, which guard does not cover ([ADR 0016](0016-chief-contract-and-approvals.md)).
 - The env variables a session starts with (`ENV_GUARD`, `ENV_UNATTENDED`, `GUARD_OFF`) are imported from their owner, `delegate-env.ts`, and not redefined.
 - `guardState` (`guard on|off`) is taken only from a `user` caller (the extension); the guard state of the chief's session is the user's, never a process's.
 - `guardState`: run as a process, which is all a model's `bash` reaches, the script records no guard state.
