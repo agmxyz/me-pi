@@ -60,6 +60,7 @@ export function startWorkerProcess(opts: WorkerProcessOptions): WorkerProcess {
 	let stopped = false;
 	let buffer = "";
 	let exitTimer: NodeJS.Timeout | undefined;
+	let stdinProblem: string | undefined;
 
 	const stop = (): boolean => {
 		if (finished || stopped || pid === undefined) return false;
@@ -87,7 +88,7 @@ export function startWorkerProcess(opts: WorkerProcessOptions): WorkerProcess {
 		proc.stdout.destroy();
 		proc.stderr.destroy();
 		if (pid !== undefined) groups.delete(pid);
-		opts.onExit(code, problem);
+		opts.onExit(code, [stdinProblem, problem].filter(Boolean).join("; ") || undefined);
 	};
 
 	proc.stdout.setEncoding("utf8");
@@ -101,7 +102,9 @@ export function startWorkerProcess(opts: WorkerProcessOptions): WorkerProcess {
 	proc.stderr.on("data", (chunk: string) => {
 		if (!finished) opts.onStderr(chunk);
 	});
-	proc.stdin.on("error", () => {});
+	proc.stdin.on("error", (err: NodeJS.ErrnoException) => {
+		if (err.code !== "EPIPE") stdinProblem = `could not write the prompt to pi: ${err.message}`;
+	});
 	proc.stdin.end(opts.stdin);
 	proc.on("exit", (code) => {
 		if (pid !== undefined) killGroup(pid);

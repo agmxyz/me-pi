@@ -1,5 +1,6 @@
 import "./helpers/test-home.ts";
 import assert from "node:assert/strict";
+import { Socket } from "node:net";
 import test from "node:test";
 import { startWorkerProcess, type WorkerProcessOptions } from "../packages/pi-workers/extensions/delegate-process.ts";
 
@@ -97,4 +98,27 @@ test("a missing command finishes with a start problem and stop is a no-op", asyn
 	const { code, problem } = await r.exit;
 	assert.equal(code, null);
 	assert.match(problem ?? "", /could not start pi: .*ENOENT/);
+});
+
+function runWithStdinError(code: string): Run {
+	const write = Socket.prototype._write;
+	Socket.prototype._write = (_chunk, _encoding, callback) =>
+		callback(Object.assign(new Error(`write ${code}`), { code }));
+	try {
+		return run("");
+	} finally {
+		Socket.prototype._write = write;
+	}
+}
+
+test("an EPIPE on the worker's stdin is ignored", async () => {
+	const { code, problem } = await runWithStdinError("EPIPE").exit;
+	assert.equal(code, 0);
+	assert.equal(problem, undefined);
+});
+
+test("any other stdin error finishes the worker with a problem", async () => {
+	const { code, problem } = await runWithStdinError("EIO").exit;
+	assert.equal(code, 0);
+	assert.equal(problem, "could not write the prompt to pi: write EIO");
 });
