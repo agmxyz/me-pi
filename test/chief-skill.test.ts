@@ -125,9 +125,11 @@ const part = (heading: string) => {
 
 const usage = (() => {
 	const script = readFileSync(join(import.meta.dirname, "../skills/chief/chief.ts"), "utf8");
-	return [...script.matchAll(/"((?:add|launch|round|gate|merge|request|hold|base|answer|accept)\b[^"\n]*)"/g)].map(
-		(m) => m[1],
-	);
+	return [
+		...script.matchAll(
+			/"(?:usage: chief\.ts )?((?:add|launch|round|gate|merge|request|hold|base|answer|accept) [^"\n]*<[^"\n]*)"/g,
+		),
+	].map((m) => m[1]);
 })();
 
 const flagsOf = (line: string) => [...line.matchAll(/(?<![\w-])--[a-z-]+/g)].map((m) => m[0]);
@@ -161,9 +163,9 @@ test("the chief skill: the chief acts alone on what loses no work and touches no
 	);
 	for (const act of ["`gate`", "`merge` into an unprotected base", "`hold` a task's merge when green", "`accept`"])
 		assert.ok(alone.includes(act), act);
-	assert.match(alone, /a gated task waits on a protected merge: file `request <task> --merge --reason <reason>`/);
 	const user = part("What only the user can do");
 	assert.match(user, /Approving a protected action \(a merge into a protected base included\), dropping a task/);
+	assert.match(user, /for a gated merge, `request <task> --merge --reason <reason>`/);
 });
 
 test("the chief skill: the spec flow is a worked example from spec branch to the user's merge of the final pull request", () => {
@@ -173,7 +175,7 @@ test("the chief skill: the spec flow is a worked example from spec branch to the
 		/`add 303-errors --landing pr --base spec-300 --issue 303 --after 301-parser --brief <notes>\/303-errors\.md`/,
 		/Launch the frontier at once/,
 		/then `merge` it yourself: the spec branch is unprotected/,
-		/`add 300-final --landing pr --base main --head spec-300 --issue 300 --issue 301 --issue 302 --issue 303 --after 301-parser,302-lexer,303-errors/,
+		/`add 300-final --landing pr --head spec-300 --issue 300 --issue 301 --issue 302 --issue 303 --after 301-parser,302-lexer,303-errors/,
 		/`Closes` line for the spec and every ticket/,
 		/That merge is the user's: once they approve it in the box, `merge 300-final`/,
 	];
@@ -211,6 +213,7 @@ test("the chief skill: every command in the worked examples is one the script ha
 		(m) => m[1],
 	);
 	assert.ok(commands.length >= 12, `${commands.length} commands`);
+	assert.ok(usage.includes("base <name>"), usage.join(" | "));
 	for (const command of commands) {
 		const name = command.split(" ")[0];
 		const forms = usage.filter((line) => line.startsWith(`${name} `));
@@ -234,10 +237,17 @@ test("the chief skill: gate and merge cover review at the gate, conflicts as a r
 		merging,
 		/Merge a gated task only through `merge <task>`; never call the forge's merge command yourself/,
 	);
-	assert.match(merging, /\*\*Unprotected base\*\* \(a spec branch made with `base`\): call `merge <task>` yourself/);
 	assert.match(
 		merging,
-		/\*\*Protected base\*\* \(the default branch, a PR-only branch, a branch whose rules cannot be read\): file `request <task> --merge --reason <reason>` as soon as the task is gated/,
+		/\*\*Unprotected base\*\* \(not the default branch, and the forge reports it not PR-only, such as a spec branch made with `base`\): call `merge <task>` yourself/,
+	);
+	assert.match(
+		merging,
+		/for pending checks or `PR mergeable: UNKNOWN` \(the forge is still computing it\), wait and gate again; for a PR that is not open, read `status`/,
+	);
+	assert.match(
+		merging,
+		/\*\*Protected base\*\* \(the default branch, a PR-only branch, a branch whose rules cannot be read\): unless `status` shows a merge-when-green approval in force or requested for the task, file `request <task> --merge --reason <reason>` as soon as the task is gated/,
 	);
 	assert.match(
 		merging,
@@ -265,6 +275,11 @@ test("the chief skill carries the user's standing defaults: launch the frontier 
 	assert.match(brief, /State a limit as its mechanism and the risk accepted, with the source you took it from/);
 	assert.match(
 		brief,
+		/Read its rulings at review: one that chooses between behaviours a user of the code would notice goes to the user\./,
+	);
+	assert.doesNotMatch(brief, /a decision you did not write down is a question for the user/);
+	assert.match(
+		brief,
 		/Tell the coordinator to decide the smallest reading of a design question the brief leaves open, record it as a ruling in its report and go on, and to stop only for possible loss of work or an action that is the user's/,
 	);
 });
@@ -277,7 +292,7 @@ test("the extensions guide's chief section describes PR delivery as built, and t
 	assert.doesNotMatch(chief, /the chief can gate it and merge it into an unprotected base\./);
 	assert.match(
 		chief,
-		/a `pr` coordinator opens one PR and gets it green; the chief gates it, merges it itself into an unprotected base such as a spec branch, and into a protected base only on the user's keypress in the box or their merge when green, brings a PR that is behind up to date, and the script removes what it merged/,
+		/a `pr` coordinator opens one PR and gets it green; the chief gates it, merges it itself into an unprotected base such as a spec branch, and into a protected base only on the user's keypress in the box or their merge when green, brings a PR that is behind up to date, and the script removes a merged task's worktree and local branch when nothing can be lost/,
 	);
 	assert.match(
 		chief,

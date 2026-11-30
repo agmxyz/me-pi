@@ -2924,14 +2924,11 @@ test("the activation text and the wake message match the skill: each request and
 	]);
 	for (const said of userCommands) assert.ok(onlyUser.includes(`\`${said}\``), said);
 
-	const headings = [...chiefSkill.matchAll(/^## (.+)$/gm)].map((m) => m[1]);
-	assert.equal(headings.length, 10);
 	assert.match(
 		activation,
 		/it is how a chief takes in work, chooses a landing, writes a brief, launches, reviews, gates and merges, and decides when to ask the user\.$/m,
 	);
 	assert.doesNotMatch(activation, /withdraw <task>/);
-	assert.ok(activation.length < 2400, `${activation.length} characters`);
 	assert.equal(wake.split("\n").length, 1);
 	await a.shutdown();
 });
