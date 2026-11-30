@@ -1535,7 +1535,7 @@ test("a box left with Escape, an empty note or a failed answer sends the chief n
 	await a.shutdown();
 });
 
-test("an answer given while the chief is in a turn waits for that turn to end, then starts one", async (t) => {
+test("an answer given while the chief is in a turn is sent at once as a follow-up, which Pi delivers after that turn, and never again", async (t) => {
 	const { r, request } = boxRequest(t);
 	const a = session("a", r.repo);
 	await a.chief();
@@ -1544,9 +1544,17 @@ test("an answer given while the chief is in a turn waits for that turn to end, t
 	a.idle = false;
 	a.keys = [" ", "a"];
 	await a.chief("approve t");
+	const answered = [["The user answered the approval box of task t: task t: request approved", ANSWERED]];
 	assert.deepEqual(
 		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
-		[["The user answered the approval box of task t: task t: request approved", ANSWERED]],
+		answered,
+	);
+	await tick(t, 2);
+	a.idle = true;
+	await tick(t, 2);
+	assert.deepEqual(
+		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
+		answered,
 	);
 	await a.shutdown();
 });
