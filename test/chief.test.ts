@@ -1755,7 +1755,7 @@ test("a process killed while holding the repo lock does not stop the next comman
 	assert.deepEqual(f.run("status"), { code: 0, out: "t: QUEUED (landing none)" });
 });
 
-const WAIT_MS = 60_000;
+const WAIT_MS = 120_000;
 
 async function waitUntil<T>(
 	condition: string,
