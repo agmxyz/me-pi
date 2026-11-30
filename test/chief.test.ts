@@ -6077,6 +6077,9 @@ test(
 		assert.equal(r.run("add", "d", "--landing", "none", "--brief", r.brief, "--after", "t").code, 0);
 		const dependent = () => JSON.parse(main(["state"], r.runner, r.repo).out).tasks[1];
 		assert.deepEqual(dependent().after, [{ id: "t", holds: true }]);
+		assert.equal(r.run("add", "e", "--landing", "none", "--brief", r.brief, "--after", "t").code, 0);
+		assert.equal(main(["--session", "s", "--generation", "1", "drop", "e"], r.runner, r.repo, "user").code, 0);
+		assert.deepEqual(JSON.parse(main(["state"], r.runner, r.repo).out).tasks[2].after, [{ id: "t", holds: false }]);
 		assert.equal(r.gate().code, 0);
 		r.forge.mergePullRequest = () => {
 			Object.assign(r.pr, { state: "MERGED", mergeCommit: r.advance("spec", "merged t") });

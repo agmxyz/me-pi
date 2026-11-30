@@ -933,6 +933,8 @@ function waitLine(dependency: Task): string {
 const waitsFor = (tasks: Map<string, Task>, task: Task) =>
 	(task.after ?? []).map((id) => tasks.get(id)!).filter((dependency) => !released(dependency));
 
+const heldBack = (tasks: Map<string, Task>, task: Task) => (task.state === "QUEUED" ? waitsFor(tasks, task) : []);
+
 function ordered(tasks: Map<string, Task>, task: Task): void {
 	const waiting = waitsFor(tasks, task);
 	if (waiting.length)
@@ -3970,9 +3972,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
 				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
-				...(task.state === "QUEUED"
-					? waitsFor(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`)
-					: []),
+				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
 				...(task.mergeCommit
 					? [
 							`  merge commit ${task.mergeCommit}`,
@@ -4105,7 +4105,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 				finishedThisGeneration: finished(task) && !!held && task.finishedIn === held.generation,
 				landing: task.landing,
 				...(task.after && {
-					after: task.after.map((id) => ({ id, holds: waitsFor(tasks, task).some((other) => other.id === id) })),
+					after: task.after.map((id) => ({ id, holds: heldBack(tasks, task).some((other) => other.id === id) })),
 				}),
 				...(task.pr && {
 					pr: {
