@@ -13,7 +13,6 @@ const SCOPE = [
 	":(glob)test/helpers/*.ts",
 	":(glob)evals/*.ts",
 	":(glob)scripts/*.ts",
-	":(glob)skills/batch-chief/batch.ts",
 	":(glob)skills/chief/chief.ts",
 ];
 

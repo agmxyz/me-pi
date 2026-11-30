@@ -2,6 +2,8 @@
 
 CONTRACT.md beside `batch.ts` holds the only text of the coordinator contract. `contract` fills the placeholders that CONTRACT.md's tables declare and keeps no copy of the text. It writes the contract only between a row's `launch` and its next event, so what the coordinator was told cannot change underneath it. Approvals are recorded in the user's words. An approval recorded with `--inferred` never authorises anything until the user confirms it. A coordinator may hold any confirmed approval except `merge`, which only the chief acts on, and only after the PR head's checks pass.
 
+**2026-11-30:** The `batch-chief` skill this record describes was retired by #231; its helper and tests are gone, and the record stays as history.
+
 ## Rules
 
 ### Contract generation

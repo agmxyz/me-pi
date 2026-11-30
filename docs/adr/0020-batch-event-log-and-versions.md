@@ -2,6 +2,8 @@
 
 The batch-chief helper (`skills/batch-chief/batch.ts`, run as `node batch.ts <command>`) keeps one run's state only in `events.jsonl` under `<repo>.worktrees/.batch/<run-id>/`. Every command rebuilds the run from that log. The module owns the row states and the transition table that decides which event a row accepts. Commands that touch the outside fetch what they decide on and record only what they observed, and the outside wins over the log. `events.jsonl` carries a format version in its preflight event: the helper writes `VERSION` and reads the versions in `READS`, a run stays at the version its preflight wrote, and a log of a version outside `READS` is refused before any event is read; the user can set it aside only by vouching for it in their own words. Each RUNNING row gets a detached watcher that polls until the row's deadline and wakes the chief's pane. Watchers outlive the helper that started them, so their command line, pid file and log format are a protocol that changes must keep. A watcher only reads the event log and records its own effects in `timers.log`.
 
+**2026-11-30:** The `batch-chief` skill this record describes was retired by #231; its helper and tests are gone, and the record stays as history.
+
 ## Rules
 
 ### Event log and transition table

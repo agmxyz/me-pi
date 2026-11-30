@@ -14,8 +14,6 @@ The config is the user's; never write it.
 
 This session shows each live run's last tool itself, in a widget above the editor: do not register `watch` on a coordinator's run.
 
-The chief and `batch-chief` never supervise one repo together: each refuses while the other has unfinished work there.
-
 ## Taking in work
 
 - An issue labelled `ready-for-agent`, or an issue the user names ("do #123"), becomes a task: read it with `gh issue view <n>`, write the brief from it, and give `--issue <n>` at `add`. The issue is the task's origin, its brief is yours. A `ready-for-agent` issue is ready as it stands; run no readiness review first.

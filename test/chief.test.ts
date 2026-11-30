@@ -5789,94 +5789,26 @@ test("the script run as a process refuses attach without a terminal, and opens t
 	}
 });
 
-function batchRun(f: ReturnType<typeof fixture>, version: number, ...rows: object[]) {
+test("the chief claims and launches beside old batch run directories, an unfinished one included", () => {
+	const f = fixture();
 	const dir = join(`${f.repo}.worktrees`, ".batch", "run-1");
 	mkdirSync(dir, { recursive: true });
-	const at = "2026-11-11T10:00:00.000Z";
-	const preflight = { at, type: "preflight", version, repo: f.repo, base: "main", tickets: [5, 6] };
-	writeFileSync(join(dir, "events.jsonl"), [preflight, ...rows].map((e) => `${JSON.stringify(e)}\n`).join(""));
+	const preflight = {
+		at: "2026-11-11T10:00:00.000Z",
+		type: "preflight",
+		version: 2,
+		repo: f.repo,
+		base: "main",
+		tickets: [5, 6],
+	};
+	writeFileSync(join(dir, "events.jsonl"), `${JSON.stringify(preflight)}\n`);
 	writeFileSync(join(dir, "..", "current"), "run-1\n");
-	return () => rmSync(join(dir, "..", "current"));
-}
-
-const DROPPED = [5, 6].map((ticket) => ({ at: "2026-11-11T10:01:00.000Z", ticket, type: "drop", user: "drop it" }));
-
-test("a claim is refused while a batch-chief run is unfinished, for a takeover too, and taken once it is finished", () => {
-	const f = fixture();
-	const clear = batchRun(f, 2, DROPPED[0]);
-	const refusal = `refused: no session becomes the chief of ${f.repo} now: a batch-chief run is unfinished there (run run-1 still has rows that are not terminal: #6), and the chief and batch-chief do not supervise one repo together; finish that run first, to its \`batch.ts cleanup\``;
-	assert.deepEqual(f.raw("--session", "s", "claim"), { code: 1, out: refusal });
-	assert.deepEqual(main(["--session", "s", "claim", "--takeover", "1"], f.runner, f.repo, "user"), {
-		code: 1,
-		out: refusal,
-	});
-	assert.equal(existsSync(f.state), false, "a refused claim creates no chief state");
-
-	batchRun(f, 99);
-	assert.match(
-		f.raw("--session", "s", "claim").out,
-		/^refused: no session becomes the chief of .*\(run run-1 was written by another version of the helper: its events\.jsonl has version 99; /,
-	);
-
-	writeFileSync(join(`${f.repo}.worktrees`, ".batch", "run-1", "events.jsonl"), "not json\n");
-	assert.match(
-		f.raw("--session", "s", "claim").out,
-		/^refused: no session becomes the chief of .* now: whether a batch-chief run is unfinished there could not be read \(.*events\.jsonl:1 is not JSON: /,
-	);
-	const view = JSON.parse(f.raw("state").out);
-	assert.match(view.batch, /^whether a batch-chief run is unfinished there could not be read /);
-	assert.deepEqual(view.tasks, []);
-
-	batchRun(f, 2, ...DROPPED);
-	assert.deepEqual(f.raw("--session", "s", "claim"), {
-		code: 0,
-		out: "chief lease: session s holds generation 1",
-	});
-	clear();
-	assert.equal(f.run("status").code, 0);
-});
-
-test("no run is reserved while a batch-chief run is unfinished, whoever was the chief first", () => {
-	const f = fixture();
+	assert.deepEqual(f.raw("--session", "s", "claim"), { code: 0, out: "chief lease: session s holds generation 1" });
+	assert.equal(JSON.parse(f.raw("state").out).batch, undefined);
 	f.add("t");
 	f.script({});
-	const clear = batchRun(f, 2);
-	const before = f.log();
-	assert.deepEqual(f.run("launch", "t", "--model", "m"), {
-		code: 1,
-		out: `refused: no run of task t is started in ${f.repo}: a batch-chief run is unfinished there (run run-1 still has rows that are not terminal: #5, #6), and the chief and batch-chief do not supervise one repo together; finish that run first, to its \`batch.ts cleanup\``,
-	});
-	assert.equal(f.log(), before);
-	assert.deepEqual(f.wrappers, []);
-	assert.equal(f.run("status").out, "t: QUEUED (landing none)");
-	clear();
-
-	const exec = f.runner.exec;
-	let cleared = clear;
-	f.runner.exec = (cmd, args, options) => {
-		if (args.includes("status") && !existsSync(join(`${f.repo}.worktrees`, ".batch", "current")))
-			cleared = batchRun(f, 2);
-		return exec(cmd, args, options);
-	};
-	const raced = f.run("launch", "t", "--model", "m");
-	f.runner.exec = exec;
-	assert.equal(raced.code, 1);
-	assert.match(raced.out, /^refused: no run of task t is started in .*a batch-chief run is unfinished there/);
-	assert.deepEqual(
-		f
-			.events()
-			.slice(-2)
-			.map((e) => [e.type, e.detail?.slice(0, 31)]),
-		[
-			["launch", undefined],
-			["launch-failed", "no run of task t is started in "],
-		],
-	);
-	assert.deepEqual(f.wrappers, []);
-	assert.equal(existsSync(join(f.state, "tasks/t/contract.md")), false);
-	assert.match(f.run("status").out, /^t: FAILED\(launch\) /);
-	cleared();
-	assert.equal(f.run("round", "t").code, 0);
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	assert.equal(f.wrappers.length, 1);
 });
 
 for (const stage of ["add", "launch"] as const) {

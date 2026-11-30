@@ -31,7 +31,7 @@ elif [ -e "$SKILLS_DESTINATION" ] && [ ! -d "$SKILLS_DESTINATION" ]; then
   exit 1
 fi
 
-for skill in implement-me-pi ticket-readiness batch-chief; do
+for skill in implement-me-pi ticket-readiness; do
   source="$SKILLS_SOURCE/$skill"
   destination="$SKILLS_DESTINATION/$skill"
   global_name="$GLOBAL_SKILLS_DESTINATION/$skill"
@@ -70,6 +70,16 @@ install_skill_pointer() {
   fi
 }
 
+remove_stale_skill_link() {
+  local destination="$SKILLS_DESTINATION/$1"
+  if [ -L "$destination" ] && [ ! -e "$destination" ]; then
+    rm "$destination"
+    echo "✓ removed stale skill link $destination"
+  elif [ -e "$destination" ]; then
+    echo "⚠ $destination is not a stale link; left unchanged. Remove it yourself if it is the retired $1 skill."
+  fi
+}
+
 find_pi_example() {
   local name="$1" pi_real candidate version
   local relative="examples/extensions/$name"
@@ -101,7 +111,7 @@ mkdir -p "$PI_AGENT/extensions" "$SKILLS_DESTINATION"
 link_policy
 install_skill_pointer implement-me-pi
 install_skill_pointer ticket-readiness
-install_skill_pointer batch-chief
+remove_stale_skill_link batch-chief
 
 pi install "$REPO"
 configured_packages="$(pi list)"
