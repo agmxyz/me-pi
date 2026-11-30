@@ -4,6 +4,8 @@ A task moves through the states of `docs/chief/slice-1.md` by events that `ACCEP
 
 **2026-11-30:** Slice 2 replaced the answer rule, a whole line of the brief, once per task, and with it the `answer --line` rules under Questions and answers and the matching consequence below, with a new rule, on trial until the acceptance run (#230), after which a new ADR records it: the chief answers from a named source (brief, issue, spec, repo or the user's earlier words in notes), each answer recorded with its source, up to a cap per task (`answerCap`, default three), and escalates the rest to the user. See [Live checks and answers](../chief/slice-2.md#live-checks-and-answers) in the slice 2 spec. The rules below are kept as decided.
 
+**2026-11-30:** The acceptance run (#230) confirmed that rule, and the new ADR is [ADR 0047](0047-chief-answers-from-a-named-source.md), with one widening: the chief may answer a guard block itself only by not running the command, from a named source.
+
 ## Rules
 
 ### Sessions and retries

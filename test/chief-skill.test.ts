@@ -101,6 +101,19 @@ test("the chief skill answers a coordinator only from a named source, and sends 
 	assert.doesNotMatch(skill, /whole line of the brief|line of the brief/);
 });
 
+test("the chief skill answers a guard block itself only by not running the command, from a named source, and leaves running it to the user", () => {
+	const asking = skill.slice(skill.indexOf("## Without the user, and when to ask")).split(/^## /m)[1];
+	assert.match(
+		asking,
+		/Answer a guard block yourself only when a named source decides the question and the answer is to not run the command at all; running a blocked command, by this or another route, is the user's\./,
+	);
+	assert.match(
+		asking,
+		/^- a run reports `BLOCKED` on a command `guard` blocked, and you cannot answer it by not running the command: quote the command and guard's reason\. An approval does not lift it\./m,
+	);
+	assert.match(asking, /never route around the block yourself;/);
+});
+
 test("the chief skill calls hold on a task merging when green when its work grew past its brief or a Medium or higher finding is unresolved", () => {
 	assert.match(
 		skill,
@@ -340,6 +353,26 @@ test("the slice-1 pages keep their rules and point to the slice-2 sections that 
 	pointsTo(adr, "../chief/slice-2.md#live-checks-and-answers", /whole line of the brief, once per task/);
 });
 
+test("ADR 0047 records the answer rule the acceptance run confirmed, with the user's one widening, and ADR 0015 points to it", () => {
+	const adr = page("docs/adr/0047-chief-answers-from-a-named-source.md");
+	assert.match(adr, /^# The chief answers a coordinator only from a named source/);
+	assert.match(adr, /recorded with its source/);
+	assert.match(adr, /`answerCap`, default three/);
+	assert.match(
+		adr,
+		/the chief may answer a guard block itself only when the answer is to not run the command at all and a named source decides the question; any wish to run a blocked command, by this or another route, still goes to the user/,
+	);
+	assert.match(adr, /One answer in the whole run/);
+	assert.match(adr, /confirmed on one case/);
+	assert.match(adr, /"Fine: write that case into the rule"/);
+
+	const lifecycle = page("docs/adr/0015-chief-task-lifecycle.md");
+	assert.match(
+		lifecycle,
+		/^\*\*2026-11-30:\*\* [^\n]*\(#230\)[^\n]*\[ADR 0047\]\(0047-chief-answers-from-a-named-source\.md\)/m,
+	);
+});
+
 test("the spec page's status section says finished includes merged and that the footer and widget count from the state view", () => {
 	const spec = page("docs/chief/slice-2.md");
 	const section = spec.slice(
@@ -360,10 +393,59 @@ test("the spec page's on-trial and proposed markers say what was built", () => {
 		/As built \(#229\), in the chief skill: a directly named unlabelled issue is also taken; an unlabelled issue not named by the user is not picked up/,
 	);
 	assert.match(spec, /Not built: a question reaching the chief mid-run is logged with the ticket number as its gap/);
+	assert.doesNotMatch(spec, /\*\*On trial\*\* until the acceptance run/);
 	assert.match(
 		spec,
-		/\*\*On trial\*\* until the acceptance run \(#230\), built by #227 and carried into the chief skill by #229/,
+		/\*\*2026-11-30:\*\* Settled by \[ADR 0047\]\(\.\.\/adr\/0047-chief-answers-from-a-named-source\.md\) after the acceptance run \(#230\), with one widening: the chief may answer a guard block itself only when the answer is to not run the command at all and a named source decides the question; any wish to run a blocked command still goes to the user\. Built by #227 and carried into the chief skill by #229/,
 	);
 	assert.match(spec, /Not built: a fixed coordinator model/);
 	assert.match(spec, /Planned as #231, not built:/);
+});
+
+test("the spec page records the acceptance run (#230): each criterion, the two facts, the CI attempts, the #209 checks and the open gaps", () => {
+	const spec = page("docs/chief/slice-2.md");
+	const between = (from: string, to: string) => spec.slice(spec.indexOf(from), spec.indexOf(to));
+
+	const acceptance = between("## Acceptance and retirement", "Planned as #231");
+	assert.match(acceptance, /\*\*2026-11-30:\*\* The acceptance run \(#230\)/);
+	const criteria = [...acceptance.matchAll(/^\d+\. \*\*(.+?)\*\*/gm)];
+	assert.deepEqual(
+		criteria.map((m) => m[1]),
+		[
+			"Part 1, green PR and gate, one keypress per merge:",
+			"Part 1, one merged when green with no box:",
+			"Part 1, a PR behind is updated and gated again by the script:",
+			"Part 1, worktrees and local branches gone without a command:",
+			"Part 2, the chief merges each ticket PR when green without asking:",
+			"Part 2, the dependent launches only after its dependency is merged:",
+			"Part 2, the final PR carries the closing lines and merges by one keypress:",
+			"One chief restart mid-way:",
+			"Install through a linked dependency directory:",
+			"A branch update with suggest updating branches off:",
+			"Every #209 item by its named check:",
+			"CI attempts and the fix cap:",
+			"The chief's answers:",
+		],
+	);
+	assert.match(acceptance, /Not shown by the run: /);
+
+	const evidence = between("## Evidence and open", "## #209 acceptance map");
+	assert.match(
+		evidence,
+		/\*\*2026-11-30:\*\* [^\n]*`npm install`[^\n]*"Removing non-directory"[^\n]*`npm ci`[^\n]*emptied/,
+	);
+	assert.match(
+		evidence,
+		/\*\*2026-11-30:\*\* [^\n]*`allow_update_branch: false`[^\n]*`update-branch`[^\n]*PR #291 succeeded/,
+	);
+	assert.match(evidence, /\*\*2026-11-30:\*\* [^\n]*15 attempts on 14 head commits[^\n]*keep `ciFixCap` at three/);
+	const gaps = evidence.slice(evidence.indexOf("Gaps the acceptance run found"));
+	assert.equal([...gaps.matchAll(/^- Open: /gm)].length, 7);
+
+	const map = spec.slice(spec.indexOf("## #209 acceptance map"));
+	assert.match(
+		map,
+		/^\| #209 item and named check \| Decisions covering it \| Checked in the acceptance run \(2026-11-30\) \|$/m,
+	);
+	assert.equal([...map.matchAll(/^\| \d\. .+\| .+\| .+\|$/gm)].length, 7);
 });
