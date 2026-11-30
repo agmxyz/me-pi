@@ -727,7 +727,7 @@ test("state reads the log for a session that is not the chief, and records nothi
 	const tasks = [
 		{ id: "t", state: "LAUNCHING", run: 1, ended: 0, live: true, overdue: false, writing: true },
 		{ id: "q", state: "QUEUED", run: 0, ended: 0, live: false, overdue: false, writing: false },
-	];
+	].map((task) => ({ ...task, finished: false, waitsOnUser: false }));
 	const lease = { session: "a", generation: 1, pid: process.pid, process: "live" };
 	for (const caller of [[], ["--session", "zz", "--generation", "9"]])
 		assert.deepEqual(JSON.parse(script(r.worktree, ...caller, "state").out).tasks, tasks);

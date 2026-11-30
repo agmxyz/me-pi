@@ -3607,6 +3607,8 @@ const late = (task: Task) => `run ${task.run} is past its deadline of ${task.dea
 
 const FINISHED: State[] = ["ACCEPTED", "DROPPED", "MERGED"];
 
+const finished = (task: Task) => FINISHED.includes(task.state);
+
 const waitsOnUser = (task: Task) =>
 	task.state === "ASKED(user)" || (task.state === "FAILED" && task.failures >= FAILURE_CAP);
 
@@ -3962,7 +3964,6 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	];
 	if (tasks.size === 0) return [...settingsLines, "no tasks"].join("\n");
 	const now = runner.now();
-	const history = (task: Task) => FINISHED.includes(task.state);
 	const behindMain = (task: Task) =>
 		!!task.mergeCommit &&
 		task.handMerge?.onTaskBase !== false &&
@@ -3970,7 +3971,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	const listed = [...tasks.values()]
 		.filter(
 			(task) =>
-				all || !history(task) || task.worktree === "made" || task.boxlessWords !== undefined || behindMain(task),
+				all || !finished(task) || task.worktree === "made" || task.boxlessWords !== undefined || behindMain(task),
 		)
 		.map((task) => (task.pr ? prStatus(dir, runner, repo, by, task) : { task, line: undefined, pr: undefined }))
 		.map(({ task, line, pr }) => ({ line, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
@@ -4013,16 +4014,16 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 						]
 					: []),
 				...(task.state === "ACCEPTED" && task.landing === "branch" ? [`  ${landedLine(runner, repo, task)}`] : []),
-				...(all || !history(task) ? task.approvals : []).map(
+				...(all || !finished(task) ? task.approvals : []).map(
 					(a) => `  approved: action ${JSON.stringify(a.action)} on target ${JSON.stringify(a.target)}`,
 				),
-				...(task.green && (all || !history(task)) && task.boxlessWords === undefined ? [greenLine(task)] : []),
+				...(task.green && (all || !finished(task)) && task.boxlessWords === undefined ? [greenLine(task)] : []),
 				...(task.boxlessWords === undefined
 					? []
 					: [
 							`  merged without a box, on the user's ${GREEN_ACTION_NAME}; the user's words: ${JSON.stringify(task.boxlessWords)}`,
 						]),
-				...(all || !history(task) || task.boxlessWords !== undefined
+				...(all || !finished(task) || task.boxlessWords !== undefined
 					? answerLines(task.answers, JSON.stringify)
 					: []
 				).flatMap(({ head, asked, answered }, i) => [
@@ -4070,6 +4071,8 @@ export interface StateView {
 		live: boolean;
 		overdue: boolean;
 		writing: boolean;
+		finished: boolean;
+		waitsOnUser: boolean;
 		request?: ApprovalRequest;
 		requestOrder?: number;
 		answers?: ChiefAnswer[];
@@ -4111,6 +4114,8 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 				live,
 				overdue: overdue(task, now),
 				writing: live && task.checkout === here,
+				finished: finished(task),
+				waitsOnUser: waitsOnUser(task),
 				...(task.request && { request: task.request, requestOrder: task.requestOrder }),
 				...(task.answers.length && { answers: task.answers }),
 			};
