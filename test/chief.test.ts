@@ -6127,6 +6127,12 @@ test(
 		assert.equal(taskState(r).finishedThisGeneration, false);
 		assert.equal(main(["--session", "next", "claim"], r.runner, r.repo).code, 0);
 		assert.deepEqual([taskState(r).finished, taskState(r).finishedThisGeneration], [true, false]);
+		const next = (...argv: string[]) =>
+			main(["--session", "next", "--generation", "2", ...argv], r.runner, r.repo, "user");
+		assert.equal(next("add", "d", "--landing", "none", "--brief", r.brief).code, 0);
+		assert.equal(next("drop", "d").code, 0);
+		const dropped = JSON.parse(main(["state"], r.runner, r.repo).out).tasks[1];
+		assert.deepEqual([dropped.state, dropped.finishedThisGeneration], ["DROPPED", true]);
 	},
 );
 

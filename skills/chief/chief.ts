@@ -355,7 +355,7 @@ interface Task {
 	pi?: Identity;
 	since?: string;
 	deadline: number;
-	finishedIn?: number;
+	finishedInGeneration?: number;
 	others?: Identity[];
 	prior?: Pick<Task, "state" | "reason" | "detail">;
 	attached?: { holder: Identity; group: number };
@@ -1172,7 +1172,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	}
 	const wasFinished = finished(task);
 	fold(task, e);
-	if (!wasFinished && finished(task)) task.finishedIn = log.lease?.generation;
+	if (!wasFinished && finished(task)) task.finishedInGeneration = log.lease?.generation;
 	lapse(tasks, task);
 }
 
@@ -4092,6 +4092,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 		}),
 		tasks: [...tasks.values()].map((task) => {
 			const live = LIVE.includes(task.state) || task.state === "STOPPING";
+			const holding = heldBack(tasks, task);
 			return {
 				id: task.id,
 				state: label(task),
@@ -4102,10 +4103,10 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 				writing: live && task.checkout === here,
 				finished: finished(task),
 				waitsOnUser: waitsOnUser(task),
-				finishedThisGeneration: finished(task) && !!held && task.finishedIn === held.generation,
+				finishedThisGeneration: finished(task) && !!held && task.finishedInGeneration === held.generation,
 				landing: task.landing,
 				...(task.after && {
-					after: task.after.map((id) => ({ id, holds: heldBack(tasks, task).some((other) => other.id === id) })),
+					after: task.after.map((id) => ({ id, holds: holding.some((other) => other.id === id) })),
 				}),
 				...(task.pr && {
 					pr: {
