@@ -346,7 +346,7 @@ interface Task {
 	mergeIntent?: MergeIntent;
 	updateIntent?: UpdateIntent;
 	forward?: { pr: number; from: string; to: string };
-	updated?: { pr: number; head: string };
+	updated?: { from: string; to: string };
 	mergeCommit?: string;
 	handMerge?: HandMerge;
 	observedMerge?: HandMerge & { mergeCommit: string };
@@ -683,7 +683,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			become("REPORTED");
 			if (intent && e.update !== undefined) {
 				task.forward = { pr: intent.pr, from: intent.head, to: e.to! };
-				task.updated = { pr: intent.pr, head: e.to! };
+				task.updated = { from: intent.head, to: e.to! };
 			}
 			break;
 		}
@@ -4065,7 +4065,7 @@ export interface StateView {
 		finished: boolean;
 		waitsOnUser: boolean;
 		finishedThisGeneration: boolean;
-		waitsForCi: boolean;
+		waitsForCi: string | false;
 		landing: Landing;
 		after?: { id: string; holds: boolean }[];
 		pr?: { base: string; head: string; number?: number };
@@ -4112,7 +4112,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 				finished: finished(task),
 				waitsOnUser: waitsOnUser(task),
 				finishedThisGeneration: finished(task) && !!held && task.finishedInGeneration === held.generation,
-				waitsForCi: waitsForCi(task),
+				waitsForCi: waitsForCi(task) && task.updated!.to,
 				landing: task.landing,
 				...(task.after && {
 					after: task.after.map((id) => ({ id, holds: holding.some((other) => other.id === id) })),
@@ -4136,9 +4136,8 @@ const waitsForCi = (task: Task) => task.state === "REPORTED" && task.updated !==
 
 export interface CiRead {
 	task: string;
-	pr: number;
-	head: string;
-	ci: string;
+	head?: string;
+	ci: ReturnType<typeof assessCi>["status"] | "unavailable";
 	finished: boolean;
 }
 
@@ -4148,15 +4147,15 @@ function ciRead(argv: string[], runner: Runner, cwd: string): string {
 	const waiting = [...replay(dir).tasks.values()].filter(waitsForCi);
 	if (waiting.length === 0) return "[]";
 	const forge = forgeOf(runner);
-	const reads = waiting.flatMap((task): CiRead[] => {
-		const { pr: number } = task.updated!;
+	const reads = waiting.map((task): CiRead => {
 		const rules = readForge(() => forge.branchRules(repo, task.pr!.base));
 		const pr = readForge(() =>
-			forge.pullRequest(repo, number, { sources: !!rules?.checkSources?.length, attempts: false }),
+			forge.pullRequest(repo, task.prNumber!, { sources: !!rules?.checkSources?.length, attempts: false }),
 		);
-		if (!rules || !pr) return [];
+		if (!rules || !pr) return { task: task.id, ci: "unavailable", finished: false };
 		const { status } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
-		return [{ task: task.id, pr: number, head: pr.head, ci: status, finished: status !== "pending" }];
+		const finished = pr.head !== task.updated!.from && (status === "passed" || status === "failed");
+		return { task: task.id, head: pr.head, ci: status, finished };
 	});
 	return JSON.stringify(reads);
 }

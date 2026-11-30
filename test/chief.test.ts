@@ -6157,9 +6157,9 @@ test("state: a pr task the script updated waits for CI until it is gated again",
 	const r = behindGated();
 	assert.equal(taskState(r).waitsForCi, false);
 	assert.equal(r.run("merge", "t").code, 0);
-	assert.deepEqual([taskState(r).state, taskState(r).waitsForCi], ["REPORTED", true]);
+	assert.deepEqual([taskState(r).state, taskState(r).waitsForCi], ["REPORTED", r.pr.head]);
 	assert.match(r.run("status").out, /^t: REPORTED/m);
-	assert.equal(taskState(r).waitsForCi, true, "status changes nothing of it");
+	assert.equal(taskState(r).waitsForCi, r.pr.head, "status changes nothing of it");
 	assert.equal(r.gate().code, 0);
 	assert.deepEqual([taskState(r).state, taskState(r).waitsForCi], ["GATED", false]);
 
@@ -9202,17 +9202,25 @@ test(
 		r.pr.checks = [{ name: "ci", status: "IN_PROGRESS", conclusion: null, attempt: 1 }];
 		reads.length = 0;
 		const events = r.events().length;
-		assert.deepEqual(ciCheck(r), [{ task: "t", pr: 42, head: r.pr.head, ci: "pending", finished: false }]);
+		const read = (ci: string, finished: boolean, head = r.pr.head) => [{ task: "t", head, ci, finished }];
+		assert.deepEqual(ciCheck(r), read("pending", false));
 		assert.deepEqual(reads.sort(), ["branchRules", "pullRequest"]);
 		assert.equal(r.events().length, events, "the read records nothing");
 		r.pr.checks = [{ name: "ci", status: "COMPLETED", conclusion: "FAILURE", attempt: 1 }];
-		assert.deepEqual(ciCheck(r), [{ task: "t", pr: 42, head: r.pr.head, ci: "failed", finished: true }]);
+		assert.deepEqual(ciCheck(r), read("failed", true));
 		r.pr.checks = [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS", attempt: 1 }];
-		assert.deepEqual(ciCheck(r), [{ task: "t", pr: 42, head: r.pr.head, ci: "passed", finished: true }]);
+		assert.deepEqual(ciCheck(r), read("passed", true));
+		const updated = r.pr.head;
+		r.pr.head = r.gatedHead;
+		assert.deepEqual(ciCheck(r), read("passed", false, r.gatedHead), "CI on the head before the update is not news");
+		r.pr.head = updated;
+		r.pr.checks = [];
+		r.forge.branchRules = () => ({ checks: [], prOnly: true, upToDate: true });
+		assert.deepEqual(ciCheck(r), read("not passed", false), "no check has started yet: not finished");
 		r.forge.pullRequest = () => {
 			throw new ForgeUnavailable("offline");
 		};
-		assert.deepEqual(ciCheck(r), [], "a forge that cannot be read reports nothing");
+		assert.deepEqual(ciCheck(r), [{ task: "t", ci: "unavailable", finished: false }]);
 		assert.equal(main(["ci", "extra"], r.runner, r.repo).code, 1);
 	},
 );

@@ -76,7 +76,7 @@ interface Held {
 	overdue: Set<string>;
 	ciLooks: number;
 	ciReading: boolean;
-	ciDone: Map<string, string>;
+	ciDone: Map<string, { update: string; head: string }>;
 	ciWoken: Set<string>;
 	ciFailed?: Error;
 	isIdle: () => boolean;
@@ -681,10 +681,14 @@ export function createChief({
 		};
 
 		const readCi = (chief: Held, view: StateView) => {
+			for (const [id, done] of chief.ciDone)
+				if (!view.tasks.some((task) => task.id === id && task.waitsForCi === done.update)) chief.ciDone.delete(id);
 			if (!view.tasks.some((task) => task.waitsForCi)) {
 				chief.ciLooks = 0;
+				chief.ciFailed = undefined;
 				return;
 			}
+			const updates = new Map(view.tasks.map((task) => [task.id, task.waitsForCi]));
 			if (chief.ciFailed) {
 				const failed = chief.ciFailed;
 				chief.ciFailed = undefined;
@@ -696,9 +700,11 @@ export function createChief({
 			reconcile(["ci"], chief.places.repo, CI_READ_MS)
 				.then(({ code, out }) => {
 					if (code !== 0 || held !== chief) return;
-					for (const read of JSON.parse(out) as CiRead[])
-						if (read.finished) chief.ciDone.set(read.task, read.head);
+					for (const read of JSON.parse(out) as CiRead[]) {
+						const update = updates.get(read.task);
+						if (read.finished && read.head && update) chief.ciDone.set(read.task, { update, head: read.head });
 						else chief.ciDone.delete(read.task);
+					}
 				})
 				.catch((error: Error) => {
 					chief.ciFailed = error;
@@ -710,8 +716,8 @@ export function createChief({
 
 		const ciNews = (chief: Held, view: StateView) =>
 			view.tasks
-				.filter((task) => task.waitsForCi && chief.ciDone.has(task.id))
-				.map((task) => `${task.id} ${chief.ciDone.get(task.id)}`)
+				.filter((task) => task.waitsForCi && chief.ciDone.get(task.id)?.update === task.waitsForCi)
+				.map((task) => `${task.id} ${chief.ciDone.get(task.id)!.head}`)
 				.filter((key) => !chief.ciWoken.has(key));
 
 		const wake = (chief: Held, view: StateView) => {

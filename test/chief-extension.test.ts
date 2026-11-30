@@ -828,7 +828,6 @@ function ciSession(r: ReturnType<typeof repository>) {
 			const waiting = JSON.parse(script(cwd, "state").out).tasks.filter((task: any) => task.waitsForCi);
 			const reads = waiting.map((task: any) => ({
 				task: task.id,
-				pr: 42,
 				head: forge.head,
 				ci: forge.ci,
 				finished: forge.ci !== "pending",
@@ -927,6 +926,36 @@ test("CI that finishes while the chief is busy wakes it at the first look after 
 	await tick(t);
 	assert.equal(a.wakes().length, 1);
 	await tick(t, CI_LOOKS * 2);
+	assert.equal(a.wakes().length, 1);
+	await a.shutdown();
+});
+
+test("CI that finished on an earlier update the chief gated in the meantime wakes nobody after a later update", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	const { a, forge } = ciSession(r);
+	await a.chief();
+	a.idle = false;
+	forge.ci = "passed";
+	await tick(t, CI_LOOKS);
+	assert.equal(forge.reads, 1);
+	const first = "2".repeat(40);
+	r.seed(
+		{ type: "gate", task: "t", gate: { pr: 42, head: first, review: "ok", facts: [], mergeFacts: [] } },
+		{ type: "update-intent", task: "t", intent: { id: "u2", pr: 42, head: first } },
+		{ type: "head-moved", task: "t", update: "u2", to: "3".repeat(40) },
+	);
+	forge.ci = "pending";
+	forge.head = "3".repeat(40);
+	a.idle = true;
+	await tick(t, CI_LOOKS - 1);
+	assert.deepEqual(a.wakes(), []);
+	await tick(t, CI_LOOKS);
+	assert.equal(forge.reads, 2);
+	assert.deepEqual(a.wakes(), []);
+	forge.ci = "passed";
+	await tick(t, CI_LOOKS + 1);
 	assert.equal(a.wakes().length, 1);
 	await a.shutdown();
 });
