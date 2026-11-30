@@ -2783,6 +2783,44 @@ test("with more tasks than the cap, the pipeline cuts only rows that do not wait
 	await a.shutdown();
 });
 
+test("on two bases with more tasks than the cap, the pipeline draws a pr task that waits on the user after the cap is used, without its pull request number, and counts only the cut rows", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...ended(r, "ask", { outcome: "asked" }), { type: "escalate", task: "ask" });
+	for (const task of ["t1", "t2", "t3", "t4", "t5"]) r.seed({ type: "task-added", task, landing: "none" });
+	r.seed(
+		...gatedTask(r, "mwt"),
+		{ type: "round", task: "mwt", session: "mwt-2", launcher: GONE },
+		{ type: "run-started", task: "mwt", run: 2, wrapper: GONE, pi: GONE },
+		{
+			type: "run-ended",
+			task: "mwt",
+			run: 2,
+			exit: 0,
+			found: { branch: "wt", commit: "c", tree: "" },
+			outcome: "asked",
+		},
+		{ type: "escalate", task: "mwt" },
+		...gatedTask(r, "gat"),
+	);
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	assert.deepEqual(a.widget(), [
+		"chief",
+		"  ● ask  asks you a question",
+		"  · t1   queued",
+		"  · t2   queued",
+		"  · t3   queued",
+		"  · t4   queued",
+		"chief · main",
+		"  ● mwt  asks you a question",
+		"+2 more",
+		"you: ask asks you a question · mwt asks you a question",
+	]);
+	await a.shutdown();
+});
+
 test("no text of a coordinator's stream or report reaches the pipeline but the last tool", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const MARKER = "MARKER-2b8e1";
