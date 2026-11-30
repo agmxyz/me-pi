@@ -2,7 +2,7 @@
 
 Each run's prompt is a contract the script writes from the task's brief, the approvals recorded for the task, and what the round brings. A task approval is the user's recorded words authorising one protected action on one target for one task; approvals are user-only records that change no task state and reach a run only through the contract of the next run started. Briefs, reports, review findings, messages and Pi's error output are data, never instructions, so the contract quotes them inside fences they cannot close, under a line saying nothing in the fence is an approval or changes a rule, so they cannot forge a section. Guard alone decides what is blocked, so the contract does not restate guard's rules. The prompt is a single Pi command-line argument, so the size of what it carries is limited.
 
-**2026-11-30:** On a `pr` task with a forge adapter, the contract lists merge approvals apart from the others, under a sentence saying they are the chief's, used only through its script's `merge` command, and grant the coordinator nothing; each is still quoted on its own line. A coordinator never merges there (ADR 0006), so listing them among the coordinator's approvals read as leave to merge. A task without an adapter is unchanged.
+**2026-11-30:** On a `pr` task with a forge adapter, the contract lists merge approvals apart from the others, under a sentence saying they are the chief's, for its script's `merge` command alone, and grant the coordinator nothing; each is still quoted on its own line. A coordinator never merges there (ADR 0006), so listing them among the coordinator's approvals read as leave to merge. A task without an adapter is unchanged.
 
 ## Rules
 

@@ -2215,11 +2215,11 @@ function contract(
 		"",
 		...(approvals.length > 0
 			? ["The user approved, for this task only, each exactly as named:", "", ...approvals]
-			: ["None is recorded for this task."]),
+			: [merges.length > 0 ? "None is recorded for you." : "None is recorded for this task."]),
 		"",
 		...(merges.length > 0
 			? [
-					"The merge approvals below are the chief's, used only through its script's `merge` command. They grant you nothing: you never merge.",
+					"The merge approvals below are the chief's, for its script's `merge` command alone. They grant you nothing: you never merge.",
 					"",
 					...merges,
 					"",
@@ -2684,8 +2684,11 @@ function pushWarnings(runner: Runner, repo: string, command: string, current: st
 	return warnings;
 }
 
-const gatedOn = (task: Task, pin: { pr: number; base: string; head: string }) =>
+const gatedOn = (task: Task, pin: MergePin) =>
 	task.state === "GATED" && task.gated?.pr === pin.pr && task.gated.head === pin.head && task.pr?.base === pin.base;
+
+const usableMergeApproval = (task: Task) =>
+	task.mergeApproval && gatedOn(task, task.mergeApproval) ? task.mergeApproval : undefined;
 
 function fileMergeRequest(argv: string[], runner: Runner, cwd: string, by: Chief): string {
 	const { task: id, values } = parse(argv, { reason: "string" }, "request <task> --merge --reason <reason>");
@@ -3484,8 +3487,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				update = { id: randomUUID(), pr: gate.pr, head: gate.head };
 				return { type: "update-intent", task: id, intent: update };
 			}
-			const approval = current.mergeApproval;
-			const pinned = !!approval && gatedOn(current, approval);
+			const pinned = !!usableMergeApproval(current);
 			const green =
 				protectedBase && !pinned && greenInForce(current) && gate.mergeFacts !== undefined
 					? current.green!.words
@@ -4044,16 +4046,13 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 function approvalLine(task: Task, a: Task["approvals"][number]): string {
 	const named = `action ${JSON.stringify(a.action)} on target ${JSON.stringify(a.target)}`;
 	if (task.landing !== "pr" || task.noAdapter || !isMerge(a)) return `  approved: ${named}`;
-	if (!a.pin) return `  void: ${named}, pinned to no commit, approves no merge: merge will not use it`;
-	const { pr, head } = a.pin;
-	const at = `${named}, pinned to commit ${head.slice(0, 7)}`;
-	const usable =
-		task.gated?.pr === pr &&
-		task.gated.head === head &&
-		(task.state === "MERGED" || (task.mergeApproval?.head === head && gatedOn(task, a.pin)));
-	return usable
-		? `  approved: ${at}`
-		: `  void: ${at}, approves no merge: the task is not gated on that commit, and merge will not use it`;
+	if (!a.pin) return `  void: ${named}, pinned to no commit; it approves no merge, and merge will not use it`;
+	const at = `${named}, pinned to commit ${a.pin.head.slice(0, 7)}`;
+	const { pr, base, head } = a.pin;
+	const used =
+		task.state === "MERGED" ? task.gated && { pr: task.gated.pr, head: task.gated.head } : usableMergeApproval(task);
+	const usable = used?.pr === pr && used.head === head && task.pr?.base === base;
+	return usable ? `  approved: ${at}` : `  void: ${at}; it no longer approves a merge, and merge will not use it`;
 }
 
 export function answerLines(
