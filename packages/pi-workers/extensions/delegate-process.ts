@@ -88,7 +88,7 @@ export function startWorkerProcess(opts: WorkerProcessOptions): WorkerProcess {
 		proc.stdout.destroy();
 		proc.stderr.destroy();
 		if (pid !== undefined) groups.delete(pid);
-		opts.onExit(code, problem ?? stdinProblem);
+		opts.onExit(code, [stdinProblem, problem].filter(Boolean).join("; ") || undefined);
 	};
 
 	proc.stdout.setEncoding("utf8");

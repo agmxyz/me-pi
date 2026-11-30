@@ -101,14 +101,13 @@ test("a missing command finishes with a start problem and stop is a no-op", asyn
 });
 
 function runWithStdinError(code: string): Run {
-	const end = Socket.prototype.end;
-	Socket.prototype.end = function (this: Socket) {
-		return this.destroy(Object.assign(new Error(`write ${code}`), { code }));
-	} as typeof end;
+	const write = Socket.prototype._write;
+	Socket.prototype._write = (_chunk, _encoding, callback) =>
+		callback(Object.assign(new Error(`write ${code}`), { code }));
 	try {
 		return run("");
 	} finally {
-		Socket.prototype.end = end;
+		Socket.prototype._write = write;
 	}
 }
 
