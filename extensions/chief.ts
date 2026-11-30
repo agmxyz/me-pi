@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	CustomEditor,
@@ -346,14 +346,13 @@ export function createChief({
 			const live = view.tasks.filter((task) => task.live);
 			if (live.length === 0) return hideActivity();
 			for (const id of activity.keys()) if (!live.some((task) => task.id === id)) activity.delete(id);
-			const dir = dirname(view.notes);
 			for (const task of live) {
 				let seen = activity.get(task.id);
 				if (seen?.run !== task.run) {
 					seen = { run: task.run };
 					activity.set(task.id, seen);
 				}
-				follow(runDirOf(dir, task.id, task.run), seen);
+				follow(runDirOf(view.stateDir, task.id, task.run), seen);
 			}
 			tasks = view.tasks;
 			if (widget) return widget.tui?.requestRender();

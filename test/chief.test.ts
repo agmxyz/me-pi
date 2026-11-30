@@ -9652,3 +9652,10 @@ test(
 		assert.match(r.run("merge", "t").out, /use the user approval route/);
 	},
 );
+
+test("the state view names the chief's state directory beside its notes area", () => {
+	const f = fixture();
+	const view = JSON.parse(f.raw("state").out);
+	assert.equal(view.stateDir, f.state);
+	assert.equal(view.notes, join(f.state, "notes"));
+});
