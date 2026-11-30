@@ -2228,7 +2228,7 @@ function stream(r: ReturnType<typeof repository>, task: string, run = 1) {
 	return { path, add: (text: string) => appendFileSync(path, text) };
 }
 
-test("the chief's widget shows one row per live task with its last tool, and follows the streams", async (t) => {
+test("the chief's widget shows one row per unfinished task, a live one with its last tool, and follows the streams", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -2498,6 +2498,9 @@ test("the pipeline draws a gated task with a merge request, an ASKED(user) task,
 		{ type: "round", task: "cap", session: "cap-2", launcher: GONE },
 		failed(2),
 		...gatedTask(r, "mrg"),
+		...gatedTask(r, "old"),
+		{ type: "merge-intent", task: "old", intent: { id: "o", pr: 42, head, method: "merge" } },
+		{ type: "merged", task: "old", intentId: "o", mergeCommit: head },
 	);
 	const a = session("a", r.repo);
 	await a.chief();
@@ -2523,18 +2526,20 @@ test("with more tasks than the cap, the pipeline cuts only rows that do not wait
 	const r = repository();
 	for (const task of ["t1", "t2", "t3", "t4", "t5", "t6", "t7"]) r.seed({ type: "task-added", task, landing: "none" });
 	r.seed({ type: "approval-request", task: "t7", id: "r", action: "publish", target: "artifact", reason: "needed" });
+	r.seed(...ended(r, "ask", { outcome: "asked" }), { type: "escalate", task: "ask" });
 	const a = session("a", r.repo);
 	await a.chief();
 	await tick(t);
 	assert.deepEqual(a.widget(), [
 		"chief",
-		"  · t1  queued",
-		"  · t2  queued",
-		"  · t3  queued",
-		"  · t4  queued",
-		"  ● t7  queued · approval waiting (ctrl+alt+a)",
+		"  ● ask  asks you a question",
+		"  · t1   queued",
+		"  · t2   queued",
+		"  · t3   queued",
+		"  · t4   queued",
+		"  ● t7   queued · approval waiting (ctrl+alt+a)",
 		"+2 more",
-		"you: 1 approval waiting (ctrl+alt+a)",
+		"you: 1 approval waiting (ctrl+alt+a) · ask asks you a question",
 	]);
 	await a.shutdown();
 });
@@ -2634,7 +2639,7 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	await a.shutdown();
 });
 
-test("the footer and the widget count only what is unfinished, a waiting approval first and highlighted with its key", async (t) => {
+test("the footer counts only what is unfinished, a waiting approval first and highlighted with its key, and the widget draws a row for each", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const done = (task: string, outcome: object) => [

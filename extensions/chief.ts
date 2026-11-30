@@ -178,9 +178,8 @@ function stageRow(task: StateView["tasks"][number], pad: number): string {
 		? `waits for ${holding.join(", ")}`
 		: task.waitsOnUser
 			? waitText(task)
-			: (LABELS[state] ?? sanitize(state.toLowerCase(), 20));
-	const number = task.pr?.number === undefined ? "" : ` #${task.pr.number}`;
-	const detail = [`${stage}${number}`, task.request && `approval waiting (${APPROVE_KEY})`];
+			: `${LABELS[state] ?? sanitize(state.toLowerCase(), 20)}${task.pr?.number === undefined ? "" : ` #${task.pr.number}`}`;
+	const detail = [stage, task.request && `approval waiting (${APPROVE_KEY})`];
 	return `  ${glyph} ${sanitize(task.id, 40).padEnd(pad)}  ${detail.filter(Boolean).join(" · ")}`;
 }
 
