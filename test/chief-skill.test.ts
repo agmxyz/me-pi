@@ -304,6 +304,42 @@ test("the extensions guide's chief section describes PR delivery as built, and t
 	);
 });
 
+test("the slice-1 pages keep their rules and point to the slice-2 sections that replaced them", () => {
+	const notes = (text: string) => [...text.matchAll(/^\*\*2026-11-30:\*\* .+$/gm)].map((m) => m[0]);
+	const pointsTo = (text: string, link: string, rule: RegExp) =>
+		assert.ok(
+			notes(text).some((note) => note.includes(`(${link})`) && rule.test(note)),
+			`no dated note on ${rule} pointing to ${link}`,
+		);
+
+	const slice1 = page("docs/chief/slice-1.md");
+	assert.match(slice1, /ASKED\(chief\) --answer \(a line of the brief, once per task\)--> LAUNCHING/);
+	assert.match(
+		slice1,
+		/The text must be a whole line of the task's brief, and the log takes one such answer per task\./,
+	);
+	assert.match(
+		slice1,
+		/`\/chief approve <task>` opens three dialogs, for the action, the target and the user's words/,
+	);
+	assert.match(slice1, /Woken when a run ends, by a message that says only to read `status`\./);
+	assert.match(slice1, /`🐙 chief · <counts>`, every task by state as the last look saw it/);
+	pointsTo(slice1, "slice-2.md#live-checks-and-answers", /whole line of the brief, once per task/);
+	pointsTo(slice1, "slice-2.md#requests-and-approvals", /replaced the approve dialog as the only way to approve/);
+	pointsTo(slice1, "slice-2.md#requests-and-approvals", /answered approval wakes the chief/);
+	pointsTo(slice1, "slice-2.md#ordering-intake-and-status", /replaced the footer's counts of every task by state/);
+
+	const machines = page("docs/chief/state-machines.md");
+	assert.match(machines, /ASKED\(chief\) --answer \(brief line, once\)--> RUNNING/);
+	assert.match(machines, /Wakes carry no information; the chief reads `status`\./);
+	pointsTo(machines, "slice-2.md#live-checks-and-answers", /whole line of the brief, once per task/);
+	pointsTo(machines, "slice-2.md#requests-and-approvals", /answered approval wakes the chief/);
+
+	const adr = page("docs/adr/0015-chief-task-lifecycle.md");
+	assert.match(adr, /the chief may answer it once and only with a whole line of the brief/);
+	pointsTo(adr, "../chief/slice-2.md#live-checks-and-answers", /whole line of the brief, once per task/);
+});
+
 test("the spec page's on-trial and proposed markers say what was built", () => {
 	const spec = page("docs/chief/slice-2.md");
 	assert.doesNotMatch(spec, /\*\*\(proposed\)\*\*/);
