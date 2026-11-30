@@ -255,7 +255,7 @@ function session(
 		widget: (width = 200) =>
 			widget?.({ requestRender: () => redraws++ }, { fg: (_color: string, text: string) => text })
 				.render(width)
-				.map((line) => line.replace(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /, "⠿ ")),
+				.map((line) => line.replace(/^( *)[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /, "$1⠿ ")),
 		redraws: () => redraws,
 		editor: () => editor,
 		setEditor: (factory: typeof editor) => {
@@ -2247,20 +2247,24 @@ test("the chief's widget shows one row per live task with its last tool, and fol
 	stream(r, "beta");
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"⠿ alpha  run 1 · 0s · bash npm test",
-		"⠿ beta  run 1 · 0s · no tool yet",
-		"2 failed · 1 queued",
+		"chief",
+		"  ⠿ alpha  run 1 · 0s · bash npm test",
+		"  ⠿ beta   run 1 · 0s · no tool yet",
+		"  · q      queued",
+		"  · f1     failed",
+		"+1 more",
+		"you: nothing now",
 	]);
 
 	alpha.add('{"type":"message_update"}\n');
 	await tick(t);
-	assert.match(a.widget()![0], / · bash npm test$/);
+	assert.match(a.widget()![1], / · bash npm test$/);
 	alpha.add(toolLine("edit", { path: "src/b.ts" }));
 	stream(r, "beta").add(toolLine("write", { path: "\u001b[31mred\u0007.md" }));
 	await tick(t);
-	assert.deepEqual(a.widget()!.slice(0, 2), [
-		"⠿ alpha  run 1 · 0s · edit src/b.ts",
-		"⠿ beta  run 1 · 0s · write red .md",
+	assert.deepEqual(a.widget()!.slice(1, 3), [
+		"  ⠿ alpha  run 1 · 0s · edit src/b.ts",
+		"  ⠿ beta   run 1 · 0s · write red .md",
 	]);
 	const drawn = a.redraws();
 	t.mock.timers.tick(120);
@@ -2271,18 +2275,21 @@ test("the chief's widget shows one row per live task with its last tool, and fol
 	const old = new Date(Date.now() - 150_000);
 	utimesSync(alpha.path, old, old);
 	await tick(t);
-	assert.match(a.widget()![0], /^⏵ alpha {2}run 1 · 0s · edit src\/b\.ts · quiet 2m$/);
-	assert.doesNotMatch(a.widget()![1], /quiet/);
+	assert.match(a.widget()![1], /^ {2}⏵ alpha {2}run 1 · 0s · edit src\/b\.ts · quiet 2m$/);
+	assert.doesNotMatch(a.widget()![2], /quiet/);
 
 	for (const line of a.widget(16)!) assert.ok(visibleWidth(line) <= 16, line);
 
 	r.seed({ type: "launch-failed", task: "alpha", run: 1, detail: "x" });
 	await tick(t);
-	assert.deepEqual(a.widget(), ["⠿ beta  run 1 · 0s · write red .md", "3 failed · 1 queued"]);
+	assert.deepEqual(a.widget()!.slice(1, 3), ["  · alpha  failed", "  ⠿ beta   run 1 · 0s · write red .md"]);
 	r.seed({ type: "launch-failed", task: "beta", run: 1, detail: "x" });
 	await tick(t);
-	assert.equal(a.widget(), undefined);
+	assert.equal(a.widget()![2], "  · beta   failed", "a failed task is unfinished, so the pipeline stays");
 	assert.equal(a.wakes().length, 3, "f1 and f2 at one look, then alpha, then beta");
+	for (const task of ["alpha", "beta", "q", "f1", "f2"]) r.seed({ type: "drop", task });
+	await tick(t);
+	assert.equal(a.widget(), undefined);
 	const gone = a.redraws();
 	await tick(t, 2);
 	assert.equal(a.redraws(), gone, "the redraw timer stopped with the widget");
@@ -2301,24 +2308,26 @@ test("the widget caps its rows, and a run it reads again starts from nothing", a
 	}
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"⠿ t5  run 1 · no tool yet",
-		"⠿ t6  run 1 · no tool yet",
-		"⠿ t1  run 1 · no tool yet",
-		"⠿ t2  run 1 · no tool yet",
+		"chief",
+		"  ⠿ t5  run 1 · no tool yet",
+		"  ⠿ t6  run 1 · no tool yet",
+		"  ⠿ t1  run 1 · no tool yet",
+		"  ⠿ t2  run 1 · no tool yet",
 		"+2 more",
+		"you: nothing now",
 	]);
 	const s = stream(r, "t5");
 	s.add(toolLine("bash", { command: "a long command that is longer" }));
 	await tick(t);
-	assert.match(a.widget()![0], /^⠿ t5 {2}run 1 · \d+s · bash a long command that is longer$/);
+	assert.match(a.widget()![1], /^ {2}⠿ t5 {2}run 1 · \d+s · bash a long command that is longer$/);
 	writeFileSync(s.path, '{"type":"message_update"}\n');
 	await tick(t);
-	assert.match(a.widget()![0], / · no tool yet$/);
+	assert.match(a.widget()![1], / · no tool yet$/);
 	mkdirSync(join(r.state, "tasks", "t6", "runs"), { recursive: true });
 	writeFileSync(join(r.state, "tasks", "t6", "runs", "1"), "");
 	r.seed({ type: "launch-failed", task: "t1", run: 1, detail: "x" });
 	await tick(t);
-	assert.match(a.widget()![1], /^⏵ t6 {2}run 1 · \d+s · \? stream: ENOTDIR: not a directory/);
+	assert.match(a.widget()![2], /^ {2}⏵ t6 {2}run 1 · \d+s · \? stream: ENOTDIR: not a directory/);
 	assert.equal(a.wakes().length, 1);
 	await a.shutdown();
 	assert.equal(a.widget(), undefined, "shutdown removes the widget");
@@ -2335,18 +2344,18 @@ test("the widget reads a bounded tail of a stream, and no half-written line", as
 	const filler = `${JSON.stringify({ type: "message_update", text: "x".repeat(1 << 20) })}\n`;
 	for (let i = 0; i < 9; i++) s.add(filler);
 	await tick(t);
-	assert.match(a.widget()![0], /^⏵ t {2}run 1 · \d+s · \?$/);
+	assert.match(a.widget()![1], /^ {2}⏵ t {2}run 1 · \d+s · \?$/);
 
 	s.add(toolLine("read", { path: "x.ts" }).slice(0, 40));
 	await tick(t);
-	assert.match(a.widget()![0], / · \?$/);
+	assert.match(a.widget()![1], / · \?$/);
 	s.add(toolLine("read", { path: "x.ts" }).slice(40));
 	await tick(t);
-	assert.match(a.widget()![0], / · read x\.ts$/);
+	assert.match(a.widget()![1], / · read x\.ts$/);
 
 	for (let i = 0; i < 9; i++) s.add(filler);
 	await tick(t);
-	assert.match(a.widget()![0], / · \? read x\.ts$/);
+	assert.match(a.widget()![1], / · \? read x\.ts$/);
 	await a.shutdown();
 });
 
@@ -2385,12 +2394,179 @@ test("the widget goes when the lease is lost, and comes at the first look of a c
 	await a.chief();
 	assert.equal(a.widget(), undefined);
 	await tick(t);
-	assert.match(a.widget()![0], /^⠿ t {2}run 1 · \d+s · bash npm run check$/);
+	assert.match(a.widget()![1], /^ {2}⠿ t {2}run 1 · \d+s · bash npm run check$/);
 
 	r.seed({ type: "lease-claimed", session: "b", generation: 3, holder: LIVE, takeover: true });
 	await tick(t);
 	assert.equal(a.widget(), undefined);
 	assert.match(a.notes.at(-1)!.text, /no longer holds the chief lease/);
+	await a.shutdown();
+});
+
+function gatedTask(r: ReturnType<typeof repository>, task: string) {
+	const head = git(r.worktree, "rev-parse", "HEAD").trim();
+	const found = { branch: "wt", commit: head, tree: "" };
+	return [
+		{ type: "task-added", task, landing: "pr", base: "main", head: "wt", issues: [] },
+		{
+			type: "launch",
+			task,
+			run: 1,
+			session: `${task}-1`,
+			model: "m",
+			checkout: r.worktree,
+			as: found,
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task, run: 1 },
+		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task, run: 1, exit: 0, found, outcome: "reported" },
+		{ type: "gate", task, gate: { pr: 42, head, review: "ok", facts: [], mergeFacts: [] } },
+	];
+}
+
+const ended = (r: ReturnType<typeof repository>, task: string, outcome: object) => [
+	...r.launch(task, join(r.repo, task), task),
+	{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
+	{ type: "run-ended", task, run: 1, exit: 0, found: { branch: task, commit: "c", tree: "" }, ...outcome },
+];
+
+test("the pipeline is drawn while a task is gated and no run is live, and removed when nothing is unfinished", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...gatedTask(r, "gat"));
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	assert.deepEqual(a.widget(), ["chief · main", "  · gat  gated #42", "you: nothing now"]);
+	r.seed({ type: "drop", task: "gat" });
+	await tick(t);
+	assert.equal(a.widget(), undefined);
+	await a.shutdown();
+});
+
+test("the pipeline draws a queued task with what it waits for, a running one with its run, age and last tool, a reported one and a gated one, grouped by base, and the you line says nothing now", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(
+		...r.launch("dep", r.repo, "main", LIVE),
+		{ type: "run-started", task: "dep", run: 1, wrapper: LIVE, pi: LIVE },
+		{ type: "task-added", task: "q", landing: "none", after: ["dep"] },
+		...ended(r, "rep", { outcome: "reported" }),
+		...gatedTask(r, "gat"),
+	);
+	stream(r, "dep").add(toolLine("bash", { command: "npm run check" }));
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	const drawn = a.widget()!;
+	assert.match(drawn[1], /^ {2}⠿ dep {2}run 1 · \d+s · bash npm run check$/);
+	assert.deepEqual(
+		[drawn[0], ...drawn.slice(2)],
+		[
+			"chief",
+			"  · q    waits for dep",
+			"  · rep  reported",
+			"chief · main",
+			"  · gat  gated #42",
+			"you: nothing now",
+		],
+	);
+	await a.shutdown();
+});
+
+test("the pipeline draws a gated task with a merge request, an ASKED(user) task, one failed at the retry cap and one merged in this generation, and the you line names the approval and the question", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const head = git(r.worktree, "rev-parse", "HEAD").trim();
+	const failed = (run: number) => ({ type: "launch-failed", task: "cap", run, detail: "x" });
+	r.seed(
+		...gatedTask(r, "mrq"),
+		{
+			type: "approval-request",
+			task: "mrq",
+			id: "merge",
+			action: "merge",
+			target: "PR #42",
+			reason: "ship",
+			merge: { pr: 42, base: "main", head, review: "ok", facts: [] },
+		},
+		...ended(r, "ask", { outcome: "asked" }),
+		{ type: "escalate", task: "ask" },
+		...r.launch("cap", r.repo, "main"),
+		failed(1),
+		{ type: "round", task: "cap", session: "cap-2", launcher: GONE },
+		failed(2),
+		...gatedTask(r, "mrg"),
+	);
+	const a = session("a", r.repo);
+	await a.chief();
+	r.seed(
+		{ type: "merge-intent", task: "mrg", intent: { id: "i", pr: 42, head, method: "merge" } },
+		{ type: "merged", task: "mrg", intentId: "i", mergeCommit: head },
+	);
+	await tick(t);
+	assert.deepEqual(a.widget(), [
+		"chief",
+		"  ● ask  asks you a question",
+		"  ● cap  failed at the retry cap",
+		"chief · main",
+		"  ● mrq  gated #42 · approval waiting (ctrl+alt+a)",
+		"  ✓ mrg  merged #42",
+		"you: 1 approval waiting (ctrl+alt+a) · ask asks you a question · cap failed at the retry cap",
+	]);
+	await a.shutdown();
+});
+
+test("with more tasks than the cap, the pipeline cuts only rows that do not wait on the user", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	for (const task of ["t1", "t2", "t3", "t4", "t5", "t6", "t7"]) r.seed({ type: "task-added", task, landing: "none" });
+	r.seed({ type: "approval-request", task: "t7", id: "r", action: "publish", target: "artifact", reason: "needed" });
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	assert.deepEqual(a.widget(), [
+		"chief",
+		"  · t1  queued",
+		"  · t2  queued",
+		"  · t3  queued",
+		"  · t4  queued",
+		"  ● t7  queued · approval waiting (ctrl+alt+a)",
+		"+2 more",
+		"you: 1 approval waiting (ctrl+alt+a)",
+	]);
+	await a.shutdown();
+});
+
+test("no text of a coordinator's stream or report reaches the pipeline but the last tool", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const MARKER = "MARKER-2b8e1";
+	const r = repository();
+	r.seed(
+		...r.launch("t", r.repo, "main", LIVE),
+		{ type: "run-started", task: "t", run: 1, wrapper: LIVE, pi: LIVE },
+		...ended(r, "rep", { outcome: "reported" }),
+		...ended(r, "bad", {
+			outcome: "failed",
+			reason: "provider",
+			detail: `the last reply stopped with error: ${MARKER}`,
+		}),
+	);
+	const s = stream(r, "t");
+	s.add(`${JSON.stringify({ type: "message_update", text: MARKER })}\n`);
+	s.add(toolLine("bash", { command: "npm test" }));
+	s.add(`${JSON.stringify({ type: "tool_execution_end", toolCallId: "c", result: MARKER })}\n`);
+	for (const task of ["rep", "bad"]) {
+		stream(r, task);
+		writeFileSync(join(r.state, "tasks", task, "runs", "1", "report.md"), `DONE ${MARKER}\n`);
+	}
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t, 2);
+	const drawn = a.widget()!;
+	assert.match(drawn[1], / · bash npm test$/);
+	assert.doesNotMatch(drawn.join("\n"), new RegExp(MARKER));
 	await a.shutdown();
 });
 
@@ -2501,7 +2677,14 @@ test("the footer and the widget count only what is unfinished, a waiting approva
 		a.status(),
 		"🐙 chief · 1 approval waiting (ctrl+alt+a) · 1 running · 1 waiting on you · 1 reported · 1 failed · 1 queued",
 	);
-	assert.deepEqual(a.widget()!.slice(1), ["1 waiting on you · 1 reported · 1 failed · 1 queued"]);
+	assert.deepEqual(a.widget()!.slice(1), [
+		"  ● ask   asks you a question",
+		"  ● rep   reported · approval waiting (ctrl+alt+a)",
+		"  · bad   failed",
+		"  · q     queued",
+		"  ⠿ live  run 1 · 0s · no tool yet",
+		"you: 1 approval waiting (ctrl+alt+a) · ask asks you a question",
+	]);
 	a.colors = true;
 	await tick(t);
 	assert.match(a.status()!, /^🐙 chief · <warning>\*\*1 approval waiting \(ctrl\+alt\+a\)\*\*<\/> · 1 running · /);
@@ -2565,7 +2748,14 @@ test("the footer and the widget take finished and waiting on you from the script
 	await a.chief();
 	await tick(t);
 	assert.equal(a.status(), "🐙 chief · 1 running · 1 waiting on you · 1 gated");
-	assert.deepEqual(a.widget()!.slice(1), ["1 waiting on you · 1 gated"]);
+	assert.deepEqual(a.widget(), [
+		"chief",
+		"  ● cap   failed at the retry cap",
+		"  ⠿ live  run 1 · 0s · no tool yet",
+		"chief · main",
+		"  · gat   gated #42",
+		"you: cap failed at the retry cap",
+	]);
 	await a.shutdown();
 });
 
@@ -3130,6 +3320,6 @@ test("the widget reads a live run's stream under the state directory the view na
 	await a.chief();
 	r.seed(...r.launch("t", r.repo, "main", LIVE));
 	await tick(t);
-	assert.match(a.widget()![0], /^⠿ t {2}run 1 · \d+s · read real\.ts$/);
+	assert.match(a.widget()![1], /^ {2}⠿ t {2}run 1 · \d+s · read real\.ts$/);
 	await a.shutdown();
 });

@@ -113,7 +113,12 @@ function age(ms: number): string {
 	return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-export function activityRow(task: Pick<StateView["tasks"][number], "id" | "run">, seen: Activity, now: number): string {
+export function activityRow(
+	task: Pick<StateView["tasks"][number], "id" | "run">,
+	seen: Activity,
+	now: number,
+	pad = 0,
+): string {
 	const tool = seen.error
 		? `? stream: ${seen.error}`
 		: seen.unknown
@@ -124,7 +129,9 @@ export function activityRow(task: Pick<StateView["tasks"][number], "id" | "run">
 	const quiet = seen.written !== undefined && now - seen.written >= QUIET_MS && `quiet ${age(now - seen.written)}`;
 	const since = seen.since !== undefined && age(now - seen.since);
 	const glyph = quiet || seen.error || seen.unknown ? "⏵" : SPINNER[Math.floor(now / REDRAW_MS) % SPINNER.length];
-	return [`${glyph} ${sanitize(task.id, 40)}  run ${task.run}`, since, tool, quiet].filter(Boolean).join(" · ");
+	return [`${glyph} ${sanitize(task.id, 40).padEnd(pad)}  run ${task.run}`, since, tool, quiet]
+		.filter(Boolean)
+		.join(" · ");
 }
 
 const WAITING_ON_USER = "waiting on you";
@@ -140,6 +147,11 @@ const LABELS: Record<string, string> = {
 	QUEUED: "queued",
 };
 
+const WAITS: Record<string, string> = {
+	"ASKED(user)": "asks you a question",
+	FAILED: "failed at the retry cap",
+};
+
 const ORDER = [
 	"running",
 	"stopping",
@@ -151,11 +163,41 @@ const ORDER = [
 	"queued",
 ];
 
+const stateOf = (task: StateView["tasks"][number]) => task.state.replace(/^FAILED\(.*$/, "FAILED");
+
+const waitText = (task: StateView["tasks"][number]) => WAITS[stateOf(task)] ?? "waits on you";
+
+const approvalsWaiting = (count: number) =>
+	`${count} ${count === 1 ? "approval" : "approvals"} waiting (${APPROVE_KEY})`;
+
+function stageRow(task: StateView["tasks"][number], pad: number): string {
+	const glyph = task.waitsOnUser || task.request ? "●" : task.finished ? "✓" : "·";
+	const holding = (task.after ?? []).filter((other) => other.holds).map((other) => sanitize(other.id, 40));
+	const state = stateOf(task);
+	const stage = holding.length
+		? `waits for ${holding.join(", ")}`
+		: task.waitsOnUser
+			? waitText(task)
+			: (LABELS[state] ?? sanitize(state.toLowerCase(), 20));
+	const number = task.pr?.number === undefined ? "" : ` #${task.pr.number}`;
+	const detail = [`${stage}${number}`, task.request && `approval waiting (${APPROVE_KEY})`];
+	return `  ${glyph} ${sanitize(task.id, 40).padEnd(pad)}  ${detail.filter(Boolean).join(" · ")}`;
+}
+
+function youLine(tasks: StateView["tasks"]): string {
+	const approvals = tasks.filter((task) => task.request).length;
+	const waiting = [
+		...(approvals > 0 ? [approvalsWaiting(approvals)] : []),
+		...tasks.filter((task) => task.waitsOnUser).map((task) => `${sanitize(task.id, 40)} ${waitText(task)}`),
+	];
+	return `you: ${waiting.join(" · ") || "nothing now"}`;
+}
+
 function tally(tasks: StateView["tasks"]): string {
 	const counts = new Map<string, number>();
 	for (const task of tasks) {
 		if (task.finished) continue;
-		const state = task.state.replace(/^FAILED\(.*$/, "FAILED");
+		const state = stateOf(task);
 		const label = task.waitsOnUser ? WAITING_ON_USER : (LABELS[state] ?? sanitize(state.toLowerCase(), 20));
 		counts.set(label, (counts.get(label) ?? 0) + 1);
 	}
@@ -299,12 +341,7 @@ export function createChief({
 			if (!ui) return;
 			const { theme } = ui;
 			const waiting = tasks.filter((task) => task.request).length;
-			const approvals =
-				waiting > 0 &&
-				theme.fg(
-					"warning",
-					theme.bold(`${waiting} ${waiting === 1 ? "approval" : "approvals"} waiting (${APPROVE_KEY})`),
-				);
+			const approvals = waiting > 0 && theme.fg("warning", theme.bold(approvalsWaiting(waiting)));
 			ui.setStatus(KEY, ["🐙 chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · "));
 			if (badge) return;
 			const name = sanitize(basename(chief.places.repo), 40);
@@ -335,12 +372,28 @@ export function createChief({
 			ui.setEditorComponent(drawn.factory);
 		};
 
-		const activityLines = (now: number) => {
-			const live = tasks.filter((task) => task.live && activity.has(task.id));
-			const rows = live.slice(0, MAX_ROWS).map((task) => activityRow(task, activity.get(task.id)!, now));
-			const more = live.length > MAX_ROWS ? [`+${live.length - MAX_ROWS} more`] : [];
-			const rest = tally(tasks.filter((task) => !task.live));
-			return { rows, dim: [...more, ...(rest ? [rest] : [])] };
+		const pipelineLines = (now: number, dim: (text: string) => string) => {
+			const shown = tasks
+				.filter((task) => !task.finished || task.finishedThisGeneration)
+				.sort((a, b) => Number(b.waitsOnUser) - Number(a.waitsOnUser));
+			const bases = [...new Set(shown.map((task) => task.pr?.base))];
+			let room = MAX_ROWS;
+			const kept = bases
+				.flatMap((base) => shown.filter((task) => task.pr?.base === base))
+				.filter((task) => task.waitsOnUser || task.request || room-- > 0);
+			const pad = Math.max(...kept.map((task) => sanitize(task.id, 40).length));
+			const row = (task: StateView["tasks"][number]) => {
+				const seen = task.live && activity.get(task.id);
+				return seen ? `  ${activityRow(task, seen, now, pad)}` : stageRow(task, pad);
+			};
+			return [
+				...bases.flatMap((base) => {
+					const rows = kept.filter((task) => task.pr?.base === base).map(row);
+					return rows.length ? [base === undefined ? "chief" : `chief · ${sanitize(base, 40)}`, ...rows] : [];
+				}),
+				...(shown.length > kept.length ? [dim(`+${shown.length - kept.length} more`)] : []),
+				youLine(tasks),
+			];
 		};
 
 		const hideActivity = () => {
@@ -353,8 +406,8 @@ export function createChief({
 		};
 
 		const showActivity = (view: StateView) => {
+			if (view.tasks.every((task) => task.finished)) return hideActivity();
 			const live = view.tasks.filter((task) => task.live);
-			if (live.length === 0) return hideActivity();
 			for (const id of activity.keys()) if (!live.some((task) => task.id === id)) activity.delete(id);
 			for (const task of live) {
 				let seen = activity.get(task.id);
@@ -377,8 +430,7 @@ export function createChief({
 					return {
 						invalidate() {},
 						render(width: number) {
-							const { rows, dim } = activityLines(Date.now());
-							return [...rows, ...dim.map((line) => theme.fg("dim", line))].map((line) =>
+							return pipelineLines(Date.now(), (line) => theme.fg("dim", line)).map((line) =>
 								truncateToWidth(line, width, "…"),
 							);
 						},
