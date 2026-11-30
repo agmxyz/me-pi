@@ -47,7 +47,7 @@ A task is one piece of work one coordinator can finish in one run. Write its bri
 - `Landing:` the landing you chose.
 - `Scope:` the files or area the task owns, and what it must leave alone.
 
-Then add a line for each decision you can foresee: the convention to follow, the library to use, what to do when two readings are possible. A question that still reaches you is answered only from a named source, and otherwise goes to the user. Name the repo's check and its implementation skill when it has them. State a limit as its mechanism and the risk accepted, with the source you took it from; an absolute like "impossible" or "never happens" is a claim the coordinator cannot check. Tell the coordinator to decide the smallest reading of a design question the brief leaves open, record it as a ruling in its report and go on, and to stop only for possible loss of work or an action that is the user's. Read its rulings at review: one that chooses between behaviours a user of the code would notice goes to the user.
+Then add a line for each decision you can foresee: the convention to follow, the library to use, what to do when two readings are possible. Name the repo's check and its implementation skill when it has them. State a limit as its mechanism and the risk accepted, with the source you took it from; an absolute like "impossible" or "never happens" is a claim the coordinator cannot check. Tell the coordinator to decide the smallest reading of a design question the brief leaves open, record it as a ruling in its report and go on, and to stop only for possible loss of work or an action that is the user's. Read its rulings at review: one that chooses between behaviours a user of the code would notice goes to the user.
 
 Split work that touches unrelated areas into tasks. Queue tasks that touch the same files behind each other with `--after <task>` at `add` (repeatable, or comma-separated): `launch` refuses until each listed task is `MERGED` into its base (`pr`) or `ACCEPTED` (other landings), and `status` shows what a queued task waits for.
 
@@ -93,7 +93,7 @@ When the user says up front, in their own words, that named tasks merge when gre
 
 What `merge` and `status` can report instead of a merge:
 
-- **Behind.** A PR behind a base that requires it up to date is not merged: `merge <task>` updates it by merging the base in and returns the task to `REPORTED`, so gate it again once CI finishes and file a new request, since the update voids a pinned approval; merge when green survives it and needs none.
+- **Behind.** A PR behind a base that requires it up to date is not merged: `merge <task>` updates it by merging the base in and returns the task to `REPORTED`, so gate it again once CI finishes and file a new request, since the update voids a pinned approval; merge when green survives it and needs none, unless the update leaves the task `ASKED(user)`, which voids it.
 - **Conflict.** If the forge refuses the update, or the PR conflicts with its base, start a round whose message has the coordinator merge `origin/<base>` in, resolve the conflict, run the check and push, never rebasing or forcing; re-review that fix before you gate it, as a change after the last review. A conflict whose winning side the coordinator cannot decide goes to the user.
 - **Head moved.** `status` returns a gated task whose head moved to `REPORTED`: read the new work and gate again.
 - **Outcome unknown.** Read `status` before retrying; retry only when it says the PR is still open at the gated commit.
