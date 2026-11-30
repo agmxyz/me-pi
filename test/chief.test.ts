@@ -1724,9 +1724,11 @@ test("a second wrapper for a run this process already holds is refused and does 
 	);
 	const first = f.runWrapper();
 	try {
-		for (let i = 0; i < 500 && !existsSync(join(f.fake, "call.json")); i++)
-			await new Promise((resolve) => setTimeout(resolve, 20));
-		assert.equal(existsSync(join(f.fake, "call.json")), true, "pi started");
+		await waitUntil(
+			"pi to start",
+			() => existsSync(join(f.fake, "call.json")),
+			(started) => started,
+		);
 		await assert.rejects(wrap([f.state, "t", "1"], f.runner), /run\.lock is held by another process/);
 		const contender = spawnSync(
 			process.execPath,
@@ -1751,6 +1753,52 @@ test("a process killed while holding the repo lock does not stop the next comman
 	const kill = await lockHolder(join(f.state, "lock"));
 	await kill();
 	assert.deepEqual(f.run("status"), { code: 0, out: "t: QUEUED (landing none)" });
+});
+
+const WAIT_MS = 120_000;
+
+async function waitUntil<T>(
+	condition: string,
+	read: () => T | Promise<T>,
+	met: (value: T) => boolean,
+	ms = WAIT_MS,
+): Promise<T> {
+	const deadline = Date.now() + ms;
+	for (;;) {
+		const value = await read();
+		if (met(value)) return value;
+		if (Date.now() >= deadline)
+			throw new assert.AssertionError({
+				message: `timed out after ${ms} ms waiting for ${condition}; last seen: ${JSON.stringify(value)}`,
+			});
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+}
+
+test("a wait for a condition never met fails within its deadline, naming the condition and the last value seen", async () => {
+	const started = Date.now();
+	await assert.rejects(
+		waitUntil(
+			"the answer to be 42",
+			() => 7,
+			(value) => value === 42,
+			200,
+		),
+		{ name: "AssertionError", message: "timed out after 200 ms waiting for the answer to be 42; last seen: 7" },
+	);
+	assert.ok(Date.now() - started < 2000, "failed within the short deadline");
+});
+
+test("a wait for a condition that is met returns the value that met it", async () => {
+	let count = 0;
+	assert.equal(
+		await waitUntil(
+			"the count to reach 3",
+			() => ++count,
+			(value) => value === 3,
+		),
+		3,
+	);
 });
 
 function gitRepo() {
@@ -1788,14 +1836,12 @@ function gitRepo() {
 		assert.equal((await claim).code, 0);
 		return raw("--session", "s", "--generation", "1", ...argv);
 	};
-	const reported = async (task: string) => {
-		let status = await chief("status");
-		for (let i = 0; i < 300 && !status.out.split("\n").some((line) => line.startsWith(`${task}: REPORTED`)); i++) {
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			status = await chief("status");
-		}
-		return status;
-	};
+	const reported = (task: string) =>
+		waitUntil(
+			`task ${task} to be REPORTED`,
+			() => chief("status"),
+			(status) => status.out.split("\n").some((line) => line.startsWith(`${task}: REPORTED`)),
+		);
 	return { repo, fake, brief, chief, raw, reported, env, state: join(`${repo}.worktrees`, ".chief") };
 }
 
@@ -1885,11 +1931,11 @@ test("the wrapper killed while pi runs: status names the run as unexplained unti
 	const launched = await g.chief("launch", "t", "--model", "m");
 	const wrapper = Number(/wrapper pid (\d+)/.exec(launched.out)?.[1]);
 	try {
-		let status = await g.chief("status");
-		for (let i = 0; i < 300 && !(status.out.startsWith("t: RUNNING") && existsSync(join(g.fake, "call.json"))); i++) {
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			status = await g.chief("status");
-		}
+		let status = await waitUntil(
+			"task t to be RUNNING with pi started",
+			() => g.chief("status"),
+			(status) => status.out.startsWith("t: RUNNING") && existsSync(join(g.fake, "call.json")),
+		);
 		assert.deepEqual(status, { code: 0, out: "t: RUNNING (landing none, run 1)" });
 		const pi = JSON.parse(readFileSync(join(g.state, "events.jsonl"), "utf8").trim().split("\n").at(-1)!).pi.pid;
 
@@ -1897,22 +1943,22 @@ test("the wrapper killed while pi runs: status names the run as unexplained unti
 		const gone = new RegExp(
 			`^t: RUNNING \\(landing none, run 1\\)\\n {2}run 1 is unexplained: its wrapper \\(pid ${wrapper}\\) is gone and .*process ${pi}\\b.* still running; `,
 		);
-		for (let i = 0; i < 300 && !gone.test(status.out); i++) {
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			status = await g.chief("status");
-		}
-		assert.match(status.out, gone);
+		status = await waitUntil(
+			"status to name run 1 as unexplained",
+			() => g.chief("status"),
+			(status) => gone.test(status.out),
+		);
 		const cancel = await g.chief("cancel", "t");
 		assert.equal(cancel.code, 1);
 		assert.match(cancel.out, /^refused: task t is RUNNING: cancel is not allowed; run 1 is unexplained: /);
 	} finally {
 		writeFileSync(join(g.fake, "go"), "");
 	}
-	let status = await g.chief("status");
-	for (let i = 0; i < 300 && status.out.startsWith("t: RUNNING"); i++) {
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		status = await g.chief("status");
-	}
+	const status = await waitUntil(
+		"task t to leave RUNNING",
+		() => g.chief("status"),
+		(status) => !status.out.startsWith("t: RUNNING"),
+	);
 	assert.deepEqual(status, {
 		code: 0,
 		out: "t: FAILED(lost) (landing none, run 1)\n  the run's wrapper and pi are gone, and the run left no exit evidence",
@@ -2681,14 +2727,14 @@ test("the script run as a process refuses an answer in the user's words before a
 	);
 	assert.equal((await g.chief("add", "real", "--landing", "none", "--brief", g.brief)).code, 0);
 	assert.equal((await g.chief("launch", "real", "--model", "provider/model-x")).code, 0);
-	const until = async (state: string) => {
-		let status = await g.chief("status");
-		for (let i = 0; i < 300 && !status.out.startsWith(`real: ${state}`); i++) {
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			status = await g.chief("status");
-		}
-		return status.out;
-	};
+	const until = async (state: string) =>
+		(
+			await waitUntil(
+				`task real to be ${state}`,
+				() => g.chief("status"),
+				(status) => status.out.startsWith(`real: ${state}`),
+			)
+		).out;
 	assert.equal(await until("ASKED(chief)"), "real: ASKED(chief) (landing none, run 1)");
 	const log = () => readFileSync(join(g.state, "events.jsonl"), "utf8");
 	const before = log();
@@ -2920,22 +2966,28 @@ test("the script run as a process cancels a run: the wrapper, pi, and the childr
 		return stat !== "" && !stat.startsWith("Z");
 	};
 	try {
-		for (let i = 0; i < 300 && !existsSync(join(g.fake, "children.json")); i++)
-			await new Promise((resolve) => setTimeout(resolve, 50));
+		await waitUntil(
+			"pi to write children.json",
+			() => existsSync(join(g.fake, "children.json")),
+			(written) => written,
+		);
 		const children = JSON.parse(readFileSync(join(g.fake, "children.json"), "utf8"));
-		let grandchild = "";
-		for (let i = 0; i < 100 && !grandchild; i++) {
-			grandchild = spawnSync("pgrep", ["-P", String(children.own)], { encoding: "utf8" }).stdout.trim();
-			if (!grandchild) await new Promise((resolve) => setTimeout(resolve, 50));
-		}
+		const grandchild = await waitUntil(
+			`a child of process ${children.own}`,
+			() => spawnSync("pgrep", ["-P", String(children.own)], { encoding: "utf8" }).stdout.trim(),
+			(pid) => pid !== "",
+		);
 		pids.push(children.pi, children.inGroup, children.own, Number(grandchild));
 		assert.equal(
 			pids.every((pid) => pid > 0 && alive(pid)),
 			true,
 			`all running before the cancel: ${pids}`,
 		);
-		let status = await g.chief("status");
-		for (let i = 0; i < 300 && !status.out.startsWith("t: RUNNING"); i++) status = await g.chief("status");
+		const status = await waitUntil(
+			"task t to be RUNNING",
+			() => g.chief("status"),
+			(status) => status.out.startsWith("t: RUNNING"),
+		);
 		assert.deepEqual(status, { code: 0, out: "t: RUNNING (landing none, run 1)" });
 
 		assert.deepEqual(await g.chief("cancel", "t"), { code: 0, out: "task t: FAILED(cancelled)" });
@@ -4165,9 +4217,11 @@ test("with guard on, a coordinator's destructive command is blocked by the real 
 test("a live run keeps the guard state it started with when the chief's session toggles guard, either way", async () => {
 	const go = (f: ReturnType<typeof guardFixture>) => writeFileSync(join(f.fake, "go"), "");
 	const started = async (f: ReturnType<typeof guardFixture>) => {
-		for (let i = 0; i < 300 && !existsSync(join(f.fake, "call.json")); i++)
-			await new Promise((resolve) => setTimeout(resolve, 50));
-		assert.equal(existsSync(join(f.fake, "call.json")), true, "pi started");
+		await waitUntil(
+			"pi to start",
+			() => existsSync(join(f.fake, "call.json")),
+			(started) => started,
+		);
 	};
 
 	const on = guardFixture();
@@ -5200,8 +5254,11 @@ test("in a real repository: a `branch` task runs in its own worktree on its own 
 	const message = join(g.fake, "message.md");
 	writeFileSync(message, "commit the work\n");
 	assert.equal((await g.chief("round", "t", "--message", message)).code, 0);
-	for (let i = 0; i < 300 && !(await g.chief("status")).out.startsWith("t: REPORTED (landing branch, run 2)"); i++)
-		await new Promise((resolve) => setTimeout(resolve, 50));
+	await waitUntil(
+		"run 2 of task t to be REPORTED",
+		() => g.chief("status"),
+		(status) => status.out.startsWith("t: REPORTED (landing branch, run 2)"),
+	);
 	const head = git(g, "rev-parse", "t");
 	assert.notEqual(head, base);
 	assert.deepEqual(await g.chief("accept", "t"), { code: 0, out: `task t: ACCEPTED at commit ${head}` });

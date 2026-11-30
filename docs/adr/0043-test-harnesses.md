@@ -73,6 +73,7 @@ Extensions under test read and write Pi settings, files under the agent dir, git
 - An infra retry gets the cap left after the first attempt's spend: a $4.999 cost is above the $4.998 left after a $0.002 first attempt but below the $5 cap.
 - A $11 cost is past the $9.60 wrap-up share (0.8) of a $12 cap but under the cap itself, so only the wrap-up cost limit fires.
 - Wrap-up cost is compared with a tolerance because 0.8 × 12 is 9.600000000000001 in floating point (`test/delegate-worker-guards.test.ts`).
+- Every wait in `test/chief.test.ts` for the detached wrapper or the fake pi goes through `waitUntil` with the one deadline `WAIT_MS` (120 s). The longest loop it replaced ran one `status` process, then up to 300 passes of a 50 ms sleep and one more `status` process, so 120 s is no shorter as long as a `status` process takes at most 350 ms; that per-pass time was not measured. The helper's own test, with a 200 ms deadline, asserts failure under 2000 ms: past the deadline it makes at most one more 50 ms sleep and one more read (`test/chief.test.ts`).
 
 ## Consequences
 
