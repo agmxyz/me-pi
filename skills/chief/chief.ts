@@ -4052,6 +4052,7 @@ export function answerLines(
 export interface StateView {
 	repo: string;
 	worktrees: string;
+	stateDir: string;
 	notes: string;
 	lease?: {
 		session: string;
@@ -4088,6 +4089,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 	const view: StateView = {
 		repo,
 		worktrees,
+		stateDir: dir,
 		notes: join(dir, "notes"),
 		...(batch && { batch }),
 		...(held && {

@@ -110,6 +110,7 @@ function session(
 	const self = {
 		idle: true,
 		fail: undefined as string | undefined,
+		view: (out: string) => out,
 		colors: false,
 		beforeReconcile: () => {},
 		confirm: (): boolean => false,
@@ -157,7 +158,8 @@ function session(
 		call: (argv, cwd, caller) => {
 			calls.push(argv.at(-1) === String(process.pid) ? "claim" : argv.at(-1)!);
 			if (caller === "user") asUser.push(argv);
-			return failing(argv) ?? main(argv, systemRunner, cwd, caller);
+			const answer = failing(argv) ?? main(argv, systemRunner, cwd, caller);
+			return argv.at(-1) === "state" && answer.code === 0 ? { ...answer, out: self.view(answer.out) } : answer;
 		},
 		reconcile: async (argv, cwd) => {
 			calls.push("reconcile (child)");
@@ -710,6 +712,7 @@ test("state reads the log for a session that is not the chief, and records nothi
 	assert.deepEqual(JSON.parse(script(r.worktree, "state").out), {
 		repo: r.repo,
 		worktrees: r.worktrees,
+		stateDir: r.state,
 		notes: r.notes,
 		tasks: [],
 	});
@@ -731,6 +734,7 @@ test("state reads the log for a session that is not the chief, and records nothi
 	assert.deepEqual(JSON.parse(script(r.repo, "state").out), {
 		repo: r.repo,
 		worktrees: r.worktrees,
+		stateDir: r.state,
 		notes: r.notes,
 		lease,
 		tasks: tasks.map((task) => ({ ...task, writing: false })),
@@ -2930,5 +2934,28 @@ test("the activation text and the wake message match the skill: each request and
 	);
 	assert.doesNotMatch(activation, /withdraw <task>/);
 	assert.equal(wake.split("\n").length, 1);
+	await a.shutdown();
+});
+
+test("the widget reads a live run's stream under the state directory the view names, not beside its notes", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const moved = join(ROOT, `moved-${repos}`);
+	const decoy = join(ROOT, `decoy-${repos}`);
+	for (const [base, path] of [
+		[moved, "real.ts"],
+		[decoy, "decoy.ts"],
+		[r.state, "beside.ts"],
+	]) {
+		const dir = join(base, "tasks", "t", "runs", "1");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "stream.jsonl"), toolLine("read", { path }));
+	}
+	const a = session("a", r.repo);
+	a.view = (out) => JSON.stringify({ ...JSON.parse(out), stateDir: moved, notes: join(decoy, "notes") });
+	await a.chief();
+	r.seed(...r.launch("t", r.repo, "main", LIVE));
+	await tick(t);
+	assert.match(a.widget()![0], /^⠿ t {2}run 1 · \d+s · read real\.ts$/);
 	await a.shutdown();
 });

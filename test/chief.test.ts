@@ -9653,6 +9653,13 @@ test(
 	},
 );
 
+test("the state view names the chief's state directory beside its notes area", () => {
+	const f = fixture();
+	const view = JSON.parse(f.raw("state").out);
+	assert.equal(view.stateDir, f.state);
+	assert.equal(view.notes, join(f.state, "notes"));
+});
+
 test("a run wrapper that cannot be spawned leaves the task FAILED(launch) with the spawn error", () => {
 	const f = fixture();
 	f.add("t");
