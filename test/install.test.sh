@@ -38,9 +38,6 @@ for relative in (
     ".agents/skills/delete-comment/CLASSIFY.md",
     "skills/ticket-readiness/SKILL.md",
     "skills/ticket-readiness/RUBRIC.md",
-    "skills/batch-chief/SKILL.md",
-    "skills/batch-chief/CONTRACT.md",
-    "skills/batch-chief/batch.ts",
 ):
     original = os.path.join(source, relative)
     if not os.path.isfile(original):
@@ -190,8 +187,7 @@ assert_link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }
 assert_skill_links() {
   local agent_dir="$1" repo_root="$2"
   assert_link "$agent_dir/skills/implement-me-pi" "$repo_root/skills/implement-me-pi" &&
-    assert_link "$agent_dir/skills/ticket-readiness" "$repo_root/skills/ticket-readiness" &&
-    assert_link "$agent_dir/skills/batch-chief" "$repo_root/skills/batch-chief"
+    assert_link "$agent_dir/skills/ticket-readiness" "$repo_root/skills/ticket-readiness"
 }
 SKILL_LOADER_RUN=0
 run_skill_loader() {
@@ -554,6 +550,47 @@ expect_installer "existing correct global AGENTS link succeeds" 0 "$HOME_PRELINK
 check "existing correct global AGENTS link remains valid" assert_link "$PRELINK_AGENT/AGENTS.md" "$FIXTURE/GLOBAL_AGENTS.md"
 check "existing correct global AGENTS link registers packages" assert_packages_registered "$PRELINK_AGENT/settings.json" "$FIXTURE"
 check "existing correct global AGENTS link permits normal Pi and RTK setup" assert_single_install_logs
+
+check "fresh install reports nothing about a batch-chief entry it did not find" assert_file_lacks_text "$TMP/fresh.out" "batch-chief"
+for kind in stale-link live-link directory; do
+  HOME_RETIRED="$TMP/home-retired-$kind"
+  RETIRED_AGENT="$HOME_RETIRED/.pi/agent"
+  retired="$RETIRED_AGENT/skills/batch-chief"
+  mkdir -p "$RETIRED_AGENT/skills"
+  case "$kind" in
+    stale-link) ln -s "$FIXTURE/skills/batch-chief" "$retired" ;;
+    live-link)
+      retired_target="$TMP/user-batch-chief"
+      mkdir -p "$retired_target"
+      printf '%s\n' 'user batch-chief sentinel' > "$retired_target/SKILL.md"
+      ln -s "$retired_target" "$retired"
+      ;;
+    directory)
+      mkdir -p "$retired"
+      printf '%s\n' 'user batch-chief sentinel' > "$retired/SKILL.md"
+      ;;
+  esac
+  : > "$PI_LOG"
+  : > "$RTK_LOG"
+  expect_installer "retired batch-chief $kind: install succeeds" 0 "$HOME_RETIRED" "$TMP/retired-$kind.out"
+  check "retired batch-chief $kind: repo skills still linked" assert_skill_links "$RETIRED_AGENT" "$FIXTURE"
+  case "$kind" in
+    stale-link)
+      check "retired batch-chief stale link is removed" test ! -e "$retired" -a ! -L "$retired"
+      check "retired batch-chief stale link removal is reported" grep -Fq "removed stale skill link $retired" "$TMP/retired-$kind.out"
+      ;;
+    live-link)
+      check "retired batch-chief link to an existing directory is kept" assert_link "$retired" "$retired_target"
+      check "retired batch-chief kept link keeps its target's contents" assert_file_text "$retired_target/SKILL.md" 'user batch-chief sentinel'
+      check "retired batch-chief kept link is reported" grep -Fq "$retired is not a stale link; left unchanged" "$TMP/retired-$kind.out"
+      ;;
+    directory)
+      check "retired batch-chief real directory is kept" test -d "$retired" -a ! -L "$retired"
+      check "retired batch-chief real directory keeps its contents" assert_file_text "$retired/SKILL.md" 'user batch-chief sentinel'
+      check "retired batch-chief real directory is reported" grep -Fq "$retired is not a stale link; left unchanged" "$TMP/retired-$kind.out"
+      ;;
+  esac
+done
 
 HOME_NO_RTK="$TMP/home-no-rtk"
 mkdir -p "$HOME_NO_RTK"

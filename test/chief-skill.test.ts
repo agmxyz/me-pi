@@ -269,13 +269,8 @@ test("the chief skill: gate and merge cover review at the gate, conflicts as a r
 	assert.match(merging, /Call `hold <task> --reason <why>` yourself, without asking/);
 });
 
-test("the chief skill: the line that gave PR delivery to batch-chief is gone, and the mutual refusal is still described", () => {
-	assert.doesNotMatch(skill, /PR delivery is `batch-chief`'s/);
-	assert.doesNotMatch(skill, /delivery belongs to `?batch-chief/i);
-	assert.match(
-		skill,
-		/The chief and `batch-chief` never supervise one repo together: each refuses while the other has unfinished work there\./,
-	);
+test("the chief skill names no batch-chief: the retired skill gives no delivery and no refusal", () => {
+	assert.doesNotMatch(skill, /batch-chief/);
 });
 
 test("the chief skill carries the user's standing defaults: launch the frontier up to the cap, the coordinator's review is the review, briefs state mechanisms, coordinators rule and go on", () => {

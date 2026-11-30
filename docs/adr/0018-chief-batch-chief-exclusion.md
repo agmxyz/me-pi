@@ -2,6 +2,8 @@
 
 A repo has at most one supervisor at a time (#193). While a `batch-chief` run is unfinished in a repo, or whether one is unfinished cannot be read, no session becomes the repo's chief and no chief run is reserved or started; `preflight` likewise refuses to start a batch while the chief (`skills/chief/chief.ts`) has a task with a live run. Whether a batch run is unfinished is for batch-chief's helper (`unfinishedRun`) to say. An unreadable answer, such as a log the helper does not replay or a pointer to a run that is gone, is never taken to mean there is no run, and unreadable chief state is never taken to mean no live run. Only commands that start runs are refused; commands that read and record still work. Each side checks again after publishing its own claim, so two claims made at the same moment cannot both succeed.
 
+**2026-11-30:** Removed with the skill by #231: `batch-chief` was retired, the chief no longer reads `.batch` or refuses `claim`, `launch` or `round` beside a batch run, and `state` no longer reports `batch`. Old batch run directories stay on disk, unread. The rules below are history.
+
 ## Rules
 
 ### Chief side

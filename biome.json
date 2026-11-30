@@ -37,7 +37,6 @@
 			"test/fixtures/*.ts",
 			"evals/*.ts",
 			"scripts/*.ts",
-			"skills/batch-chief/batch.ts",
 			"skills/chief/chief.ts",
 			"skills/chief/forge.ts",
 			"!!evals/synth"

@@ -29,7 +29,6 @@ import {
 	isWorkerProcess,
 } from "../../packages/pi-workers/extensions/delegate-env.ts";
 import { classify } from "../../packages/pi-workers/extensions/guard.ts";
-import { unfinishedRun } from "../batch-chief/batch.ts";
 import {
 	type BranchRules,
 	type Forge,
@@ -1778,19 +1777,6 @@ function settle(
 	return { tasks, lines, unexplained, stopping: stoppingNow, open };
 }
 
-const withBatch = (why: string) =>
-	`a batch-chief run is unfinished there (${why}), and the chief and batch-chief do not supervise one repo together; finish that run first, to its \`batch.ts cleanup\``;
-
-function besideBatch(repo: string): string | undefined {
-	let batch: string | undefined;
-	try {
-		batch = unfinishedRun(repo);
-	} catch (error) {
-		return `whether a batch-chief run is unfinished there could not be read (${(error as Error).message}), and the chief and batch-chief do not supervise one repo together; see \`batch.ts status\``;
-	}
-	return batch === undefined ? undefined : withBatch(batch);
-}
-
 function userOnly(caller: Caller, what: string, otherwise: string): void {
 	if (caller !== "user")
 		throw new Refusal(`${what} is taken only from the user's own command or dialog; ${otherwise}`);
@@ -1811,8 +1797,6 @@ function claim(argv: string[], runner: Runner, cwd: string, caller: Caller, sess
 	if (given.takeover !== undefined)
 		userOnly(caller, "a takeover of the chief lease", "the user types `/chief` and confirms it");
 	const at = places(runner, cwd);
-	const batch = besideBatch(at.repo);
-	if (batch) throw new Refusal(`no session becomes the chief of ${at.repo} now: ${batch}`);
 	const holder = identity(runner, given.pid === undefined ? process.pid : Number(given.pid));
 	if (holder.start === null)
 		throw new Refusal(
@@ -2293,10 +2277,6 @@ function start(
 	}) => Unstamped<ChiefEvent>,
 ): string {
 	const launcher = identity(runner, process.pid);
-	const batchFree = () => {
-		const batch = besideBatch(repo);
-		if (batch) throw new Refusal(`no run of task ${id} is started in ${repo}: ${batch}`);
-	};
 	let brief = "";
 	let afterReport = false;
 	let lost: Round["lost"];
@@ -2307,7 +2287,6 @@ function start(
 		guard(before, type);
 		if (type === "launch") ordered(tasks, before);
 		room(tasks, before, before.checkout, config(dir).liveCap);
-		batchFree();
 		let now: Looked | undefined;
 		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
 			free(tasks, before, before.checkout);
@@ -2326,7 +2305,6 @@ function start(
 	if (moved !== undefined) throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}`);
 	let pid: number | undefined;
 	try {
-		batchFree();
 		const cap = config(dir).ciFixCap;
 		const delivery = task.pr && !task.noAdapter ? prDelivery(runner, repo, task, cap) : undefined;
 		const closing = task.noAdapter ? closingBody(runner, repo, task.pr!) : [];
@@ -4062,7 +4040,6 @@ export interface StateView {
 		process: "live" | "gone" | "unclear";
 		unguarded?: true;
 	};
-	batch?: string;
 	tasks: {
 		id: string;
 		state: string;
@@ -4088,13 +4065,11 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 	const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
 	const here = top.code === 0 ? topOf(top) : undefined;
 	const now = runner.now();
-	const batch = besideBatch(repo);
 	const view: StateView = {
 		repo,
 		worktrees,
 		stateDir: dir,
 		notes: join(dir, "notes"),
-		...(batch && { batch }),
 		...(held && {
 			lease: {
 				session: held.session,

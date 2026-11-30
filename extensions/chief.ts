@@ -795,11 +795,9 @@ export function createChief({
 				}
 				if (held) {
 					tell(held);
-					const now = state(held.places.repo);
-					const batch = "refused" in now ? undefined : now.batch;
 					return ctx.ui.notify(
-						`this session is the chief of ${held.places.repo} (generation ${held.generation})${batch ? `; no run is started: ${batch}` : ""}`,
-						batch ? "warning" : "info",
+						`this session is the chief of ${held.places.repo} (generation ${held.generation})`,
+						"info",
 					);
 				}
 				const session = ctx.sessionManager.getSessionId();
@@ -812,17 +810,13 @@ export function createChief({
 						"error",
 					);
 				const { lease } = view;
-				const own =
-					!there.batch && lease?.session === session && lease.pid === pid && lease.process === "live"
-						? lease
-						: undefined;
+				const own = lease?.session === session && lease.pid === pid && lease.process === "live" ? lease : undefined;
 				const claim = ["--session", session, "claim", "--pid", String(pid)];
 				let claimed = own
 					? { code: 0, out: `chief lease: session ${session} holds generation ${own.generation} still` }
 					: call(claim, ctx.cwd);
 				const now = claimed.code === 1 ? state(ctx.cwd) : undefined;
-				const holder =
-					now && !("refused" in now) && !now.batch && now.lease?.process !== "gone" ? now.lease : undefined;
+				const holder = now && !("refused" in now) && now.lease?.process !== "gone" ? now.lease : undefined;
 				if (holder) {
 					const confirmed = await ctx.ui.confirm(
 						`Take over as the chief of ${view.repo}?`,

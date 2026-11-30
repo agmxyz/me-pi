@@ -17,7 +17,6 @@ await resourceLoader.reload();
 const { skills, diagnostics } = resourceLoader.getSkills();
 const byName = new Map(skills.map((skill) => [skill.name, skill]));
 const expectedNames = [
-	"batch-chief",
 	...(inRepo ? ["delete-comment"] : []),
 	"implement",
 	"implement-me-pi",
@@ -40,11 +39,9 @@ if (mode === "--renamed-pilot-collision") {
 	assert.deepEqual(diagnostics, []);
 }
 
-for (const name of ["batch-chief", "implement-me-pi"]) {
-	const skill = byName.get(name);
-	assert.equal(skill.filePath, join(resolvedAgentDir, "skills", name, "SKILL.md"));
-	assert.equal(skill.disableModelInvocation, true);
-}
+const implement = byName.get("implement-me-pi");
+assert.equal(implement.filePath, join(resolvedAgentDir, "skills", "implement-me-pi", "SKILL.md"));
+assert.equal(implement.disableModelInvocation, true);
 const readiness = byName.get("ticket-readiness");
 assert.equal(readiness.filePath, join(resolvedAgentDir, "skills", "ticket-readiness", "SKILL.md"));
 assert.equal(readiness.disableModelInvocation, false);

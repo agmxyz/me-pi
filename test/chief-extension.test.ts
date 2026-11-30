@@ -2023,7 +2023,7 @@ test("/chief cleanup, typed by the user, refuses untracked files and keeps the b
 	await a.shutdown();
 });
 
-test("/chief is refused while a batch-chief run is unfinished, and taken once it is finished", async (t) => {
+test("/chief takes the lease beside an old batch run directory, an unfinished one included", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const batch = join(r.worktrees, ".batch");
@@ -2033,43 +2033,14 @@ test("/chief is refused while a batch-chief run is unfinished, and taken once it
 	writeFileSync(join(batch, "current"), "run-1\n");
 	const a = session("a", r.repo);
 	await a.chief();
-	assert.deepEqual(a.notes, [
-		{
-			text: `/chief: refused: no session becomes the chief of ${r.repo} now: a batch-chief run is unfinished there (run run-1 still has rows that are not terminal: #7), and the chief and batch-chief do not supervise one repo together; finish that run first, to its \`batch.ts cleanup\``,
-			type: "error",
-		},
-	]);
-	assert.equal(existsSync(r.state), false, "nothing was claimed");
-	assert.deepEqual(a.dialogs, [], "and no takeover is offered: there is no holder");
-	assert.deepEqual(a.sent, []);
-	assert.equal(await a.tool("write", join(r.repo, "x")), undefined, "the session is not the chief");
-
-	const drop = { at: r.ago(1), ticket: 7, type: "drop", user: "drop it" };
-	appendFileSync(join(batch, "run-1", "events.jsonl"), `${JSON.stringify(drop)}\n`);
-	await a.chief();
-	assert.deepEqual(a.notes.at(-1), { text: "chief lease: session a holds generation 1", type: "info" });
-
-	const later = { ...preflight, tickets: [8] };
-	mkdirSync(join(batch, "run-2"));
-	writeFileSync(join(batch, "run-2", "events.jsonl"), `${JSON.stringify(later)}\n`);
-	writeFileSync(join(batch, "current"), "run-2\n");
-	await a.chief();
-	assert.equal(a.notes.at(-1)!.type, "warning");
-	assert.match(
-		a.notes.at(-1)!.text,
-		/^this session is the chief of .*repo \(generation 1\); no run is started: a batch-chief run is unfinished there \(run run-2 still has rows that are not terminal: #8\)/,
-	);
+	assert.deepEqual(a.notes, [{ text: "chief lease: session a holds generation 1", type: "info" }]);
 	assert.equal(leaseOf(r.repo).session, "a");
-
-	a.fail = "release";
-	await assert.rejects(a.shutdown(), /was not released/);
-	a.fail = undefined;
-	const notes = a.notes.length;
 	await a.chief();
-	assert.equal(a.notes.length, notes + 1);
-	assert.match(a.notes.at(-1)!.text, /^\/chief: refused: no session becomes the chief of .*run-2 still has rows/);
-	assert.equal(await a.tool("write", join(r.repo, "x")), undefined, "the session is not the chief");
-	assert.deepEqual(a.dialogs, [], "and no takeover is offered beside a batch");
+	assert.deepEqual(a.notes.at(-1), {
+		text: `this session is the chief of ${r.repo} (generation 1)`,
+		type: "info",
+	});
+	await a.shutdown();
 });
 
 test("the chief's lease records the guard state of its session: as it is at /chief, and after every /guard the user types", async (t) => {
