@@ -127,13 +127,12 @@ export function activityRow(task: Pick<StateView["tasks"][number], "id" | "run">
 	return [`${glyph} ${sanitize(task.id, 40)}  run ${task.run}`, since, tool, quiet].filter(Boolean).join(" · ");
 }
 
-const FINISHED = ["ACCEPTED", "DROPPED"];
+const WAITING = "waiting on you";
 
-const UNFINISHED: Record<string, string> = {
+const LABELS: Record<string, string> = {
 	LAUNCHING: "running",
 	RUNNING: "running",
 	STOPPING: "stopping",
-	"ASKED(user)": "waiting on you",
 	"ASKED(chief)": "waiting on the chief",
 	ATTACHED: "attached",
 	REPORTED: "reported",
@@ -141,14 +140,14 @@ const UNFINISHED: Record<string, string> = {
 	QUEUED: "queued",
 };
 
-const ORDER = Object.values(UNFINISHED);
+const ORDER = Object.values(LABELS).toSpliced(3, 0, WAITING);
 
 function tally(tasks: StateView["tasks"]): string {
 	const counts = new Map<string, number>();
 	for (const task of tasks) {
+		if (task.finished) continue;
 		const state = task.state.replace(/^FAILED\(.*$/, "FAILED");
-		if (FINISHED.includes(state)) continue;
-		const label = UNFINISHED[state] ?? sanitize(state.toLowerCase(), 20);
+		const label = task.waitsOnUser ? WAITING : (LABELS[state] ?? sanitize(state.toLowerCase(), 20));
 		counts.set(label, (counts.get(label) ?? 0) + 1);
 	}
 	const rank = (label: string) => (ORDER.includes(label) ? ORDER.indexOf(label) : ORDER.length);
