@@ -1,19 +1,22 @@
-# The chief extension wakes the chief session only to read `status`, shows run activity and its label for display alone, and blocks its `edit` and `write` under the repo outside the notes area
+# The chief extension wakes the chief session to read `status` or with the user's recorded answer to an approval, shows run activity and its label for display alone, and blocks its `edit` and `write` under the repo outside the notes area
 
-While a session holds the chief lease, the chief extension looks on a timer for runs that ended or went past their deadline, and wakes the chief session between turns with one message that carries nothing of the task, its run or how it ended: only the command to read the script's `status`. A wake is sent only while the session is idle, after the lease is read just before, so no queued wake reaches a session displaced in the meantime; messages that only inform the session start no turn. While a run is live, the session shows a widget with one row per live task and the last tool its coordinator called, read from the run's stream at each look the way `watch` reads a watch's stream; that text is the widget's alone and goes into no message, notification or entry, and a failure to read a stream is the row's to show, never the look's. The session labels the editor's top border with the chief, repo and generation, laid over the border's last run of `─` so what Pi drew there (its embedded working spinner, or `↑ N more`) stays; an editor another extension set is wrapped rather than replaced, and on release the editor is restored only if nobody replaced it since. The extension blocks the session's `edit` and `write` tool calls whose path resolves under the repo's main checkout or its worktrees directory, except inside the chief's notes area, with paths resolved as Pi would resolve them, links followed, so that no path means something different to the block than to Pi.
+While a session holds the chief lease, the chief extension looks on a timer for runs that ended or went past their deadline, and wakes the chief session between turns with one message that carries nothing of the task, its run or how it ended: only the command to read the script's `status`. A wake is sent only while the session is idle, after the lease is read just before, so no queued wake reaches a session displaced in the meantime; messages that only inform the session start no turn, except the user's recorded answer to an approval (see the amendment below). While a run is live, the session shows a widget with one row per live task and the last tool its coordinator called, read from the run's stream at each look the way `watch` reads a watch's stream; that text is the widget's alone and goes into no message, notification or entry, and a failure to read a stream is the row's to show, never the look's. The session labels the editor's top border with the chief, repo and generation, laid over the border's last run of `─` so what Pi drew there (its embedded working spinner, or `↑ N more`) stays; an editor another extension set is wrapped rather than replaced, and on release the editor is restored only if nobody replaced it since. The extension blocks the session's `edit` and `write` tool calls whose path resolves under the repo's main checkout or its worktrees directory, except inside the chief's notes area, with paths resolved as Pi would resolve them, links followed, so that no path means something different to the block than to Pi.
+
+**2026-11-30:** When the script records the user's answer to an approval (exit 0 from `resolve` after a keypress in the box, approve, deny or approve with a note, or from a typed `/chief approve <task>`), the extension sends the chief one message quoting the script's output for that answer, with `triggerTurn: true` and `deliverAs: "followUp"`: an idle chief starts a turn at once, and a busy one gets it after its running turn, which it does not interrupt. Before this, the box only notified the user, and the chief stayed idle until the user typed something. The status wake for ended and overdue runs is unchanged and still sent only while idle. Accepted gap: a follow-up queued during a busy turn is Pi's, not the extension's, so it can be delivered after a takeover to a session that no longer holds the lease; it carries only the script's output, grants nothing, and the script refuses that session's commands by generation.
 
 ## Rules
 
 ### Wake
 
 - `wake` sends `Read the chief's status: ...` with `triggerTurn: true` and nothing of the task; activity text never goes into it.
-- `Held.isIdle`: a wake is sent only between turns; a session busy in a turn is woken at the first look after it, so no wake waits in a queue past a takeover.
+- `Held.isIdle`: a status wake is sent only between turns; a session busy in a turn is woken at the first look after it, so no status wake waits in a queue past a takeover. The answer message is not held back this way: it is queued as a follow-up at once.
 - `look` reads the lease just before waking; a session that no longer holds it is not woken, stops looking, and is the chief no more.
 - `wake` marks runs as woken-for only once the message was sent; a wake that could not be sent is tried again at the next look.
 - `look` sends the wake before `showActivity`, so nothing of the widget's can keep a wake from being sent.
 - At claim, runs already over or overdue are recorded as seen: they are not news, and the new chief is told to read `status` now.
 - The timer callback catches a look's error and notifies it (once per distinct message): thrown from a timer it would end Pi; the next look tries again.
-- `tell`, the `GUARD_STATE_EVENT` handler and the `/chief <command>` handler send messages that start no turn.
+- `tell`, the `GUARD_STATE_EVENT` handler and the `/chief <command>` handler send messages that start no turn, except a `/chief approve <task>` the script recorded, whose message is sent with `triggerTurn: true` and `deliverAs: "followUp"`.
+- After `resolve` exits 0, the box sends `The user answered the approval box of task <task>: <the script's output>` with `triggerTurn: true` and `deliverAs: "followUp"`; Escape, an empty note, and a refused or failed `resolve` send nothing.
 - `/chief` with no arguments in the chief session calls `tell` again: what the session was told may have been compacted away.
 - `tell`'s message is drawn by the TUI as one line from its `details` until expanded; the model is given the full content.
 
@@ -44,8 +47,8 @@ While a session holds the chief lease, the chief extension looks on a timer for 
 
 ## Consequences
 
-- The chief must call `status` to learn anything; the wake leaks no stream or task content into the conversation, and stream content cannot reach the model through the chief extension.
-- A session in a long turn is woken late rather than with a stale queued message.
+- The chief must call `status` to learn anything beyond the script's one-line answer to an approval; the wake leaks no stream or task content into the conversation, and stream content cannot reach the model through the chief extension.
+- A session in a long turn is woken late by the status wake rather than with a stale queued message; an approval answered during that turn reaches it as a follow-up after the turn, possibly after a takeover.
 - The badge disappears with the footer counts on release, loss of the lease, or session end.
 - The chief keeps its working notes under the notes area; any change to the repo is a task's.
 - `bash` is not covered by this block.
