@@ -2548,6 +2548,50 @@ test("the footer and the widget count only what is unfinished, a waiting approva
 	await b.shutdown();
 });
 
+test("the footer and the widget take finished and waiting on you from the script: a merged task is not counted, a gated one is, and one failed at the retry cap waits on you", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const head = git(r.worktree, "rev-parse", "HEAD").trim();
+	const found = { branch: "wt", commit: head, tree: "" };
+	const gated = (task: string) => [
+		{ type: "task-added", task, landing: "pr", base: "main", head: "wt", issues: [] },
+		{
+			type: "launch",
+			task,
+			run: 1,
+			session: `${task}-1`,
+			model: "m",
+			checkout: r.worktree,
+			as: found,
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task, run: 1 },
+		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task, run: 1, exit: 0, found, outcome: "reported" },
+		{ type: "gate", task, gate: { pr: 42, head, review: "ok", facts: [], mergeFacts: [] } },
+	];
+	const failed = (run: number) => ({ type: "launch-failed", task: "cap", run, detail: "x" });
+	r.seed(
+		...gated("gat"),
+		...gated("mrg"),
+		{ type: "merge-intent", task: "mrg", intent: { id: "i", pr: 42, head, method: "merge" } },
+		{ type: "merged", task: "mrg", intentId: "i", mergeCommit: head },
+		...r.launch("cap", r.repo, "main"),
+		failed(1),
+		{ type: "round", task: "cap", session: "cap-2", launcher: GONE },
+		failed(2),
+		...r.launch("live", r.repo, "main", LIVE),
+		{ type: "run-started", task: "live", run: 1, wrapper: LIVE, pi: LIVE },
+	);
+	stream(r, "live");
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	assert.equal(a.status(), "🐙 chief · 1 running · 1 waiting on you · 1 gated");
+	assert.deepEqual(a.widget()!.slice(1), ["1 waiting on you · 1 gated"]);
+	await a.shutdown();
+});
+
 test("in a narrow pane the border shortens the name, never wider than the pane though 🐙 takes two columns, and is stripped of control characters", () => {
 	const badge = { name: "me-pi", generation: 4 };
 	assert.equal(borderLabel(badge, 60), `─ 🐙 chief · me-pi · gen 4 ${"─".repeat(33)}`);
