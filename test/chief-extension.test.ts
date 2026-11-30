@@ -441,7 +441,7 @@ test("when a run ends the chief receives one status wake with request guidance",
 	assert.deepEqual([customType, display], ["chief", true]);
 	assert.match(
 		content,
-		/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. For a protected action file `request <task> --action <action> --target <target> --reason <reason>`\.$/,
+		/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box\.$/,
 	);
 	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
 	const said = /`node \S+ ([^`]+)`/.exec(content)![1].split(" ");
@@ -2232,7 +2232,7 @@ test("what a stream says goes to the widget only, and the wake stays as it was",
 	assert.equal(a.wakes().length, 1);
 	assert.equal(
 		a.wakes()[0].message.content,
-		`Read the chief's status: \`node ${join(import.meta.dirname, "..", "skills", "chief", "chief.ts")} --session a --generation 1 status\`. For a protected action file \`request <task> --action <action> --target <target> --reason <reason>\`.`,
+		`Read the chief's status: \`node ${join(import.meta.dirname, "..", "skills", "chief", "chief.ts")} --session a --generation 1 status\`. Only the user approves a protected action, a merge into a protected base included: file \`request <task> --merge --reason <reason>\` for a gated merge and \`request <task> --action <action> --target <target> --reason <reason>\` for any other, and the user answers in the box.`,
 	);
 	await a.chief("drop zz");
 	await a.shutdown();
@@ -2881,5 +2881,54 @@ test("the merge-when-green box lists each named task in full, escaped, before on
 	t.diagnostic(status);
 	assert.equal((status.match(/merge when green: approved by the user/g) ?? []).length, 3);
 	assert.doesNotMatch(status.slice(status.indexOf("other: ")), /merge when green/);
+	await a.shutdown();
+});
+
+const chiefSkill = readFileSync(join(import.meta.dirname, "..", "skills", "chief", "SKILL.md"), "utf8");
+const skillPart = (heading: string) => chiefSkill.slice(chiefSkill.indexOf(`## ${heading}\n`)).split(/^## /m)[1];
+const quoted = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+
+test("the activation text and the wake message match the skill: each request and user command they name is the skill's, and they restate none of its rules", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo, { guard: true });
+	await a.chief();
+	const activation: string = a.sent[0].message.content;
+	r.seed(...r.launch("t", r.repo, "main"));
+	await tick(t);
+	const wake: string = a.wakes()[0].message.content;
+	t.diagnostic(`activation:\n${activation}`);
+	t.diagnostic(`wake:\n${wake}`);
+
+	const onlyUser = skillPart("What only the user can do");
+	for (const text of [activation, wake]) {
+		const requests = quoted(text).filter((said) => said.startsWith("request "));
+		assert.deepEqual(requests, [
+			"request <task> --merge --reason <reason>",
+			"request <task> --action <action> --target <target> --reason <reason>",
+		]);
+		for (const said of requests) assert.ok(onlyUser.includes(`\`${said}\``), said);
+		assert.match(text, /Only the user approves a protected action, a merge into a protected base included/);
+		assert.match(onlyUser, /Approving a protected action \(a merge into a protected base included\)/);
+		assert.doesNotMatch(
+			text,
+			/gate <task>|hold <task>|--merge-when-green|accept <task>|round <task>|\/chief approve/,
+		);
+	}
+	const userCommands = quoted(activation).filter((said) => said.startsWith("/chief "));
+	assert.deepEqual(userCommands, [
+		"/chief drop <task>",
+		"/chief lift <task>",
+		"/chief cleanup <task> [task ...]",
+		"/chief answer <task> <words>",
+	]);
+	for (const said of userCommands) assert.ok(onlyUser.includes(`\`${said}\``), said);
+
+	assert.match(
+		activation,
+		/it is how a chief takes in work, chooses a landing, writes a brief, launches, reviews, gates and merges, and decides when to ask the user\.$/m,
+	);
+	assert.doesNotMatch(activation, /withdraw <task>/);
+	assert.equal(wake.split("\n").length, 1);
 	await a.shutdown();
 });
