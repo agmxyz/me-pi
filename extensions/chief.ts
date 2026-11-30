@@ -38,6 +38,8 @@ const INTERVAL = 5_000;
 const USER_APPROVES =
 	"Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box";
 
+const ANSWERED = { triggerTurn: true, deliverAs: "followUp" } as const;
+
 const ACTIVITY = "chief-activity";
 const MAX_ROWS = 4;
 const BOX_ROWS = 9;
@@ -548,6 +550,8 @@ export function createChief({
 						"user",
 					);
 					if (done.code === 0) {
+						const content = `The user answered the approval box of task ${current.id}: ${done.out}`;
+						pi.sendMessage({ customType: KEY, content, display: true }, ANSWERED);
 						dialogs.notify(done.out, "info");
 						return;
 					}
@@ -775,7 +779,10 @@ export function createChief({
 						);
 					const named = argv[0] === "cleanup" ? argv.slice(1).join(" ") : argv[1];
 					const content = `The user typed \`/chief ${argv[0]} ${named}\`: ${done.out}`;
-					pi.sendMessage({ customType: KEY, content, display: true });
+					pi.sendMessage(
+						{ customType: KEY, content, display: true },
+						argv[0] === "approve" ? ANSWERED : undefined,
+					);
 					return ctx.ui.notify(done.out, "info");
 				}
 				if (held) {
