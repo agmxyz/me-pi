@@ -6030,6 +6030,54 @@ test("status: tasks waiting on the user come first, then the rest in the order t
 	);
 });
 
+test("state: each task says whether it is finished and whether it waits on the user, as status hides and sorts it", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	const failed = ended({ outcome: "failed", reason: "provider", detail: "quota" });
+	shown(
+		g,
+		...ranAs("accepted", "in-place", acceptedAt("c1")),
+		{ type: "task-added", task: "dropped", landing: "none" },
+		{ type: "drop", task: "dropped" },
+		...ranAs("asked", "none", { type: "escalate" }).map((e) =>
+			e.type === "run-ended" ? { ...e, outcome: "asked" } : e,
+		),
+		...ranAs("capped", "none").filter((e) => e.type !== "run-ended"),
+		{ task: "capped", ...failed },
+		{ task: "capped", type: "round", session: "capped-2", launcher: LAUNCHER },
+		{ task: "capped", ...started, run: 2 },
+		{ task: "capped", ...failed, run: 2 },
+		...ranAs("once", "none").filter((e) => e.type !== "run-ended"),
+		{ task: "once", ...failed },
+		{ type: "task-added", task: "queued", landing: "none" },
+	);
+	const view = JSON.parse((await g.raw("state")).out);
+	assert.deepEqual(
+		view.tasks.map(({ id, state, finished, waitsOnUser }: Record<string, unknown>) => ({
+			id,
+			state,
+			finished,
+			waitsOnUser,
+		})),
+		[
+			{ id: "accepted", state: "ACCEPTED", finished: true, waitsOnUser: false },
+			{ id: "dropped", state: "DROPPED", finished: true, waitsOnUser: false },
+			{ id: "asked", state: "ASKED(user)", finished: false, waitsOnUser: true },
+			{ id: "capped", state: "FAILED(provider)", finished: false, waitsOnUser: true },
+			{ id: "once", state: "FAILED(provider)", finished: false, waitsOnUser: false },
+			{ id: "queued", state: "QUEUED", finished: false, waitsOnUser: false },
+		],
+	);
+	const merged = readyToMerge();
+	Object.assign(merged.forge, {
+		mergePullRequest: () => Object.assign(merged.pr, { state: "MERGED", mergeCommit: mergeSha }),
+	});
+	assert.equal(merged.run("merge", "t").code, 0);
+	const { state, finished, waitsOnUser } = taskState(merged);
+	assert.deepEqual({ state, finished, waitsOnUser }, { state: "MERGED", finished: true, waitsOnUser: false });
+});
+
 test("status: the approvals of a dropped or accepted task are not printed by default, and `--all` prints them", async () => {
 	const g = gitRepo();
 	git(g, "commit", "-q", "--allow-empty", "-m", "first");
