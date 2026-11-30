@@ -28,13 +28,23 @@ import {
 	type GuardQuery,
 	type GuardState,
 } from "../packages/pi-workers/extensions/guard.ts";
-import { answerLines, type Caller, main, runDirOf, type StateView, systemRunner } from "../skills/chief/chief.ts";
+import {
+	answerLines,
+	type Caller,
+	type CiRead,
+	main,
+	runDirOf,
+	type StateView,
+	systemRunner,
+} from "../skills/chief/chief.ts";
 import { readLastTool, sanitize, type ToolCall } from "./lib/pi-stream.ts";
 
 const KEY = "chief";
 const SCRIPT = fileURLToPath(new URL("../skills/chief/chief.ts", import.meta.url));
 const SKILL = fileURLToPath(new URL("../skills/chief/SKILL.md", import.meta.url));
 const INTERVAL = 5_000;
+const CI_EVERY_LOOKS = 6;
+const CI_READ_MS = 20_000;
 const USER_APPROVES =
 	"Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box";
 
@@ -64,6 +74,11 @@ interface Held {
 	places: Pick<StateView, "repo" | "worktrees" | "notes">;
 	ended: Map<string, number>;
 	overdue: Set<string>;
+	ciLooks: number;
+	ciReading: boolean;
+	ciDone: Map<string, { update: string; head: string }>;
+	ciWoken: Set<string>;
+	ciFailed?: Error;
 	isIdle: () => boolean;
 	model: () => string | undefined;
 	unrecorded?: GuardState;
@@ -311,7 +326,7 @@ export function createChief({
 	pid = process.pid,
 }: {
 	call?: (argv: string[], cwd: string, caller?: Caller) => Answer;
-	reconcile?: (argv: string[], cwd: string) => Promise<Answer>;
+	reconcile?: (argv: string[], cwd: string, timeout?: number) => Promise<Answer>;
 	interval?: number;
 	pid?: number;
 } = {}) {
@@ -662,19 +677,63 @@ export function createChief({
 					);
 				}
 			}
+			readCi(chief, view);
 		};
+
+		const readCi = (chief: Held, view: StateView) => {
+			for (const [id, done] of chief.ciDone)
+				if (!view.tasks.some((task) => task.id === id && task.waitsForCi === done.update)) chief.ciDone.delete(id);
+			if (!view.tasks.some((task) => task.waitsForCi)) {
+				chief.ciLooks = 0;
+				chief.ciFailed = undefined;
+				return;
+			}
+			const updates = new Map(view.tasks.map((task) => [task.id, task.waitsForCi]));
+			if (chief.ciFailed) {
+				const failed = chief.ciFailed;
+				chief.ciFailed = undefined;
+				throw failed;
+			}
+			if (chief.ciReading || ++chief.ciLooks < CI_EVERY_LOOKS) return;
+			chief.ciLooks = 0;
+			chief.ciReading = true;
+			reconcile(["ci"], chief.places.repo, CI_READ_MS)
+				.then(({ code, out }) => {
+					if (code !== 0 || held !== chief) return;
+					for (const read of JSON.parse(out) as CiRead[]) {
+						if (read.ci === "unavailable") continue;
+						const update = updates.get(read.task);
+						if (read.finished && read.head && update) chief.ciDone.set(read.task, { update, head: read.head });
+						else chief.ciDone.delete(read.task);
+					}
+				})
+				.catch((error: Error) => {
+					chief.ciFailed = error;
+				})
+				.finally(() => {
+					chief.ciReading = false;
+				});
+		};
+
+		const ciNews = (chief: Held, view: StateView) =>
+			view.tasks
+				.filter((task) => task.waitsForCi && chief.ciDone.get(task.id)?.update === task.waitsForCi)
+				.map((task) => `${task.id} ${chief.ciDone.get(task.id)!.head}`)
+				.filter((key) => !chief.ciWoken.has(key));
 
 		const wake = (chief: Held, view: StateView) => {
 			const news = view.tasks.filter(
 				(task) => task.ended > (chief.ended.get(task.id) ?? 0) || (task.overdue && !chief.overdue.has(runOf(task))),
 			);
-			if (news.length === 0 || !chief.isIdle() || chief.unrecorded?.enabled) return;
+			const ci = ciNews(chief, view);
+			if ((news.length === 0 && ci.length === 0) || !chief.isIdle() || chief.unrecorded?.enabled) return;
 			const content = `Read the chief's status: \`${command(chief, "status")}\`. ${USER_APPROVES}.`;
 			pi.sendMessage({ customType: KEY, content, display: true }, { triggerTurn: true });
 			for (const task of view.tasks) {
 				chief.ended.set(task.id, task.ended);
 				if (task.overdue) chief.overdue.add(runOf(task));
 			}
+			for (const key of ci) chief.ciWoken.add(key);
 		};
 
 		const guardNow = (): GuardState | undefined => {
@@ -885,6 +944,10 @@ export function createChief({
 					places: { repo, worktrees, notes },
 					ended: new Map(view.tasks.map((task) => [task.id, task.ended])),
 					overdue: new Set(view.tasks.filter((task) => task.overdue).map(runOf)),
+					ciLooks: 0,
+					ciReading: false,
+					ciDone: new Map(),
+					ciWoken: new Set(),
 					isIdle: () => ctx.isIdle(),
 					model: () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
 				};

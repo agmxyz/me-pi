@@ -449,8 +449,8 @@ test("the spec page records the acceptance run (#230): each criterion, the two f
 	);
 	assert.match(evidence, /\*\*2026-11-30:\*\* [^\n]*15 attempts on 14 head commits[^\n]*keep `ciFixCap` at three/);
 	const gaps = evidence.slice(evidence.indexOf("Gaps the acceptance run found"));
-	assert.equal([...gaps.matchAll(/^- Open: /gm)].length, 4);
-	assert.equal([...gaps.matchAll(/^- Fixed after the run: /gm)].length, 3);
+	assert.equal([...gaps.matchAll(/^- Open: /gm)].length, 3);
+	assert.equal([...gaps.matchAll(/^- Fixed after the run: /gm)].length, 4);
 
 	const map = spec.slice(spec.indexOf("## #209 acceptance map"));
 	assert.match(

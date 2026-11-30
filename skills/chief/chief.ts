@@ -348,6 +348,7 @@ interface Task {
 	mergeIntent?: MergeIntent;
 	updateIntent?: UpdateIntent;
 	forward?: { pr: number; from: string; to: string };
+	updated?: { pr: number; from: string; to: string };
 	mergeCommit?: string;
 	handMerge?: HandMerge;
 	observedMerge?: HandMerge & { mergeCommit: string };
@@ -456,7 +457,10 @@ function fold(task: Task, e: LifecycleEvent): void {
 			delete task.mergeApproval;
 		}
 		if (state !== "GATED" && state !== "ATTACHED" && state !== "MERGED") delete task.gated;
-		if (state !== "REPORTED" && state !== "ATTACHED") delete task.forward;
+		if (state !== "REPORTED" && state !== "ATTACHED") {
+			delete task.forward;
+			delete task.updated;
+		}
 		task.state = state;
 		task.reason = reason;
 		task.detail = detail;
@@ -679,7 +683,10 @@ function fold(task: Task, e: LifecycleEvent): void {
 			delete task.mergeIntent;
 			delete task.updateIntent;
 			become("REPORTED");
-			if (intent && e.update !== undefined) task.forward = { pr: intent.pr, from: intent.head, to: e.to! };
+			if (intent && e.update !== undefined) {
+				task.forward = { pr: intent.pr, from: intent.head, to: e.to! };
+				task.updated = { pr: intent.pr, from: intent.head, to: e.to! };
+			}
 			break;
 		}
 		case "update-intent":
@@ -4089,6 +4096,7 @@ export interface StateView {
 		finished: boolean;
 		waitsOnUser: boolean;
 		finishedThisGeneration: boolean;
+		waitsForCi: string | false;
 		landing: Landing;
 		after?: { id: string; holds: boolean }[];
 		pr?: { base: string; head: string; number?: number };
@@ -4135,6 +4143,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 				finished: finished(task),
 				waitsOnUser: waitsOnUser(task),
 				finishedThisGeneration: finished(task) && !!held && task.finishedInGeneration === held.generation,
+				waitsForCi: waitsForCi(task) && task.updated!.to,
 				landing: task.landing,
 				...(task.after && {
 					after: task.after.map((id) => ({ id, holds: holding.some((other) => other.id === id) })),
@@ -4152,6 +4161,34 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 		}),
 	};
 	return JSON.stringify(view);
+}
+
+const waitsForCi = (task: Task) => task.state === "REPORTED" && task.updated !== undefined;
+
+export interface CiRead {
+	task: string;
+	head?: string;
+	ci: string;
+	finished: boolean;
+}
+
+function ciRead(argv: string[], runner: Runner, cwd: string): string {
+	if (argv.length > 0) throw new Refusal("ci takes nothing; usage: chief.ts ci");
+	const { repo, dir } = places(runner, cwd);
+	const waiting = [...replay(dir).tasks.values()].filter(waitsForCi);
+	if (waiting.length === 0) return "[]";
+	const forge = forgeOf(runner);
+	const reads = waiting.map((task): CiRead => {
+		const rules = readForge(() => forge.branchRules(repo, task.pr!.base));
+		const pr = readForge(() =>
+			forge.pullRequest(repo, task.updated!.pr, { sources: !!rules?.checkSources?.length, attempts: false }),
+		);
+		if (!rules || !pr) return { task: task.id, ci: "unavailable", finished: false };
+		const { status } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
+		const finished = pr.head !== task.updated!.from && (status === "passed" || status === "failed");
+		return { task: task.id, head: pr.head, ci: status, finished };
+	});
+	return JSON.stringify(reads);
 }
 
 const attachedLine = (task: Task) =>
@@ -4352,6 +4389,7 @@ export function main(
 			return { code: 0, out: claim(rest, runner, cwd, caller, session) };
 		}
 		if (command === "state") return { code: 0, out: state(rest, runner, cwd) };
+		if (command === "ci") return { code: 0, out: ciRead(rest, runner, cwd) };
 		if (command === "attach") {
 			if (session !== undefined || generation !== undefined)
 				throw new Refusal(
@@ -4363,7 +4401,7 @@ export function main(
 		if (!handler)
 			return {
 				code: 1,
-				out: `usage: chief.ts ${CALLER} <claim|${Object.keys(COMMANDS).join("|")}> [options], or chief.ts state, or chief.ts attach <task>`,
+				out: `usage: chief.ts ${CALLER} <claim|${Object.keys(COMMANDS).join("|")}> [options], or chief.ts state, or chief.ts ci, or chief.ts attach <task>`,
 			};
 		if (session === undefined || generation === undefined)
 			throw new Refusal(
