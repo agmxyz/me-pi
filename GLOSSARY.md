@@ -5,7 +5,7 @@ me-pi coordinates bounded specialist work while retaining responsibility for dec
 ## Language
 
 **Chief**:
-The one agent a user talks to for a project; it splits work into tasks, launches one coordinator per task, watches them, holds the user's approvals, and merges task pull requests into spec branches.
+The one agent a user talks to for a project; it splits work into tasks, launches one coordinator per task, watches them, holds the user's approvals, and merges task pull requests.
 _Avoid_: Supervisor, chief of staff, manager
 
 **Coordinator**:
@@ -30,7 +30,7 @@ One piece of work the chief assigns to one coordinator, with a brief, a landing,
 _Avoid_: Row, ticket (a ticket is one possible origin of a task), job
 
 **Task lifecycle**:
-The states every task moves through from queued to accepted or dropped, whatever its landing.
+The states every task moves through from queued to accepted, merged or dropped, whatever its landing.
 _Avoid_: Core mode, batch core
 
 **Run**:
@@ -45,16 +45,12 @@ The per-task policy, fixed when the task starts, for how accepted work finishes:
 _Avoid_: Finish mode, task mode, batch mode, PR mode
 
 **PR delivery**:
-The landing in which a coordinator takes a pull request to green, the gate replaces acceptance, and the merge is the chief's into a spec branch and the user's into `main`.
+The landing in which a coordinator takes a pull request to green and the chief gates and merges it, into a protected base only after the user's approval; on a remote with no forge adapter, the task ends by accept instead.
 _Avoid_: Batch mode, PR mode
 
 **Chief lease**:
 The record that one session is the chief of a repo; a second session can become chief only when the holder is gone or the user confirms a takeover.
 _Avoid_: Chief lock (a lease can be taken over, and one left by a session that ended is reclaimed)
-
-**Task approval**:
-The user's recorded words authorising one protected action on one target for one task.
-_Avoid_: Standing approval
 
 **Base**:
 The branch a task's pull request targets, fixed when the task starts.
@@ -66,14 +62,14 @@ _Avoid_: Integration branch, feature branch
 
 **Gate**:
 The check on one exact commit of a pull request that it is clean, mergeable and green, plus the chief's judgment of its review.
-_Avoid_: Accept for a PR task
+_Avoid_: Accept (a task the chief gates is never accepted)
 
 **Request**:
-The chief's recorded proposal that the user approve one protected action on one target; it approves nothing.
+The chief's recorded proposal that the user approve a protected action on a target, for one task or several; it approves nothing.
 _Avoid_: Approval
 
 **Landed**:
-A task's work is on its base.
+The accepted work of a task with a branch landing is on the main checkout's current branch.
 _Avoid_: Merged for a task with no pull request, done
 
 **Forge**:
@@ -88,5 +84,5 @@ What the chief gives a coordinator to define a task: the goal, a "done when" che
 _Avoid_: Prompt, ticket
 
 **Accept**:
-The chief's recorded judgment that a task's report and result satisfy its brief; for PR delivery the gate takes its place.
+The chief's recorded judgment that a task's report and result satisfy its brief; a pull-request task on a remote with a forge adapter is gated and merged, never accepted.
 _Avoid_: Approve (approval is the user's), close
