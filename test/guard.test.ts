@@ -10,6 +10,9 @@ const {
 	PROTECTED_BRANCHES,
 } = await import("../packages/pi-workers/extensions/guard.ts");
 
+delete process.env.ME_PI_GUARD;
+delete process.env.ME_PI_UNATTENDED;
+
 const onMain = () => "main";
 const onFeature = () => "feature/x";
 
