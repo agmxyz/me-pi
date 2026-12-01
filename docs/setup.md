@@ -12,7 +12,7 @@ Before you run it:
 What it changes:
 
 - Links `GLOBAL_AGENTS.md` to `~/.pi/agent/AGENTS.md`. If another file or link is there, it stops with an error and changes nothing.
-- Links the `implement-me-pi` and `ticket-readiness` skills under `~/.pi/agent/skills/`, so every project sees them. If either name is already taken there by anything else, or exists under `~/.agents/skills/`, it stops with an error and changes nothing.
+- Links the `implement-me-pi` and `ticket-readiness` skills under `~/.pi/agent/skills/`, so every project sees them. If either name is taken there by anything but a link to this checkout's skill, or exists under `~/.agents/skills/`, it stops with an error and changes nothing. The repo-only skills in `.agents/skills/` are not linked: Pi loads them only in sessions started inside this checkout, after you grant project trust.
 - Registers this checkout as a Pi package by its local path. Pi then runs whichever branch and working tree are checked out here; after a `git pull` or branch switch, `/reload` picks up the change.
 - Installs the unpinned npm package `pi-web-access`, which supplies the web tools a delegate call uses when it sets `web: true`.
 - Copies Pi's `interactive-shell.ts` and `handoff.ts` examples into `~/.pi/agent/extensions/` if absent; an existing copy is never overwritten.
