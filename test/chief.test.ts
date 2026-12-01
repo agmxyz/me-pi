@@ -10223,12 +10223,13 @@ test("status --short and status <task> on pr tasks: the PR line is a fact, and t
 	const r = reportedForGate();
 	assert.equal(r.gate().code, 0);
 	assert.equal(r.run("add", "next", "--landing", "pr", "--brief", r.brief, "--after", "t").code, 0);
+	r.forge.findPullRequest = (_cwd, head) => (head === "t" ? 42 : null);
 	const short = r.run("status", "--short");
 	assert.deepEqual(short.out.split("\n"), [
 		"needs the chief:",
 		`  t: GATED, run 1, PR #42: CI passed; mergeability MERGEABLE, head ${r.head.slice(0, 7)} | next: merge t`,
 		"waiting:",
-		"  next: QUEUED, PR #42: CI passed; mergeability MERGEABLE | next: launch next --model <provider/id> once t releases it",
+		"  next: QUEUED, PR unknown: CI unknown; mergeability unknown | next: launch next --model <provider/id> once t releases it",
 	]);
 	const all = r.run("status", "--all").out.split("\n");
 	const second = all.findIndex((line) => line.startsWith("next: "));
