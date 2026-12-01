@@ -127,37 +127,21 @@ function registryFixture({
 }
 
 const FAKE_BIN = join(TEST_HOME, "fake-pi.mjs");
+const PI_EVENTS = new URL("./pi-events.ts", import.meta.url).href;
 writeFileSync(
 	FAKE_BIN,
 	`#!/usr/bin/env node
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
+import { guardDenial, guardDenialFact, malformedRetry, providerRetry, reply, safeRead, textResult, toolEnd, toolStart, unfinishedCall, usage } from ${JSON.stringify(PI_EVENTS)};
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const mode = process.env.FAKE_PI_MODE || "";
-const usage = (cost) => ({ input: 10, output: 5, totalTokens: 15, cost: { input: cost / 2, output: cost / 2, total: cost } });
-const emit = (text, { cost = 0.002, stopReason = "stop", errorMessage } = {}) => {
-  const selectedModel = flag("--model") || "anthropic/session-default";
-  const slash = selectedModel.indexOf("/");
-  console.log(JSON.stringify({
-    type: "message_end",
-    message: {
-      role: "assistant",
-      provider: slash > 0 ? selectedModel.slice(0, slash) : "",
-      model: slash > 0 ? selectedModel.slice(slash + 1) : selectedModel,
-      api: "fake-api",
-      usage: usage(cost),
-      stopReason,
-      errorMessage,
-      content: [{ type: "text", text }],
-    },
-  }));
-};
-const retryable = (errorMessage) => {
-  emit("", { stopReason: "error", errorMessage });
-  console.log(JSON.stringify({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 1, errorMessage }));
-};
+const selectedModel = () => flag("--model") || "anthropic/session-default";
+const print = (...events) => { for (const event of events) console.log(JSON.stringify(event)); };
+const emit = (text, options) => print(reply(selectedModel(), text, options));
+const retryable = (errorMessage) => print(...providerRetry(selectedModel(), errorMessage));
 let prompt = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => { prompt += c; });
@@ -181,9 +165,7 @@ process.stdin.on("end", () => {
     return;
   }
   if (mode === "read-then-retry" && flag("--model") === process.env.FAKE_PI_FAIL_MODEL) {
-    const toolCallId = "safe-read";
-    console.log(JSON.stringify({ type: "tool_execution_start", toolCallId, toolName: "read", args: { path: "README.md" } }));
-    console.log(JSON.stringify({ type: "tool_execution_end", toolCallId, toolName: "read", isError: false, result: { content: [{ type: "text", text: "read completed" }] } }));
+    print(...safeRead());
     retryable("temporary provider failure");
     process.exit(1);
   }
@@ -192,49 +174,39 @@ process.stdin.on("end", () => {
     process.exit(1);
   }
   if (mode === "malformed-retry" && flag("--model") === process.env.FAKE_PI_FAIL_MODEL) {
-    emit("", { stopReason: "error", errorMessage: "temporary provider failure" });
-    console.log(JSON.stringify({ type: "auto_retry_start", attempt: 0, maxAttempts: 3 }));
+    print(...malformedRetry(selectedModel()));
     process.exit(1);
   }
   if (mode === "shell-429" && flag("--model") === process.env.FAKE_PI_FAIL_MODEL) {
     const toolCallId = "shell-429";
-    console.log(JSON.stringify({ type: "tool_execution_start", toolCallId, toolName: "bash", args: { command: "echo 429 rate_limit_error" } }));
-    console.log(JSON.stringify({ type: "tool_execution_end", toolCallId, toolName: "bash", isError: true, result: { content: [{ type: "text", text: "429 rate_limit_error: too many requests" }] } }));
+    print(toolStart(toolCallId, "bash", { command: "echo 429 rate_limit_error" }), toolEnd(toolCallId, "bash", true, textResult("429 rate_limit_error: too many requests")));
     emit("", { stopReason: "error", errorMessage: "429 rate_limit_error: too many requests" });
     process.exit(1);
   }
   if (mode === "partial-result-then-retry" && flag("--model") === process.env.FAKE_PI_FAIL_MODEL) {
     const toolCallId = "partial-result";
     const args = { command: "printf before-failure" };
-    console.log(JSON.stringify({ type: "tool_execution_start", toolCallId, toolName: "bash", args }));
-    console.log(JSON.stringify({
-      type: "tool_execution_update", toolCallId, toolName: "bash", args,
-      partialResult: { content: [{ type: "text", text: "partial output" }], details: {} },
-    }));
-    console.log(JSON.stringify({
-      type: "tool_execution_end", toolCallId, toolName: "bash", isError: true,
-      result: { content: [{ type: "text", text: "tool failed after partial output" }], details: {} },
-    }));
+    print(
+      toolStart(toolCallId, "bash", args),
+      { type: "tool_execution_update", toolCallId, toolName: "bash", args, partialResult: { ...textResult("partial output"), details: {} } },
+      toolEnd(toolCallId, "bash", true, { ...textResult("tool failed after partial output"), details: {} }),
+    );
     retryable("temporary provider failure");
     process.exit(1);
   }
   if (mode === "tool-then-retry" && flag("--model") === process.env.FAKE_PI_FAIL_MODEL) {
     const toolCallId = "prior-effect";
-    console.log(JSON.stringify({ type: "tool_execution_start", toolCallId, toolName: "bash", args: { command: "printf prior-effect" } }));
-    console.log(JSON.stringify({ type: "tool_execution_end", toolCallId, toolName: "bash", isError: false, result: { content: [{ type: "text", text: "prior effect completed" }], structuredContent: { exit_code: 0 } } }));
+    print(toolStart(toolCallId, "bash", { command: "printf prior-effect" }), toolEnd(toolCallId, "bash", false, { ...textResult("prior effect completed"), structuredContent: { exit_code: 0 } }));
     retryable("temporary provider failure");
     process.exit(1);
   }
   if (mode === "start-then-retry" && flag("--model") === process.env.FAKE_PI_FAIL_MODEL) {
-    console.log(JSON.stringify({ type: "tool_execution_start", toolCallId: "unfinished", toolName: "bash", args: { command: "printf maybe-effect" } }));
+    print(...unfinishedCall());
     retryable("temporary provider failure");
     process.exit(1);
   }
   if (mode === "blocked-owner-event" || mode === "blocked-owner-hang") {
-    const toolCallId = "blocked-call";
-    const fact = { owner: "guard", jobId: process.env.ME_PI_DELEGATE_JOB_ID, attempt: Number(process.env.ME_PI_DELEGATE_ATTEMPT), toolCallId, cause: "guard-denial", resource: "guard", effect: "denied" };
-    console.log(JSON.stringify({ type: "tool_execution_start", toolCallId, toolName: "bash", args: { command: "git push origin main" } }));
-    console.log(JSON.stringify({ type: "tool_execution_end", toolCallId, toolName: "bash", isError: true, result: { content: [{ type: "text", text: "Blocked by guard" }], details: { __mePiDelegateProvenance: [fact] } } }));
+    print(...guardDenial([guardDenialFact(process.env.ME_PI_DELEGATE_JOB_ID, Number(process.env.ME_PI_DELEGATE_ATTEMPT))]));
     if (mode === "blocked-owner-hang") {
       emit("still working", { stopReason: "toolUse" });
       setInterval(() => {}, 1000);
@@ -278,9 +250,7 @@ process.stdin.on("end", () => {
   let toolId = 0;
   const tool = (toolName, args) => {
     const toolCallId = "t" + ++toolId;
-    console.log(JSON.stringify({ type: "tool_execution_start", toolCallId, toolName, args }));
-    const result = toolName === "bash" ? { structuredContent: { exit_code: 0 } } : {};
-    console.log(JSON.stringify({ type: "tool_execution_end", toolCallId, toolName, result, isError: false }));
+    print(toolStart(toolCallId, toolName, args), toolEnd(toolCallId, toolName, false, toolName === "bash" ? { structuredContent: { exit_code: 0 } } : {}));
   };
   if (mode === "infra-flaky") {
     // Fails the first FAKE_PI_INFRA_FAILS runs with FAKE_PI_ERROR, counting runs in FAKE_PI_COUNTER.
