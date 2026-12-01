@@ -121,3 +121,37 @@ test("start refuses -- without a command", (t) => {
 	assert.equal(res.status, 2);
 	assert.deepEqual(res.calls, []);
 });
+
+function editorStub(entersToSubmit: number) {
+	return `if [ "$1" = capture-pane ]; then
+  enters=$(grep -c "send-keys -t s1 Enter" "$(dirname "$0")/calls.log")
+  echo "history"; echo "────────"
+  if [ "$enters" -lt ${entersToSubmit} ]; then echo " /reload  "; else echo " "; fi
+  echo "────────"
+  [ "$enters" -lt ${entersToSubmit} ] && echo "  /reload   Reload extensions"
+fi
+exit 0`;
+}
+
+function enters(calls: string[]) {
+	return calls.filter((c) => c === "tmux send-keys -t s1 Enter").length;
+}
+
+test("cmd sends one Enter when the first submits the command", (t) => {
+	const res = piLive(t, { tmux: editorStub(1) }, () => ["cmd", "tmux:s1", "/reload"], { PI_LIVE_SETTLE: "2" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(enters(res.calls), 1, res.calls.join("\n"));
+});
+
+test("cmd sends a second Enter when autocomplete took the first", (t) => {
+	const res = piLive(t, { tmux: editorStub(2) }, () => ["cmd", "tmux:s1", "/reload"], { PI_LIVE_SETTLE: "2" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(enters(res.calls), 2, res.calls.join("\n"));
+});
+
+test("cmd fails when the command is still in the editor after a second Enter", (t) => {
+	const res = piLive(t, { tmux: editorStub(3) }, () => ["cmd", "tmux:s1", "/reload"], { PI_LIVE_SETTLE: "2" });
+	assert.equal(res.status, 1);
+	assert.match(res.stderr, /\/reload is still in the editor/);
+	assert.equal(enters(res.calls), 2, res.calls.join("\n"));
+});
