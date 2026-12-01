@@ -56,7 +56,7 @@ node evals/ab.ts --task <t1> --task <t2> --auth <file> --skill <dir> --n 2 --res
 | `--cap` | 25 | Cap in USD per attempt, on Pi's cost estimate. A worker's cost is known only when its job finishes, so one running job can overshoot it |
 | `--timeout-min` | 120 | Active-time limit per attempt, and the limit for the setup and re-check commands |
 | `--out` | `~/.local/state/me-pi-evals/ab-<id>-<sweep>.jsonl`, or `ab-multi-<sweep>.jsonl` with several tasks | Record file. Patches go to the same path without `.jsonl` |
-| `--resume` | none | A record file from an interrupted sweep: settled attempts are skipped, `timeout` and `incomplete` ones run again, and new records are appended. Pass the same `--task`, `--tasks`, `--arm`, and `--n` as before |
+| `--resume` | none | A record file from an interrupted sweep: `completed`, `capped` and `void` attempts are skipped, `timeout` and `incomplete` ones run again, and new records are appended. Pass the same `--task`, `--tasks`, `--arm`, and `--n` as before |
 | `--root`, `--keep` | OS temp, off | Where sandboxes go, and whether to keep them |
 
 **Short TMPDIR.** Each sandbox's `TMPDIR` is its own `/tmp/mpe-XXXXXX`, not a directory under `--root`: macOS caps Unix socket paths near 104 bytes, and a target's tests that create sockets under a longer `TMPDIR` fail with `EINVAL`.

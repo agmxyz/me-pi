@@ -6,9 +6,9 @@ The A/B runner for implementation tasks is in [`ab/README.md`](ab/README.md).
 
 ## Isolation
 
-Each ref gets its own temp root holding `HOME`, `PI_CODING_AGENT_DIR` and a clone of the ref with no remote; Pi runs under `env -i` and loads me-pi from that clone. The run never touches `install.sh`, live settings, `delegate.json`, skills, `auth.json`, or the live checkout, and warns if any of them changed while it ran. Only the Pi binary itself (`~/.pi/agent/install`) is shared.
+Each ref gets its own temp root; `HOME` and `PI_CODING_AGENT_DIR` point inside it, next to a clone of the ref with no remote. Pi runs under `env -i` and loads me-pi from that clone. The run never touches `install.sh`, live settings, `delegate.json`, skills, `auth.json`, or the live checkout, and warns if the live settings, `delegate.json`, skills or `auth.json` changed while it ran. Only the Pi binary itself (`~/.pi/agent/install`) is shared.
 
-Personal skills and extensions are not loaded, and routing depends on them: the same check passes more often with a live rig's skills and extensions than without. To match a live rig, pass its skills with `--skill <dir>` and its extensions with `--extension <file>`. Compare refs only under the same setup.
+Personal skills and extensions are not loaded, and routing depends on them. To match a live rig, pass its skills with `--skill <dir>` and its extensions with `--extension <file>`. Compare refs only under the same setup.
 
 ## Credentials
 

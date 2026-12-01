@@ -1,6 +1,6 @@
 # CI runs the repo's single check gate on Linux, and releases publish from a merged release PR idempotently
 
-`check.yml` runs the same gate as `AGENTS.md` and `release.yml` publishes `@agmxyz/pi-workers` when a release PR is merged; the release procedure is the header comment of `release.yml`. These choices in the workflows are not visible from their steps.
+`check.yml` runs the same gate as `AGENTS.md` and `release.yml` publishes `@agmxyz/pi-workers` when a release PR is merged; the release procedure, and why re-running it is safe, is the header comment of `release.yml`. The rules below give the reasons the workflows do not show.
 
 ## Rules
 

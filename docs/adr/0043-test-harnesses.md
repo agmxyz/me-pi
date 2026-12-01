@@ -9,13 +9,13 @@ Tests point `HOME`, `TMPDIR` and `PI_CODING_AGENT_DIR` into a temp dir before im
 - Pi inverts a diff's changed words through chalk, which emits no styles when output is not a terminal, so compact-tools tests set `FORCE_COLOR=3`.
 - Pi redraws a running row every second. A test settles every running row, or the timer keeps the process alive.
 - Pi learns a row's height as it draws it, then sends a click to the line under it: a click test renders before clicking.
-- Pi's `createEventBus()` calls a listener before `emit` returns; the chief asks guard its state that way, so its fake Pi uses the real bus.
+- Pi's `createEventBus()` calls a listener before `emit` returns; the chief asks guard its state that way, so the chief tests' fake Pi uses the real bus.
 - Pi expands `~/` to `$HOME` and `file:` paths to file URLs, so the write fence is tested to refuse them even where they would resolve inside the output directory.
 - Pi's confirm dialog closes with no answer when its abort signal fires; guard treats that as a block.
 
 ### Fail-closed checks
 
-- `overWide` reports a row that draws nothing, and the delegate widget's width test fails on an empty render: an empty row proves nothing about width.
+- `overWide` reports a compact-tools row that draws nothing, and the delegate widget's width test fails on an empty render: an empty row proves nothing about width.
 - The `scopeWorkerPrompt` test asserts the real `GLOBAL_AGENTS.md` still has its `(coordinator only)` headings, because a renamed marker would make the filter keep the section silently.
 - `creditUrls` returns every `url:` value on every frontmatter line, at any nesting and in block or flow style, so a layout the scan does not model is still checked instead of reading as "no credits".
 - `test/implementation-skills.test.ts` pins the wording of `implement-me-pi` (a coordinator that writes its own change, its closed list of stops, its steps) and the recovery and migration sections of the delegate guide: these are prose, and nothing else fails when a rule is reworded away.
