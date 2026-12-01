@@ -1714,7 +1714,9 @@ test("approving in the box sends the chief the script's answer and starts a turn
 	request();
 	const sent = a.sent.length;
 	a.keys = [" ", "a"];
+	const notes = a.notes.length;
 	await a.chief("approve t");
+	assert.equal(a.notes.length, notes, "the answer is sent as a message, not notified again");
 	assert.deepEqual(a.sent.slice(sent), [
 		{
 			message: {
@@ -3431,6 +3433,17 @@ test("every chief message is drawn collapsed as one muted line with no [chief] h
 	assert.ok(visibleWidth(narrow) <= 60, narrow);
 	assert.match(narrow, /^chief: \/chief cleanup one two: .*… \(\+1 lines, ctrl\+o\)$/);
 	assert.equal(a.drawMessage(cleanup, true), undefined, "expanded, Pi draws the full content as before");
+	const tiny = draw(cleanup, 10);
+	assert.ok(visibleWidth(tiny) <= 10, tiny);
+	a.sent.push({
+		message: {
+			customType: "chief",
+			content: `The user typed \`/chief cleanup x\`: task x:\tworktree \`${r.worktrees}/x\` (\x1b[31mred\x1b[0m) at ${r.worktrees}/y\r`,
+			display: true,
+		},
+		options: undefined,
+	});
+	assert.equal(draw(a.sent.length - 1), "chief: /chief cleanup x: task x: worktree `…/x` (red) at …/y ");
 
 	await a.guard("off");
 	assert.equal(

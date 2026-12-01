@@ -51,6 +51,7 @@ const USER_APPROVES =
 
 const WAKE = "chief: status changed — call the `chief` tool with `status --short`.";
 
+const FAILED = "the script failed, and may or may not have recorded it; read `status` before typing it again";
 const ANSWERED = { triggerTurn: true, deliverAs: "followUp" } as const;
 
 const ACTIVITY = "chief-activity";
@@ -857,7 +858,8 @@ export function createChief({
 			if (!activation) {
 				if (options.expanded) return undefined;
 				const [first, ...rest] = stripTerminalSequences(content)
-					.replace(/\S*\.worktrees\//g, "…/")
+					.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, " ")
+					.replace(/(?<=^|[\s`'"(])\/\S*?\.worktrees\//gm, "…/")
 					.split("\n");
 				const relayed = /^The user typed `([^`]+)`: (.*)$/.exec(first);
 				const head = relayed ? `chief: ${relayed[1]}: ${relayed[2]}` : first;
@@ -956,18 +958,12 @@ export function createChief({
 						const content = `The user typed \`/chief cleanup ${argv.slice(1).join(" ")}\`: ${done.out}`;
 						pi.sendMessage({ customType: KEY, content, display: true });
 						return ctx.ui.notify(
-							done.code === 1
-								? "/chief cleanup: refused for a task; the message above says which"
-								: "/chief cleanup: the script failed, and may or may not have recorded it; read `status` before typing it again",
+							`/chief cleanup: ${done.code === 1 ? "refused for a task; the message above says which" : FAILED}`,
 							"error",
 						);
 					}
 					if (done.code === 1) return ctx.ui.notify(`/chief ${argv[0]}: ${done.out}`, "error");
-					if (done.code !== 0)
-						return ctx.ui.notify(
-							`/chief ${argv[0]}: the script failed, and may or may not have recorded it; read \`status\` before typing it again: ${done.out}`,
-							"error",
-						);
+					if (done.code !== 0) return ctx.ui.notify(`/chief ${argv[0]}: ${FAILED}: ${done.out}`, "error");
 					const named = argv[0] === "cleanup" ? argv.slice(1).join(" ") : argv[1];
 					const content = `The user typed \`/chief ${argv[0]} ${named}\`: ${done.out}`;
 					pi.sendMessage(
