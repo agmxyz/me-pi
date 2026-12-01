@@ -1,6 +1,6 @@
 # A collapsed tool row enters the transcript only once the next step shows what became of it, and folds by what followed
 
-While tool output is collapsed, a row shows what was done, not what came back: the reader needs the output only when it failed. So a call stays out of the transcript until the next step shows what became of it, and what followed decides how it folds.
+While tool output is collapsed, a row shows what was done, not what came back. Whether a call is worth a line is known only from what follows it, so a call stays out of the transcript until the next step, and what followed decides how it folds. A failure, a write and an edit do not wait: they show as soon as the call ends.
 
 ## Rules
 

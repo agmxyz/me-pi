@@ -6,7 +6,7 @@ A row may hide a failure or drop its line only on evidence, and a shell command 
 
 - The shell reports one exit code for the whole command, so a pass settles an earlier failure only when that code covers the command that failed.
 - Without `pipefail` a pipe's exit code is its last program's, so a piped pass proves nothing about the programs before it.
-- A leading `cd <dir>` says where the command ran, not what ran, so it is left out when two commands are compared.
+- A `cd` in front of a command moves where it ran, so its pass does not settle a failure of the same command run elsewhere.
 - `changesNothing` fails closed: a program the allow-list does not name counts as one that changed something.
 
 ## Consequences
