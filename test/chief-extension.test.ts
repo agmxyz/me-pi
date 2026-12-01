@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
@@ -3001,7 +3002,7 @@ test("a quiet row, one whose stream cannot be read and one whose call is unknown
 	assert.equal(activityRow(task, stale, 120), "⠙ t  run 1 · ? read x.ts");
 });
 
-test("while it holds the lease, the editor's top border names the chief, its repo and generation, in green, and the footer counts the tasks", async (t) => {
+test("while it holds the lease, the editor's top border names the chief, its repo and generation, in colour, and the footer counts the tasks", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -3012,13 +3013,13 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 
 	await a.chief();
 	const lines = a.drawEditor(60)!;
-	assert.equal(lines[0], `─ 🐙 chief · repo · gen 1 ${"─".repeat(34)}`);
+	assert.equal(lines[0], `─ chief · repo · gen 1 ${"─".repeat(37)}`);
 	assert.equal(visibleWidth(lines[0]), 60);
 	assert.equal(lines.at(-1), "─".repeat(60), "only the top border is drawn over");
 	const editor = a.makeEditor();
 	assert.equal(editor.embedWorkingStatus, true);
 	editor.setWorkingStatusIndicator({ renderInBorder: () => "⠏ Working", renderSpinnerInBorder: () => "⠏" });
-	assert.equal(editor.render(60)[0], `── ⠏ Working ── 🐙 chief · repo · gen 1 ${"─".repeat(20)}`);
+	assert.equal(editor.render(60)[0], `── ⠏ Working ── chief · repo · gen 1 ${"─".repeat(23)}`);
 	editor.setWorkingStatusIndicator(undefined);
 	assert.equal(editor.render(60)[0], lines[0]);
 	assert.equal(a.status(), "🐙 chief · nothing unfinished");
@@ -3035,7 +3036,7 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	assert.equal(a.status(), "🐙 chief · 1 running · 1 stopping · 1 queued");
 
 	a.colors = true;
-	assert.equal(a.drawEditor(40)![0], `─<success> 🐙 chief · repo · gen 1 </>${"─".repeat(14)}`);
+	assert.equal(a.drawEditor(40)![0], `─ <accent>chief</> · <success>repo</> · <warning>gen 1</> ${"─".repeat(17)}`);
 	await a.shutdown();
 });
 
@@ -3163,29 +3164,26 @@ test("the footer and the widget take finished and waiting on you from the script
 	await a.shutdown();
 });
 
-test("in a narrow pane the border shortens the name, never wider than the pane though 🐙 takes two columns, and is stripped of control characters", () => {
+test("in a narrow pane the border shortens the name, never wider than the pane, and is stripped of control characters", () => {
 	const badge = { name: "me-pi", generation: 4 };
-	assert.equal(borderLabel(badge, 60), `─ 🐙 chief · me-pi · gen 4 ${"─".repeat(33)}`);
-	assert.equal(visibleWidth("🐙"), 2);
-	assert.equal(borderLabel(badge, 29), "─ 🐙 chief · me-pi · gen 4 ──");
-	assert.equal(borderLabel(badge, 28), "─ 🐙 chief · me-… · gen 4 ──");
-	assert.equal(borderLabel(badge, 25), "─ 🐙 chief · … · gen 4 ──");
-	assert.equal(borderLabel(badge, 24), undefined);
-	for (let width = 25; width < 70; width++) assert.equal(visibleWidth(borderLabel(badge, width)!), width, `${width}`);
-	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(25)}`, badge), `── ⠏ Working ${"─".repeat(25)}`);
-	for (let width = 39; width < 70; width++) {
+	assert.equal(borderLabel(badge, 60), `─ chief · me-pi · gen 4 ${"─".repeat(36)}`);
+	assert.equal(borderLabel(badge, 26), "─ chief · me-pi · gen 4 ──");
+	assert.equal(borderLabel(badge, 25), "─ chief · me-… · gen 4 ──");
+	assert.equal(borderLabel(badge, 22), "─ chief · … · gen 4 ──");
+	assert.equal(borderLabel(badge, 21), undefined);
+	for (let width = 22; width < 70; width++) assert.equal(visibleWidth(borderLabel(badge, width)!), width, `${width}`);
+	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(22)}`, badge), `── ⠏ Working ${"─".repeat(22)}`);
+	for (let width = 36; width < 70; width++) {
 		const line = labelBorder(`── ⠏ Working ${"─".repeat(width - 13)}`, badge);
-		assert.match(line, /🐙 chief/, `labelled at ${width}`);
+		assert.match(line, / chief · /, `labelled at ${width}`);
 		assert.equal(visibleWidth(line), width, `as wide as the border at ${width}`);
 	}
-	const paint = { border: (text: string) => `[${text}]`, label: (text: string) => `<${text}>` };
-	assert.equal(borderLabel(badge, 30, paint), "[─]< 🐙 chief · me-pi · gen 4 >[───]");
 	assert.equal(labelBorder("─".repeat(10), badge), "─".repeat(10), "too narrow: the border as Pi drew it");
 	assert.equal(
 		labelBorder(`── ⠏ Working ${"─".repeat(67)}`, badge),
-		`── ⠏ Working ── 🐙 chief · me-pi · gen 4 ${"─".repeat(39)}`,
+		`── ⠏ Working ── chief · me-pi · gen 4 ${"─".repeat(42)}`,
 	);
-	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(29)}`, badge), `── ⠏ Working ── 🐙 chief · me-… · gen 4 ──`);
+	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(26)}`, badge), `── ⠏ Working ── chief · me-… · gen 4 ──`);
 
 	const r = repository();
 	const named = join(dirname(r.repo), "a\u001b[31mb\u0007c");
@@ -3195,9 +3193,54 @@ test("in a narrow pane the border shortens the name, never wider than the pane t
 	return (async () => {
 		const a = session("a", named);
 		await a.chief();
-		assert.equal(a.drawEditor(40)![0], `─ 🐙 chief · ab c · gen 1 ${"─".repeat(14)}`);
+		assert.equal(a.drawEditor(40)![0], `─ chief · ab c · gen 1 ${"─".repeat(17)}`);
 		await a.shutdown();
 	})();
+});
+
+test("the border label reads chief, repo and generation with no emoji, shortening the repo first and dropping when it cannot fit", () => {
+	const badge = { name: "me-pi", generation: 4 };
+	assert.equal(borderLabel(badge, 26), "─ chief · me-pi · gen 4 ──");
+	assert.equal(borderLabel(badge, 25), "─ chief · me-… · gen 4 ──");
+	assert.equal(borderLabel(badge, 23), "─ chief · m… · gen 4 ──");
+	assert.equal(borderLabel(badge, 22), "─ chief · … · gen 4 ──");
+	assert.equal(borderLabel(badge, 21), undefined);
+});
+
+test("the border label paints chief, repo and generation each in its own colour, the separators and border in the border's, as wide as the plain label", () => {
+	const badge = { name: "me-pi", generation: 4 };
+	const paint = {
+		border: (text: string) => `[${text}]`,
+		chief: (text: string) => `<c${text}>`,
+		repo: (text: string) => `<r${text}>`,
+		generation: (text: string) => `<g${text}>`,
+	};
+	assert.equal(borderLabel(badge, 26, paint), "[─ ]<cchief>[ · ]<rme-pi>[ · ]<ggen 4>[ ──]");
+	const ansi = (code: number) => (text: string) => `\u001b[${code}m${text}\u001b[0m`;
+	const colours = { border: ansi(34), chief: ansi(35), repo: ansi(32), generation: ansi(33) };
+	for (let width = 22; width < 50; width++) {
+		const painted = borderLabel(badge, width, colours)!;
+		assert.equal(visibleWidth(painted), visibleWidth(borderLabel(badge, width)!), `${width}`);
+		assert.equal(stripVTControlCharacters(painted), borderLabel(badge, width), `${width}`);
+	}
+});
+
+test("both Pi's editor and an editor another extension set draw the multicolour label in theme colours", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	a.colors = true;
+	const painted = "─ <accent>chief</> · <success>repo</> · <warning>gen 1</> ";
+	assert.equal(a.drawEditor(40)![0], `${painted}${"─".repeat(17)}`);
+	await a.shutdown();
+
+	const b = session("b", r.repo);
+	b.setEditor(() => ({ render: (width: number) => ["─".repeat(width)] }));
+	await b.chief();
+	b.colors = true;
+	assert.equal(b.drawEditor(40)![0], `${painted.replace("gen 1", "gen 2")}${"─".repeat(17)}`);
+	await b.shutdown();
 });
 
 test("the editor and the footer go back to what they were on release, on the lease's loss and at the session's end", async (t) => {
@@ -3238,7 +3281,7 @@ test("an editor another extension set is wrapped while the session is the chief,
 	const b = session("b", r.repo);
 	b.setEditor(dashed);
 	await b.chief();
-	assert.deepEqual(b.drawEditor(40), [`─ 🐙 chief · repo · gen 2 ${"─".repeat(14)}`, "their text", "~".repeat(40)]);
+	assert.deepEqual(b.drawEditor(40), [`─ chief · repo · gen 2 ${"─".repeat(17)}`, "their text", "~".repeat(40)]);
 	const later = () => ({ render: (width: number) => ["later".padEnd(width)] });
 	b.setEditor(later);
 	await b.shutdown();
@@ -3247,7 +3290,7 @@ test("an editor another extension set is wrapped while the session is the chief,
 	const c = session("c", r.repo);
 	await c.chief();
 	const kept = c.makeEditor();
-	assert.match(kept.render(40)[0], /🐙 chief · repo · gen 3/);
+	assert.match(kept.render(40)[0], /^─ chief · repo · gen 3 /);
 	c.setEditor(() => kept);
 	await c.shutdown();
 	assert.equal(kept.render(40)[0], "─".repeat(40));
