@@ -116,22 +116,22 @@ export function statusLines(pi: ExtensionAPI, ctx: ExtensionCommandContext, deps
 }
 
 function modelsMessage(ctx: ExtensionCommandContext, deps: CommandDeps): string {
-	const available = isModelRefRegistry(ctx.modelRegistry)
-		? ctx.modelRegistry.getAvailable().map((m) => `${m.provider}/${m.id}`)
-		: [];
+	if (!isModelRefRegistry(ctx.modelRegistry)) throw new Error("Cannot list models: Pi's model registry lacks lookup.");
+	if (!ctx.thinkingLevel) throw new Error("Cannot print a config: the session's thinking level is unknown.");
+	const available = ctx.modelRegistry.getAvailable().map((m) => `${m.provider}/${m.id}`);
 	const session = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 	const first = session && available.includes(session) ? session : undefined;
-	const config = {
+	const config: ModelSet = {
 		version: 3,
 		scout: { models: first ? [{ model: first, thinking: "low" }] : [] },
-		worker: { models: first ? [{ model: first, thinking: ctx.thinkingLevel ?? "medium" }] : [] },
+		worker: { models: first ? [{ model: first, thinking: ctx.thinkingLevel }] : [] },
 	};
 	const candidates = available.filter((model) => model !== first);
 	return [
-		`Paste this into ${deps.configPath()}, then run /reload. Nothing is written for you.`,
+		`Paste this into ${deps.configPath()}, keeping any other keys already there, then run /reload. Nothing is written for you.`,
 		first
 			? `Each pool starts with the session model, ${first}.`
-			: "The session model is not available, so the pools are empty and workers use the session model.",
+			: "The session has no available model, so the pools are empty and workers use the session model.",
 		candidates.length
 			? `Other available models to add as entries: ${candidates.join(", ")}.`
 			: "No other available models.",
