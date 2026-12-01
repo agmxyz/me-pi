@@ -51,7 +51,7 @@ const USER_APPROVES =
 const ANSWERED = { triggerTurn: true, deliverAs: "followUp" } as const;
 
 const ACTIVITY = "chief-activity";
-const MAX_ROWS = 4;
+const MAX_ROWS = 8;
 const BOX_ROWS = 9;
 const MERGE_BOX_ROWS = 18;
 const FRAME_ROWS = 4;
@@ -199,13 +199,15 @@ function stageRow(task: StateView["tasks"][number], pad: number): string {
 }
 
 function youLine(tasks: StateView["tasks"]): string {
-	const approvals = tasks.filter((task) => task.request).length;
-	const waiting = [
-		...(approvals > 0 ? [approvalsWaiting(approvals)] : []),
-		...tasks.filter((task) => task.waitsOnUser).map((task) => `${sanitize(task.id, 40)} ${waitText(task)}`),
-	];
+	const [next, ...more] = tasks.filter((task) => task.request).sort((a, b) => a.requestOrder! - b.requestOrder!);
+	if (next)
+		return `you: approve ${sanitize(next.id, 40)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
+	const waiting = tasks.filter((task) => task.waitsOnUser).map((task) => `${sanitize(task.id, 40)} ${waitText(task)}`);
 	return `you: ${waiting.join(" · ") || "nothing now"}`;
 }
+
+const rank = (task: StateView["tasks"][number]) =>
+	task.waitsOnUser || task.request ? 0 : task.live ? 1 : stateOf(task) === "QUEUED" ? 3 : 2;
 
 function tally(tasks: StateView["tasks"]): string {
 	const counts = new Map<string, number>();
@@ -387,25 +389,31 @@ export function createChief({
 		};
 
 		const pipelineLines = (now: number, dim: (text: string) => string) => {
-			const shown = tasks
-				.filter((task) => !task.finished || task.finishedThisGeneration)
-				.sort((a, b) => Number(b.waitsOnUser) - Number(a.waitsOnUser));
-			const bases = [...new Set(shown.map((task) => task.pr?.base))];
-			let room = MAX_ROWS;
-			const kept = bases
-				.flatMap((base) => shown.filter((task) => task.pr?.base === base))
-				.filter((task) => task.waitsOnUser || task.request || room-- > 0);
+			const done = tasks.filter((task) => task.finished && task.finishedThisGeneration);
+			const open = tasks.filter((task) => !task.finished).sort((a, b) => rank(a) - rank(b));
+			const queued = open.filter((task) => rank(task) === 3);
+			const room = Math.max(0, MAX_ROWS - (open.length - queued.length));
+			const cut = queued.length > room ? queued.length - Math.max(0, room - 1) : 0;
+			const kept = open.slice(0, open.length - cut);
 			const pad = Math.max(...kept.map((task) => sanitize(task.id, 40).length));
 			const row = (task: StateView["tasks"][number]) => {
 				const seen = task.live && activity.get(task.id);
 				return seen ? `  ${activityRow(task, seen, now, pad)}` : stageRow(task, pad);
 			};
+			const bases = [...new Set(kept.map((task) => task.pr?.base))];
+			const named = bases.filter((base) => base !== undefined);
+			const groups =
+				named.length > 1
+					? bases.map((base) => ({ base, rows: kept.filter((task) => task.pr?.base === base) }))
+					: [{ base: named[0], rows: kept }];
+			const merged = done.every((task) => task.state === "MERGED");
 			return [
-				...bases.flatMap((base) => {
-					const rows = kept.filter((task) => task.pr?.base === base).map(row);
-					return rows.length ? [base === undefined ? "chief" : `chief · ${sanitize(base, 40)}`, ...rows] : [];
-				}),
-				...(shown.length > kept.length ? [dim(`+${shown.length - kept.length} more`)] : []),
+				...groups.flatMap(({ base, rows }) => [
+					base === undefined ? "chief" : `chief · ${sanitize(base, 40)}`,
+					...rows.map(row),
+				]),
+				...(cut ? [dim(`  · ${cut} more queued`)] : []),
+				...(done.length ? [dim(`  ✓ ${done.length} ${merged ? "merged" : "done"}`)] : []),
 				youLine(tasks),
 			];
 		};

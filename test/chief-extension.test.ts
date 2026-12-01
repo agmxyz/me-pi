@@ -2489,9 +2489,9 @@ test("the chief's widget shows one row per unfinished task, a live one with its 
 		"chief",
 		"  ⠿ alpha  run 1 · 0s · bash npm test",
 		"  ⠿ beta   run 1 · 0s · no tool yet",
-		"  · q      queued",
 		"  · f1     failed",
-		"+1 more",
+		"  · f2     failed",
+		"  · q      queued",
 		"you: nothing now",
 	]);
 
@@ -2521,7 +2521,7 @@ test("the chief's widget shows one row per unfinished task, a live one with its 
 
 	r.seed({ type: "launch-failed", task: "alpha", run: 1, detail: "x" });
 	await tick(t);
-	assert.deepEqual(a.widget()!.slice(1, 3), ["  · alpha  failed", "  ⠿ beta   run 1 · 0s · write red .md"]);
+	assert.deepEqual(a.widget()!.slice(1, 3), ["  ⠿ beta   run 1 · 0s · write red .md", "  · alpha  failed"]);
 	r.seed({ type: "launch-failed", task: "beta", run: 1, detail: "x" });
 	await tick(t);
 	assert.equal(a.widget()![2], "  · beta   failed", "a failed task is unfinished, so the pipeline stays");
@@ -2535,7 +2535,7 @@ test("the chief's widget shows one row per unfinished task, a live one with its 
 	await a.shutdown();
 });
 
-test("the widget caps its rows, and a run it reads again starts from nothing", async (t) => {
+test("the widget never cuts a live run, and a run it reads again starts from nothing", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -2552,7 +2552,8 @@ test("the widget caps its rows, and a run it reads again starts from nothing", a
 		"  ⠿ t6  run 1 · no tool yet",
 		"  ⠿ t1  run 1 · no tool yet",
 		"  ⠿ t2  run 1 · no tool yet",
-		"+2 more",
+		"  ⠿ t3  run 1 · no tool yet",
+		"  ⠿ t4  run 1 · no tool yet",
 		"you: nothing now",
 	]);
 	const s = stream(r, "t5");
@@ -2684,7 +2685,7 @@ test("the pipeline is drawn while a task is gated and no run is live, and remove
 	await a.shutdown();
 });
 
-test("the pipeline draws a queued task with what it waits for, a running one with its run, age and last tool, a reported one and a gated one, grouped by base, and the you line says nothing now", async (t) => {
+test("the pipeline draws a queued task with what it waits for, a running one with its run, age and last tool, a reported one and a gated one, under one heading, and the you line says nothing now", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed(
@@ -2702,19 +2703,12 @@ test("the pipeline draws a queued task with what it waits for, a running one wit
 	assert.match(drawn[1], /^ {2}⠿ dep {2}run 1 · \d+s · bash npm run check$/);
 	assert.deepEqual(
 		[drawn[0], ...drawn.slice(2)],
-		[
-			"chief",
-			"  · q    waits for dep",
-			"  · rep  reported",
-			"chief · main",
-			"  · gat  gated #42",
-			"you: nothing now",
-		],
+		["chief · main", "  · rep  reported", "  · gat  gated #42", "  · q    waits for dep", "you: nothing now"],
 	);
 	await a.shutdown();
 });
 
-test("the pipeline draws a gated task with a merge request, an ASKED(user) task, one failed at the retry cap and one merged in this generation, and the you line names the approval and the question", async (t) => {
+test("the pipeline draws a gated task with a merge request, an ASKED(user) task, one failed at the retry cap and one merged in this generation, and the you line names the approval to give first", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const head = git(r.worktree, "rev-parse", "HEAD").trim();
@@ -2749,45 +2743,47 @@ test("the pipeline draws a gated task with a merge request, an ASKED(user) task,
 	);
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"chief",
-		"  ● ask  asks you a question",
-		"  ● cap  failed at the retry cap",
 		"chief · main",
 		"  ● mrq  gated #42 · approval waiting (ctrl+alt+a)",
-		"  ✓ mrg  merged #42",
-		"you: 1 approval waiting (ctrl+alt+a) · ask asks you a question · cap failed at the retry cap",
+		"  ● ask  asks you a question",
+		"  ● cap  failed at the retry cap",
+		"  ✓ 1 merged",
+		"you: approve mrq (ctrl+alt+a)",
 	]);
 	await a.shutdown();
 });
 
-test("with more tasks than the cap, the pipeline cuts only rows that do not wait on the user", async (t) => {
+test("with more tasks than the cap, the pipeline cuts only queued rows, into one more queued row", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
-	for (const task of ["t1", "t2", "t3", "t4", "t5", "t6", "t7"]) r.seed({ type: "task-added", task, landing: "none" });
-	r.seed({ type: "approval-request", task: "t7", id: "r", action: "publish", target: "artifact", reason: "needed" });
+	for (const task of ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"])
+		r.seed({ type: "task-added", task, landing: "none" });
+	r.seed({ type: "approval-request", task: "t9", id: "r", action: "publish", target: "artifact", reason: "needed" });
 	r.seed(...ended(r, "ask", { outcome: "asked" }), { type: "escalate", task: "ask" });
 	const a = session("a", r.repo);
 	await a.chief();
 	await tick(t);
 	assert.deepEqual(a.widget(), [
 		"chief",
+		"  ● t9   queued · approval waiting (ctrl+alt+a)",
 		"  ● ask  asks you a question",
 		"  · t1   queued",
 		"  · t2   queued",
 		"  · t3   queued",
 		"  · t4   queued",
-		"  ● t7   queued · approval waiting (ctrl+alt+a)",
-		"+2 more",
-		"you: 1 approval waiting (ctrl+alt+a) · ask asks you a question",
+		"  · t5   queued",
+		"  · 3 more queued",
+		"you: approve t9 (ctrl+alt+a)",
 	]);
 	await a.shutdown();
 });
 
-test("on two bases with more tasks than the cap, the pipeline draws a pr task that waits on the user after the cap is used, without its pull request number, and counts only the cut rows", async (t) => {
+test("on two bases, the pipeline groups its rows under a heading per base, draws a pr task that waits on the user without its pull request number, and folds the cut queued rows", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed(...ended(r, "ask", { outcome: "asked" }), { type: "escalate", task: "ask" });
-	for (const task of ["t1", "t2", "t3", "t4", "t5"]) r.seed({ type: "task-added", task, landing: "none" });
+	r.seed({ type: "task-added", task: "dev", landing: "pr", base: "dev", head: "dev", issues: [] });
+	for (const task of ["t1", "t2", "t3", "t4", "t5", "t6"]) r.seed({ type: "task-added", task, landing: "none" });
 	r.seed(
 		...gatedTask(r, "mwt"),
 		{ type: "round", task: "mwt", session: "mwt-2", launcher: GONE },
@@ -2812,12 +2808,101 @@ test("on two bases with more tasks than the cap, the pipeline draws a pr task th
 		"  · t1   queued",
 		"  · t2   queued",
 		"  · t3   queued",
-		"  · t4   queued",
 		"chief · main",
 		"  ● mwt  asks you a question",
-		"+2 more",
+		"  · gat  gated #42",
+		"chief · dev",
+		"  · dev  queued",
+		"  · 3 more queued",
 		"you: ask asks you a question · mwt asks you a question",
 	]);
+	await a.shutdown();
+});
+
+const merged = (r: ReturnType<typeof repository>, task: string) => {
+	const head = git(r.worktree, "rev-parse", "HEAD").trim();
+	return [
+		{ type: "merge-intent", task, intent: { id: task, pr: 42, head, method: "merge" } },
+		{ type: "merged", task, intentId: task, mergeCommit: head },
+	];
+};
+
+const mergeRequest = (r: ReturnType<typeof repository>, task: string) => ({
+	type: "approval-request",
+	task,
+	id: task,
+	action: "merge",
+	target: "PR #42",
+	reason: "ship",
+	merge: { pr: 42, base: "main", head: git(r.worktree, "rev-parse", "HEAD").trim(), review: "ok", facts: [] },
+});
+
+test("with more finished tasks than the cap, the pipeline draws the approval, the live run and the queued task, and folds the finished ones into one merged row", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const done = Array.from({ length: 21 }, (_, i) => `m${String(i + 1).padStart(2, "0")}`);
+	for (const task of done) r.seed(...gatedTask(r, task));
+	r.seed(
+		...r.launch("live", r.repo, "main", LIVE),
+		{ type: "run-started", task: "live", run: 1, wrapper: LIVE, pi: LIVE },
+		{ type: "task-added", task: "q", landing: "none", after: ["live"] },
+		...gatedTask(r, "mrq"),
+		mergeRequest(r, "mrq"),
+	);
+	stream(r, "live");
+	const a = session("a", r.repo);
+	await a.chief();
+	for (const task of done) r.seed(...merged(r, task));
+	await tick(t);
+	assert.deepEqual(a.widget(), [
+		"chief · main",
+		"  ● mrq   gated #42 · approval waiting (ctrl+alt+a)",
+		"  ⠿ live  run 1 · 0s · no tool yet",
+		"  · q     waits for live",
+		"  ✓ 21 merged",
+		"you: approve mrq (ctrl+alt+a)",
+	]);
+	await a.shutdown();
+});
+
+test("the pipeline orders what waits on the user, then live runs, then reported and queued tasks, then the finished ones as one done row when not all merged", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(
+		{ type: "task-added", task: "q", landing: "none" },
+		...ended(r, "rep", { outcome: "reported" }),
+		...r.launch("live", r.repo, "main", LIVE),
+		{ type: "run-started", task: "live", run: 1, wrapper: LIVE, pi: LIVE },
+		...ended(r, "acc", { outcome: "reported" }),
+		...gatedTask(r, "mrg"),
+		...ended(r, "ask", { outcome: "asked" }),
+		{ type: "escalate", task: "ask" },
+	);
+	stream(r, "live");
+	const a = session("a", r.repo);
+	await a.chief();
+	r.seed({ type: "accept", task: "acc", found: { branch: "acc", commit: "c", tree: "" } }, ...merged(r, "mrg"));
+	await tick(t);
+	assert.deepEqual(a.widget(), [
+		"chief",
+		"  ● ask   asks you a question",
+		"  ⠿ live  run 1 · 0s · no tool yet",
+		"  · rep   reported",
+		"  · q     queued",
+		"  ✓ 2 done",
+		"you: ask asks you a question",
+	]);
+	await a.shutdown();
+});
+
+test("with several approvals waiting, the you line names the oldest with its key and counts the rest", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...gatedTask(r, "new"), ...gatedTask(r, "old"), mergeRequest(r, "old"), mergeRequest(r, "new"));
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	assert.equal(a.widget()!.at(-1), "you: approve old (ctrl+alt+a) +1 more");
 	await a.shutdown();
 });
 
@@ -2960,12 +3045,12 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 		"🐙 chief · 1 approval waiting (ctrl+alt+a) · 1 running · 1 waiting on you · 1 reported · 1 failed · 1 queued",
 	);
 	assert.deepEqual(a.widget()!.slice(1), [
-		"  ● ask   asks you a question",
 		"  ● rep   reported · approval waiting (ctrl+alt+a)",
+		"  ● ask   asks you a question",
+		"  ⠿ live  run 1 · 0s · no tool yet",
 		"  · bad   failed",
 		"  · q     queued",
-		"  ⠿ live  run 1 · 0s · no tool yet",
-		"you: 1 approval waiting (ctrl+alt+a) · ask asks you a question",
+		"you: approve rep (ctrl+alt+a)",
 	]);
 	a.colors = true;
 	await tick(t);
@@ -3031,10 +3116,9 @@ test("the footer and the widget take finished and waiting on you from the script
 	await tick(t);
 	assert.equal(a.status(), "🐙 chief · 1 running · 1 waiting on you · 1 gated");
 	assert.deepEqual(a.widget(), [
-		"chief",
+		"chief · main",
 		"  ● cap   failed at the retry cap",
 		"  ⠿ live  run 1 · 0s · no tool yet",
-		"chief · main",
 		"  · gat   gated #42",
 		"you: cap failed at the retry cap",
 	]);
