@@ -1,7 +1,7 @@
 import "./helpers/test-home.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import * as events from "./helpers/pi-events.ts";
+import * as pi from "./helpers/pi-events.ts";
 
 const { createAttemptLedger, infraRetryable, mergeAttempts } = await import(
 	"../packages/pi-workers/extensions/delegate-attempt.ts"
@@ -19,11 +19,10 @@ const BUDGET = {
 	toolCalls: null,
 };
 
-const reply = (value: string, options?: Parameters<typeof events.reply>[2]) => events.reply(MODEL, value, options);
-const { toolStart: start, toolEnd: end, textResult: text } = events;
+const reply = (value: string, options?: Parameters<typeof pi.reply>[2]) => pi.reply(MODEL, value, options);
 
 function ledgerFor(
-	events: unknown[],
+	records: unknown[],
 	{
 		role = "general",
 		budget = BUDGET,
@@ -43,14 +42,14 @@ function ledgerFor(
 		onProgress: (r) => progress.push(r),
 	});
 	ledger.attach(() => kills.push("kill"));
-	for (const event of events) ledger.record(event);
+	for (const record of records) ledger.record(record);
 	ledger.close();
 	const result = ledger.settle(exit);
 	return { result, provenance: ledger.provenance, kills, progress };
 }
 
 test("ledger: a completed read is a replay-safe completed effect and the answer settles", () => {
-	const { result, provenance } = ledgerFor([...events.safeRead(), reply("done")]);
+	const { result, provenance } = ledgerFor([...pi.safeRead(), reply("done")]);
 	assert.equal(result.failure, undefined);
 	assert.equal(result.output, "done");
 	assert.equal(result.toolCallCount, 1);
@@ -65,8 +64,8 @@ test("ledger: a completed read is a replay-safe completed effect and the answer 
 
 test("ledger: an edit rejected before writing is not-started", () => {
 	const { provenance } = ledgerFor([
-		start("edit-mismatch", "edit", { path: "a.ts" }),
-		end("edit-mismatch", "edit", true, text("Could not find the exact text in a.ts")),
+		pi.toolStart("edit-mismatch", "edit", { path: "a.ts" }),
+		pi.toolEnd("edit-mismatch", "edit", true, pi.textResult("Could not find the exact text in a.ts")),
 		reply("done"),
 	]);
 	assert.deepEqual(
@@ -78,12 +77,20 @@ test("ledger: an edit rejected before writing is not-started", () => {
 
 test("ledger: bash exit codes decide the effect; contradictory aliases leave it unknown", () => {
 	const { provenance } = ledgerFor([
-		start("exit-1", "bash", { command: "false" }),
-		end("exit-1", "bash", true, { ...text("failed"), structuredContent: { exit_code: 1 } }),
-		start("exit-0", "bash", { command: "true" }),
-		end("exit-0", "bash", false, { ...text("ok"), structuredContent: { exit_code: 0 }, details: { exitCode: 0 } }),
-		start("alias-mismatch", "bash", { command: "true" }),
-		end("alias-mismatch", "bash", false, { ...text("ok"), structuredContent: { exit_code: 0 }, exitCode: 2 }),
+		pi.toolStart("exit-1", "bash", { command: "false" }),
+		pi.toolEnd("exit-1", "bash", true, { ...pi.textResult("failed"), structuredContent: { exit_code: 1 } }),
+		pi.toolStart("exit-0", "bash", { command: "true" }),
+		pi.toolEnd("exit-0", "bash", false, {
+			...pi.textResult("ok"),
+			structuredContent: { exit_code: 0 },
+			details: { exitCode: 0 },
+		}),
+		pi.toolStart("alias-mismatch", "bash", { command: "true" }),
+		pi.toolEnd("alias-mismatch", "bash", false, {
+			...pi.textResult("ok"),
+			structuredContent: { exit_code: 0 },
+			exitCode: 2,
+		}),
 		reply("done"),
 	]);
 	assert.deepEqual(
@@ -102,16 +109,16 @@ test("ledger: bash exit codes decide the effect; contradictory aliases leave it 
 });
 
 test("ledger: a guard denial marker is retained as a denied owner fact", () => {
-	const fact = events.guardDenialFact("job-1", 1);
-	const foreign = events.guardDenialFact("other-job", 1);
-	const { provenance } = ledgerFor([...events.guardDenial([fact, foreign]), reply("done")]);
+	const fact = pi.guardDenialFact("job-1", 1);
+	const foreign = pi.guardDenialFact("other-job", 1);
+	const { provenance } = ledgerFor([...pi.guardDenial([fact, foreign]), reply("done")]);
 	assert.deepEqual(provenance.stopFacts, [fact]);
 	assert.equal(provenance.toolEffects[0].effect, "denied");
 	assert.equal(provenance.complete, false, "a foreign owner fact marks the ledger incomplete");
 });
 
 test("ledger: auto_retry_start correlates with the requested model's provider error", () => {
-	const retry = events.providerRetry(MODEL, "429 rate_limit_error: too many requests");
+	const retry = pi.providerRetry(MODEL, "429 rate_limit_error: too many requests");
 	const { result, provenance } = ledgerFor(retry, { exit: 1 });
 	assert.deepEqual(provenance.providerRetry, {
 		owner: "pi-runtime",
@@ -136,7 +143,7 @@ test("ledger: auto_retry_start correlates with the requested model's provider er
 	assert.equal(mismatch.provenance.complete, false);
 	assert.equal(infraRetryable(mismatch.result), false);
 
-	const malformed = ledgerFor(events.malformedRetry(MODEL), { exit: 1 });
+	const malformed = ledgerFor(pi.malformedRetry(MODEL), { exit: 1 });
 	assert.equal(malformed.provenance.providerRetry, undefined);
 	assert.equal(malformed.provenance.complete, false);
 });
@@ -168,7 +175,7 @@ test("ledger: with the cost cap off, no cost fact or stop at any cost; time limi
 	const { result, provenance, kills } = ledgerFor(
 		[
 			reply("working", { cost: 1_000_000, stopReason: "toolUse" }),
-			...events.providerRetry(MODEL, "temporary provider failure", { cost: 1_000_000 }),
+			...pi.providerRetry(MODEL, "temporary provider failure", { cost: 1_000_000 }),
 			reply("answer", { cost: 1_000_000 }),
 		],
 		{ budget },
@@ -179,7 +186,7 @@ test("ledger: with the cost cap off, no cost fact or stop at any cost; time limi
 	assert.equal(result.failure, undefined);
 	assert.ok(result.usage.cost.total >= 3_000_000, "the handback still reports cost");
 
-	const late = ledgerFor(events.providerRetry(MODEL, "temporary provider failure", { cost: 1_000_000 }), {
+	const late = ledgerFor(pi.providerRetry(MODEL, "temporary provider failure", { cost: 1_000_000 }), {
 		budget: { ...budget, toolDeadline: Date.now() - 1 },
 		exit: 1,
 	});
@@ -191,7 +198,7 @@ test("ledger: with the cost cap off, no cost fact or stop at any cost; time limi
 });
 
 test("ledger: close flushes an unclosed call as an unknown effect", () => {
-	const { provenance, result } = ledgerFor(events.unfinishedCall(), {
+	const { provenance, result } = ledgerFor(pi.unfinishedCall(), {
 		exit: 1,
 	});
 	assert.equal(provenance.complete, false);
@@ -203,7 +210,7 @@ test("ledger: close flushes an unclosed call as an unknown effect", () => {
 });
 
 test("mergeAttempts keeps every attempt's provenance, usage, and earlier failure", () => {
-	const first = ledgerFor(events.providerRetry(MODEL, "temporary provider failure"), { exit: 1 }).result;
+	const first = ledgerFor(pi.providerRetry(MODEL, "temporary provider failure"), { exit: 1 }).result;
 	const second = ledgerFor([reply("ok")]).result;
 	const merged = mergeAttempts(first, second);
 	assert.equal(merged.output, "ok");

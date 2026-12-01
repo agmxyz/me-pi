@@ -47,7 +47,7 @@ export const toolEnd = (toolCallId: string, toolName: string, isError: boolean, 
 
 export const textResult = (text: string) => ({ content: [{ type: "text", text }] });
 
-export const autoRetryStart = (errorMessage?: string) => ({
+const autoRetryStart = (errorMessage?: string) => ({
 	type: "auto_retry_start",
 	attempt: 1,
 	maxAttempts: 3,
