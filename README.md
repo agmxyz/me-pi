@@ -8,14 +8,14 @@ My [Pi](https://github.com/earendil-works/pi) setup, shared as a reference rathe
 
 | Extension | What it does | Install |
 |---|---|---|
-| [`pi-workers`](packages/pi-workers/README.md) [![npm](https://img.shields.io/npm/v/@agmxyz/pi-workers)](https://www.npmjs.com/package/@agmxyz/pi-workers) | Hands searches, research and reviews to separate read-only workers, so your main session stays focused. [Delegation guide](packages/pi-workers/docs/delegate.md) · [Changelog](packages/pi-workers/CHANGELOG.md) | `pi install npm:@agmxyz/pi-workers` |
+| [`pi-workers`](packages/pi-workers/README.md) [![npm](https://img.shields.io/npm/v/@agmxyz/pi-workers)](https://www.npmjs.com/package/@agmxyz/pi-workers) | Hands searches, research and reviews to read-only workers. [Delegation guide](packages/pi-workers/docs/delegate.md) · [Changelog](packages/pi-workers/CHANGELOG.md) | `pi install npm:@agmxyz/pi-workers` |
 | [`/chief`](docs/extensions.md#chief) | Coordinates repository tasks through headless Pi sessions, tracking runs and their results. | `"extensions/chief.ts"` |
-| [`steps`](docs/extensions.md#steps) | Live checklist below the editor set by the model via a `plan` tool, with elapsed time on the current step and a transcript heading when each step starts. Toggle with `/steps on` and `/steps off`. | `"extensions/steps.ts"` |
-| [`watch`](docs/extensions.md#watch) | Tracks long-running background commands in the footer by polling `ps` (no tokens) and wakes the model once when they finish. | `"extensions/watch.ts"` |
-| [`minimal-footer`](docs/extensions.md#minimal-footer) | One-line footer showing `folder (branch)  ctx%/window (auto)` left, `model • thinking` right, and extension statuses on a second line. | `"extensions/minimal-footer.ts"` |
-| [`autocompact`](docs/extensions.md#autocompact) | Sets Pi's auto-compaction threshold for the current model as a percentage of its context window (`/autocompact 50`, `/autocompact auto`, or `/autocompact` to inspect). | `"extensions/autocompact.ts"` |
-| [`compact-tools`](docs/extensions.md#compact-tools) | Replaces Pi's tool boxes with one-line collapsed rows and a compact live area above the editor, hiding no-op lookups and showing output only on failure (or expanded with `ctrl+o`). | `"extensions/compact-tools.ts"` |
-| [`hide-thinking-label`](docs/extensions.md#hide-thinking-label) | Removes the `Thinking...` label, and the blank lines around it, that Pi shows for a hidden thinking block. | `"extensions/hide-thinking-label.ts"` |
+| [`steps`](docs/extensions.md#steps) | Live checklist of the model's plan below the editor. | `"extensions/steps.ts"` |
+| [`watch`](docs/extensions.md#watch) | Shows background commands in the footer and wakes the model once when they end. | `"extensions/watch.ts"` |
+| [`minimal-footer`](docs/extensions.md#minimal-footer) | One-line footer: folder, branch, context use, model. | `"extensions/minimal-footer.ts"` |
+| [`autocompact`](docs/extensions.md#autocompact) | `/autocompact 50` sets where Pi auto-compacts the current model. | `"extensions/autocompact.ts"` |
+| [`compact-tools`](docs/extensions.md#compact-tools) | One-line rows for tool calls; output shows only on failure. | `"extensions/compact-tools.ts"` |
+| [`hide-thinking-label`](docs/extensions.md#hide-thinking-label) | Removes Pi's `Thinking...` label for hidden thinking. | `"extensions/hide-thinking-label.ts"` |
 
 pi-workers' workers are **not sandboxed**: they run with your OS permissions and can read your project. They never edit it: your session makes every change.
 
