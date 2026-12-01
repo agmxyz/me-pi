@@ -11,6 +11,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { MAX_ROWS } from "./steps.ts";
 
 const FAILED_LINES = 20;
 const FAILED_MIN_LINES = 5;
@@ -246,7 +247,7 @@ function superseded(toolCallId: string): boolean {
 	if (!call || transcript.spoken.has(call.turn)) return false;
 	return call.turn < (transcript.newest.get(call.run) ?? 0);
 }
-const BELOW_TRANSCRIPT = 22;
+const BELOW_TRANSCRIPT = 14 + MAX_ROWS;
 function onScreen(call: Call): boolean {
 	let rows = transcript.textSoFar - call.textAbove + BELOW_TRANSCRIPT;
 	for (const later of transcript.order.slice(call.index)) {
