@@ -4,13 +4,16 @@ Delegate retries an attempt that failed on provider or network trouble, on the s
 
 ## Rules
 
-- Only the explicitly read-only tools are safe to replay. Any other tool call, any stop other than Pi's own retry verdict, or any gap in the event stream keeps the failure.
+- Only the explicitly read-only tools (`READ_ONLY_TOOLS`) are safe to replay. After any other tool call, any stop other than Pi's own retry verdict, or any gap in the event stream, the failure is reported without a retry.
 - Pi's `auto_retry_start` event is the only verdict Pi gives that a provider error is transient, so it is the only one delegate trusts.
 - For a blocked tool call Pi emits `tool_execution_end` but skips `tool_result`, so the worker marks the end event itself for the coordinator to match the denial to the call.
 - Only the latest assistant reply decides the stop reason and the provider error: Pi may retry after a transient error and then answer.
 - A final answer wins over trouble that comes after it, such as a stop or a stray process holding the pipes open.
 - Delegate's own stops (limits, cancellation) are never classed `infra`, whatever the provider said before them. The failure class says nothing about side effects.
-- Rejected: moving a round-2 (rebuttal) run to another pool model when its model is rate-limited. Round 2 asks each worker to keep, revise or retract its own answer, so it reuses that run's model and the failure is reported as that run's.
+
+## Considered options
+
+- **Move a failed run to another pool model**, in round 1 or in the rebuttal round. Rejected: choosing another model after a failure is the coordinator's call, with the user's consent, and a pool is not that consent. A rate limit in round 2 is reported as that run's round-2 failure.
 
 ## Consequences
 

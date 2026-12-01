@@ -6,12 +6,12 @@ A worker reads, answers and stops: it gets no `delegate` tool, so delegation can
 
 - Web tools are opt-in per call: a worker with both local reads and the network could be steered by untrusted content into sending files out.
 - The wrap-up budget sits below the hard limits and blocks tool calls once it is spent, so the model gives a final answer before a hard limit kills it without one.
-- A malformed budget makes the worker throw at start: no worker runs unbounded.
+- `parseBudget` throws on a malformed `ME_PI_BUDGET`, so the worker fails at start: no worker runs unbounded.
 - The prompt goes to the worker on stdin: no argv size limit applies, and a leading `-` or `@` is not parsed as an option.
-- `RECOVERY_POINTER` is an absolute path, because the global policy that points to it is loaded in other repos.
+- `RECOVERY_POINTER` is an absolute path, because the failure handback that carries it reaches coordinators working in other repos, where a relative path would not resolve.
 - `delegate-env` has no dependencies, so `guard` can import it without an import cycle.
 - A worker's guard is always on: the worker inherits its coordinator's environment, and `ME_PI_GUARD=off` there was decided for the coordinator.
 
 ## Consequences
 
-- A worker cannot reach the network or start further workers unless the coordinator's call allows it.
+- A worker never starts further workers, and reaches the network only when the call sets `web: true`.

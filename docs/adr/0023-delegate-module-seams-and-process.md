@@ -1,6 +1,6 @@
 # The process module owns the worker's OS process in its own process group, the attempt ledger interprets its events, and the caller owns timing
 
-`delegate-process` runs the worker and does not interpret its output; `delegate-attempt` turns one attempt's Pi events into a result; the caller owns the timers and the abort signal, so its limits stay the only source of timing. Records are handled synchronously as they arrive, so the ledger can stop a worker on a cost cap without waiting for another event.
+`delegate-process` runs the worker and does not interpret its output; `delegate-attempt`, the attempt ledger, turns one attempt's Pi events into a result; the caller owns the timers and the abort signal, so its limits stay the only source of timing. The ledger handles each event synchronously as it arrives, so it can stop a worker on a cost cap without waiting for the next one.
 
 ## Rules
 

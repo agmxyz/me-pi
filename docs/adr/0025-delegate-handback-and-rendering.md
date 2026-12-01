@@ -1,16 +1,15 @@
 # Handbacks are capped for the main context, background jobs belong to the session that started them, and delegate's TUI is for the user only
 
-A worker's answer is trimmed before it enters the coordinator's context, and the full text is saved to a file: the coordinator delegates to keep a large read out of its context. A background job's answer can only go to the session that started it, so that session's end stops the job. What the TUI draws is never what the model receives.
+A worker's answer is cut to a cap before it enters the coordinator's context, and the full text is saved to a file: the coordinator delegates to keep a large read out of its context. A background job's answer can only go to the session that started it, so that session's end stops the job. What the TUI draws is never what the model receives.
 
 ## Rules
 
 - Pi validates a call's arguments against the schema before `execute` runs, so the removed `implement` role and `check` parameter are rejected in `prepareArguments`, the only place that can still explain the removal.
-- Pi offers no hook before `/reload` or exit, so those end background jobs unasked and their answers are lost; switching or forking the session asks first.
-- That confirm dialog lists "No" first, so a reflexive Enter keeps the jobs.
+- Pi offers no hook before `/reload` or exit, so those end background jobs unasked and their answers are lost. Switching or forking an interactive session asks first, and the dialog lists "No" first, so a reflexive Enter keeps the jobs.
 - Pi reads `cost.total` from any usage it is given, so a result carries usage only when a worker reported some.
 - A line break inside a line has no width but still moves the cursor, so every line is flattened before it is cut to the terminal width.
 - Pi's `Box` keeps its padding on a terminal narrower than that padding, so delegate cuts what the box draws.
-- Sessions saved by older versions must still render, so the renderer accepts handbacks without the fields added since.
+- Sessions saved by older versions must still render, so the renderer accepts handbacks that lack later fields such as the job id and the worker's persona.
 
 ## Consequences
 

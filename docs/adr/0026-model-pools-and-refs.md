@@ -4,9 +4,9 @@ Delegate resolves a model ref to `provider/id` the same way Pi's `--model` does,
 
 ## Rules
 
-- An unknown ref passes through unchanged, because Pi may still accept a custom id or a `:thinking` suffix; an ambiguous ref fails as it would in Pi.
-- The registry's `hasConfiguredAuth` is treated as optional because older Pi lacks it.
-- Validating a model never reads or returns credentials.
+- An unknown ref in `delegate.json` passes through unchanged, because Pi may still accept a custom id or a `:thinking` suffix; an ambiguous ref fails as it would in Pi.
+- `ModelRefRegistry.hasConfiguredAuth` is treated as optional because older Pi lacks it.
+- Validating a model never inspects or returns credential material.
 
 ## Consequences
 
