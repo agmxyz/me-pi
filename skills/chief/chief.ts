@@ -348,6 +348,7 @@ interface Task {
 	updateIntent?: UpdateIntent;
 	forward?: { pr: number; from: string; to: string };
 	updated?: { pr: number; from: string; to: string };
+	lastUpdate?: string;
 	mergeCommit?: string;
 	handMerge?: HandMerge;
 	observedMerge?: HandMerge & { mergeCommit: string };
@@ -685,6 +686,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (intent && e.update !== undefined) {
 				task.forward = { pr: intent.pr, from: intent.head, to: e.to! };
 				task.updated = { pr: intent.pr, from: intent.head, to: e.to! };
+				task.lastUpdate = intent.id;
 			}
 			break;
 		}
@@ -3544,11 +3546,23 @@ function baseTurn(dir: string, base: string, task: string, runner: Runner) {
 				typeof value.task !== "string" ||
 				!("until" in value) ||
 				typeof value.until !== "number" ||
-				!Number.isFinite(value.until)
+				!Number.isFinite(value.until) ||
+				!("kind" in value) ||
+				(value.kind !== "update" && value.kind !== "merge") ||
+				!("intent" in value) ||
+				typeof value.intent !== "string"
 			)
 				throw new Refusal(`base turn for ${base} is invalid; inspect ${path}`);
 			const owner = replay(dir).tasks.get(value.task);
-			const done = owner && (finished(owner) || owner.state === "FAILED" || owner.state === "ASKED(user)");
+			const done =
+				owner &&
+				(finished(owner) ||
+					owner.state === "FAILED" ||
+					owner.state === "ASKED(user)" ||
+					(value.kind === "merge" && owner.mergeIntent?.id !== value.intent) ||
+					(value.kind === "update" &&
+						owner.updateIntent?.id !== value.intent &&
+						owner.lastUpdate !== value.intent));
 			if (!done && runner.now().getTime() < value.until) {
 				if (value.task !== task)
 					throw new Refusal(
@@ -3558,13 +3572,13 @@ function baseTurn(dir: string, base: string, task: string, runner: Runner) {
 			}
 		}
 		return {
-			reserve() {
+			reserve(kind: "update" | "merge", intent: string) {
 				const tmp = join(turns, `${key}.${randomUUID()}.tmp`);
-				writePrivate(tmp, JSON.stringify({ task, until: heldUntil ?? runner.now().getTime() + BASE_TURN_MS }));
+				writePrivate(
+					tmp,
+					JSON.stringify({ task, kind, intent, until: heldUntil ?? runner.now().getTime() + BASE_TURN_MS }),
+				);
 				renameSync(tmp, path);
-			},
-			clear() {
-				rmSync(path, { force: true });
 			},
 			release,
 		};
@@ -3695,20 +3709,17 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				const after = recordUpdate(dir, runner, repo, by, reserved, remote.pr.head);
 				return updateLine(after, gate.pr, remote.pr.head);
 			}
-			if (released) {
-				turn.clear();
-				throw new Refusal(`task ${id} is now REPORTED: ${reserved.detail}`);
-			}
+			if (released) throw new Refusal(`task ${id} is now REPORTED: ${reserved.detail}`);
 			if (updating) {
-				turn.reserve();
-				return updateBranch(dir, runner, repo, by, reserved, forge, turn.clear);
+				turn.reserve("update", reserved.updateIntent!.id);
+				return updateBranch(dir, runner, repo, by, reserved, forge);
 			}
 			if (mismatch)
 				throw new Refusal(
 					`PR #${gate.pr} no longer matches the gated base, head branch or commit; task ${id} is now REPORTED`,
 				);
 			const { id: intentId, pr, head: pinnedHead, method } = reserved.mergeIntent!;
-			turn.reserve();
+			turn.reserve("merge", intentId);
 			let write: "rejected" | undefined;
 			try {
 				write = forge.mergePullRequest!(repo, pr, pinnedHead, method);
@@ -3720,16 +3731,13 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 				const current = commit(dir, runner, by, (tasks) =>
 					tasks.get(id)?.mergeIntent?.id === intentId ? { type: "merge-rejected", task: id, intentId } : undefined,
 				).get(id)!;
-				if (current.state === "REPORTED") {
-					turn.clear();
+				if (current.state === "REPORTED")
 					throw new Refusal(`forge rejected the merge of PR #${pr}; task ${id} is now REPORTED`);
-				}
 			}
 			const observed = taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false })?.pr;
 			const result = recordMerge(dir, runner, repo, by, reserved, observed);
 			if (result.state !== "MERGED")
 				throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
-			turn.clear();
 			automaticCleanup(dir, runner, repo, by, result, observed);
 			const boxless = result.boxlessWords === undefined ? "" : `, without a box, on the user's ${GREEN_ACTION_NAME}`;
 			return `task ${id}: MERGED PR #${gate.pr} at ${result.mergeCommit}${boxless}`;
@@ -3741,15 +3749,7 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 	}
 }
 
-function updateBranch(
-	dir: string,
-	runner: Runner,
-	repo: string,
-	by: Chief,
-	task: Task,
-	forge: Forge,
-	clearTurn: () => void,
-): string {
+function updateBranch(dir: string, runner: Runner, repo: string, by: Chief, task: Task, forge: Forge): string {
 	const { id: intentId, pr, head } = task.updateIntent!;
 	let write: "rejected" | undefined;
 	try {
@@ -3765,10 +3765,7 @@ function updateBranch(
 				? { type: "update-rejected", task: task.id, intentId }
 				: undefined,
 		).get(task.id)!;
-		if (current.state === "REPORTED") {
-			clearTurn();
-			throw new Refusal(`task ${task.id} is now REPORTED: ${current.detail}`);
-		}
+		if (current.state === "REPORTED") throw new Refusal(`task ${task.id} is now REPORTED: ${current.detail}`);
 	}
 	if (!updatedPr(task, observed))
 		throw new Refusal(`PR #${pr} update requested; its new head is not yet seen; update intent pending; see status`);
