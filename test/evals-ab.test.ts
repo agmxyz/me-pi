@@ -192,13 +192,14 @@ test("costMedian leaves out unknown, partial, and non-completed costs instead of
 	assert.deepEqual(costMedian([r("timeout", "unavailable", 0)]), { median: undefined, excluded: 1 });
 });
 
-test("the coordinator command carries no GitHub token, refuses git's ssh transport, and sets no GIT_SSH_COMMAND", () => {
+test("the coordinator command carries no GitHub token, refuses git's ssh transport, sets no GIT_SSH_COMMAND, and ends with --approve", () => {
 	const sandbox = { env: { HOME: "/s/home", PATH: "/usr/bin" } } as unknown as Sandbox;
 	const saved = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
 	Object.assign(process.env, { GH_TOKEN: "x", GITHUB_TOKEN: "y" });
 	try {
 		const cmd = piCommand("/bin/pi", sandbox, coordinatorEnv("/s/status.log", 25), "/s/sessions");
 		assert.deepEqual(cmd.slice(0, 2), ["env", "-i"]);
+		assert.deepEqual(cmd.slice(-4), ["/bin/pi", "--session-dir", "/s/sessions", "--approve"]);
 		assert.equal(
 			cmd.some((a) => /^(GH_TOKEN|GITHUB_TOKEN)=/.test(a)),
 			false,

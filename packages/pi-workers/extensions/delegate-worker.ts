@@ -9,7 +9,7 @@ import {
 	ENV_SKILLS,
 	workerIdentity,
 } from "./delegate-env.ts";
-import { secretPathIn, writeBlockedIn } from "./delegate-fence.ts";
+import { secretPathIn, withholdSecretResults, writeBlockedIn } from "./delegate-fence.ts";
 import {
 	eventRecord,
 	isStopFact,
@@ -266,6 +266,11 @@ export function registerWorker(pi: ExtensionAPI): void {
 		const marker: unknown[] = [...facts];
 		if (Object.hasOwn(details, TOOL_PROVENANCE_DETAIL_KEY)) marker.unshift(undefined);
 		result.details = { ...details, [TOOL_PROVENANCE_DETAIL_KEY]: marker };
+	});
+	pi.on("tool_result", (event, ctx) => {
+		if (event.isError) return undefined;
+		const content = withholdSecretResults(event.toolName, event.input, event.content, ctx.cwd);
+		return content && { content };
 	});
 	pi.on("tool_call", async (event, ctx) => {
 		const recordBlock = (reason: string, cause: StopFact["cause"], resource: StopResource, terminate = false) => {
