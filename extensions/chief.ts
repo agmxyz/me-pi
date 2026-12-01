@@ -253,7 +253,7 @@ export function borderLabel({ name, generation }: Badge, room: number, paint = p
 	for (let max = [...name].length - 1; gap(shown) < 1 && max >= 1; max--) shown = sanitize(name, max);
 	const rest = gap(shown);
 	if (rest < 1) return undefined;
-	return `${paint.border("─ ")}${paint.label(words(shown))}${paint.border(` ${"─".repeat(rest)}─`)}`;
+	return `${paint.border(`─${"─".repeat(rest)} `)}${paint.label(words(shown))}${paint.border(" ─")}`;
 }
 
 export function labelBorder(line: string, badge: Badge, paint = plain): string {
