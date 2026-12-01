@@ -84,17 +84,30 @@ function hasShort(words: string[], letter: string, long?: string): boolean {
 	return words.some((w) => (long !== undefined && w === long) || new RegExp(`^-[A-Za-z]*${letter}[A-Za-z]*$`).test(w));
 }
 
+function hasPrefix(words: string[], long: string, shortest: number): boolean {
+	return words.some((w) => w.length >= shortest && long.startsWith(w));
+}
+
+function forced(words: string[]): boolean {
+	return hasShort(words, "f") || hasPrefix(words, "--force", 3);
+}
+
 function pushRisk(words: string[], currentBranch: () => string | undefined, elsewhere: boolean): string | undefined {
 	if (hasShort(words, "f", "--force") || words.some((w) => w.startsWith("--force-") || /^\+/.test(w)))
 		return "force push";
-	if (words.includes("--all") || words.includes("--mirror")) return "push to main/master";
+	if (words.includes("--all") || hasPrefix(words, "--mirror", 3)) return "push to main/master";
 	const positional = words.filter((w, i) => !w.startsWith("-") && !PUSH_VALUE_OPTIONS.has(words[i - 1]));
 	const hasRepo = words.some((w, i) => w.startsWith("--repo=") || (w === "--repo" && i < words.length - 1));
 	const refspecs = hasRepo ? positional : positional.slice(1);
-	const targets = refspecs.length ? refspecs.map((r) => r.split(":").pop() ?? "") : ["HEAD"];
+	const targets = refspecs.length
+		? refspecs.map((r) => {
+				const target = r.split(":").pop() ?? "";
+				return target === "@" ? "HEAD" : target;
+			})
+		: ["HEAD"];
 	if (elsewhere && targets.includes("HEAD")) return "push after changing directory or branch (target unknown)";
 	const protectedTarget = targets.some((target) => {
-		const branch = target === "HEAD" ? currentBranch() : target.replace(/^refs\/heads\//, "");
+		const branch = target === "HEAD" ? currentBranch() : target.replace(/^(?:refs\/)?heads\//, "");
 		return branch !== undefined && PROTECTED_BRANCHES.has(branch);
 	});
 	return protectedTarget ? "push to main/master" : undefined;
@@ -285,13 +298,30 @@ function gitRisk(
 		case "stash":
 			return words[0] === "drop" || words[0] === "clear" ? `git stash ${words[0]}` : undefined;
 		case "reset":
-			return words.includes("--hard") ? "git reset --hard" : undefined;
+			if (hasPrefix(words, "--hard", 3)) return "git reset --hard";
+			return hasPrefix(words, "--merge", 4) ? "git reset --merge" : undefined;
 		case "clean":
-			return hasShort(words, "f", "--force") && !hasShort(words, "n", "--dry-run") ? "git clean -f" : undefined;
+			return forced(words) && !hasShort(words, "n", "--dry-run") ? "git clean -f" : undefined;
 		case "checkout":
-			return words.includes("--") || words.includes(".") || hasShort(words, "f", "--force")
+			return words.includes("--") ||
+				words.includes(".") ||
+				hasShort(words, "f", "--force") ||
+				hasShort(words, "p") ||
+				hasPrefix(words, "--patch", 6)
 				? "discard changes (git checkout)"
 				: undefined;
+		case "rm":
+			return forced(words) ? "discard changes (git rm -f)" : undefined;
+		case "worktree":
+			return words[0] === "remove" && forced(words) ? "discard changes (git worktree remove -f)" : undefined;
+		case "submodule":
+			return words[0] === "deinit" && hasShort(words, "f", "--force")
+				? "discard changes (git submodule deinit -f)"
+				: undefined;
+		case "read-tree":
+			return hasPrefix(words, "--reset", 5) || hasShort(words, "u") ? "discard changes (git read-tree)" : undefined;
+		case "checkout-index":
+			return forced(words) ? "discard changes (git checkout-index -f)" : undefined;
 		case "restore": {
 			const staged = hasShort(words, "S", "--staged");
 			const worktree = hasShort(words, "W", "--worktree");
