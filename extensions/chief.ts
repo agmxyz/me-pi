@@ -303,9 +303,9 @@ const runOf = (task: StateView["tasks"][number]) => `${task.id} ${task.run}`;
 
 const RECONCILE_MS = 60_000;
 
-export const reconcileInChild = (argv: string[], cwd: string, timeout = RECONCILE_MS) =>
+export const reconcileInChild = (argv: string[], cwd: string, timeout = RECONCILE_MS, signal?: AbortSignal) =>
 	new Promise<Answer>((resolve) => {
-		execFile(process.execPath, [SCRIPT, ...argv], { cwd, timeout }, (error, stdout, stderr) => {
+		execFile(process.execPath, [SCRIPT, ...argv], { cwd, timeout, signal }, (error, stdout, stderr) => {
 			const out = stdout.trim();
 			if (!error) return resolve({ code: 0, out });
 			if (error.code === 1 && out.startsWith("refused: ")) return resolve({ code: 1, out });
@@ -331,11 +331,13 @@ function blocked(path: string, cwd: string, { repo, worktrees, notes }: Held["pl
 export function createChief({
 	call = (argv, cwd, caller) => main(argv, systemRunner, cwd, caller),
 	reconcile = reconcileInChild,
+	runScript = (argv, cwd, signal) => reconcileInChild(argv, cwd, 0, signal),
 	interval = INTERVAL,
 	pid = process.pid,
 }: {
 	call?: (argv: string[], cwd: string, caller?: Caller) => Answer;
 	reconcile?: (argv: string[], cwd: string, timeout?: number) => Promise<Answer>;
+	runScript?: (argv: string[], cwd: string, signal?: AbortSignal) => Promise<Answer>;
 	interval?: number;
 	pid?: number;
 } = {}) {
@@ -494,10 +496,10 @@ export function createChief({
 				description:
 					'Run one command of the chief\'s script as this session, which holds the chief lease: `args` are the command and its options, one word each, such as `["status"]` or `["gate", "<task>", "--review", "<line>"]`. The tool adds the session and generation itself.',
 				parameters: Type.Object({ args: Type.Array(Type.String(), { minItems: 1 }) }),
-				async execute(_id, { args }) {
+				async execute(_id, { args }, signal) {
 					if (!held) throw new Error("this session is not the chief: the user types /chief first");
 					const chief = held;
-					const done = await reconcile([...asChief(chief), ...args], chief.places.repo, 0);
+					const done = await runScript([...asChief(chief), ...args], chief.places.repo, signal);
 					if (done.code !== 0) throw new Error(done.out);
 					return { content: [{ type: "text", text: done.out }], details: undefined };
 				},
@@ -512,7 +514,8 @@ export function createChief({
 						more > 0
 							? [theme.fg("muted", `… ${more} more lines, ${context.keyHint("app.tools.expand", "to expand")}`)]
 							: [];
-					return new Text([...shown.map((line) => theme.fg("toolOutput", line)), ...hint].join("\n"), 0, 0);
+					const color = context.isError ? "error" : "toolOutput";
+					return new Text([...shown.map((line) => theme.fg(color, line)), ...hint].join("\n"), 0, 0);
 				},
 			});
 		};

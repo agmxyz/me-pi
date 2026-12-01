@@ -16,3 +16,4 @@ While a session holds the chief lease, the extension wakes it when a run ends or
 
 - Accepted gap: the user's answer to an approval, sent as a follow-up during a busy turn, is queued by Pi and may be delivered after a takeover to a session that no longer holds the lease. It grants nothing: the script refuses that session's commands by generation.
 - `bash` is not covered by the write block.
+- The `chief` tool returns the script's output, `status` included, to the model, as `bash` did before it; the wake rule above is about the extension's own messages.

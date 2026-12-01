@@ -253,7 +253,8 @@ function session(
 		shutdown: () => fire("session_shutdown", { reason: "quit" }),
 		tool: (toolName: string, path: unknown) => fire("tool_call", { toolName, input: { path, content: "" } }) as any,
 		tools,
-		chiefTool: (args: string[]) => tools.chief.execute("call", { args }, undefined, undefined, ctx),
+		chiefTool: (args: string[], signal?: AbortSignal) =>
+			tools.chief.execute("call", { args }, signal, undefined, ctx),
 		sent,
 		notes,
 		calls,
@@ -3739,6 +3740,35 @@ test("the chief tool runs a script command as the session that holds the lease, 
 	await a.chiefTool(["add", "t", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
 	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: QUEUED/);
 	await assert.rejects(a.chiefTool(["attach", "t"]), /^Error: refused: attach takes no --session/);
+	await assert.rejects(a.chiefTool(["drop", "t"]), /^Error: refused: .*the user types `\/chief drop <task>`/);
+	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: QUEUED/);
+	await a.shutdown();
+});
+
+test("a chief tool call is stopped when its turn is aborted", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const holder = spawn(
+		process.execPath,
+		[
+			"-e",
+			'const lock = new (require("node:sqlite").DatabaseSync)(process.argv[1]); lock.exec("BEGIN IMMEDIATE"); console.log("held"); setInterval(() => {}, 1000);',
+			join(r.state, "lock"),
+		],
+		{ stdio: ["ignore", "pipe", "ignore"] },
+	);
+	try {
+		const ended = once(holder, "close").then(() => Promise.reject(new Error("the lock holder ended early")));
+		await Promise.race([once(holder.stdout, "data"), ended]);
+		const abort = new AbortController();
+		const call = a.chiefTool(["status"], abort.signal);
+		setTimeout(() => abort.abort(), 300);
+		await assert.rejects(call, /abort/i);
+	} finally {
+		holder.kill("SIGKILL");
+	}
 	await a.shutdown();
 });
 
@@ -3799,5 +3829,17 @@ test("the chief tool's output shows its first lines, and all of them expanded", 
 		"… 20 more lines, ctrl+o to expand",
 	]);
 	assert.equal(draw(true).length, 30);
+	const failed = a.tools.chief
+		.renderResult(
+			{ content: [{ type: "text", text: "refused: x" }] },
+			{ expanded: false, isPartial: false },
+			{ fg: (color: string, said: string) => `<${color}>${said}` },
+			{ isError: true, keyHint: () => "" },
+		)
+		.render(40);
+	assert.deepEqual(
+		failed.map((line: string) => line.trimEnd()),
+		["<error>refused: x"],
+	);
 	await a.shutdown();
 });
