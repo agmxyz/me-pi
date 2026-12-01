@@ -186,7 +186,7 @@ const approvalsWaiting = (count: number) =>
 	`${count} ${count === 1 ? "approval" : "approvals"} waiting (${APPROVE_KEY})`;
 
 function stageRow(task: StateView["tasks"][number], pad: number): string {
-	const glyph = task.waitsOnUser || task.request ? "●" : task.finished ? "✓" : "·";
+	const glyph = task.waitsOnUser || task.request ? "●" : "·";
 	const holding = (task.after ?? []).filter((other) => other.holds).map((other) => sanitize(other.id, 40));
 	const state = stateOf(task);
 	const stage = holding.length
@@ -198,16 +198,21 @@ function stageRow(task: StateView["tasks"][number], pad: number): string {
 	return `  ${glyph} ${sanitize(task.id, 40).padEnd(pad)}  ${detail.filter(Boolean).join(" · ")}`;
 }
 
+const pendingApprovals = (tasks: StateView["tasks"]) =>
+	tasks.filter((task) => task.request).sort((a, b) => a.requestOrder! - b.requestOrder!);
+
 function youLine(tasks: StateView["tasks"]): string {
-	const [next, ...more] = tasks.filter((task) => task.request).sort((a, b) => a.requestOrder! - b.requestOrder!);
+	const [next, ...more] = pendingApprovals(tasks);
 	if (next)
 		return `you: approve ${sanitize(next.id, 40)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
 	const waiting = tasks.filter((task) => task.waitsOnUser).map((task) => `${sanitize(task.id, 40)} ${waitText(task)}`);
 	return `you: ${waiting.join(" · ") || "nothing now"}`;
 }
 
-const rank = (task: StateView["tasks"][number]) =>
-	task.waitsOnUser || task.request ? 0 : task.live ? 1 : stateOf(task) === "QUEUED" ? 3 : 2;
+const QUEUED_URGENCY = 3;
+
+const urgency = (task: StateView["tasks"][number]) =>
+	task.waitsOnUser || task.request ? 0 : task.live ? 1 : stateOf(task) === "QUEUED" ? QUEUED_URGENCY : 2;
 
 function tally(tasks: StateView["tasks"]): string {
 	const counts = new Map<string, number>();
@@ -390,8 +395,8 @@ export function createChief({
 
 		const pipelineLines = (now: number, dim: (text: string) => string) => {
 			const done = tasks.filter((task) => task.finished && task.finishedThisGeneration);
-			const open = tasks.filter((task) => !task.finished).sort((a, b) => rank(a) - rank(b));
-			const queued = open.filter((task) => rank(task) === 3);
+			const open = tasks.filter((task) => !task.finished).sort((a, b) => urgency(a) - urgency(b));
+			const queued = open.filter((task) => urgency(task) === QUEUED_URGENCY);
 			const room = Math.max(0, MAX_ROWS - (open.length - queued.length));
 			const cut = queued.length > room ? queued.length - Math.max(0, room - 1) : 0;
 			const kept = open.slice(0, open.length - cut);
@@ -852,9 +857,8 @@ export function createChief({
 		const openOldest = async (dialogs: ExtensionUIContext) => {
 			if (!held) return dialogs.notify("this session is not the chief", "warning");
 			const chief = held;
-			const pending = heldBy(chief)
-				?.tasks.filter((task) => task.request)
-				.sort((a, b) => a.requestOrder! - b.requestOrder!)[0];
+			const view = heldBy(chief);
+			const pending = view && pendingApprovals(view.tasks)[0];
 			if (!pending) return dialogs.notify("no approval request is waiting", "info");
 			return requestBox(chief, pending, dialogs);
 		};

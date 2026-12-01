@@ -2895,6 +2895,30 @@ test("the pipeline orders what waits on the user, then live runs, then reported 
 	await a.shutdown();
 });
 
+test("when live runs and tasks that wait on the user fill the cap, the pipeline still draws every one of them and folds all queued rows", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const live = Array.from({ length: 8 }, (_, i) => `l${i + 1}`);
+	for (const task of live) r.seed(...r.launch(task, join(r.repo, task), task, LIVE));
+	r.seed(
+		...ended(r, "ask", { outcome: "asked" }),
+		{ type: "escalate", task: "ask" },
+		{ type: "task-added", task: "q1", landing: "none" },
+		{ type: "task-added", task: "q2", landing: "none" },
+	);
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	assert.deepEqual(a.widget(), [
+		"chief",
+		"  ● ask  asks you a question",
+		...live.map((task) => `  ⠿ ${task}   run 1 · no tool yet`),
+		"  · 2 more queued",
+		"you: ask asks you a question",
+	]);
+	await a.shutdown();
+});
+
 test("with several approvals waiting, the you line names the oldest with its key and counts the rest", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
