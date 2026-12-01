@@ -21,6 +21,7 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import { notStrictlyInside, realpathOr, writeTarget } from "../packages/pi-workers/extensions/delegate-fence.ts";
 import {
 	GUARD_QUERY_EVENT,
@@ -58,6 +59,7 @@ const FRAME_ROWS = 4;
 const APPROVE_KEY = "ctrl+alt+a";
 const QUIET_MS = 60_000;
 const REDRAW_MS = 120;
+const PREVIEW_LINES = 10;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const USAGE =
@@ -481,7 +483,39 @@ export function createChief({
 		};
 
 		const asChief = ({ session, generation }: Held) => ["--session", session, "--generation", String(generation)];
-		const command = (chief: Held, name: string) => `node ${SCRIPT} ${asChief(chief).join(" ")} ${name}`;
+		let toolRegistered = false;
+
+		const registerTool = () => {
+			if (toolRegistered) return;
+			toolRegistered = true;
+			pi.registerTool({
+				name: KEY,
+				label: "Chief",
+				description:
+					'Run one command of the chief\'s script as this session, which holds the chief lease: `args` are the command and its options, one word each, such as `["status"]` or `["gate", "<task>", "--review", "<line>"]`. The tool adds the session and generation itself.',
+				parameters: Type.Object({ args: Type.Array(Type.String(), { minItems: 1 }) }),
+				async execute(_id, { args }) {
+					if (!held) throw new Error("this session is not the chief: the user types /chief first");
+					const chief = held;
+					const done = await reconcile([...asChief(chief), ...args], chief.places.repo, 0);
+					if (done.code !== 0) throw new Error(done.out);
+					return { content: [{ type: "text", text: done.out }], details: undefined };
+				},
+				renderResult: (result, { expanded }, theme, context) => {
+					const lines = result.content
+						.map((part) => (part.type === "text" ? part.text : ""))
+						.join("\n")
+						.split("\n");
+					const shown = expanded ? lines : lines.slice(0, PREVIEW_LINES);
+					const more = lines.length - shown.length;
+					const hint =
+						more > 0
+							? [theme.fg("muted", `… ${more} more lines, ${context.keyHint("app.tools.expand", "to expand")}`)]
+							: [];
+					return new Text([...shown.map((line) => theme.fg("toolOutput", line)), ...hint].join("\n"), 0, 0);
+				},
+			});
+		};
 
 		const stopTimer = () => {
 			clearInterval(timer);
@@ -740,7 +774,7 @@ export function createChief({
 			);
 			const ci = ciNews(chief, view);
 			if ((news.length === 0 && ci.length === 0) || !chief.isIdle() || chief.unrecorded?.enabled) return;
-			const content = `Read the chief's status: \`${command(chief, "status")}\`. ${USER_APPROVES}.`;
+			const content = `Read the chief's status: call the \`chief\` tool with \`status\`. ${USER_APPROVES}.`;
 			pi.sendMessage({ customType: KEY, content, display: true }, { triggerTurn: true });
 			for (const task of view.tasks) {
 				chief.ended.set(task.id, task.ended);
@@ -763,7 +797,7 @@ export function createChief({
 			if (done.code === 0) return done.out;
 			if (attempt === "again") return undefined;
 			const until = state.enabled
-				? "; until it is, this session runs no bash and takes no /chief answer, so it starts no run unguarded"
+				? "; until it is, this session runs no bash and no chief tool and takes no /chief answer, so it starts no run unguarded"
 				: "";
 			ui?.notify(
 				`chief: guard ${onOff(state)} was not recorded for the runs this session starts, and is tried again${until}: ${done.out}`,
@@ -793,7 +827,7 @@ export function createChief({
 			const content = [
 				`This session is the chief of ${repo} (generation ${chief.generation}).`,
 				`Read ${SKILL} now, before anything else: it is how a chief takes in work, chooses a landing, writes a brief, launches, reviews, gates and merges, and decides when to ask the user.`,
-				`Run the chief's script as \`${command(chief, "<command>")}\`; read \`status\` now, and again when a message wakes you.`,
+				"Run the chief's script through the `chief` tool, with the command and its options as `args`: it adds this session and generation itself; read `status` now, and again when a message wakes you.",
 				model
 					? `\`launch <task> --model <provider/id>\` names the coordinator's model: this session's is \`${model}\`, which a coordinator uses unless the brief or the user names another.`
 					: "`launch <task> --model <provider/id>` names the coordinator's model, and this session has none to give: ask the user which model to pass.",
@@ -967,6 +1001,7 @@ export function createChief({
 				shown = undefined;
 				const guard = guardNow();
 				if (guard) recordGuard(held, guard);
+				registerTool();
 				timer = setInterval(async () => {
 					if (looking) return;
 					looking = true;
@@ -988,10 +1023,10 @@ export function createChief({
 		});
 
 		pi.on("tool_call", (event, ctx) => {
-			if (held?.unrecorded?.enabled && event.toolName === "bash")
+			if (held?.unrecorded?.enabled && (event.toolName === "bash" || event.toolName === KEY))
 				return {
 					block: true,
-					reason: `the chief runs no bash until the lease of ${held.places.repo} records that guard is on in this session: a run started now would be unguarded. It is tried again every ${interval / 1000} seconds; tell the user, who can type /guard on again.`,
+					reason: `the chief runs no bash and no chief tool until the lease of ${held.places.repo} records that guard is on in this session: a run started now would be unguarded. It is tried again every ${interval / 1000} seconds; tell the user, who can type /guard on again.`,
 				};
 			if (!held || (event.toolName !== "edit" && event.toolName !== "write")) return;
 			const path = (event.input as { path?: unknown } | undefined)?.path;

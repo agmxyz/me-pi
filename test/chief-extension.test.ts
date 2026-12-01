@@ -96,6 +96,7 @@ function session(
 ) {
 	const handlers: Record<string, ((event: any, ctx: any) => unknown)[]> = {};
 	const commands: Record<string, { handler: (args: string, ctx: any) => Promise<void> }> = {};
+	const tools: Record<string, any> = {};
 	const shortcuts: Record<string, { handler: (ctx: any) => Promise<void> }> = {};
 	const sent: { message: any; options: any }[] = [];
 	const notes: { text: string; type: string }[] = [];
@@ -140,6 +141,9 @@ function session(
 		},
 		registerCommand: (name: string, options: any) => {
 			commands[name] = options;
+		},
+		registerTool: (definition: any) => {
+			tools[definition.name] = definition;
 		},
 		sendMessage: (message: any, options: any) => {
 			sent.push({ message, options });
@@ -248,6 +252,8 @@ function session(
 		start: () => fire("session_start", { reason: "startup" }),
 		shutdown: () => fire("session_shutdown", { reason: "quit" }),
 		tool: (toolName: string, path: unknown) => fire("tool_call", { toolName, input: { path, content: "" } }) as any,
+		tools,
+		chiefTool: (args: string[]) => tools.chief.execute("call", { args }, undefined, undefined, ctx),
 		sent,
 		notes,
 		calls,
@@ -312,7 +318,11 @@ test("/chief claims the lease for the session, by Pi's process, and tells it how
 	assert.deepEqual(a.notes, [{ text: "chief lease: session a holds generation 1", type: "info" }]);
 	assert.equal(a.sent.length, 1);
 	assert.equal(a.sent[0].options, undefined);
-	assert.match(a.sent[0].message.content, /chief\.ts --session a --generation 1 <command>/);
+	assert.match(
+		a.sent[0].message.content,
+		/^Run the chief's script through the `chief` tool, with the command and its options as `args`: it adds this session and generation itself; read `status` now/m,
+	);
+	assert.doesNotMatch(a.sent[0].message.content, /--session|--generation/);
 	const skill = /^Read (\S+SKILL\.md) now, before anything else/m.exec(a.sent[0].message.content)![1];
 	assert.match(readFileSync(skill, "utf8"), /^name: chief$/m);
 	assert.match(a.sent[0].message.content, /`node \S+chief\.ts attach <task>`, in a terminal of their own/);
@@ -443,11 +453,10 @@ test("when a run ends the chief receives one status wake with request guidance",
 	assert.deepEqual([customType, display], ["chief", true]);
 	assert.match(
 		content,
-		/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box\.$/,
+		/^Read the chief's status: call the `chief` tool with `status`\. Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box\.$/,
 	);
-	assert.doesNotMatch(content.replace(/node \S+chief\.ts/, ""), /\bt\b|launch|FAILED|run 1/);
-	const said = /`node \S+ ([^`]+)`/.exec(content)![1].split(" ");
-	assert.match(script(r.repo, ...said).out, /^t: FAILED\(launch\) \(landing none, run 1\)/);
+	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
+	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: FAILED\(launch\) \(landing none, run 1\)/);
 
 	await tick(t, 5);
 	assert.equal(a.wakes().length, 1);
@@ -854,9 +863,9 @@ for (const ci of ["passed", "failed"]) {
 		assert.deepEqual(wakes[0].options, { triggerTurn: true });
 		assert.match(
 			wakes[0].message.content,
-			/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. Only the user approves/,
+			/^Read the chief's status: call the `chief` tool with `status`\. Only the user approves/,
 		);
-		assert.doesNotMatch(wakes[0].message.content.replace(/node \S+chief\.ts/, ""), /\bt\b|42|passed|failed|2222/);
+		assert.doesNotMatch(wakes[0].message.content, /\bt\b|42|passed|failed|2222/);
 		await a.shutdown();
 	});
 }
@@ -2389,7 +2398,7 @@ test("a chief session that loads no guard records no guard state, and is told so
 	await b.shutdown();
 });
 
-test("a /guard on the lease could not record is tried again at every look, and until it is recorded the chief runs no bash, takes no /chief answer and is not woken", async (t) => {
+test("a /guard on the lease could not record is tried again at every look, and until it is recorded the chief runs no bash and no chief tool, takes no /chief answer and is not woken", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo, { guard: true });
@@ -2404,14 +2413,14 @@ test("a /guard on the lease could not record is tried again at every look, and u
 	assert.equal(leaseOf(r.repo).unguarded, true);
 	assert.equal(a.sent.length, sent, "the session is not told of a state that was not recorded");
 	assert.deepEqual(a.notes.at(-2), {
-		text: "chief: guard on was not recorded for the runs this session starts, and is tried again; until it is, this session runs no bash and takes no /chief answer, so it starts no run unguarded: error: boom",
+		text: "chief: guard on was not recorded for the runs this session starts, and is tried again; until it is, this session runs no bash and no chief tool and takes no /chief answer, so it starts no run unguarded: error: boom",
 		type: "error",
 	});
 	const blocked = await a.tool("bash", undefined);
 	assert.equal(blocked.block, true);
 	assert.match(
 		blocked.reason,
-		/^the chief runs no bash until the lease of .* records that guard is on in this session/,
+		/^the chief runs no bash and no chief tool until the lease of .* records that guard is on in this session/,
 	);
 	const as = ["--session", "a", "--generation", "1"];
 	const tries = () => a.asUser.filter((argv) => argv.at(-2) === "guard" && argv.at(-1) === "on").length;
@@ -2615,7 +2624,7 @@ test("what a stream says goes to the widget only, and the wake stays as it was",
 	assert.equal(a.wakes().length, 1);
 	assert.equal(
 		a.wakes()[0].message.content,
-		`Read the chief's status: \`node ${join(import.meta.dirname, "..", "skills", "chief", "chief.ts")} --session a --generation 1 status\`. Only the user approves a protected action, a merge into a protected base included: file \`request <task> --merge --reason <reason>\` for a gated merge and \`request <task> --action <action> --target <target> --reason <reason>\` for any other, and the user answers in the box.`,
+		"Read the chief's status: call the `chief` tool with `status`. Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box.",
 	);
 	await a.chief("drop zz");
 	await a.shutdown();
@@ -3715,5 +3724,80 @@ test("the widget reads a live run's stream under the state directory the view na
 	r.seed(...r.launch("t", r.repo, "main", LIVE));
 	await tick(t);
 	assert.match(a.widget()![1], /^ {2}⠿ t {2}run 1 · \d+s · read real\.ts$/);
+	await a.shutdown();
+});
+
+test("the chief tool runs a script command as the session that holds the lease, with no session or generation given", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	assert.equal(a.tools.chief, undefined, "a session that is not the chief has no chief tool");
+	await a.chief();
+	assert.deepEqual((await a.chiefTool(["status"])).content, [{ type: "text", text: "no tasks" }]);
+	mkdirSync(r.notes, { recursive: true });
+	writeFileSync(join(r.notes, "brief.md"), "Goal: x\n");
+	await a.chiefTool(["add", "t", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
+	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: QUEUED/);
+	await assert.rejects(a.chiefTool(["attach", "t"]), /^Error: refused: attach takes no --session/);
+	await a.shutdown();
+});
+
+test("the chief tool of a session that lost the lease is refused by the script, and records nothing", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	r.seed({ type: "lease-claimed", session: "b", generation: 2, holder: LIVE, takeover: true });
+	const events = r.events().length;
+	await assert.rejects(
+		a.chiefTool(["status"]),
+		/^Error: refused: session a \(generation 1\) does not hold the chief lease: session b holds it \(generation 2/,
+	);
+	assert.equal(r.events().length, events);
+	await tick(t);
+	await assert.rejects(a.chiefTool(["status"]), /this session is not the chief/);
+	await a.shutdown();
+});
+
+test("the chief tool is blocked, as bash is, while the lease does not record that guard is on", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo, { guard: true });
+	await a.chief();
+	await a.guard("off");
+	assert.equal(await a.tool("chief", undefined), undefined);
+	a.fail = "guard";
+	await a.guard("on");
+	const blocked = await a.tool("chief", undefined);
+	assert.equal(blocked.block, true);
+	assert.match(
+		blocked.reason,
+		/^the chief runs no bash and no chief tool until the lease of .* records that guard is on/,
+	);
+	a.fail = undefined;
+	await tick(t);
+	assert.equal(await a.tool("chief", undefined), undefined);
+	await a.shutdown();
+});
+
+test("the chief tool's output shows its first lines, and all of them expanded", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const text = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
+	const draw = (expanded: boolean) =>
+		a.tools.chief
+			.renderResult({ content: [{ type: "text", text }] }, { expanded, isPartial: false }, PLAIN, {
+				keyHint: (_key: string, words: string) => `ctrl+o ${words}`,
+			})
+			.render(40)
+			.map((line: string) => line.trimEnd());
+	const collapsed = draw(false);
+	assert.deepEqual(collapsed, [
+		...Array.from({ length: 10 }, (_, i) => `line ${i + 1}`),
+		"… 20 more lines, ctrl+o to expand",
+	]);
+	assert.equal(draw(true).length, 30);
 	await a.shutdown();
 });
