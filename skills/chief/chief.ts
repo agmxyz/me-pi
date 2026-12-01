@@ -34,7 +34,6 @@ import {
 	type Forge,
 	ForgeUnavailable,
 	githubForge,
-	githubRepo,
 	MERGE_METHODS,
 	type MergeMethod,
 	type PullRequest,
@@ -2130,7 +2129,7 @@ const LANDING_REQUIRES: Record<Exclude<Landing, "pr">, (task: Task) => string> =
 		`your work is one or more commits on \`${task.branch}\`, the branch of this worktree; both were made for this task, from \`${task.base}\`. Stay on that branch, commit everything you mean to keep, and leave a clean worktree: the task is accepted only with a clean worktree and that branch ahead of its base. Do not merge the branch anywhere, and do not remove the worktree: the branch is kept for a later local merge.`,
 };
 
-const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.exec.bind(runner));
+const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.exec.bind(runner), REMOTE);
 
 function prDelivery(runner: Runner, repo: string, task: Task, cap: number): string[] {
 	const { base, head } = task.pr!;
@@ -3229,7 +3228,7 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	const remote = taskPullRequest(forge, repo, head, { sources: !!rules?.checkSources?.length });
 	const pr = remote?.pr;
 	const origin = originUrl(runner, repo);
-	const github = origin ? githubRepo(origin) : null;
+	const link = remote && readForge(() => forge.pullRequestUrl(repo, remote.number));
 	const defaultBranch = issues.length > 0 ? readForge(() => forge.defaultBranch(repo)) : undefined;
 	const facts: string[] = [];
 	let passed = true;
@@ -3308,7 +3307,7 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 								...(checkFacts.length > 4 ? [`${checkFacts.length - 4} more checks`] : []),
 								`Mergeability: ${remote.pr.mergeable}`,
 								`Files changed: ${remote.pr.files.length}`,
-								`PR: ${github ? `https://github.com/${github}/pull/${remote.number}` : "link unknown"}`,
+								`PR: ${link ?? "link unknown"}`,
 							],
 						}),
 					},
@@ -3340,8 +3339,8 @@ function fastForwardMain(dir: string, runner: Runner, repo: string, by: Chief, b
 			"--no-tags",
 			"--refmap=",
 			"--no-write-fetch-head",
-			"origin",
-			`+refs/heads/${base}:refs/remotes/origin/${base}`,
+			REMOTE,
+			`+refs/heads/${base}:refs/remotes/${REMOTE}/${base}`,
 		],
 		{ cwd: repo, timeout: 30_000 },
 	);
