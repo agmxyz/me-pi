@@ -35,7 +35,7 @@ The footer shows one fragment per watch:
 | Footer | Meaning |
 |---|---|
 | `⏵ sweep 7/24 · last +1 23m · 2h41m` | Running: items done, time since the last item finished, time watched |
-| `⏵ t181 · bash npm run check 2m ago · 25m` | Running with a `stream`: the run's last tool call and how long ago it was first seen. A `?` before the call means a newer one may be unread |
+| `⏵ t181 · bash npm run check 2m ago · 25m` | Running with a `stream`: the run's last tool call and how long ago it was first seen. A `?`, alone or before the call, means a newer call may be unread |
 | `✓ sweep exit 0` | Finished; `✗ sweep exit 1` for a non-zero exit |
 | `✗ sweep died, no exit status` | The pid is gone and there is no exit file |
 | `? sweep unchecked (<reason>)` | `ps` failed, or the progress or stream file cannot be read |
@@ -69,10 +69,10 @@ One-line rows for tool calls while tool output is collapsed, with no background 
 | `✗` | Failed |
 | `?` | Passed, but as a `;` or newline sequence without `set -e`, so an earlier statement may have failed unseen |
 
-- **Output** shows only for a failure: the end of a failed command's output, with its error-like lines in red. `ctrl+o` expands a row to show everything.
-- **While the agent works**, calls show in a three-line area above the editor. When it stops, the area becomes one line that sums up the run: `✗ open: npm run lint · exit 1 · 2 files changed · 6 calls · 1m 12s`.
+- **Output.** Only a failure shows output: the end of a failed command's output, with its error-like lines in red. `ctrl+o` expands a row to show everything.
+- **Live area.** While the agent works, calls show in a three-line area above the editor. When it stops, the area becomes one line that sums up the run: `✗ open: npm run lint · exit 1 · 2 files changed · 6 calls · 1m 12s`.
 - **What folds.** A call known to change nothing (`read`, `rg`, `git log`, a passing `npm test`) keeps no line once another step follows it; those that open a stretch of work become one count (`⋮ 5 calls, nothing changed`). Failures, writes, edits, commands the extension does not know, and a call followed by the model's text keep their line.
-- **A failure that passes later** shrinks to `✗ … · passed later` while it is still on screen.
+- **Passed later.** A failed command that passes later shrinks to `✗ … · passed later` while it is still on screen.
 
 ## `hide-thinking-label`
 

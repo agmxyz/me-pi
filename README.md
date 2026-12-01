@@ -13,7 +13,7 @@ My [Pi](https://github.com/earendil-works/pi) setup, shared as a reference rathe
 | [`steps`](docs/extensions.md#steps) | Live checklist of the model's plan below the editor. | `"extensions/steps.ts"` |
 | [`watch`](docs/extensions.md#watch) | Shows background commands in the footer and wakes the model once when they end. | `"extensions/watch.ts"` |
 | [`minimal-footer`](docs/extensions.md#minimal-footer) | One-line footer: folder, branch, context use, model. | `"extensions/minimal-footer.ts"` |
-| [`autocompact`](docs/extensions.md#autocompact) | `/autocompact 50` sets where Pi auto-compacts the current model. | `"extensions/autocompact.ts"` |
+| [`autocompact`](docs/extensions.md#autocompact) | `/autocompact 50` makes Pi auto-compact the current model at 50% of its context window. | `"extensions/autocompact.ts"` |
 | [`compact-tools`](docs/extensions.md#compact-tools) | One-line rows for tool calls; output shows only on failure. | `"extensions/compact-tools.ts"` |
 | [`hide-thinking-label`](docs/extensions.md#hide-thinking-label) | Removes Pi's `Thinking...` label for hidden thinking. | `"extensions/hide-thinking-label.ts"` |
 

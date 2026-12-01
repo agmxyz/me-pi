@@ -4,7 +4,7 @@ A plan left from an earlier prompt may be finished, stale or unrelated, and the 
 
 ## Rules
 
-- Any new message for the model hides the plan, and the hiding listens to `message_start`: a queued follow-up or a background job's report joins the running loop without a `before_agent_start`.
+- Any new message for the model hides the plan. It is hidden on `message_start`, not `before_agent_start`, because a queued follow-up or a background job's report joins the running loop without the latter.
 - `session_start` resets `running`, because a session switched in the middle of a run sends no `agent_end` for the old one.
 
 ## Consequences

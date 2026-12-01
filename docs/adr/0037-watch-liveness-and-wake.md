@@ -5,7 +5,7 @@
 ## Rules
 
 - A job is identified by its pid and its start time, because the OS reuses pids: a pid with another start time is another process, and the job has ended.
-- "Died" needs two misses in a row. The wrapper writes its exit file after the job exits, so one check can fall between the two and see a gone pid with no exit file.
+- "Died" needs two misses in a row: one miss can be the moment between the job's exit and the wrapper's `echo $? > exit`.
 - `ps` runs with `LC_ALL=C`, because its date output follows the locale (`de_DE` prints `Mi. 25 Nov. …`), and with `TZ=UTC`, so a Pi restored under another time zone reads the same start time instead of taking the job for a reused pid.
 - The start time comes from `ps -o lstart=`: `etimes` does not exist on macOS.
 - The session entry that marks a watch as notified is appended before the wake is sent, so a restore never wakes the model twice.

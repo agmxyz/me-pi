@@ -1,6 +1,6 @@
 # Text read from a Pi JSON event stream is display-only, read from a bounded tail, and sanitised
 
-`extensions/lib/pi-stream.ts` reads the last tool call from a headless Pi run's JSON event stream (`pi -p --mode json > stream.jsonl`). That text was written by another model's run, so its callers (the `watch` footer, the `chief` widget) only show it: it never enters a message or a session entry.
+`extensions/lib/pi-stream.ts` reads the last tool call from a headless Pi run's JSON event stream (`pi -p --mode json > stream.jsonl`). What it returns comes from the stream, so its callers (the `watch` footer, the `chief` widget) only show it: it never enters a message or a session entry.
 
 ## Rules
 
