@@ -220,20 +220,19 @@ export function resolveModelRef(ref: string, registry: ModelRefRegistry): ModelR
 			: available.some((a) => a.provider === m.provider);
 	const lower = text.toLowerCase();
 	const raw = all.filter((m) => m.id.toLowerCase() === lower);
-	let named: CatalogModel | undefined;
-	const slash = text.indexOf("/");
-	if (slash > 0) {
-		const prefix = text.slice(0, slash).trim().toLowerCase();
-		const rest = text
-			.slice(slash + 1)
-			.trim()
-			.toLowerCase();
-		const provider = rest ? all.find((m) => m.provider.toLowerCase() === prefix)?.provider : undefined;
-		if (provider)
-			named =
-				all.find((m) => m.provider === provider && m.id.toLowerCase() === rest) ??
-				raw.find((m) => m.provider === provider);
+	let split: { provider: string; rest: string } | undefined;
+	for (const { provider } of all) {
+		const prefix = provider.trim().toLowerCase();
+		if (!prefix || (split && split.provider.length >= provider.length)) continue;
+		const slash = lower.indexOf("/", prefix.length);
+		if (slash === -1 || lower.slice(0, slash).trim() !== prefix) continue;
+		const rest = lower.slice(slash + 1).trim();
+		if (rest) split = { provider, rest };
 	}
+	const named = split
+		? (all.find((m) => m.provider === split.provider && m.id.toLowerCase() === split.rest) ??
+			raw.find((m) => m.provider === split.provider))
+		: undefined;
 	const others = raw.filter((m) => m !== named);
 	const candidates = named ? [named, ...others] : others;
 	const resolved = (m: CatalogModel): ModelRefResolution => ({
