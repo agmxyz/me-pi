@@ -415,7 +415,7 @@ function linkTarget(path: string): string | undefined {
 }
 
 function npmInstallRisk(command: string, cwd: string): string | undefined {
-	const plain = withoutMessages(command);
+	const plain = withoutMessages(command).replaceAll("\\\n", " ");
 	const leading = LEADING_CD.exec(plain);
 	const rest = leading ? plain.slice(leading[0].length) : plain;
 	const installs = [...rest.matchAll(NPM_INSTALL)];

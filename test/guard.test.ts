@@ -1151,6 +1151,8 @@ test("npm ci and npm install block when node_modules in the command's directory 
 		"cd real && cd ../linked && npm ci",
 		"npm --prefix linked ci",
 		"npm ci -C linked",
+		"npm ci \\\n  --prefix linked",
+		"npm ci && cd linked && npm ci",
 	]) {
 		const outcome = await handler(bashCall(command), { cwd: root, hasUI: false });
 		assert.equal(outcome?.block, true, command);
