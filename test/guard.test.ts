@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -1135,12 +1135,30 @@ test("npm ci and npm install block when node_modules in the command's directory 
 		["rtk npm install", linked],
 		["cd linked && npm ci", root],
 		["cd ./linked && npm install", root],
+		["npm --loglevel silent ci", linked],
 	]) {
 		const outcome = await handler(bashCall(command), { cwd, hasUI: false });
 		assert.equal(outcome?.block, true, command);
 		assert.ok(outcome.reason.includes(`${link} -> ${target}`), `${command}: ${outcome.reason}`);
 	}
+	for (const command of [
+		"cd ~/linked && npm ci",
+		'cd "linked" && npm ci',
+		"git status && cd linked && npm ci",
+		"(cd linked && npm ci)",
+		"cd linked; npm ci",
+		"pushd linked && npm install",
+		"cd real && cd ../linked && npm ci",
+		"npm --prefix linked ci",
+		"npm ci -C linked",
+	]) {
+		const outcome = await handler(bashCall(command), { cwd: root, hasUI: false });
+		assert.equal(outcome?.block, true, command);
+		assert.match(outcome.reason, /npm ci or install after changing directory \(node_modules unknown\)/, command);
+	}
+	writeFileSync(join(real, "package.json"), "{}");
 	for (const [command, cwd] of [
+		["cd package.json && npm ci", real],
 		["npm ci", real],
 		["npm install", real],
 		["npm ci", bare],

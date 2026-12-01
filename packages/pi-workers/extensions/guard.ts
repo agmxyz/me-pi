@@ -399,16 +399,30 @@ export function classify(
 }
 
 const NPM_INSTALL = new RegExp(
-	`${AT_COMMAND}npm(?:\\s+--?[\\w-]+(?:=\\S*)?)*\\s+(?:ci|clean-install|install|i|add)(?![\\w-])`,
+	`${AT_COMMAND}npm(?:\\s+--?[\\w-]+(?:=\\S*|\\s+[^-\\s;&|]\\S*)?)*\\s+(?:ci|clean-install|install|i|add)(?![\\w-])`,
 );
 const LEADING_CD = /^\s*cd\s+([\w./-]+)\s*&&/;
+const NPM_ELSEWHERE = /(?:^|\s)(?:--prefix|-C)(?![\w-])/;
 
-export function npmInstallRisk(command: string, cwd: string): string | undefined {
+function linkTarget(path: string): string | undefined {
+	try {
+		return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? readlinkSync(path) : undefined;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
+		throw error;
+	}
+}
+
+function npmInstallRisk(command: string, cwd: string): string | undefined {
 	const plain = withoutMessages(command);
 	if (!NPM_INSTALL.test(plain)) return undefined;
-	const link = resolve(cwd, LEADING_CD.exec(plain)?.[1] ?? ".", "node_modules");
-	if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
-	return `npm ci or install through a linked node_modules (${link} -> ${readlinkSync(link)})`;
+	const leading = LEADING_CD.exec(plain);
+	const rest = leading ? plain.slice(leading[0].length) : plain;
+	if (CD.test(rest) || NPM_ELSEWHERE.test(rest))
+		return "npm ci or install after changing directory (node_modules unknown)";
+	const link = resolve(cwd, leading?.[1] ?? ".", "node_modules");
+	const target = linkTarget(link);
+	return target === undefined ? undefined : `npm ci or install through a linked node_modules (${link} -> ${target})`;
 }
 
 function branchIn(cwd: string): string | undefined {
