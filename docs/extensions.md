@@ -72,7 +72,7 @@ One-line rows for tool calls while tool output is collapsed, with no background 
 - **Output.** Only a failure shows output: the end of a failed command's output, with its error-like lines in red. `ctrl+o` expands a row to show everything.
 - **Live area.** While the agent works, calls show in a three-line area above the editor. When it stops, the area becomes one line that sums up the run: `✗ open: npm run lint · exit 1 · 2 files changed · 6 calls · 1m 12s`.
 - **What folds.** A call known to change nothing (`read`, `rg`, `git log`, a passing `npm test`) keeps no line once another step follows it; those that open a stretch of work become one count (`⋮ 5 calls, nothing changed`). Failures, writes, edits, commands the extension does not know, and a call followed by the model's text keep their line.
-- **Passed later.** A failed command that passes later shrinks to `✗ … · passed later` while it is still on screen.
+- **Passed later.** A failed call that passes later shrinks to `✗ … · passed later` while it is still on screen.
 
 ## `hide-thinking-label`
 
