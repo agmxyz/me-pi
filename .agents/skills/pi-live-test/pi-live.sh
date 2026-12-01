@@ -97,7 +97,8 @@ editor_holds() {
   shown="$(screen "$1")" || exit 1
   printf '%s\n' "$shown" | EDITOR_TEXT="$2" awk '
     { line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
-    prev ~ /^─/ { held[++borders] = line == ENVIRON["EDITOR_TEXT"] }
+    prev ~ /^─/ { held[borders] = line == ENVIRON["EDITOR_TEXT"] }
+    /^─/ { borders++ }
     { prev = $0 }
     END { exit !held[borders > 1 ? borders - 1 : borders] }'
 }

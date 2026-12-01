@@ -125,7 +125,7 @@ test("start refuses -- without a command", (t) => {
 function editorStub(entersToSubmit: number, read = '[ "$1" = capture-pane ]', enter = "send-keys -t s1 Enter") {
 	return `if ${read}; then
   enters=$(grep -c "${enter}" "$(dirname "$0")/calls.log")
-  echo "────────"; echo " /reload"; echo "────────"
+  echo "────────"; echo " /reload"
   if [ "$enters" -lt ${entersToSubmit} ]; then echo "────────"; echo " /reload  "; else echo "────────"; echo " "; fi
   echo "────────"
   [ "$enters" -lt ${entersToSubmit} ] && echo "  /reload   Reload extensions"
