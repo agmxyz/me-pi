@@ -1363,6 +1363,20 @@ function mend(dir: string): void {
 	if (whole < log.length) truncateSync(path, whole);
 }
 
+const NON_LIFECYCLE_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["type"]>, true> = {
+	"lease-claimed": true,
+	"lease-guard": true,
+	"lease-released": true,
+	"task-added": true,
+	"approval-request": true,
+	"request-resolved": true,
+	approval: true,
+	"approval-withdrawn": true,
+	"merge-when-green-voided": true,
+};
+
+const EVENT_TYPES = new Set([...Object.keys(ACCEPTS), ...Object.keys(NON_LIFECYCLE_EVENTS)]);
+
 function replay(dir: string): Log {
 	const log: Log = { tasks: new Map<string, Task>(), attachedCheckouts: new Set<string>(), requestCount: 0 };
 	const path = join(dir, "events.jsonl");
@@ -1374,6 +1388,7 @@ function replay(dir: string): Log {
 			if (!line.trim()) return;
 			try {
 				const event = JSON.parse(line) as ChiefEvent;
+				if (!EVENT_TYPES.has(event.type)) throw new Error(`unknown event type ${JSON.stringify(event.type)}`);
 				applyEvent(log, event);
 				if (event.type === "attach") log.attachedCheckouts.add(log.tasks.get(event.task)!.checkout!);
 			} catch (error) {
