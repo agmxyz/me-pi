@@ -13,7 +13,7 @@ Delegated workers run with role-scoped read tools, no `delegate` tool, and a fix
 
 ### Tools and prompt
 
-- Workers never get the `delegate` tool, so delegation cannot nest; the worker side registers only the wrap-up budget, the secret-path block, and the output-directory write block (`registerWorker`, default export of `delegate.ts`).
+- Workers never get the `delegate` tool, so delegation cannot nest; the worker side registers only the wrap-up budget, the secret-path block and search-result filter, and the output-directory write block (`registerWorker`, default export of `delegate.ts`).
 - `WEB_TOOLS`: only a call that sets `web: true` gets the network.
 - `LOCAL_TOOLS`: `Skill` comes from `extensions/skill.ts` and web tools from pi-web-access; Pi ignores tool names that are not installed.
 - `/delegate status` reports missing `Skill` and web tools, since without them workers lose skills or the web.
