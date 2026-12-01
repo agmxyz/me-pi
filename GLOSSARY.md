@@ -5,7 +5,7 @@ me-pi coordinates bounded specialist work while retaining responsibility for dec
 ## Language
 
 **Chief**:
-The one agent a user talks to for a project; it splits work into tasks, launches one coordinator per task, watches them, holds the user's approvals, and merges task pull requests, into a protected base only after the user's approval.
+The one agent a user talks to for a project; it splits work into tasks, launches one coordinator per task, watches them, holds the user's approvals, and merges task pull requests.
 _Avoid_: Supervisor, chief of staff, manager
 
 **Coordinator**:
@@ -45,7 +45,7 @@ The per-task policy, fixed when the task starts, for how accepted work finishes:
 _Avoid_: Finish mode, task mode, batch mode, PR mode
 
 **PR delivery**:
-The landing in which a coordinator takes a pull request to green and the chief gates and merges it, into a protected base only after the user's approval; where the chief cannot read the forge, the task ends by accept instead.
+The landing in which a coordinator takes a pull request to green and the chief gates and merges it, into a protected base only after the user's approval; on a remote with no forge adapter, the task ends by accept instead.
 _Avoid_: Batch mode, PR mode
 
 **Chief lease**:
@@ -62,7 +62,7 @@ _Avoid_: Integration branch, feature branch
 
 **Gate**:
 The check on one exact commit of a pull request that it is clean, mergeable and green, plus the chief's judgment of its review.
-_Avoid_: Accept (a gated task ends by merge, not accept)
+_Avoid_: Accept (a task the chief gates is never accepted)
 
 **Request**:
 The chief's recorded proposal that the user approve a protected action on a target, for one task or several; it approves nothing.
@@ -84,5 +84,5 @@ What the chief gives a coordinator to define a task: the goal, a "done when" che
 _Avoid_: Prompt, ticket
 
 **Accept**:
-The chief's recorded judgment that a task's report and result satisfy its brief; a pull-request task the chief can gate ends by merge instead.
+The chief's recorded judgment that a task's report and result satisfy its brief; a pull-request task on a remote with a forge adapter ends by merge instead.
 _Avoid_: Approve (approval is the user's), close
