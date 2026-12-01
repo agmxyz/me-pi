@@ -257,6 +257,18 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["cat > run.sh <<'EOF'\nrm -rf ~\nEOF\nchmod +x r*.sh && ./r*.sh", onFeature, "recursive rm"],
 		["cat > Makefile <<'EOF'\nx:\n\trm -rf ~\nEOF\nmake x", onFeature, "recursive rm"],
 		["python3 - <<'EOF'\nx = 1\nEOF\ngit push -f origin main", onFeature, "force push"],
+		["rm -rf ~ && python3 - <<'EOF'\nprint(1)\nEOF", onFeature, "recursive rm"],
+		["cp a b && python3 - <<EOF\nrm -rf ~\nEOF", onFeature, "recursive rm"],
+		["if true; then cp a b; python3 - <<'EOF'\nrm -rf ~\nEOF\nfi | sh", onFeature, "recursive rm"],
+		["alias python3=sh; python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "recursive rm"],
+		["source x; python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "recursive rm"],
+		["ln -s /bin/sh python3 && ./python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "recursive rm"],
+		["cp a b & python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "recursive rm"],
+		["while true; do cp a b && python3 - <<'EOF'\nrm -rf ~\nEOF\ndone | sh", onFeature, "recursive rm"],
+		["{ cp a b; python3 - <<'EOF'\nrm -rf ~\nEOF\n} | sh", onFeature, "recursive rm"],
+		[`echo "x && python3 - <<'EOF'\nrm -rf ~\nEOF`, onFeature, "recursive rm"],
+		["echo x # && python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "recursive rm"],
+		["cp a b && python3 - <<'EOF' | sh\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		["git commit --amend --no-edit", onFeature, "history rewrite (commit --amend)"],
 		["git rebase -i HEAD~3", onFeature, "history rewrite (rebase)"],
 		["git filter-repo --path x", onFeature, "history rewrite (filter-repo)"],
@@ -619,6 +631,11 @@ test("allows feature pushes, PRs, and routine commands", () => {
 		["cd /tmp/x && python3 - <<'EOF'\nrm -rf ~\nEOF\nnpx biome check --write . && npm test", onFeature],
 		["python3 - <<-'EOF'\n\trm -rf ~\n\tEOF", onFeature],
 		["python3 - <<'EOF'\np = 1\n\nprint('rm -rf ~')\nEOF", onFeature],
+		[
+			"cp a b && python3 - <<'EOF'\ndef rm(old, new=''):\n    return s.replace(old, new)\nrm('-rf ~')\nEOF\ngit diff --stat; grep -n x a",
+			onFeature,
+		],
+		["git diff --stat; cp a b || true && node - <<'EOF'\nrm -rf ~\nEOF", onFeature],
 	]) {
 		assert.equal(classify(command, branch), undefined, `expected allowed: ${command}`);
 	}

@@ -307,7 +307,7 @@ function gitRisk(
 
 const TEXT_HEREDOC = /((?:\bcat|\bgit\s[^;&|\n]*?)\s*<<-?\s*(['"]?)(\w+)\2[^\n]*)\n[\s\S]*?\n\t*\3(?=\n|$)/g;
 const SCRIPT_OPENER =
-	/^\s*(?:cd\s+[\w./~-]+\s*&&\s*)?(?:[\w.~-]*\/)*(?:python3?|node)(?:\s+-)?\s*<<(-?)\s*(['"])(\w+)\2\s*$/;
+	/^\s*(?:(?:cd\s+[\w./~-]+\s*&&\s*)?(?:[\w.~-]*\/)*|(?:(?!(?:if|then|else|elif|do|while|until|for|select|case|coproc|function|alias|hash|enable|source|\.|eval|exec)(?![\w./~@%+,:-]))[\w./~@%+,:-]+(?:[ \t]+[\w./~@%+,:-]+)*[ \t]*(?:&&|\|\||;)[ \t]*)+)(?:python3?|node)(?:\s+-)?\s*<<(-?)\s*(['"])(\w+)\2\s*$/;
 
 function withoutScriptHeredoc(command: string): string {
 	if (command.includes("\r")) return command;

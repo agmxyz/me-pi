@@ -85,7 +85,7 @@ Guard is the only rule for local git and rm safety. It is a pattern match, not a
 ### Heredocs
 
 - `TEXT_HEREDOC`: a heredoc read by `cat` or `git` is text; a heredoc fed to a shell is still scanned.
-- `SCRIPT_OPENER`/`withoutScriptHeredoc`: only a `python3`/`node` heredoc that is alone on the first line (optionally after `cd <dir> &&`) has its body dropped, since it sits in no quote or other heredoc and its output goes to no pipe, file or substitution; the body ends where bash ends it, and a carriage return or unterminated body fails closed.
+- `SCRIPT_OPENER`/`withoutScriptHeredoc`: only a `python3`/`node` heredoc that opens on the first line has its body dropped, alone or after `cd <dir> &&`, or as bare `python3`/`node` after plain commands joined by `&&`, `||` or `;` (still scanned, and none of them a compound-command keyword or one that can change what the interpreter name runs, such as `alias` or `source`), since it sits in no quote or other heredoc and its output goes to no pipe, file or substitution; the body ends where bash ends it, and a carriage return or unterminated body fails closed.
 - A quoted heredoc that opens a python/node program is program text: shell words in its strings are not commands; an unquoted or escaped-delimiter heredoc stays scanned.
 - Only an opening program heredoc counts: not one inside quotes or another heredoc, piped on to a shell, or written to a file that is later run.
 - A heredoc body ends where bash ends it (exact delimiter line), and the rest of the command must not run the output or the written file.
