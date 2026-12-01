@@ -1,25 +1,24 @@
 # Optional full rig setup
 
-This is the author's personal setup, and it runs this checkout's working tree. For delegation only, install the package instead: `pi install npm:@agmxyz/pi-workers`.
+`./install.sh` installs the author's personal rig for every Pi session and project on this machine. For delegation only, install the package instead: `pi install npm:@agmxyz/pi-workers` ([pi-workers](../packages/pi-workers/README.md)).
 
-`./install.sh` adopts the author's full me-pi rig across all Pi sessions. A package-only install ([pi-workers](../packages/pi-workers/README.md)) needs none of it: it loads the extensions declared in `package.json`, and `pi.skills: []` intentionally keeps the package's conventional skill source directory out of package discovery.
+Before you run it:
 
-Run `./install.sh` only from the live checkout's main session, never a worktree, temp clone, or worker. If you previously installed `npm:@agmxyz/pi-workers` or `git:github.com/agmxyz/me-pi`, remove that package with `pi remove` before installing this local checkout, to avoid loading the extensions twice. The script requires `pi` on `PATH` and changes personal Pi resources that apply across sessions and projects:
+- Read `GLOBAL_AGENTS.md` and `install.sh`: the first becomes the policy of every Pi session.
+- Put `pi` on `PATH`; the script stops without it.
+- Run it from the live checkout's main session, never from a worktree, temp clone, or worker: it registers the path of the checkout it runs in.
+- Remove earlier installs, or their extensions load twice: `pi remove` an installed `npm:@agmxyz/pi-workers` or `git:github.com/agmxyz/me-pi`, and delete copies of the rig's extensions (the `pi.extensions` list in `package.json`) from `~/.pi/agent/extensions/`. A leftover `steps.ts` or `watch.ts` registers the `plan` or `watch` tool a second time.
 
-- Links this checkout's `GLOBAL_AGENTS.md` to `~/.pi/agent/AGENTS.md` only when that destination is absent; every Pi session that reads it then uses this policy. An existing file or different link is left unchanged and causes the installer to report an error.
-- Links the repo-owned `implement-me-pi` and `ticket-readiness` skill directories under `~/.pi/agent/skills/`, and removes a dangling link there to a repo skill that has been retired (a real directory, or a link whose target exists, is left alone and reported). Pi discovers these user-level skills from any target project; no per-project copies are needed. Package discovery stays gated with `pi.skills: []`; the skills are exposed only through these user-level links. The repo-only `pi-live-test` and `delete-comment` live in `.agents/skills/` and are not linked: Pi loads them only in sessions started inside this checkout, after you grant project trust.
-- Preflights the literal repository skill destination paths under `~/.pi/agent/skills/<name>` and `~/.agents/skills/<name>` before setup mutation and leaves existing entries unchanged. It does not scan every discovered directory for duplicate `name` frontmatter in `SKILL.md`, so its preflight is not proof of unique discovery: a renamed pilot under a discovered root such as `~/.agents/skills/` can still collide in Pi's loader. The installer does not migrate a personal copy. For an adopter with a personal pilot, obtain explicit approval before preserving the complete pilot outside all applicable discovery roots and aliases, without a link back, then verify unique discovery through Pi's real loader from each intended project before activation.
-- Registers the checkout's root package in Pi and removes a prior `extensions/` package registration when Pi lists that local source, avoiding duplicate extension loading. The root package also loads the rig's `steps.ts` checklist, `watch.ts`, `minimal-footer.ts`, `autocompact.ts`, `compact-tools.ts`, and `hide-thinking-label.ts`; remove any copies of them from `~/.pi/agent/extensions/`, or the `plan` and `watch` tools register twice.
-- Installs the unpinned npm package `pi-web-access`, which supplies the web tools used when a delegate call sets `web: true`.
-- Does not install Claude Code auth extensions or modify existing Anthropic auth package registrations.
-- Copies Pi's `interactive-shell.ts` and `handoff.ts` examples into `~/.pi/agent/extensions/` if absent. Existing copies are not overwritten; differing copies are reported.
-- Runs `rtk init --global --agent pi` if `rtk` is available.
+What it changes:
 
-Review `GLOBAL_AGENTS.md` and the install script before choosing this setup. Restart Pi or run `/reload` after a successful install to discover the skills. For model pools, worker operation, and recovery, see the [delegate guide](../packages/pi-workers/docs/delegate.md).
+- Links `GLOBAL_AGENTS.md` to `~/.pi/agent/AGENTS.md`. If another file or link is there, it stops with an error and changes nothing.
+- Links the `implement-me-pi` and `ticket-readiness` skills under `~/.pi/agent/skills/`, so every project sees them. If either name is taken there by anything but a link to this checkout's skill, or exists under `~/.agents/skills/`, it stops with an error and changes nothing. The repo-only skills in `.agents/skills/` are not linked: Pi loads them only in sessions started inside this checkout, after you grant project trust.
+- Registers this checkout as a Pi package by its local path. Pi then runs whichever branch and working tree are checked out here; after a `git pull` or branch switch, `/reload` picks up the change.
+- Installs the unpinned npm package `pi-web-access`, which supplies the web tools a delegate call uses when it sets `web: true`.
+- Copies Pi's `interactive-shell.ts` and `handoff.ts` examples into `~/.pi/agent/extensions/` if absent; an existing copy is never overwritten.
+- Runs `rtk init --global --agent pi` if `rtk` is on `PATH`.
 
-An install from before `implement-spec-me-pi` was retired leaves its link at `~/.pi/agent/skills/implement-spec-me-pi`, now dangling; remove it with `rm`.
-
-Pi loads this checkout as a local path, so it runs whichever branch and working tree are checked out here; after a `git pull` or branch switch, `/reload` picks up the change.
+For model pools, worker operation, and recovery, see the [delegate guide](../packages/pi-workers/docs/delegate.md).
 
 ## After install
 
@@ -68,7 +67,6 @@ To inspect or continue an idle coordinator, run `node /path/to/me-pi/skills/chie
 ```sh
 rm ~/.pi/agent/AGENTS.md                     # only if it links to this checkout's GLOBAL_AGENTS.md
 rm ~/.pi/agent/skills/implement-me-pi ~/.pi/agent/skills/ticket-readiness
-rm ~/.pi/agent/skills/pi-live-test ~/.pi/agent/skills/implement-spec-me-pi   # left by older installs, if present
 pi remove /path/to/me-pi                     # this checkout
 pi remove npm:pi-web-access                  # unless you use it elsewhere
 rm ~/.pi/agent/extensions/interactive-shell.ts ~/.pi/agent/extensions/handoff.ts   # if unedited
