@@ -47,9 +47,42 @@ export function secretPathIn(toolName: string, input: unknown, cwd: string): str
 	const glob = toolName === "grep" ? fields.glob : toolName === "find" ? fields.pattern : undefined;
 	if (typeof glob === "string" && SECRET_GLOB.test(glob)) return glob;
 	if (typeof fields.path !== "string" || !fields.path.trim()) return undefined;
-	const given = fields.path.trim().replace(/^@/, "");
-	const absolute = resolve(cwd, expandHome(given));
+	const absolute = absoluteFrom(fields.path, cwd);
 	return [absolute, ...resolvedForms(absolute)].find(isSecretPath);
+}
+
+const absoluteFrom = (path: string, cwd: string) => resolve(cwd, expandHome(path.trim().replace(/^@/, "")));
+
+const GREP_LINE = /^(.*?)(?::\d+: |-\d+- )/;
+
+export function withholdSecretResults<Part extends { type: string; text?: string }>(
+	toolName: string,
+	input: unknown,
+	content: Part[],
+	cwd: string,
+): Part[] | undefined {
+	if (!["grep", "find", "ls"].includes(toolName)) return undefined;
+	const path = (input as { path?: unknown } | undefined)?.path;
+	const root = absoluteFrom(typeof path === "string" && path.trim() ? path : ".", cwd);
+	const roots = [root, ...resolvedForms(root)];
+	const resultPath = (line: string) => (toolName === "grep" ? GREP_LINE.exec(line)?.[1] : line);
+	const isSecretLine = (line: string) => {
+		const found = resultPath(line);
+		return Boolean(found) && roots.some((r) => isSecretPath(resolve(r, found as string)));
+	};
+	let withheld = 0;
+	const filtered = content.map((part) => {
+		if (part.type !== "text" || typeof part.text !== "string") return part;
+		const lines = part.text.split("\n");
+		const kept = lines.filter((line) => !isSecretLine(line));
+		withheld += lines.length - kept.length;
+		return { ...part, text: kept.join("\n") };
+	});
+	if (!withheld) return undefined;
+	const note = `[${withheld} result${withheld === 1 ? "" : "s"} withheld as possible secrets]`;
+	const last = filtered.findLastIndex((part) => part.type === "text");
+	filtered[last] = { ...filtered[last], text: `${filtered[last].text}\n${note}` };
+	return filtered;
 }
 
 const MAX_LINK_HOPS = 40;

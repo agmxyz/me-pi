@@ -101,6 +101,7 @@ test("registers delegate in the main session; workers get only the secret-path b
 		"message_end",
 		"tool_call",
 		"tool_execution_end",
+		"tool_result",
 	]);
 });
 
@@ -165,7 +166,6 @@ test("Pi blocked calls are reported on tool_execution_end, not tool_result", asy
 			effect: "denied",
 		},
 	]);
-	assert.equal(handlers.tool_result, undefined);
 });
 
 test("Pi transports delegate-worker wrap-up denials on tool_execution_end", async (t) => {
@@ -263,6 +263,49 @@ test("workers cannot name secret paths in read, grep, find, or ls", async (t) =>
 	const blocked = await hook({ toolName: "read", input: { path: "~/.ssh/id_rsa" } }, { cwd: dir });
 	assert.match(blocked.reason, /\.ssh\/id_rsa may hold secrets; delegated workers cannot read it/);
 	assert.equal(await hook({ toolName: "read", input: { path: "notes.txt" } }, { cwd: dir }), undefined);
+});
+
+test("workers do not see secret paths in grep, find, or ls results over a parent directory", async (t) => {
+	const dir = mkdtempSync(join(TEST_HOME, "search-"));
+	writeFileSync(join(dir, ".env"), "TOKEN=x");
+	writeFileSync(join(dir, "notes.txt"), "TOKEN");
+	mkdirSync(join(dir, "certs"));
+	mkdirSync(join(TEST_HOME, ".ssh"), { recursive: true });
+	const hook = setup(t, { env: { ME_PI_RUN: "1" } }).handlers.tool_result;
+	const { createLsToolDefinition } = await import("@earendil-works/pi-coding-agent");
+	const listed = await createLsToolDefinition(dir).execute("ls", {}, undefined, undefined, { cwd: dir });
+	const ctx = { cwd: dir };
+	const result = (toolName, input, text) =>
+		hook({ type: "tool_result", toolName, input, content: [{ type: "text", text }], isError: false }, ctx);
+	assert.deepEqual((await hook({ toolName: "ls", input: {}, content: listed.content, isError: false }, ctx)).content, [
+		{ type: "text", text: "certs/\nnotes.txt\n[1 result withheld as possible secrets]" },
+	]);
+	assert.deepEqual(
+		(
+			await result(
+				"grep",
+				{ pattern: "TOKEN", path: "." },
+				"notes.txt:1: TOKEN\n.env:1: TOKEN=x\ncerts/server.pem-1- TOKEN\nsub/.env.example:2: TOKEN=",
+			)
+		).content,
+		[
+			{
+				type: "text",
+				text: "notes.txt:1: TOKEN\nsub/.env.example:2: TOKEN=\n[2 results withheld as possible secrets]",
+			},
+		],
+	);
+	assert.deepEqual(
+		(await result("find", { pattern: "*", path: "~" }, ".ssh/\n.ssh/config\nnotes.txt\n\n[2 results limit reached]"))
+			.content,
+		[{ type: "text", text: "notes.txt\n\n[2 results limit reached]\n[2 results withheld as possible secrets]" }],
+	);
+	assert.equal(await result("grep", { pattern: "TOKEN" }, "notes.txt:1: TOKEN"), undefined);
+	assert.equal(await result("read", { path: "notes.txt" }, ".env:1: TOKEN"), undefined);
+	assert.equal(
+		await hook({ toolName: "ls", input: {}, content: [{ type: "text", text: ".env" }], isError: true }, ctx),
+		undefined,
+	);
 });
 
 test("workers get a wrap-up budget: scout tool calls, 80% of the time limit and cost cap", async (t) => {
