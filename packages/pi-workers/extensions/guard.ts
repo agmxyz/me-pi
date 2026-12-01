@@ -308,16 +308,16 @@ function gitRisk(
 const TEXT_HEREDOC = /((?:\bcat|\bgit\s[^;&|\n]*?)\s*<<-?\s*(['"]?)(\w+)\2[^\n]*)\n[\s\S]*?\n\t*\3(?=\n|$)/g;
 const PLAIN_WORD = String.raw`[\w./~@%+,:-]+`;
 const SCRIPT_OPENER = new RegExp(
-	String.raw`^\s*((?:${PLAIN_WORD}(?:[ \t]+${PLAIN_WORD})*[ \t]*(?:&&|\|\||;)[ \t]*)*)(?:[\w.~-]*\/)*(?:python3?|node)(?:\s+-)?\s*<<(-?)\s*(['"])(\w+)\3\s*$`,
+	String.raw`^\s*(?:(?:cd\s+[\w./~-]+\s*&&\s*)?(?:[\w.~-]*\/)*|((?:${PLAIN_WORD}(?:[ \t]+${PLAIN_WORD})*[ \t]*(?:&&|\|\||;)[ \t]*)+))(?:python3?|node)(?:\s+-)?\s*<<(-?)\s*(['"])(\w+)\3\s*$`,
 );
 const PREFIX_MAY_REBIND_SCRIPT =
-	/(?:^|[\s;&|/])(?:python3?|node|alias|hash|builtin|command|enable|function|source|eval|exec|if|then|else|elif|do|while|until|for|select|case|coproc)(?![\w./~@%+,:-])|(?:^|[;&|])[ \t]*\.[ \t]/;
+	/(?:^|[\s;&|/,:])(?:python3?|node|alias|hash|builtin|command|enable|function|source|eval|exec|printf|read|readarray|mapfile|declare|typeset|export|local|readonly|getopts|let|if|then|else|elif|do|while|until|for|select|case|coproc)(?![\w.-])|(?:^|[;&|])[ \t]*\.[ \t]|\s(?:-\w*[bBS]|--(?:b|su))/;
 
 function withoutScriptHeredoc(command: string): string {
 	if (command.includes("\r")) return command;
 	const lines = command.split("\n");
 	const opener = SCRIPT_OPENER.exec(lines[0]);
-	if (!opener || PREFIX_MAY_REBIND_SCRIPT.test(opener[1])) return command;
+	if (!opener || PREFIX_MAY_REBIND_SCRIPT.test(opener[1] ?? "")) return command;
 	const [, , dash, , word] = opener;
 	const end = lines.findIndex((line, i) => i > 0 && (dash ? line.replace(/^\t+/, "") : line) === word);
 	return end < 0 ? command : [lines[0], ...lines.slice(end + 1)].join("\n");

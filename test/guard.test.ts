@@ -494,6 +494,11 @@ test("must-ask regressions: past bypasses still ask", () => {
 		["builtin hash -p /bin/sh python3; python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
 		["command hash -p /bin/sh node && node - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
 		["cp /bin/sh ~/.local/bin/python3 && python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["pax -rw -s ,/bin/sh,python3, /bin/sh . && ./python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["printf -v PATH %s /tmp/e && python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["git checkout x && ./tools/python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["install -b -B e /bin/sh /usr/local/bin/nod && node - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["cp --suffix n3 /bin/sh pytho && python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
 	]) {
 		for (const historyRewrites of [false, true])
 			assert.ok(
