@@ -232,6 +232,7 @@ test("workers cannot name secret paths in read, grep, find, or ls", async (t) =>
 		["read", { path: ".ENV" }],
 		["read", { path: ".envrc" }],
 		["read", { path: "~/.SSH/id_rsa" }],
+		["read", { path: `file://${home}/.aws/credentials` }],
 		["read", { path: "sub/.npmrc" }],
 		["read", { path: "../.git-credentials" }],
 		["read", { path: "certs/server.pem" }],
