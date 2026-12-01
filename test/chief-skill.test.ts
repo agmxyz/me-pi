@@ -264,7 +264,11 @@ test("the chief skill: gate and merge cover review at the gate, conflicts as a r
 	);
 	assert.match(
 		merging,
-		/\*\*Protected base\*\* \(the default branch, a PR-only branch, a branch whose rules cannot be read\): unless `status` shows a merge-when-green approval in force or requested for the task, file `request <task> --merge --reason <reason>` as soon as the task is gated/,
+		/\*\*Protected base\*\* \(the default branch, a PR-only branch, a branch whose rules cannot be read\): follow `status`\. When its next step for the gated task is `merge <task>`, call it: it merges only on the user's approval of the gated commit or a merge-when-green approval in force; without one it refuses, names the request route and merges nothing/,
+	);
+	assert.match(
+		merging,
+		/On that refusal file `request <task> --merge --reason <reason>` and tell the user an approval waits in the box; while `status` says `approve in the box`, wait, and once they approve the exact commit there, call `merge <task>`\. If the gate changes, get a new gate and follow `status` again; a manual approval never unlocks a protected merge/,
 	);
 	assert.match(
 		merging,

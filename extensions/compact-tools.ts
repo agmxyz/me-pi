@@ -636,6 +636,25 @@ function lineRange(args: any): string {
 }
 
 const SUMMARIES: Record<string, Summarize> = {
+	codemode(_args, result, theme, context) {
+		const output = outputLines(result);
+		const marker = output.lastIndexOf("Script error:");
+		const reason = context.isError ? (marker >= 0 ? output[marker + 1] : output[0]) : undefined;
+		const calls = Array.isArray(result?.details?.calls) ? result.details.calls : [];
+		const failures = calls.filter((call: any) => call?.status === "error").length;
+		return {
+			head: `${title(theme, "codemode")}${reason ? theme.fg("error", `: ${reason.trim()}`) : ""}`,
+			meta: failures ? [theme.fg("warning", plural(failures, "nested failure"))] : [],
+		};
+	},
+	chief(args, result, theme, context) {
+		const words = Array.isArray(args?.args) ? args.args.filter((word: unknown) => typeof word === "string") : [];
+		const command = words.map((word: string) => printable(word).replace(/\n/g, " ")).join(" ");
+		const reason = context.isError ? outputLines(result)[0]?.trim() : undefined;
+		return {
+			head: `${title(theme, "chief")}${command ? ` ${command}` : ""}${reason ? theme.fg("error", `: ${reason}`) : ""}`,
+		};
+	},
 	bash(args, result, theme, context) {
 		const whole = String(args?.command ?? "...");
 		let command = whole.trim();
@@ -944,7 +963,7 @@ function compactRenderers(
 					);
 				return framed ? piShell(full, theme, context, "bottom") : cut(full);
 			}
-			if (state.piResult && (options.isPartial || !summarize)) {
+			if (state.piResult && (!summarize || (options.isPartial && toolName !== "codemode" && toolName !== "chief"))) {
 				const partial = indented(state.piResult, state, theme, context);
 				const hidden = () =>
 					held(context.args, state, theme, context) || (summarize !== undefined && overtaken(context.toolCallId));
