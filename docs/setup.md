@@ -40,12 +40,14 @@ The user may create `<repo>.worktrees/.chief/config.json`; the chief never write
 - `answerCap` (default `3`): how many coordinator questions the chief may answer itself on one task before the next goes to you.
 - `setupCommand`: an optional shell command run in each new task worktree with `CHIEF_MAIN_CHECKOUT` set to the main checkout's path. It inherits the chief process's environment and runs outside guard, so configure only commands you trust. It must be safe to run twice: a failed or dirty setup retains the worktree and branch for a retry.
 - `titlePattern`: an optional JavaScript regular expression (without delimiters or flags) that PR titles must match; omit it to skip the title check.
+- `contractNotes`: an optional list of one-line notes, printed in order at the end of every contract's Rules. They add repo-specific precautions, apply with guard off too, and grant no approval.
 - `taskMergeMethod` (default `squash`) and `specMergeMethod` (default `merge`, for a PR whose head is another PR task's base): each accepts `merge`, `squash` or `rebase`.
 
 For this repo, to share the main checkout's dependencies without installing in each worktree, use this config (do not commit it):
 
 ```json
-{"setupCommand":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules","titlePattern":"^(feat|fix|docs|refactor|test|chore|build|ci|perf|style|revert)\\([^)]+\\): .+$"}
+{"setupCommand":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules","titlePattern":"^(feat|fix|docs|refactor|test|chore|build|ci|perf|style|revert)\\([^)]+\\): .+$",
+"contractNotes":["Treat a linked `node_modules` as read-only: writes reach the main checkout. Report BLOCKED with any missing dependency.","For implementation, read and follow `skills/implement-me-pi/SKILL.md`; the `Skill` tool refuses it.","Reviewers: `claude-code/claude-opus-5-5` at medium only; list \"no cross-family reviewer\" under Not verified.","Run tests with `node --test --test-timeout=60000`; stop a run that hangs past it and count the failures already printed.","If only the widget elapsed-time assertion differs by one second, rerun the check once and report both results."]}
 ```
 
 This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
