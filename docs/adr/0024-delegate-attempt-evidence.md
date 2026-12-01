@@ -13,7 +13,7 @@ Delegate retries an attempt that failed on provider or network trouble, on the s
 
 ## Considered options
 
-- **Move a failed run to another pool model**, in round 1 or in the rebuttal round. Rejected: choosing another model after a failure is the coordinator's call, with the user's consent, and a pool is not that consent. A rate limit in round 2 is reported as that run's round-2 failure.
+- **Move a failed run to another pool model**, in round 1 or in the rebuttal round. Rejected: choosing another model after a failure is the coordinator's call, with the user's consent, and a pool is not that consent. Round 2 also asks each worker to keep, revise or retract its own answer, so it must reuse the model that gave it; a rate limit there is reported as the failing run's round-2 failure.
 
 ## Consequences
 

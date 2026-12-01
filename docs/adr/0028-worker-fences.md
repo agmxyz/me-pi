@@ -1,4 +1,4 @@
-# Worker path fences judge paths by where they really point, refuse forms they could resolve differently from Pi, and yield to a wrap-up budget checked first
+# Worker path fences judge paths by where they really point, the write fence refuses forms it could resolve differently from Pi, and both yield to a wrap-up budget checked first
 
 A worker must not read secrets or write outside its output directory. Both fences judge a path by where it really points.
 

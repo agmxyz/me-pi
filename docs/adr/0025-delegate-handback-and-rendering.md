@@ -5,7 +5,7 @@ A worker's answer is cut to a cap before it enters the coordinator's context, an
 ## Rules
 
 - Pi validates a call's arguments against the schema before `execute` runs, so the removed `implement` role and `check` parameter are rejected in `prepareArguments`, the only place that can still explain the removal.
-- Pi offers no hook before `/reload` or exit, so those end background jobs unasked and their answers are lost. Switching or forking an interactive session asks first, and the dialog lists "No" first, so a reflexive Enter keeps the jobs.
+- Pi offers no hook before `/reload` or exit, so those end background jobs unasked and their answers are lost. Switching or forking an interactive session asks first while background jobs run, and the dialog lists "No" first, so a reflexive Enter keeps the jobs.
 - Pi reads `cost.total` from any usage it is given, so a result carries usage only when a worker reported some.
 - A line break inside a line has no width but still moves the cursor, so every line is flattened before it is cut to the terminal width.
 - Pi's `Box` keeps its padding on a terminal narrower than that padding, so delegate cuts what the box draws.
