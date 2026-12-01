@@ -499,6 +499,16 @@ test("resolveModelRef agrees with the installed Pi's resolveCliModel on exact re
 		[GLM, [ZAI, OR], ["openrouter"]],
 		[GLM, [ZAI, OR, NV], ["openrouter"]],
 		[GLM, [ZAI, OR, NV], []],
+		[GLM, [ZAI, OR, NV], ["openrouter", "nvidia"]],
+		["z-ai/glm", [["z-ai", "z-ai/glm"]], []],
+		[
+			"gateway/v1/claude-haiku-5-5",
+			[
+				["gateway", "v1/claude-haiku-5-5"],
+				["gateway/v1", "claude-haiku-5-5"],
+			],
+			[],
+		],
 		["gateway/v1/claude-haiku-5-5", [["gateway/v1", "claude-haiku-5-5"], HAIKU_MODEL], ["anthropic"]],
 		["anthropic/nope", [HAIKU_MODEL], ["anthropic"]],
 		["nope", [HAIKU_MODEL], ["anthropic"]],
@@ -508,28 +518,32 @@ test("resolveModelRef agrees with the installed Pi's resolveCliModel on exact re
 	for (const [ref, catalog, authenticated] of cases) {
 		const models = catalog.map(([provider, id]) => ({ provider, id, name: id }));
 		const usable = (provider: string) => authenticated.includes(provider);
-		const ours = resolveModelRef(ref, {
+		const delegateResult = resolveModelRef(ref, {
 			getAll: () => models,
 			getAvailable: () => [],
 			hasConfiguredAuth: (model) => usable(model.provider),
 		});
-		const pi = resolveCliModel({
+		const piResult = resolveCliModel({
 			cliModel: ref,
 			modelRuntime: { getModels: () => models, hasConfiguredAuth: usable } as any,
 		});
-		const ambiguous = pi.error?.match(/is ambiguous across providers: (.*?)\. /)?.[1];
-		const theirs =
-			pi.model && !pi.warning
-				? `${pi.model.provider}/${pi.model.id}`
+		const ambiguous = piResult.error?.match(/is ambiguous across providers: (.*?)\. /)?.[1];
+		const piOutcome =
+			piResult.model && !piResult.warning
+				? `${piResult.model.provider}/${piResult.model.id}`
 				: ambiguous
 					? ambiguous.split(", ")
 					: "unknown";
-		const mine =
-			ours.status === "resolved"
-				? ours.model
-				: ours.status === "ambiguous"
-					? [...ours.candidates].sort((a, b) => a.localeCompare(b))
+		const delegateOutcome =
+			delegateResult.status === "resolved"
+				? delegateResult.model
+				: delegateResult.status === "ambiguous"
+					? [...delegateResult.candidates].sort((a, b) => a.localeCompare(b))
 					: "unknown";
-		assert.deepEqual(mine, theirs, `${ref} in ${JSON.stringify(catalog)} with auth ${JSON.stringify(authenticated)}`);
+		assert.deepEqual(
+			delegateOutcome,
+			piOutcome,
+			`${ref} in ${JSON.stringify(catalog)} with auth ${JSON.stringify(authenticated)}`,
+		);
 	}
 });
