@@ -42,7 +42,7 @@ Optional model pools live at `~/.pi/agent/delegate.json` (set `ME_PI_DELEGATE_CO
 }
 ```
 
-Edit the file yourself, then `/reload`. `/delegate models` shows the config path; `/delegate status` shows what each pool ref resolves to, whether it is usable, and missing tools.
+Edit the file yourself, then `/reload`. `/delegate models` prints a config to paste into that path, with the session model first in each pool and the other logged-in models listed as candidates; `/delegate status` shows what each pool ref resolves to, whether it is usable, and missing tools.
 
 - **Pools.** `scout` serves scouts; `worker` serves `general`. The first entry is the role's default model. Later entries are not a failover sequence: they only set the thinking level for a run that names that model. The coordinator is not told the pool, so a later entry runs only when you ask for it by name, for example "review this with Sonnet".
 - **Model refs.** A ref is `provider/id` or, as with Pi's `--model`, a bare model id when exactly one logged-in provider offers it (for example `z-ai/glm-5.3-flash` resolves to `openrouter/z-ai/glm-5.3-flash`). An ambiguous ref fails the call; a ref Pi's catalog does not match is passed to Pi unchanged.

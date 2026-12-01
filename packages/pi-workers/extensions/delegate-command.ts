@@ -115,13 +115,33 @@ export function statusLines(pi: ExtensionAPI, ctx: ExtensionCommandContext, deps
 	return lines;
 }
 
-function manualModelsMessage(deps: CommandDeps): string {
-	return `Edit ${deps.configPath()} to set ordered models and per-model thinking, then run /reload.`;
+function modelsMessage(ctx: ExtensionCommandContext, deps: CommandDeps): string {
+	if (!isModelRefRegistry(ctx.modelRegistry)) throw new Error("Cannot list models: Pi's model registry lacks lookup.");
+	if (!ctx.thinkingLevel) throw new Error("Cannot print a config: the session's thinking level is unknown.");
+	const available = ctx.modelRegistry.getAvailable().map((m) => `${m.provider}/${m.id}`);
+	const session = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+	const first = session && available.includes(session) ? session : undefined;
+	const config: ModelSet = {
+		version: 3,
+		scout: { models: first ? [{ model: first, thinking: "low" }] : [] },
+		worker: { models: first ? [{ model: first, thinking: ctx.thinkingLevel }] : [] },
+	};
+	const candidates = available.filter((model) => model !== first);
+	return [
+		`Paste this into ${deps.configPath()}, keeping any other keys already there, then run /reload. Nothing is written for you.`,
+		first
+			? `Each pool starts with the session model, ${first}.`
+			: "The session has no available model, so the pools are empty and workers use the session model.",
+		candidates.length
+			? `Other available models to add as entries: ${candidates.join(", ")}.`
+			: "No other available models.",
+		JSON.stringify(config, null, 2),
+	].join("\n");
 }
 
 export function registerDelegateCommand(pi: ExtensionAPI, deps: CommandDeps): void {
 	pi.registerCommand("delegate", {
-		description: "Delegate workers: status (default), models to show the manual config path, or cancel <id>",
+		description: "Delegate workers: status (default), models to print a config to paste, or cancel <id>",
 		getArgumentCompletions: (prefix) =>
 			SUBCOMMANDS.filter((s) => s.startsWith(prefix.trim())).map((s) => ({ value: s, label: s })),
 		handler: async (args, ctx) => {
@@ -131,7 +151,7 @@ export function registerDelegateCommand(pi: ExtensionAPI, deps: CommandDeps): vo
 				return ctx.ui.notify(deps.cancel(id), "info");
 			}
 			if (sub === "status") return ctx.ui.notify(statusLines(pi, ctx, deps).join("\n"), "info");
-			if (sub === "models") return ctx.ui.notify(manualModelsMessage(deps), "info");
+			if (sub === "models") return ctx.ui.notify(modelsMessage(ctx, deps), "info");
 			throw new Error(`Unknown /delegate subcommand "${sub}". Use: ${SUBCOMMANDS.join(", ")}.`);
 		},
 	});
