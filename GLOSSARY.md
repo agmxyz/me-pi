@@ -84,5 +84,5 @@ What the chief gives a coordinator to define a task: the goal, a "done when" che
 _Avoid_: Prompt, ticket
 
 **Accept**:
-The chief's recorded judgment that a task's report and result satisfy its brief; a pull-request task on a remote with a forge adapter ends by merge instead.
+The chief's recorded judgment that a task's report and result satisfy its brief; a pull-request task on a remote with a forge adapter is gated and merged, never accepted.
 _Avoid_: Approve (approval is the user's), close
