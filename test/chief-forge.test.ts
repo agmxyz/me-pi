@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { githubForge } from "../skills/chief/forge.ts";
 
@@ -374,4 +376,36 @@ test("GitHub brings a branch up to date by merging its base in, pinned to the ex
 	assert.equal(forge.updateBranch!("/repo", 42, "abc"), "rejected");
 	reply = { code: 124, stdout: "", stderr: "timed out" };
 	assert.throws(() => forge.updateBranch!("/repo", 42, "abc"), { message: "timed out" });
+});
+
+test("chief names GitHub only through the githubForge adapter", () => {
+	const source = readFileSync(join(import.meta.dirname, "../skills/chief/chief.ts"), "utf8");
+	const lines = source.split("\n").filter((line) => /github/i.test(line));
+	assert.ok(lines.length > 0);
+	for (const line of lines) assert.doesNotMatch(line.replaceAll("githubForge", ""), /github/i);
+});
+
+test("GitHub links a pull request on the forge's remote and none for another host", () => {
+	const urls: Record<string, string> = {
+		"remote.origin.url": "git@github.com:agmxyz/me-pi.git\n",
+		"remote.upstream.url": "https://gitlab.com/team/repo.git\n",
+	};
+	const exec = (cmd: string, args: string[]) => {
+		assert.deepEqual([cmd, ...args.slice(0, 2)], ["git", "config", "--get"]);
+		return { code: 0, stdout: urls[args[2]], stderr: "" };
+	};
+	assert.equal(githubForge(exec).pullRequestUrl("/repo", 42), "https://github.com/agmxyz/me-pi/pull/42");
+	assert.equal(githubForge(exec, "upstream").pullRequestUrl("/repo", 42), null);
+});
+
+test("GitHub finds a pull request on the forge's remote", () => {
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git") {
+			assert.deepEqual(args, ["config", "--get", "remote.upstream.url"]);
+			return { code: 0, stdout: "git@github.com:owner/repo.git\n", stderr: "" };
+		}
+		assert.equal(args[3], "github.com/owner/repo");
+		return ok([{ number: 5, state: "OPEN", isCrossRepository: false }]);
+	}, "upstream");
+	assert.equal(forge.findPullRequest("/repo", "task"), 5);
 });

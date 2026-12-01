@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
@@ -96,6 +97,7 @@ function session(
 ) {
 	const handlers: Record<string, ((event: any, ctx: any) => unknown)[]> = {};
 	const commands: Record<string, { handler: (args: string, ctx: any) => Promise<void> }> = {};
+	const tools: Record<string, any> = {};
 	const shortcuts: Record<string, { handler: (ctx: any) => Promise<void> }> = {};
 	const sent: { message: any; options: any }[] = [];
 	const notes: { text: string; type: string }[] = [];
@@ -140,6 +142,9 @@ function session(
 		},
 		registerCommand: (name: string, options: any) => {
 			commands[name] = options;
+		},
+		registerTool: (definition: any) => {
+			tools[definition.name] = definition;
 		},
 		sendMessage: (message: any, options: any) => {
 			sent.push({ message, options });
@@ -248,6 +253,9 @@ function session(
 		start: () => fire("session_start", { reason: "startup" }),
 		shutdown: () => fire("session_shutdown", { reason: "quit" }),
 		tool: (toolName: string, path: unknown) => fire("tool_call", { toolName, input: { path, content: "" } }) as any,
+		tools,
+		chiefTool: (args: string[], signal?: AbortSignal) =>
+			tools.chief.execute("call", { args }, signal, undefined, ctx),
 		sent,
 		notes,
 		calls,
@@ -312,7 +320,11 @@ test("/chief claims the lease for the session, by Pi's process, and tells it how
 	assert.deepEqual(a.notes, [{ text: "chief lease: session a holds generation 1", type: "info" }]);
 	assert.equal(a.sent.length, 1);
 	assert.equal(a.sent[0].options, undefined);
-	assert.match(a.sent[0].message.content, /chief\.ts --session a --generation 1 <command>/);
+	assert.match(
+		a.sent[0].message.content,
+		/^Run the chief's script through the `chief` tool, with the command and its options as `args`: it adds this session and generation itself; read `status --short` now/m,
+	);
+	assert.doesNotMatch(a.sent[0].message.content, /--session|--generation/);
 	const skill = /^Read (\S+SKILL\.md) now, before anything else/m.exec(a.sent[0].message.content)![1];
 	assert.match(readFileSync(skill, "utf8"), /^name: chief$/m);
 	assert.match(a.sent[0].message.content, /`node \S+chief\.ts attach <task>`, in a terminal of their own/);
@@ -425,7 +437,7 @@ test("the chief's lease is released when its session ends, and a lease left by a
 	await b.shutdown();
 });
 
-test("when a run ends the chief receives one status wake with request guidance", async (t) => {
+test("when a run ends the chief receives one short status wake", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -441,13 +453,9 @@ test("when a run ends the chief receives one status wake with request guidance",
 	assert.deepEqual(wakes[0].options, { triggerTurn: true });
 	const { content, customType, display } = wakes[0].message;
 	assert.deepEqual([customType, display], ["chief", true]);
-	assert.match(
-		content,
-		/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box\.$/,
-	);
-	assert.doesNotMatch(content.replace(/node \S+chief\.ts/, ""), /\bt\b|launch|FAILED|run 1/);
-	const said = /`node \S+ ([^`]+)`/.exec(content)![1].split(" ");
-	assert.match(script(r.repo, ...said).out, /^t: FAILED\(launch\) \(landing none, run 1\)/);
+	assert.equal(content, "chief: status changed — call the `chief` tool with `status --short`.");
+	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
+	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: FAILED\(launch\) \(landing none, run 1\)/);
 
 	await tick(t, 5);
 	assert.equal(a.wakes().length, 1);
@@ -475,7 +483,7 @@ test("a run that ended before /chief wakes nobody, and one past its deadline wak
 	await a.chief();
 	await tick(t, 3);
 	assert.deepEqual(a.wakes(), [], "what was so at the claim is not news: the new chief is told to read status");
-	assert.match(a.sent[0].message.content, /read `status` now/);
+	assert.match(a.sent[0].message.content, /read `status --short` now/);
 
 	const at = r.seedAt(89, ...r.launch("late", r.worktree, "wt", LIVE));
 	await tick(t);
@@ -487,7 +495,7 @@ test("a run that ended before /chief wakes nobody, and one past its deadline wak
 	assert.equal(state().overdue, true);
 	await tick(t, 3);
 	assert.equal(a.wakes().length, 1, "one wake for the run, however long it stays overdue");
-	assert.match(a.wakes()[0].message.content, /^Read the chief's status: /);
+	assert.equal(a.wakes()[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
 	await a.shutdown();
 });
 
@@ -852,11 +860,8 @@ for (const ci of ["passed", "failed"]) {
 		const wakes = a.wakes();
 		assert.equal(wakes.length, 1);
 		assert.deepEqual(wakes[0].options, { triggerTurn: true });
-		assert.match(
-			wakes[0].message.content,
-			/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. Only the user approves/,
-		);
-		assert.doesNotMatch(wakes[0].message.content.replace(/node \S+chief\.ts/, ""), /\bt\b|42|passed|failed|2222/);
+		assert.equal(wakes[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
+		assert.doesNotMatch(wakes[0].message.content, /\bt\b|42|passed|failed|2222/);
 		await a.shutdown();
 	});
 }
@@ -1540,7 +1545,7 @@ test("multiple waiting requests notify once each and never open a box", async (t
 		);
 	await tick(t, 4);
 	assert.equal(a.boxes.length, 0);
-	assert.match(a.status()!, /^🐙 chief · 2 approvals waiting \(ctrl\+alt\+a\) · /);
+	assert.match(a.status()!, /^👨‍🍳 chief · 2 approvals waiting \(ctrl\+alt\+a\) · /);
 	assert.equal(a.notes.filter((note) => note.text.includes("requests approval")).length, 2);
 	await a.shutdown();
 });
@@ -2389,7 +2394,7 @@ test("a chief session that loads no guard records no guard state, and is told so
 	await b.shutdown();
 });
 
-test("a /guard on the lease could not record is tried again at every look, and until it is recorded the chief runs no bash, takes no /chief answer and is not woken", async (t) => {
+test("a /guard on the lease could not record is tried again at every look, and until it is recorded the chief runs no bash and no chief tool, takes no /chief answer and is not woken", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo, { guard: true });
@@ -2404,14 +2409,14 @@ test("a /guard on the lease could not record is tried again at every look, and u
 	assert.equal(leaseOf(r.repo).unguarded, true);
 	assert.equal(a.sent.length, sent, "the session is not told of a state that was not recorded");
 	assert.deepEqual(a.notes.at(-2), {
-		text: "chief: guard on was not recorded for the runs this session starts, and is tried again; until it is, this session runs no bash and takes no /chief answer, so it starts no run unguarded: error: boom",
+		text: "chief: guard on was not recorded for the runs this session starts, and is tried again; until it is, this session runs no bash and no chief tool and takes no /chief answer, so it starts no run unguarded: error: boom",
 		type: "error",
 	});
 	const blocked = await a.tool("bash", undefined);
 	assert.equal(blocked.block, true);
 	assert.match(
 		blocked.reason,
-		/^the chief runs no bash until the lease of .* records that guard is on in this session/,
+		/^the chief runs no bash and no chief tool until the lease of .* records that guard is on in this session/,
 	);
 	const as = ["--session", "a", "--generation", "1"];
 	const tries = () => a.asUser.filter((argv) => argv.at(-2) === "guard" && argv.at(-1) === "on").length;
@@ -2613,10 +2618,7 @@ test("what a stream says goes to the widget only, and the wake stays as it was",
 	r.seed({ type: "launch-failed", task: "t", run: 1, detail: "x" });
 	await tick(t);
 	assert.equal(a.wakes().length, 1);
-	assert.equal(
-		a.wakes()[0].message.content,
-		`Read the chief's status: \`node ${join(import.meta.dirname, "..", "skills", "chief", "chief.ts")} --session a --generation 1 status\`. Only the user approves a protected action, a merge into a protected base included: file \`request <task> --merge --reason <reason>\` for a gated merge and \`request <task> --action <action> --target <target> --reason <reason>\` for any other, and the user answers in the box.`,
-	);
+	assert.equal(a.wakes()[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
 	await a.chief("drop zz");
 	await a.shutdown();
 	const said = JSON.stringify([a.sent, a.notes, a.entries]);
@@ -2991,7 +2993,7 @@ test("a quiet row, one whose stream cannot be read and one whose call is unknown
 	assert.equal(activityRow(task, stale, 120), "⠙ t  run 1 · ? read x.ts");
 });
 
-test("while it holds the lease, the editor's top border names the chief, its repo and generation, in green, and the footer counts the tasks", async (t) => {
+test("while it holds the lease, the editor's top border names the chief, its repo and generation, in neon green, and the footer counts the tasks under a chef", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -3002,16 +3004,19 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 
 	await a.chief();
 	const lines = a.drawEditor(60)!;
-	assert.equal(lines[0], `─ 🐙 chief · repo · gen 1 ${"─".repeat(34)}`);
+	assert.equal(stripVTControlCharacters(lines[0]), `${"─".repeat(37)} chief · repo · gen 1 ─`);
 	assert.equal(visibleWidth(lines[0]), 60);
 	assert.equal(lines.at(-1), "─".repeat(60), "only the top border is drawn over");
 	const editor = a.makeEditor();
 	assert.equal(editor.embedWorkingStatus, true);
 	editor.setWorkingStatusIndicator({ renderInBorder: () => "⠏ Working", renderSpinnerInBorder: () => "⠏" });
-	assert.equal(editor.render(60)[0], `── ⠏ Working ── 🐙 chief · repo · gen 1 ${"─".repeat(20)}`);
+	assert.equal(
+		stripVTControlCharacters(editor.render(60)[0]),
+		`── ⠏ Working ${"─".repeat(24)} chief · repo · gen 1 ─`,
+	);
 	editor.setWorkingStatusIndicator(undefined);
 	assert.equal(editor.render(60)[0], lines[0]);
-	assert.equal(a.status(), "🐙 chief · nothing unfinished");
+	assert.equal(a.status(), "👨‍🍳 chief · nothing unfinished");
 
 	r.seed(...r.launch("alpha", r.repo, "main", LIVE), ...r.launch("beta", r.worktree, "wt", LIVE));
 	r.seed({ type: "run-started", task: "alpha", run: 1, wrapper: LIVE, pi: LIVE });
@@ -3019,13 +3024,22 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	r.seed({ type: "task-added", task: "q", landing: "none" });
 	await tick(t);
 	assert.equal(a.drawEditor(60)![0], lines[0], "the border shows no counts: the footer does");
-	assert.equal(a.status(), "🐙 chief · 2 running · 1 queued");
+	assert.equal(a.status(), "👨‍🍳 chief · 2 running · 1 queued");
 	r.seed({ type: "cancel", task: "beta" });
 	await tick(t);
-	assert.equal(a.status(), "🐙 chief · 1 running · 1 stopping · 1 queued");
+	assert.equal(a.status(), "👨‍🍳 chief · 1 running · 1 stopping · 1 queued");
 
 	a.colors = true;
-	assert.equal(a.drawEditor(40)![0], `─<success> 🐙 chief · repo · gen 1 </>${"─".repeat(14)}`);
+	const painted = a.drawEditor(40)![0];
+	assert.equal(painted, `${"─".repeat(17)} \x1b[38;2;57;255;20mchief · repo · gen 1\x1b[39m ─`);
+	assert.equal(visibleWidth(painted), 40);
+	assert.equal(
+		visibleWidth(a.status()!),
+		2 + visibleWidth(" chief · 1 running · 1 stopping · 1 queued"),
+		"the chef is two columns wide",
+	);
+	assert.equal(visibleWidth("\u{1F468}\u200D\u{1F373}"), 2);
+	assert.ok(a.status()!.startsWith("\u{1F468}\u200D\u{1F373} chief · "), "a man cook, no skin tone");
 	await a.shutdown();
 });
 
@@ -3070,7 +3084,7 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 	await tick(t);
 	assert.equal(
 		a.status(),
-		"🐙 chief · 1 approval waiting (ctrl+alt+a) · 1 running · 1 waiting on you · 1 reported · 1 failed · 1 queued",
+		"👨‍🍳 chief · 1 approval waiting (ctrl+alt+a) · 1 running · 1 waiting on you · 1 reported · 1 failed · 1 queued",
 	);
 	assert.deepEqual(a.widget()!.slice(1), [
 		"  ● rep   reported · approval waiting (ctrl+alt+a)",
@@ -3082,7 +3096,7 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 	]);
 	a.colors = true;
 	await tick(t);
-	assert.match(a.status()!, /^🐙 chief · <warning>\*\*1 approval waiting \(ctrl\+alt\+a\)\*\*<\/> · 1 running · /);
+	assert.match(a.status()!, /^👨‍🍳 chief · <warning>\*\*1 approval waiting \(ctrl\+alt\+a\)\*\*<\/> · 1 running · /);
 	await a.shutdown();
 
 	const b = session("b", r.repo);
@@ -3099,7 +3113,7 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 		{ type: "drop", task: "live" },
 	);
 	await b.chief();
-	assert.equal(b.status(), "🐙 chief · nothing unfinished");
+	assert.equal(b.status(), "👨‍🍳 chief · nothing unfinished");
 	await b.shutdown();
 });
 
@@ -3142,7 +3156,7 @@ test("the footer and the widget take finished and waiting on you from the script
 	const a = session("a", r.repo);
 	await a.chief();
 	await tick(t);
-	assert.equal(a.status(), "🐙 chief · 1 running · 1 waiting on you · 1 gated");
+	assert.equal(a.status(), "👨‍🍳 chief · 1 running · 1 waiting on you · 1 gated");
 	assert.deepEqual(a.widget(), [
 		"chief · main",
 		"  ● cap   failed at the retry cap",
@@ -3153,29 +3167,26 @@ test("the footer and the widget take finished and waiting on you from the script
 	await a.shutdown();
 });
 
-test("in a narrow pane the border shortens the name, never wider than the pane though 🐙 takes two columns, and is stripped of control characters", () => {
+test("in a narrow pane the border shortens the name, never wider than the pane, and is stripped of control characters", () => {
 	const badge = { name: "me-pi", generation: 4 };
-	assert.equal(borderLabel(badge, 60), `─ 🐙 chief · me-pi · gen 4 ${"─".repeat(33)}`);
-	assert.equal(visibleWidth("🐙"), 2);
-	assert.equal(borderLabel(badge, 29), "─ 🐙 chief · me-pi · gen 4 ──");
-	assert.equal(borderLabel(badge, 28), "─ 🐙 chief · me-… · gen 4 ──");
-	assert.equal(borderLabel(badge, 25), "─ 🐙 chief · … · gen 4 ──");
-	assert.equal(borderLabel(badge, 24), undefined);
-	for (let width = 25; width < 70; width++) assert.equal(visibleWidth(borderLabel(badge, width)!), width, `${width}`);
-	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(25)}`, badge), `── ⠏ Working ${"─".repeat(25)}`);
-	for (let width = 39; width < 70; width++) {
+	assert.equal(borderLabel(badge, 60), `${"─".repeat(36)} chief · me-pi · gen 4 ─`);
+	assert.equal(borderLabel(badge, 26), "── chief · me-pi · gen 4 ─");
+	assert.equal(borderLabel(badge, 25), "── chief · me-… · gen 4 ─");
+	assert.equal(borderLabel(badge, 22), "── chief · … · gen 4 ─");
+	assert.equal(borderLabel(badge, 21), undefined);
+	for (let width = 22; width < 70; width++) assert.equal(visibleWidth(borderLabel(badge, width)!), width, `${width}`);
+	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(22)}`, badge), `── ⠏ Working ${"─".repeat(22)}`);
+	for (let width = 36; width < 70; width++) {
 		const line = labelBorder(`── ⠏ Working ${"─".repeat(width - 13)}`, badge);
-		assert.match(line, /🐙 chief/, `labelled at ${width}`);
+		assert.match(line, / chief · /, `labelled at ${width}`);
 		assert.equal(visibleWidth(line), width, `as wide as the border at ${width}`);
 	}
-	const paint = { border: (text: string) => `[${text}]`, label: (text: string) => `<${text}>` };
-	assert.equal(borderLabel(badge, 30, paint), "[─]< 🐙 chief · me-pi · gen 4 >[───]");
 	assert.equal(labelBorder("─".repeat(10), badge), "─".repeat(10), "too narrow: the border as Pi drew it");
 	assert.equal(
 		labelBorder(`── ⠏ Working ${"─".repeat(67)}`, badge),
-		`── ⠏ Working ── 🐙 chief · me-pi · gen 4 ${"─".repeat(39)}`,
+		`── ⠏ Working ${"─".repeat(43)} chief · me-pi · gen 4 ─`,
 	);
-	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(29)}`, badge), `── ⠏ Working ── 🐙 chief · me-… · gen 4 ──`);
+	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(26)}`, badge), `── ⠏ Working ─── chief · me-… · gen 4 ─`);
 
 	const r = repository();
 	const named = join(dirname(r.repo), "a\u001b[31mb\u0007c");
@@ -3185,9 +3196,88 @@ test("in a narrow pane the border shortens the name, never wider than the pane t
 	return (async () => {
 		const a = session("a", named);
 		await a.chief();
-		assert.equal(a.drawEditor(40)![0], `─ 🐙 chief · ab c · gen 1 ${"─".repeat(14)}`);
+		assert.equal(stripVTControlCharacters(a.drawEditor(40)![0]), `${"─".repeat(17)} chief · ab c · gen 1 ─`);
 		await a.shutdown();
 	})();
+});
+
+test("the border label reads chief, repo and generation with no emoji, shortening the repo first and dropping when it cannot fit", () => {
+	const badge = { name: "me-pi", generation: 4 };
+	assert.equal(borderLabel(badge, 26), "── chief · me-pi · gen 4 ─");
+	assert.equal(borderLabel(badge, 25), "── chief · me-… · gen 4 ─");
+	assert.equal(borderLabel(badge, 23), "── chief · m… · gen 4 ─");
+	assert.equal(borderLabel(badge, 22), "── chief · … · gen 4 ─");
+	assert.equal(borderLabel(badge, 21), undefined);
+});
+
+test("the border label paints chief, repo, generation and their separators in one colour, the border lines in the border's, as wide as the plain label", () => {
+	const badge = { name: "me-pi", generation: 4 };
+	const paint = { border: (text: string) => `[${text}]`, label: (text: string) => `<${text}>` };
+	assert.equal(borderLabel(badge, 26, paint), "[── ]<chief · me-pi · gen 4>[ ─]");
+	assert.equal(borderLabel(badge, 25, paint), "[── ]<chief · me-… · gen 4>[ ─]");
+	const ansi = (code: string) => (text: string) => `\u001b[${code}m${text}\u001b[39m`;
+	const colours = { border: ansi("34"), label: ansi("38;2;57;255;20") };
+	for (let width = 22; width < 50; width++) {
+		const painted = borderLabel(badge, width, colours)!;
+		assert.equal(visibleWidth(painted), visibleWidth(borderLabel(badge, width)!), `${width}`);
+		assert.equal(stripVTControlCharacters(painted), borderLabel(badge, width), `${width}`);
+	}
+});
+
+test("both Pi's editor and an editor another extension set draw the label in neon green", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	a.colors = true;
+	const painted = `${"─".repeat(17)} \x1b[38;2;57;255;20mchief · repo · gen 1\x1b[39m ─`;
+	assert.equal(a.drawEditor(40)![0], painted);
+	await a.shutdown();
+
+	const b = session("b", r.repo);
+	b.setEditor(() => ({ render: (width: number) => ["─".repeat(width)] }));
+	await b.chief();
+	b.colors = true;
+	assert.equal(b.drawEditor(40)![0], painted.replace("gen 1", "gen 2"));
+	await b.shutdown();
+});
+
+test("the chief's label sits at the right end of the top border, after what Pi draws on the left, in both editors", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const badge = { name: "me-pi", generation: 4 };
+	assert.equal(labelBorder("─".repeat(80), badge), `${"─".repeat(56)} chief · me-pi · gen 4 ─`);
+	assert.equal(labelBorder("─".repeat(25), badge), "── chief · me-… · gen 4 ─");
+	assert.equal(
+		labelBorder(`── ⠏ Working ${"─".repeat(67)}`, badge),
+		`── ⠏ Working ${"─".repeat(43)} chief · me-pi · gen 4 ─`,
+	);
+	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(23)}`, badge), "── ⠏ Working ─── chief · … · gen 4 ─");
+	for (const width of [36, 80]) {
+		assert.match(
+			labelBorder(`── ⠏ Working ${"─".repeat(width - 13)}`, badge),
+			/^── ⠏ Working ─+ chief · .+ · gen 4 ─$/,
+		);
+		assert.match(labelBorder("─".repeat(width), badge), /^─+ chief · me-pi · gen 4 ─$/);
+	}
+
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const editor = a.makeEditor();
+	assert.equal(stripVTControlCharacters(editor.render(30)[0]), `${"─".repeat(7)} chief · repo · gen 1 ─`);
+	editor.setWorkingStatusIndicator({ renderInBorder: () => "⠏ Working", renderSpinnerInBorder: () => "⠏" });
+	assert.equal(
+		stripVTControlCharacters(editor.render(80)[0]),
+		`── ⠏ Working ${"─".repeat(44)} chief · repo · gen 1 ─`,
+	);
+	await a.shutdown();
+
+	const b = session("b", r.repo);
+	b.setEditor(() => ({ render: (width: number) => ["─".repeat(width)] }));
+	await b.chief();
+	assert.equal(stripVTControlCharacters(b.drawEditor(30)![0]), `${"─".repeat(7)} chief · repo · gen 2 ─`);
+	assert.equal(stripVTControlCharacters(b.drawEditor(80)![0]), `${"─".repeat(57)} chief · repo · gen 2 ─`);
+	await b.shutdown();
 });
 
 test("the editor and the footer go back to what they were on release, on the lease's loss and at the session's end", async (t) => {
@@ -3196,7 +3286,7 @@ test("the editor and the footer go back to what they were on release, on the lea
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.notEqual(a.editor(), undefined);
-	assert.equal(a.status(), "🐙 chief · nothing unfinished");
+	assert.equal(a.status(), "👨‍🍳 chief · nothing unfinished");
 	await a.shutdown();
 	assert.equal(a.editor(), undefined, "Pi's own editor again");
 	assert.equal(a.status(), undefined);
@@ -3228,7 +3318,11 @@ test("an editor another extension set is wrapped while the session is the chief,
 	const b = session("b", r.repo);
 	b.setEditor(dashed);
 	await b.chief();
-	assert.deepEqual(b.drawEditor(40), [`─ 🐙 chief · repo · gen 2 ${"─".repeat(14)}`, "their text", "~".repeat(40)]);
+	assert.deepEqual(b.drawEditor(40)!.map(stripVTControlCharacters), [
+		`${"─".repeat(17)} chief · repo · gen 2 ─`,
+		"their text",
+		"~".repeat(40),
+	]);
 	const later = () => ({ render: (width: number) => ["later".padEnd(width)] });
 	b.setEditor(later);
 	await b.shutdown();
@@ -3237,7 +3331,7 @@ test("an editor another extension set is wrapped while the session is the chief,
 	const c = session("c", r.repo);
 	await c.chief();
 	const kept = c.makeEditor();
-	assert.match(kept.render(40)[0], /🐙 chief · repo · gen 3/);
+	assert.match(stripVTControlCharacters(kept.render(40)[0]), /─ chief · repo · gen 3 ─$/);
 	c.setEditor(() => kept);
 	await c.shutdown();
 	assert.equal(kept.render(40)[0], "─".repeat(40));
@@ -3663,20 +3757,21 @@ test("the activation text and the wake message match the skill: each request and
 	t.diagnostic(`wake:\n${wake}`);
 
 	const onlyUser = skillPart("What only the user can do");
-	for (const text of [activation, wake]) {
-		const requests = quoted(text).filter((said) => said.startsWith("request "));
-		assert.deepEqual(requests, [
-			"request <task> --merge --reason <reason>",
-			"request <task> --action <action> --target <target> --reason <reason>",
-		]);
-		for (const said of requests) assert.ok(onlyUser.includes(`\`${said}\``), said);
-		assert.match(text, /Only the user approves a protected action, a merge into a protected base included/);
-		assert.match(onlyUser, /Approving a protected action \(a merge into a protected base included\)/);
+	const requests = quoted(activation).filter((said) => said.startsWith("request "));
+	assert.deepEqual(requests, [
+		"request <task> --merge --reason <reason>",
+		"request <task> --action <action> --target <target> --reason <reason>",
+	]);
+	for (const said of requests) assert.ok(onlyUser.includes(`\`${said}\``), said);
+	assert.match(activation, /Only the user approves a protected action, a merge into a protected base included/);
+	assert.match(onlyUser, /Approving a protected action \(a merge into a protected base included\)/);
+	for (const text of [activation, wake])
 		assert.doesNotMatch(
 			text,
 			/gate <task>|hold <task>|--merge-when-green|accept <task>|round <task>|\/chief approve/,
 		);
-	}
+	assert.deepEqual(quoted(wake), ["chief", "status --short"]);
+	assert.match(chiefSkill, /Run `status --short` first on every wake/);
 	const userCommands = quoted(activation).filter((said) => said.startsWith("/chief "));
 	assert.deepEqual(userCommands, [
 		"/chief drop <task>",
@@ -3692,6 +3787,7 @@ test("the activation text and the wake message match the skill: each request and
 	);
 	assert.doesNotMatch(activation, /withdraw <task>/);
 	assert.equal(wake.split("\n").length, 1);
+	assert.ok(wake.length <= 80, `${wake.length} columns`);
 	await a.shutdown();
 });
 
@@ -3715,5 +3811,121 @@ test("the widget reads a live run's stream under the state directory the view na
 	r.seed(...r.launch("t", r.repo, "main", LIVE));
 	await tick(t);
 	assert.match(a.widget()![1], /^ {2}⠿ t {2}run 1 · \d+s · read real\.ts$/);
+	await a.shutdown();
+});
+
+test("the chief tool runs a script command as the session that holds the lease, with no session or generation given", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	assert.equal(a.tools.chief, undefined, "a session that is not the chief has no chief tool");
+	await a.chief();
+	assert.deepEqual((await a.chiefTool(["status"])).content, [{ type: "text", text: "no tasks" }]);
+	mkdirSync(r.notes, { recursive: true });
+	writeFileSync(join(r.notes, "brief.md"), "Goal: x\n");
+	await a.chiefTool(["add", "t", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
+	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: QUEUED/);
+	await assert.rejects(a.chiefTool(["attach", "t"]), /^Error: refused: attach takes no --session/);
+	await assert.rejects(a.chiefTool(["drop", "t"]), /^Error: refused: .*the user types `\/chief drop <task>`/);
+	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: QUEUED/);
+	await a.shutdown();
+});
+
+test("a chief tool call is stopped when its turn is aborted", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const holder = spawn(
+		process.execPath,
+		[
+			"-e",
+			'const lock = new (require("node:sqlite").DatabaseSync)(process.argv[1]); lock.exec("BEGIN IMMEDIATE"); console.log("held"); setInterval(() => {}, 1000);',
+			join(r.state, "lock"),
+		],
+		{ stdio: ["ignore", "pipe", "ignore"] },
+	);
+	try {
+		const ended = once(holder, "close").then(() => Promise.reject(new Error("the lock holder ended early")));
+		await Promise.race([once(holder.stdout, "data"), ended]);
+		const abort = new AbortController();
+		const call = a.chiefTool(["status"], abort.signal);
+		setTimeout(() => abort.abort(), 300);
+		await assert.rejects(call, /abort/i);
+	} finally {
+		holder.kill("SIGKILL");
+	}
+	await a.shutdown();
+});
+
+test("the chief tool of a session that lost the lease is refused by the script, and records nothing", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	r.seed({ type: "lease-claimed", session: "b", generation: 2, holder: LIVE, takeover: true });
+	const events = r.events().length;
+	await assert.rejects(
+		a.chiefTool(["status"]),
+		/^Error: refused: session a \(generation 1\) does not hold the chief lease: session b holds it \(generation 2/,
+	);
+	assert.equal(r.events().length, events);
+	await tick(t);
+	await assert.rejects(a.chiefTool(["status"]), /this session is not the chief/);
+	await a.shutdown();
+});
+
+test("the chief tool is blocked, as bash is, while the lease does not record that guard is on", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo, { guard: true });
+	await a.chief();
+	await a.guard("off");
+	assert.equal(await a.tool("chief", undefined), undefined);
+	a.fail = "guard";
+	await a.guard("on");
+	const blocked = await a.tool("chief", undefined);
+	assert.equal(blocked.block, true);
+	assert.match(
+		blocked.reason,
+		/^the chief runs no bash and no chief tool until the lease of .* records that guard is on/,
+	);
+	a.fail = undefined;
+	await tick(t);
+	assert.equal(await a.tool("chief", undefined), undefined);
+	await a.shutdown();
+});
+
+test("the chief tool's output shows its first lines, and all of them expanded", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const text = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
+	const draw = (expanded: boolean) =>
+		a.tools.chief
+			.renderResult({ content: [{ type: "text", text }] }, { expanded, isPartial: false }, PLAIN, {
+				keyHint: (_key: string, words: string) => `ctrl+o ${words}`,
+			})
+			.render(40)
+			.map((line: string) => line.trimEnd());
+	const collapsed = draw(false);
+	assert.deepEqual(collapsed, [
+		...Array.from({ length: 6 }, (_, i) => `line ${i + 1}`),
+		"… 24 more lines, ctrl+o to expand",
+	]);
+	assert.equal(draw(true).length, 30);
+	const failed = a.tools.chief
+		.renderResult(
+			{ content: [{ type: "text", text: "refused: x" }] },
+			{ expanded: false, isPartial: false },
+			{ fg: (color: string, said: string) => `<${color}>${said}` },
+			{ isError: true, keyHint: () => "" },
+		)
+		.render(40);
+	assert.deepEqual(
+		failed.map((line: string) => line.trimEnd()),
+		["<error>refused: x"],
+	);
 	await a.shutdown();
 });

@@ -143,3 +143,51 @@ test("failedWithoutEffect: other failures may have had effects", () => {
 	assert.equal(failedWithoutEffect("bash", text("No changes made to a.ts")), false);
 	assert.equal(failedWithoutEffect("Read", text("x")), false, "case-sensitive tool names");
 });
+
+test("failedWithoutEffect matches every rejection the installed Pi's edit tool makes before writing", async () => {
+	const { createEditToolDefinition } = await import("@earendil-works/pi-coding-agent");
+	const file = "/contract/a.ts";
+	const run = async (edits: { oldText: string; newText: string }[], accessible = true) => {
+		const writes: string[] = [];
+		const tool = createEditToolDefinition("/contract", {
+			operations: {
+				access: async () => {
+					if (!accessible) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+				},
+				readFile: async () => Buffer.from("alpha\nbeta\nbeta\ngamma\n"),
+				writeFile: async (path) => {
+					writes.push(path);
+				},
+			},
+		});
+		const outcome = await tool.execute("c", { path: file, edits }, undefined, undefined, undefined as any).then(
+			(result) => ({ rejected: false as const, result }),
+			(error: Error) => ({ rejected: true as const, result: text(error.message) }),
+		);
+		return { ...outcome, writes };
+	};
+	const edit = (oldText: string, newText = "x") => ({ oldText, newText });
+	const rejections: [string, { oldText: string; newText: string }[], boolean?][] = [
+		["no edits", []],
+		["file not accessible", [edit("alpha")], false],
+		["text not found", [edit("delta")]],
+		["text not found among edits", [edit("alpha"), edit("delta")]],
+		["duplicate match", [edit("beta")]],
+		["duplicate match among edits", [edit("alpha"), edit("beta")]],
+		["empty oldText", [edit("")]],
+		["empty oldText among edits", [edit("alpha"), edit("")]],
+		["overlapping edits", [edit("alpha\nbeta\nbeta"), edit("beta\ngamma")]],
+		["no change", [edit("alpha", "alpha")]],
+		["no change among edits", [edit("alpha", "alpha"), edit("gamma", "gamma")]],
+	];
+	for (const [name, edits, accessible] of rejections) {
+		const { rejected, result, writes } = await run(edits, accessible);
+		assert.equal(rejected, true, name);
+		assert.deepEqual(writes, [], name);
+		assert.equal(failedWithoutEffect("edit", result), true, `${name}: ${toolResultText(result)}`);
+	}
+	const success = await run([edit("alpha", "omega")]);
+	assert.equal(success.rejected, false);
+	assert.deepEqual(success.writes, [file]);
+	assert.equal(failedWithoutEffect("edit", success.result), false);
+});

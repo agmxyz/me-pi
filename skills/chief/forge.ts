@@ -47,6 +47,7 @@ export interface Forge {
 	defaultBranch(checkout: string): string | null;
 	branchRules(checkout: string, branch: string): BranchRules | null;
 	findPullRequest(checkout: string, head: string, options?: { unique?: boolean }): number | null;
+	pullRequestUrl(checkout: string, number: number): string | null;
 	pullRequest(
 		checkout: string,
 		number: number,
@@ -67,7 +68,7 @@ type Exec = (
 	options?: { cwd?: string; timeout?: number },
 ) => { code: number; stdout: string; stderr: string };
 
-export function githubForge(run: Exec): Forge {
+export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 	const exec: Exec = (cmd, args, options) =>
 		run(
 			cmd,
@@ -75,8 +76,8 @@ export function githubForge(run: Exec): Forge {
 				? [...args, "--hostname", "github.com"]
 				: args,
 			{
-				...options,
 				timeout: 5000,
+				...options,
 			},
 		);
 	function remoteRepo(cwd: string, name: string): string | null {
@@ -250,7 +251,7 @@ export function githubForge(run: Exec): Forge {
 			return pinnedPut(cwd, `pulls/${number}/update-branch`, [`expected_head_sha=${head}`]);
 		},
 		findPullRequest(cwd, head, { unique = false } = {}) {
-			const name = remoteRepo(cwd, "origin");
+			const name = remoteRepo(cwd, taskRemote);
 			if (!name) return null;
 			const limit = 100;
 			const listed = json<{ number: number; state: string; isCrossRepository: boolean }[]>(cwd, [
@@ -276,6 +277,10 @@ export function githubForge(run: Exec): Forge {
 			const open = candidates.filter((pr) => pr.state === "OPEN");
 			if (open.length > 1) throw new ForgeUnavailable(`multiple open pull requests for ${head}`);
 			return open[0]?.number ?? candidates[0]?.number ?? null;
+		},
+		pullRequestUrl(cwd, number) {
+			const name = remoteRepo(cwd, taskRemote);
+			return name ? `https://github.com/${name}/pull/${number}` : null;
 		},
 		pullRequest(cwd, number, { sources = false, attempts = true } = {}) {
 			const name = repo(cwd);

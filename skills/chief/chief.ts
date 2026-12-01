@@ -34,7 +34,6 @@ import {
 	type Forge,
 	ForgeUnavailable,
 	githubForge,
-	githubRepo,
 	MERGE_METHODS,
 	type MergeMethod,
 	type PullRequest,
@@ -1279,11 +1278,13 @@ function config(dir: string): {
 	answerCap: number;
 	setupCommand?: string;
 	titlePattern?: RegExp;
+	contractNotes: string[];
 	taskMergeMethod: MergeMethod;
 	specMergeMethod: MergeMethod;
 } {
 	const path = join(dir, "config.json");
-	if (!existsSync(path)) return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP, answerCap: ANSWER_CAP, ...MERGE_DEFAULTS };
+	if (!existsSync(path))
+		return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP, answerCap: ANSWER_CAP, contractNotes: [], ...MERGE_DEFAULTS };
 	let value: unknown;
 	try {
 		value = JSON.parse(readFileSync(path, "utf8"));
@@ -1295,7 +1296,7 @@ function config(dir: string): {
 	const entries = value as Record<string, unknown>;
 	for (const key of Object.keys(entries))
 		if (
-			!["liveCap", "ciFixCap", "answerCap", "setupCommand", "titlePattern"].includes(key) &&
+			!["liveCap", "ciFixCap", "answerCap", "setupCommand", "titlePattern", "contractNotes"].includes(key) &&
 			!Object.hasOwn(MERGE_DEFAULTS, key)
 		)
 			throw new Refusal(`config.json: unknown key ${key}`);
@@ -1315,6 +1316,19 @@ function config(dir: string): {
 			throw new Refusal("config.json: titlePattern must be a valid regular expression");
 		}
 	}
+	const contractNotes = entries.contractNotes ?? [];
+	if (
+		!Array.isArray(contractNotes) ||
+		contractNotes.some((note) => typeof note !== "string" || !note.trim() || /[\p{Cc}\u2028\u2029]/u.test(note))
+	)
+		throw new Refusal(
+			"config.json: contractNotes must be an array of non-empty strings without control or line-separator characters",
+		);
+	const rendered = notesLines(contractNotes).join("\n").length;
+	if (rendered > CARRIED)
+		throw new Refusal(
+			`config.json: contractNotes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
+		);
 	const method = (key: keyof typeof MERGE_DEFAULTS): MergeMethod => {
 		const given = entries[key];
 		if (given === undefined) return MERGE_DEFAULTS[key];
@@ -1330,8 +1344,19 @@ function config(dir: string): {
 		ciFixCap: (entries.ciFixCap as number | undefined) ?? CI_FIX_CAP,
 		answerCap: (entries.answerCap as number | undefined) ?? ANSWER_CAP,
 		setupCommand: entries.setupCommand as string | undefined,
+		contractNotes,
 	};
 }
+
+const notesLines = (notes: string[]) =>
+	notes.length === 0
+		? []
+		: [
+				"",
+				"From the user's config; these add to the rules above and lift none of them:",
+				"",
+				...notes.map((note) => `- ${note}`),
+			];
 
 const stateDir = (runner: Runner, cwd: string) => places(runner, cwd).dir;
 
@@ -1363,6 +1388,20 @@ function mend(dir: string): void {
 	if (whole < log.length) truncateSync(path, whole);
 }
 
+const NON_LIFECYCLE_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["type"]>, true> = {
+	"lease-claimed": true,
+	"lease-guard": true,
+	"lease-released": true,
+	"task-added": true,
+	"approval-request": true,
+	"request-resolved": true,
+	approval: true,
+	"approval-withdrawn": true,
+	"merge-when-green-voided": true,
+};
+
+const EVENT_TYPES = new Set([...Object.keys(ACCEPTS), ...Object.keys(NON_LIFECYCLE_EVENTS)]);
+
 function replay(dir: string): Log {
 	const log: Log = { tasks: new Map<string, Task>(), attachedCheckouts: new Set<string>(), requestCount: 0 };
 	const path = join(dir, "events.jsonl");
@@ -1374,6 +1413,7 @@ function replay(dir: string): Log {
 			if (!line.trim()) return;
 			try {
 				const event = JSON.parse(line) as ChiefEvent;
+				if (!EVENT_TYPES.has(event.type)) throw new Error(`unknown event type ${JSON.stringify(event.type)}`);
 				applyEvent(log, event);
 				if (event.type === "attach") log.attachedCheckouts.add(log.tasks.get(event.task)!.checkout!);
 			} catch (error) {
@@ -2115,7 +2155,7 @@ const LANDING_REQUIRES: Record<Exclude<Landing, "pr">, (task: Task) => string> =
 		`your work is one or more commits on \`${task.branch}\`, the branch of this worktree; both were made for this task, from \`${task.base}\`. Stay on that branch, commit everything you mean to keep, and leave a clean worktree: the task is accepted only with a clean worktree and that branch ahead of its base. Do not merge the branch anywhere, and do not remove the worktree: the branch is kept for a later local merge.`,
 };
 
-const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.exec.bind(runner));
+const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.exec.bind(runner), REMOTE);
 
 function prDelivery(runner: Runner, repo: string, task: Task, cap: number): string[] {
 	const { base, head } = task.pr!;
@@ -2236,6 +2276,7 @@ function contract(
 	scratch: string,
 	prepared: boolean,
 	delivery: string[] | undefined,
+	notes: string[],
 	round?: Round,
 	merging?: Approval,
 ): string {
@@ -2278,11 +2319,11 @@ function contract(
 					"- The worktree's dependencies were prepared by the repo's setup command and may be shared with other checkouts. Do not install, upgrade or remove dependencies through what it prepared. If the task changes a dependency manifest or lockfile, first replace what it prepared with a real, private copy and say so in the report.",
 				]
 			: []),
-		"- If `node_modules` in your checkout is a symbolic link, run no `npm ci`, `npm install` or other command that writes into it: through such a link `npm ci` emptied the link's target, another checkout's dependencies, and then replaced the link with a real directory, and `npm install` replaced the link with a real directory. If a dependency is missing, report `BLOCKED` naming it; the user installs it in the main checkout.",
 		"- When you changed files, get an independent review of the change before you report: a read-only reviewer that is not you.",
 		"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
-		"- Do not use background delegate jobs: this run ends with your last reply, and their answers would be lost.",
+		"- Collect the result of everything you started before your final reply: the run ends there.",
 		"- `guard` may block a command of yours, and says so, with its reason, where the command's output would be. An approval above does not lift that. Do not run the command another way (another tool, a script, a worker, other wording): stop and report `BLOCKED` with the command and guard's reason, with any secret in them replaced by its variable name.",
+		...notesLines(notes),
 		"",
 		"## Report",
 		"",
@@ -2370,7 +2411,7 @@ function start(
 	if (moved !== undefined) throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}`);
 	let pid: number | undefined;
 	try {
-		const cap = config(dir).ciFixCap;
+		const { ciFixCap: cap, contractNotes } = config(dir);
 		const delivery = task.pr && !task.noAdapter ? prDelivery(runner, repo, task, cap) : undefined;
 		const closing = task.noAdapter ? closingBody(runner, repo, task.pr!) : [];
 		if (unmade(task)) {
@@ -2431,7 +2472,7 @@ function start(
 			const lines = now.noAdapter ? fallbackDelivery(now, closing, cap, merging) : delivery;
 			writePrivate(
 				join(taskDir, "contract.md"),
-				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, round, merging),
+				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, contractNotes, round, merging),
 			);
 			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
 			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };
@@ -3214,7 +3255,7 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	const remote = taskPullRequest(forge, repo, head, { sources: !!rules?.checkSources?.length });
 	const pr = remote?.pr;
 	const origin = originUrl(runner, repo);
-	const github = origin ? githubRepo(origin) : null;
+	const link = remote && readForge(() => forge.pullRequestUrl(repo, remote.number));
 	const defaultBranch = issues.length > 0 ? readForge(() => forge.defaultBranch(repo)) : undefined;
 	const facts: string[] = [];
 	let passed = true;
@@ -3293,7 +3334,7 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 								...(checkFacts.length > 4 ? [`${checkFacts.length - 4} more checks`] : []),
 								`Mergeability: ${remote.pr.mergeable}`,
 								`Files changed: ${remote.pr.files.length}`,
-								`PR: ${github ? `https://github.com/${github}/pull/${remote.number}` : "link unknown"}`,
+								`PR: ${link ?? "link unknown"}`,
 							],
 						}),
 					},
@@ -3325,8 +3366,8 @@ function fastForwardMain(dir: string, runner: Runner, repo: string, by: Chief, b
 			"--no-tags",
 			"--refmap=",
 			"--no-write-fetch-head",
-			"origin",
-			`+refs/heads/${base}:refs/remotes/origin/${base}`,
+			REMOTE,
+			`+refs/heads/${base}:refs/remotes/${REMOTE}/${base}`,
 		],
 		{ cwd: repo, timeout: 30_000 },
 	);
@@ -3770,6 +3811,8 @@ function handMergeLine(hand: HandMerge, outcome = "merged"): string {
 	return `PR #${hand.pr}: ${outcome} into ${hand.base}${hand.onTaskBase ? "" : " (not the task's base)"}`;
 }
 
+const PR_UNKNOWN = "PR unknown: CI unknown; mergeability unknown";
+
 function prStatus(
 	dir: string,
 	runner: Runner,
@@ -3870,8 +3913,7 @@ function prStatus(
 		task = updated.get(task.id)!;
 	}
 	const display = remote ?? (pinned === undefined ? taskPullRequest(forge, repo, head, reads) : undefined);
-	if (!display || (!remote && display.pr.state !== "OPEN"))
-		return { task, line: "PR unknown: CI unknown; mergeability unknown" };
+	if (!display || (!remote && display.pr.state !== "OPEN")) return { task, line: PR_UNKNOWN };
 	const { number, pr } = display;
 	const { status: ci } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
 	return { task, line: `PR #${number}: CI ${ci}; mergeability ${pr.mergeable}` };
@@ -4061,10 +4103,10 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			task.pr ? prStatus(dir, runner, repo, by, task, rulesOf) : { task, line: undefined, pr: undefined },
 		)
 		.map(({ task, line, pr }) => ({ line, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
-	if (listed.length === 0)
-		return [...(short ? [] : settingsLines), `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
-	if (short) return shortStatus(current, listed, unexplained, now);
+	if (short) return shortStatus(current, listed, unexplained, now, behindMain);
+	if (listed.length === 0)
+		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
 		...(taskId === undefined ? settingsLines : []),
 		...listed
@@ -4140,31 +4182,45 @@ function shortStatus(
 	listed: { task: Task; line?: string; worktreeGone?: boolean }[],
 	unexplained: Map<string, string>,
 	now: Date,
+	behindMain: (task: Task) => boolean,
 ): string {
-	const rows = listed.map(({ task, line, worktreeGone }) => {
-		const { need, next } = nextStep(tasks, task, unexplained.has(task.id), now, worktreeGone);
-		const head = task.accepted ?? task.gated?.head ?? task.updated?.to ?? task.left?.commit;
+	const rows = listed.flatMap(({ task, line, worktreeGone }) => {
+		const step = nextStep(tasks, task, unexplained.has(task.id), now, behindMain, worktreeGone);
+		if (!step) return [];
 		const facts = [
 			stateLabel(task, now),
 			...(task.run ? [`run ${task.run}`] : []),
-			...(line === undefined ? [] : [line]),
-			...(head === undefined ? [] : [`head ${head.slice(0, 7)}`]),
-		];
-		return { need, line: `  ${task.id}: ${facts.join(", ")} | next: ${next}` };
+			...(line === undefined || line === PR_UNKNOWN || task.noAdapter ? [] : [shortPrFact(line)]),
+		].join(", ");
+		const tail = ` | next: ${step.next}`;
+		const room = SHORT_COLUMNS - `  ${task.id}: `.length - tail.length;
+		const fitted = facts.length > room ? `${facts.slice(0, Math.max(room - 1, 0))}…` : facts;
+		return [{ need: step.need, line: `  ${task.id}: ${fitted}${tail}` }];
 	});
+	if (rows.length === 0)
+		return `nothing to act on; status --all lists ${tasks.size} task${tasks.size === 1 ? "" : "s"}`;
 	return NEEDS.flatMap((need) => {
 		const lines = rows.filter((row) => row.need === need).map((row) => row.line);
 		return lines.length ? [`${need}:`, ...lines] : [];
 	}).join("\n");
 }
 
+const SHORT_COLUMNS = 100;
+
+const shortPrFact = (line: string) =>
+	line
+		.replace(/; mergeability (?:MERGEABLE|UNKNOWN)$/, "")
+		.replace("; mergeability ", "; ")
+		.replace(/\b([a-f0-9]{7})(?:[a-f0-9]{33}|[a-f0-9]{57})\b/g, "$1");
+
 function nextStep(
 	tasks: Map<string, Task>,
 	task: Task,
 	unexplained: boolean,
 	now: Date,
+	behindMain: (task: Task) => boolean,
 	worktreeGone?: boolean,
-): { need: Need; next: string } {
+): { need: Need; next: string } | undefined {
 	const { id, state } = task;
 	const step = (need: Need, next: string) => ({ need, next });
 	if (unexplained) return step("needs the chief", "reconcile");
@@ -4175,28 +4231,21 @@ function nextStep(
 	const holding = heldBack(tasks, task);
 	if (holding.some((dependency) => dependency.state === "DROPPED" || mergedElsewhere(dependency)))
 		return step("needs the user", `ask: /chief drop ${id}, or what it waits for instead`);
-	if (finished(task))
-		return task.worktree === "made" && !worktreeGone
-			? step("needs the user", `/chief cleanup ${id}`)
-			: step("needs the chief", `status ${id}`);
+	if (finished(task)) {
+		if (task.worktree === "made" && !worktreeGone) return step("needs the user", `/chief cleanup ${id}`);
+		return behindMain(task) ? step("needs the chief", `status ${id}`) : undefined;
+	}
 	if (task.mergeIntent || task.updateIntent) return step("needs the chief", `status ${id}, then merge ${id}`);
 	if (state === "QUEUED")
 		return holding.length
-			? step(
-					"waiting",
-					`launch ${id} --model <provider/id> once ${holding.map((other) => other.id).join(", ")} ${holding.length === 1 ? "releases" : "release"} it`,
-				)
+			? step("waiting", `launch ${id} after ${holding.map((other) => other.id).join(", ")}`)
 			: step("needs the chief", `launch ${id} --model <provider/id>`);
-	if (state === "ASKED(chief)")
-		return step(
-			"needs the chief",
-			`answer ${id} --question <q> --answer <a> --source <s> --ref <r>, or escalate ${id}`,
-		);
+	if (state === "ASKED(chief)") return step("needs the chief", `answer or escalate ${id}`);
 	if (state === "FAILED") return step("needs the chief", `round ${id}`);
 	if (state === "GATED") return step("needs the chief", `merge ${id}`);
 	if (state === "REPORTED")
 		return task.pr && !task.noAdapter
-			? step(waitsForCi(task) ? "waiting" : "needs the chief", `gate ${id} --review <line>`)
+			? step(waitsForCi(task) ? "waiting" : "needs the chief", `gate ${id}`)
 			: step("needs the chief", `accept ${id}`);
 	return step("waiting", `status ${id}`);
 }

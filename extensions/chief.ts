@@ -21,6 +21,7 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import { notStrictlyInside, realpathOr, writeTarget } from "../packages/pi-workers/extensions/delegate-fence.ts";
 import {
 	GUARD_QUERY_EVENT,
@@ -48,6 +49,8 @@ const CI_READ_MS = 20_000;
 const USER_APPROVES =
 	"Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box";
 
+const WAKE = "chief: status changed — call the `chief` tool with `status --short`.";
+
 const ANSWERED = { triggerTurn: true, deliverAs: "followUp" } as const;
 
 const ACTIVITY = "chief-activity";
@@ -58,6 +61,7 @@ const FRAME_ROWS = 4;
 const APPROVE_KEY = "ctrl+alt+a";
 const QUIET_MS = 60_000;
 const REDRAW_MS = 120;
+const PREVIEW_LINES = 6;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const USAGE =
@@ -239,15 +243,19 @@ export interface Paint {
 	label: (text: string) => string;
 }
 
-const plain: Paint = { border: (text) => text, label: (text) => text };
+const unpainted = (text: string) => text;
+const plain: Paint = { border: unpainted, label: unpainted };
+
+const neonGreen = (text: string) => `\x1b[38;2;57;255;20m${text}\x1b[39m`;
 
 export function borderLabel({ name, generation }: Badge, room: number, paint = plain): string | undefined {
-	const label = (shown: string) => ` 🐙 chief · ${shown} · gen ${generation} `;
-	const gap = (left: string) => room - 2 - visibleWidth(left);
-	let left = label(name);
-	for (let max = [...name].length - 1; gap(left) < 1 && max >= 1; max--) left = label(sanitize(name, max));
-	if (gap(left) < 1) return undefined;
-	return `${paint.border("─")}${paint.label(left)}${paint.border(`${"─".repeat(gap(left))}─`)}`;
+	const words = (shown: string) => `chief · ${shown} · gen ${generation}`;
+	const gap = (shown: string) => room - 4 - visibleWidth(words(shown));
+	let shown = name;
+	for (let max = [...name].length - 1; gap(shown) < 1 && max >= 1; max--) shown = sanitize(name, max);
+	const rest = gap(shown);
+	if (rest < 1) return undefined;
+	return `${paint.border(`─${"─".repeat(rest)} `)}${paint.label(words(shown))}${paint.border(" ─")}`;
 }
 
 export function labelBorder(line: string, badge: Badge, paint = plain): string {
@@ -301,9 +309,9 @@ const runOf = (task: StateView["tasks"][number]) => `${task.id} ${task.run}`;
 
 const RECONCILE_MS = 60_000;
 
-export const reconcileInChild = (argv: string[], cwd: string, timeout = RECONCILE_MS) =>
+export const reconcileInChild = (argv: string[], cwd: string, timeout = RECONCILE_MS, signal?: AbortSignal) =>
 	new Promise<Answer>((resolve) => {
-		execFile(process.execPath, [SCRIPT, ...argv], { cwd, timeout }, (error, stdout, stderr) => {
+		execFile(process.execPath, [SCRIPT, ...argv], { cwd, timeout, signal }, (error, stdout, stderr) => {
 			const out = stdout.trim();
 			if (!error) return resolve({ code: 0, out });
 			if (error.code === 1 && out.startsWith("refused: ")) return resolve({ code: 1, out });
@@ -329,11 +337,13 @@ function blocked(path: string, cwd: string, { repo, worktrees, notes }: Held["pl
 export function createChief({
 	call = (argv, cwd, caller) => main(argv, systemRunner, cwd, caller),
 	reconcile = reconcileInChild,
+	runScript = (argv, cwd, signal) => reconcileInChild(argv, cwd, 0, signal),
 	interval = INTERVAL,
 	pid = process.pid,
 }: {
 	call?: (argv: string[], cwd: string, caller?: Caller) => Answer;
 	reconcile?: (argv: string[], cwd: string, timeout?: number) => Promise<Answer>;
+	runScript?: (argv: string[], cwd: string, signal?: AbortSignal) => Promise<Answer>;
 	interval?: number;
 	pid?: number;
 } = {}) {
@@ -363,17 +373,13 @@ export function createChief({
 			const { theme } = ui;
 			const waiting = tasks.filter((task) => task.request).length;
 			const approvals = waiting > 0 && theme.fg("warning", theme.bold(approvalsWaiting(waiting)));
-			ui.setStatus(KEY, ["🐙 chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · "));
+			ui.setStatus(KEY, ["👨‍🍳 chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · "));
 			if (badge) return;
 			const name = sanitize(basename(chief.places.repo), 40);
 			const label: Relabel = (line, border) =>
 				badge !== drawn
 					? line
-					: labelBorder(
-							line,
-							{ name, generation: chief.generation },
-							{ border, label: (text) => theme.fg("success", text) },
-						);
+					: labelBorder(line, { name, generation: chief.generation }, { border, label: neonGreen });
 			const previous = ui.getEditorComponent();
 			const drawn: Badged = {
 				previous,
@@ -481,7 +487,40 @@ export function createChief({
 		};
 
 		const asChief = ({ session, generation }: Held) => ["--session", session, "--generation", String(generation)];
-		const command = (chief: Held, name: string) => `node ${SCRIPT} ${asChief(chief).join(" ")} ${name}`;
+		let toolRegistered = false;
+
+		const registerTool = () => {
+			if (toolRegistered) return;
+			toolRegistered = true;
+			pi.registerTool({
+				name: KEY,
+				label: "Chief",
+				description:
+					'Run one command of the chief\'s script as this session, which holds the chief lease: `args` are the command and its options, one word each, such as `["status"]` or `["gate", "<task>", "--review", "<line>"]`. The tool adds the session and generation itself.',
+				parameters: Type.Object({ args: Type.Array(Type.String(), { minItems: 1 }) }),
+				async execute(_id, { args }, signal) {
+					if (!held) throw new Error("this session is not the chief: the user types /chief first");
+					const chief = held;
+					const done = await runScript([...asChief(chief), ...args], chief.places.repo, signal);
+					if (done.code !== 0) throw new Error(done.out);
+					return { content: [{ type: "text", text: done.out }], details: undefined };
+				},
+				renderResult: (result, { expanded }, theme, context) => {
+					const lines = result.content
+						.map((part) => (part.type === "text" ? part.text : ""))
+						.join("\n")
+						.split("\n");
+					const shown = expanded ? lines : lines.slice(0, PREVIEW_LINES);
+					const more = lines.length - shown.length;
+					const hint =
+						more > 0
+							? [theme.fg("muted", `… ${more} more lines, ${context.keyHint("app.tools.expand", "to expand")}`)]
+							: [];
+					const color = context.isError ? "error" : "toolOutput";
+					return new Text([...shown.map((line) => theme.fg(color, line)), ...hint].join("\n"), 0, 0);
+				},
+			});
+		};
 
 		const stopTimer = () => {
 			clearInterval(timer);
@@ -740,8 +779,7 @@ export function createChief({
 			);
 			const ci = ciNews(chief, view);
 			if ((news.length === 0 && ci.length === 0) || !chief.isIdle() || chief.unrecorded?.enabled) return;
-			const content = `Read the chief's status: \`${command(chief, "status")}\`. ${USER_APPROVES}.`;
-			pi.sendMessage({ customType: KEY, content, display: true }, { triggerTurn: true });
+			pi.sendMessage({ customType: KEY, content: WAKE, display: true }, { triggerTurn: true });
 			for (const task of view.tasks) {
 				chief.ended.set(task.id, task.ended);
 				if (task.overdue) chief.overdue.add(runOf(task));
@@ -763,7 +801,7 @@ export function createChief({
 			if (done.code === 0) return done.out;
 			if (attempt === "again") return undefined;
 			const until = state.enabled
-				? "; until it is, this session runs no bash and takes no /chief answer, so it starts no run unguarded"
+				? "; until it is, this session runs no bash and no chief tool and takes no /chief answer, so it starts no run unguarded"
 				: "";
 			ui?.notify(
 				`chief: guard ${onOff(state)} was not recorded for the runs this session starts, and is tried again${until}: ${done.out}`,
@@ -793,7 +831,7 @@ export function createChief({
 			const content = [
 				`This session is the chief of ${repo} (generation ${chief.generation}).`,
 				`Read ${SKILL} now, before anything else: it is how a chief takes in work, chooses a landing, writes a brief, launches, reviews, gates and merges, and decides when to ask the user.`,
-				`Run the chief's script as \`${command(chief, "<command>")}\`; read \`status\` now, and again when a message wakes you.`,
+				"Run the chief's script through the `chief` tool, with the command and its options as `args`: it adds this session and generation itself; read `status --short` now, and again when a message wakes you.",
 				model
 					? `\`launch <task> --model <provider/id>\` names the coordinator's model: this session's is \`${model}\`, which a coordinator uses unless the brief or the user names another.`
 					: "`launch <task> --model <provider/id>` names the coordinator's model, and this session has none to give: ask the user which model to pass.",
@@ -967,6 +1005,7 @@ export function createChief({
 				shown = undefined;
 				const guard = guardNow();
 				if (guard) recordGuard(held, guard);
+				registerTool();
 				timer = setInterval(async () => {
 					if (looking) return;
 					looking = true;
@@ -988,10 +1027,10 @@ export function createChief({
 		});
 
 		pi.on("tool_call", (event, ctx) => {
-			if (held?.unrecorded?.enabled && event.toolName === "bash")
+			if (held?.unrecorded?.enabled && (event.toolName === "bash" || event.toolName === KEY))
 				return {
 					block: true,
-					reason: `the chief runs no bash until the lease of ${held.places.repo} records that guard is on in this session: a run started now would be unguarded. It is tried again every ${interval / 1000} seconds; tell the user, who can type /guard on again.`,
+					reason: `the chief runs no bash and no chief tool until the lease of ${held.places.repo} records that guard is on in this session: a run started now would be unguarded. It is tried again every ${interval / 1000} seconds; tell the user, who can type /guard on again.`,
 				};
 			if (!held || (event.toolName !== "edit" && event.toolName !== "write")) return;
 			const path = (event.input as { path?: unknown } | undefined)?.path;
