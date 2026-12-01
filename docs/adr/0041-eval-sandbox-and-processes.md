@@ -11,7 +11,7 @@ Eval runners build one isolated Pi home per attempt. Pi starts under `env -i` wi
 - `SandboxOptions.auth` is an eval credential linked as the sandbox's auth.json, never the live `~/.pi/agent/auth.json`. `refuseLive` refuses auth and package paths under the real home's `.pi/` (`SandboxOptions.realHome`).
 - `SandboxOptions.packages` (full-rig) are loaded before me-pi, as the live rig does.
 - Settings set `defaultProjectTrust: "always"` because the clone holds `.agents/skills`. Without it Pi 1.6 asks to trust the project and never reaches the prompt; the live rig trusts me-pi.
-- `coordinatorCommand` in `evals/ab.ts` passes `--approve` for the same reason. The target is a remote-less clone, so its project resources (e.g. `.agents/skills`) load as in the live rig, and nobody answers the project-trust prompt.
+- `piCommand` in `evals/live.ts` passes `--approve` for the same reason, so every sandboxed Pi (the routing runner and the A/B runner) gets it. The target is a remote-less clone, so its project resources (e.g. `.agents/skills`) load as in the live rig, and nobody answers the project-trust prompt.
 - `coordinatorEnv`: Pi runs under `env -i`, so it inherits no GitHub token. OpenSSH reads `~/.ssh` from the passwd home, not `$HOME`, so git refuses the ssh transport through `protocol.ssh.allow=never` with `GIT_TERMINAL_PROMPT=0`: the agent cannot push with the user's keys.
 - `coordinatorEnv` must not use `GIT_SSH_COMMAND`. It leaks into the target's own tests (piops asserts it is unset for local clones) and fails their check.
 - `coordinatorEnv` sets `ME_PI_UNATTENDED=1` for both arms: nobody answers a dialog, so guard refuses instead of waiting.
