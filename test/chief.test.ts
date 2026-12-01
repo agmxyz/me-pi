@@ -4885,12 +4885,12 @@ test("a `branch` launch is refused, and touches nothing, while its worktree's pa
 	assert.deepEqual(f.events()[1].as, { branch: "t", commit: "c3", tree: "" });
 });
 
-test("a `branch` launch is refused, and touches nothing, while the checkout it is cut from has a live or unaccepted in-place run; once that run is accepted it cuts from the accepted commit", async () => {
+test("a `branch` launch is refused, and touches nothing, while the checkout it is cut from has a live or unaccepted in-place run; once that run is accepted it cuts from the accepted commit, and once it is dropped it launches", async () => {
 	const f = launchedAs("in-place");
 	assert.equal(f.run("add", "b", "--landing", "branch", "--brief", f.brief).code, 0);
 	const refused = (state: string) => ({
 		code: 1,
-		out: `refused: task b has landing branch, which is given a new worktree and branch, and ${f.repo}, the checkout it would be made from, has in-place task t (${state}), whose commits it would take as its base, until t is accepted or dropped; nothing was touched`,
+		out: `refused: task b has landing branch, which is given a new worktree and branch, and ${f.repo}, the checkout it would be made from, has in-place task t (${state}), not yet accepted or dropped, whose commits it would take as its base; nothing was touched`,
 	});
 	const before = f.log();
 	assert.deepEqual(f.run("launch", "b", "--model", "m"), refused("LAUNCHING"));
