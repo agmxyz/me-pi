@@ -85,13 +85,13 @@ A reviewed `pr` task is gated with `gate <task> --review <line>`, where the line
 Merge a gated task only through `merge <task>`; never call the forge's merge command yourself.
 
 - **Unprotected base** (not the default branch, and the forge reports it not PR-only, such as a spec branch made with `base`): call `merge <task>` yourself.
-- **Protected base** (the default branch, a PR-only branch, a branch whose rules cannot be read): unless `status` shows a merge-when-green approval in force or requested for the task, file `request <task> --merge --reason <reason>` as soon as the task is gated, tell the user an approval waits in the box, and once they approve the exact commit there, call `merge <task>`. If the gate changes, get a new gate and file a new request; a manual approval never unlocks a protected merge. When unsure which a base is, call `merge <task>`: it refuses a protected base it has no approval for, names the request route, and merges nothing; a PR that is behind is updated first, as below.
+- **Protected base** (the default branch, a PR-only branch, a branch whose rules cannot be read): follow `status`. When its next step for the gated task is `merge <task>`, call it: it merges only on the user's approval of the gated commit or a merge-when-green approval in force; without one it refuses, names the request route and merges nothing, and a PR that is behind is updated instead, as below. On that refusal file `request <task> --merge --reason <reason>` and tell the user an approval waits in the box; while `status` says `approve in the box`, wait, and once they approve the exact commit there, call `merge <task>`. If the gate changes, get a new gate and follow `status` again; a manual approval never unlocks a protected merge.
 
 When the user says up front, in their own words, that named tasks merge when green, file `request <task>[,<task>...] --merge-when-green --words <the user's sentence>` once for those tasks; their one keypress in the box approves each, and `merge <task>` then merges each into its protected base at its gate without a new box, still pinned to the gated commit. The script voids it for a task that waited on the user or failed twice in a row. Call `hold <task> --reason <why>` yourself, without asking, on a task with a merge-when-green approval as soon as either holds: the work grew past its brief, or a finding of Medium or above is unresolved. Only a new approval from the user in the box restores it; `status` shows each approval in force or voided, and each merge made without a box.
 
 What `merge` and `status` can report instead of a merge:
 
-- **Behind.** A PR behind a base that requires it up to date is not merged: `merge <task>` updates it by merging the base in and returns the task to `REPORTED`, so gate it again once CI finishes and file a new request, since the update voids a pinned approval; merge when green survives it and needs none, unless the update leaves the task `ASKED(user)`, which voids it.
+- **Behind.** A PR behind a base that requires it up to date is not merged: `merge <task>` updates it by merging the base in and returns the task to `REPORTED`, so gate it again once CI finishes and call `merge <task>` again: the update voids a pinned approval, so on a protected base it refuses until the user approves a new request; merge when green survives it and needs none, unless the update leaves the task `ASKED(user)`, which voids it.
 - **Conflict.** If the forge refuses the update, or the PR conflicts with its base, start a round whose message has the coordinator merge `origin/<base>` in, resolve the conflict, run the check and push, never rebasing or forcing; re-review that fix before you gate it, as a change after the last review. A conflict whose winning side the coordinator cannot decide goes to the user.
 - **Head moved.** `status` returns a gated task whose head moved to `REPORTED`: read the new work and gate again.
 - **Outcome unknown.** Read `status` before retrying; retry only when it says the PR is still open at the gated commit.
@@ -107,8 +107,8 @@ The user says "do #301 and #302"; both issues change one area, so #302 waits for
 2. `add 301-parser --landing pr --issue 301 --brief <notes>/301-parser.md`, then `add 302-errors --landing pr --issue 302 --after 301-parser --brief <notes>/302-errors.md`. The base is the remote's default branch.
 3. `launch 301-parser --model <provider/id>`; `status` shows `302-errors` waiting for it.
 4. On the wake, `status` shows `301-parser: REPORTED`. Review the report, then `gate 301-parser --review "<your judgment>"`.
-5. The default branch is protected: `request 301-parser --merge --reason "<why it is ready>"`, and tell the user one approval waits.
-6. Once they approve, `merge 301-parser`. If it says the PR was behind and was updated, wait for CI, gate again and file a new request. Once it is `MERGED`, `launch 302-errors --model <provider/id>` and go on from step 4.
+5. `status` says `next: merge 301-parser`: call it. The default branch is protected, so it refuses and names the request route: file `request 301-parser --merge --reason "<why it is ready>"` and tell the user one approval waits.
+6. Once they approve, `merge 301-parser`. If it says the PR was behind and was updated, wait for CI, gate again and go on from step 5. Once it is `MERGED`, `launch 302-errors --model <provider/id>` and go on from step 4.
 
 Had the user said "merge both when green", step 5 is `request 301-parser,302-errors --merge-when-green --words "merge both when green"` once, before or after launch, and each task goes from its gate straight to `merge`.
 
@@ -121,7 +121,7 @@ The user hands you spec #300 with tickets #301, #302 and #303; #303 is blocked b
 3. Launch the frontier at once: `launch 301-parser --model <provider/id>` and `launch 302-lexer --model <provider/id>`.
 4. Review and `gate` each as it reports, then `merge` it yourself: the spec branch is unprotected. `303-errors` launches once `301-parser` is `MERGED`.
 5. A final task on the spec branch itself, its base the remote's default branch: `add 300-final --landing pr --head spec-300 --issue 300 --issue 301 --issue 302 --issue 303 --after 301-parser,302-lexer,303-errors --brief <notes>/300-final.md`, whose brief has the coordinator review the whole branch against the spec, fix what it finds there, and open the pull request to the default branch; its contract has the body end with a `Closes` line for the spec and every ticket, and the gate checks them.
-6. Launch, review and `gate 300-final --review "<your judgment>"`, then `request 300-final --merge --reason "<why it is ready>"`. That merge is the user's: once they approve it in the box, `merge 300-final`.
+6. Launch, review and `gate 300-final --review "<your judgment>"`, then `merge 300-final`, which refuses the protected base: file `request 300-final --merge --reason "<why it is ready>"`. That merge is the user's: once they approve it in the box, `merge 300-final`.
 
 ## Without the user, and when to ask
 
