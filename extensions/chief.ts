@@ -49,6 +49,8 @@ const CI_READ_MS = 20_000;
 const USER_APPROVES =
 	"Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box";
 
+const WAKE = "chief: status changed — call the `chief` tool with `status --short`.";
+
 const ANSWERED = { triggerTurn: true, deliverAs: "followUp" } as const;
 
 const ACTIVITY = "chief-activity";
@@ -59,7 +61,7 @@ const FRAME_ROWS = 4;
 const APPROVE_KEY = "ctrl+alt+a";
 const QUIET_MS = 60_000;
 const REDRAW_MS = 120;
-const PREVIEW_LINES = 10;
+const PREVIEW_LINES = 6;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const USAGE =
@@ -777,8 +779,7 @@ export function createChief({
 			);
 			const ci = ciNews(chief, view);
 			if ((news.length === 0 && ci.length === 0) || !chief.isIdle() || chief.unrecorded?.enabled) return;
-			const content = `Read the chief's status: call the \`chief\` tool with \`status\`. ${USER_APPROVES}.`;
-			pi.sendMessage({ customType: KEY, content, display: true }, { triggerTurn: true });
+			pi.sendMessage({ customType: KEY, content: WAKE, display: true }, { triggerTurn: true });
 			for (const task of view.tasks) {
 				chief.ended.set(task.id, task.ended);
 				if (task.overdue) chief.overdue.add(runOf(task));
@@ -830,7 +831,7 @@ export function createChief({
 			const content = [
 				`This session is the chief of ${repo} (generation ${chief.generation}).`,
 				`Read ${SKILL} now, before anything else: it is how a chief takes in work, chooses a landing, writes a brief, launches, reviews, gates and merges, and decides when to ask the user.`,
-				"Run the chief's script through the `chief` tool, with the command and its options as `args`: it adds this session and generation itself; read `status` now, and again when a message wakes you.",
+				"Run the chief's script through the `chief` tool, with the command and its options as `args`: it adds this session and generation itself; read `status --short` now, and again when a message wakes you.",
 				model
 					? `\`launch <task> --model <provider/id>\` names the coordinator's model: this session's is \`${model}\`, which a coordinator uses unless the brief or the user names another.`
 					: "`launch <task> --model <provider/id>` names the coordinator's model, and this session has none to give: ask the user which model to pass.",

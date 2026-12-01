@@ -322,7 +322,7 @@ test("/chief claims the lease for the session, by Pi's process, and tells it how
 	assert.equal(a.sent[0].options, undefined);
 	assert.match(
 		a.sent[0].message.content,
-		/^Run the chief's script through the `chief` tool, with the command and its options as `args`: it adds this session and generation itself; read `status` now/m,
+		/^Run the chief's script through the `chief` tool, with the command and its options as `args`: it adds this session and generation itself; read `status --short` now/m,
 	);
 	assert.doesNotMatch(a.sent[0].message.content, /--session|--generation/);
 	const skill = /^Read (\S+SKILL\.md) now, before anything else/m.exec(a.sent[0].message.content)![1];
@@ -437,7 +437,7 @@ test("the chief's lease is released when its session ends, and a lease left by a
 	await b.shutdown();
 });
 
-test("when a run ends the chief receives one status wake with request guidance", async (t) => {
+test("when a run ends the chief receives one short status wake", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -453,10 +453,7 @@ test("when a run ends the chief receives one status wake with request guidance",
 	assert.deepEqual(wakes[0].options, { triggerTurn: true });
 	const { content, customType, display } = wakes[0].message;
 	assert.deepEqual([customType, display], ["chief", true]);
-	assert.match(
-		content,
-		/^Read the chief's status: call the `chief` tool with `status`\. Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box\.$/,
-	);
+	assert.equal(content, "chief: status changed — call the `chief` tool with `status --short`.");
 	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
 	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: FAILED\(launch\) \(landing none, run 1\)/);
 
@@ -486,7 +483,7 @@ test("a run that ended before /chief wakes nobody, and one past its deadline wak
 	await a.chief();
 	await tick(t, 3);
 	assert.deepEqual(a.wakes(), [], "what was so at the claim is not news: the new chief is told to read status");
-	assert.match(a.sent[0].message.content, /read `status` now/);
+	assert.match(a.sent[0].message.content, /read `status --short` now/);
 
 	const at = r.seedAt(89, ...r.launch("late", r.worktree, "wt", LIVE));
 	await tick(t);
@@ -498,7 +495,7 @@ test("a run that ended before /chief wakes nobody, and one past its deadline wak
 	assert.equal(state().overdue, true);
 	await tick(t, 3);
 	assert.equal(a.wakes().length, 1, "one wake for the run, however long it stays overdue");
-	assert.match(a.wakes()[0].message.content, /^Read the chief's status: /);
+	assert.equal(a.wakes()[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
 	await a.shutdown();
 });
 
@@ -863,10 +860,7 @@ for (const ci of ["passed", "failed"]) {
 		const wakes = a.wakes();
 		assert.equal(wakes.length, 1);
 		assert.deepEqual(wakes[0].options, { triggerTurn: true });
-		assert.match(
-			wakes[0].message.content,
-			/^Read the chief's status: call the `chief` tool with `status`\. Only the user approves/,
-		);
+		assert.equal(wakes[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
 		assert.doesNotMatch(wakes[0].message.content, /\bt\b|42|passed|failed|2222/);
 		await a.shutdown();
 	});
@@ -2624,10 +2618,7 @@ test("what a stream says goes to the widget only, and the wake stays as it was",
 	r.seed({ type: "launch-failed", task: "t", run: 1, detail: "x" });
 	await tick(t);
 	assert.equal(a.wakes().length, 1);
-	assert.equal(
-		a.wakes()[0].message.content,
-		"Read the chief's status: call the `chief` tool with `status`. Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box.",
-	);
+	assert.equal(a.wakes()[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
 	await a.chief("drop zz");
 	await a.shutdown();
 	const said = JSON.stringify([a.sent, a.notes, a.entries]);
@@ -3766,20 +3757,21 @@ test("the activation text and the wake message match the skill: each request and
 	t.diagnostic(`wake:\n${wake}`);
 
 	const onlyUser = skillPart("What only the user can do");
-	for (const text of [activation, wake]) {
-		const requests = quoted(text).filter((said) => said.startsWith("request "));
-		assert.deepEqual(requests, [
-			"request <task> --merge --reason <reason>",
-			"request <task> --action <action> --target <target> --reason <reason>",
-		]);
-		for (const said of requests) assert.ok(onlyUser.includes(`\`${said}\``), said);
-		assert.match(text, /Only the user approves a protected action, a merge into a protected base included/);
-		assert.match(onlyUser, /Approving a protected action \(a merge into a protected base included\)/);
+	const requests = quoted(activation).filter((said) => said.startsWith("request "));
+	assert.deepEqual(requests, [
+		"request <task> --merge --reason <reason>",
+		"request <task> --action <action> --target <target> --reason <reason>",
+	]);
+	for (const said of requests) assert.ok(onlyUser.includes(`\`${said}\``), said);
+	assert.match(activation, /Only the user approves a protected action, a merge into a protected base included/);
+	assert.match(onlyUser, /Approving a protected action \(a merge into a protected base included\)/);
+	for (const text of [activation, wake])
 		assert.doesNotMatch(
 			text,
 			/gate <task>|hold <task>|--merge-when-green|accept <task>|round <task>|\/chief approve/,
 		);
-	}
+	assert.deepEqual(quoted(wake), ["chief", "status --short"]);
+	assert.match(chiefSkill, /Run `status --short` first on every wake/);
 	const userCommands = quoted(activation).filter((said) => said.startsWith("/chief "));
 	assert.deepEqual(userCommands, [
 		"/chief drop <task>",
@@ -3795,6 +3787,7 @@ test("the activation text and the wake message match the skill: each request and
 	);
 	assert.doesNotMatch(activation, /withdraw <task>/);
 	assert.equal(wake.split("\n").length, 1);
+	assert.ok(wake.length <= 80, `${wake.length} columns`);
 	await a.shutdown();
 });
 
@@ -3918,8 +3911,8 @@ test("the chief tool's output shows its first lines, and all of them expanded", 
 			.map((line: string) => line.trimEnd());
 	const collapsed = draw(false);
 	assert.deepEqual(collapsed, [
-		...Array.from({ length: 10 }, (_, i) => `line ${i + 1}`),
-		"… 20 more lines, ctrl+o to expand",
+		...Array.from({ length: 6 }, (_, i) => `line ${i + 1}`),
+		"… 24 more lines, ctrl+o to expand",
 	]);
 	assert.equal(draw(true).length, 30);
 	const failed = a.tools.chief

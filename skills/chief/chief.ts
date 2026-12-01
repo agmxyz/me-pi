@@ -3784,6 +3784,8 @@ function handMergeLine(hand: HandMerge, outcome = "merged"): string {
 	return `PR #${hand.pr}: ${outcome} into ${hand.base}${hand.onTaskBase ? "" : " (not the task's base)"}`;
 }
 
+const PR_UNKNOWN = "PR unknown: CI unknown; mergeability unknown";
+
 function prStatus(
 	dir: string,
 	runner: Runner,
@@ -3884,8 +3886,7 @@ function prStatus(
 		task = updated.get(task.id)!;
 	}
 	const display = remote ?? (pinned === undefined ? taskPullRequest(forge, repo, head, reads) : undefined);
-	if (!display || (!remote && display.pr.state !== "OPEN"))
-		return { task, line: "PR unknown: CI unknown; mergeability unknown" };
+	if (!display || (!remote && display.pr.state !== "OPEN")) return { task, line: PR_UNKNOWN };
 	const { number, pr } = display;
 	const { status: ci } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
 	return { task, line: `PR #${number}: CI ${ci}; mergeability ${pr.mergeable}` };
@@ -4075,10 +4076,10 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			task.pr ? prStatus(dir, runner, repo, by, task, rulesOf) : { task, line: undefined, pr: undefined },
 		)
 		.map(({ task, line, pr }) => ({ line, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
-	if (listed.length === 0)
-		return [...(short ? [] : settingsLines), `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
-	if (short) return shortStatus(current, listed, unexplained, now);
+	if (short) return shortStatus(current, listed, unexplained, now, behindMain);
+	if (listed.length === 0)
+		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
 		...(taskId === undefined ? settingsLines : []),
 		...listed
@@ -4154,31 +4155,45 @@ function shortStatus(
 	listed: { task: Task; line?: string; worktreeGone?: boolean }[],
 	unexplained: Map<string, string>,
 	now: Date,
+	behindMain: (task: Task) => boolean,
 ): string {
-	const rows = listed.map(({ task, line, worktreeGone }) => {
-		const { need, next } = nextStep(tasks, task, unexplained.has(task.id), now, worktreeGone);
-		const head = task.accepted ?? task.gated?.head ?? task.updated?.to ?? task.left?.commit;
+	const rows = listed.flatMap(({ task, line, worktreeGone }) => {
+		const step = nextStep(tasks, task, unexplained.has(task.id), now, behindMain, worktreeGone);
+		if (!step) return [];
 		const facts = [
 			stateLabel(task, now),
 			...(task.run ? [`run ${task.run}`] : []),
-			...(line === undefined ? [] : [line]),
-			...(head === undefined ? [] : [`head ${head.slice(0, 7)}`]),
-		];
-		return { need, line: `  ${task.id}: ${facts.join(", ")} | next: ${next}` };
+			...(line === undefined || line === PR_UNKNOWN || task.noAdapter ? [] : [shortPrFact(line)]),
+		].join(", ");
+		const tail = ` | next: ${step.next}`;
+		const room = SHORT_COLUMNS - `  ${task.id}: `.length - tail.length;
+		const fitted = facts.length > room ? `${facts.slice(0, Math.max(room - 1, 0))}…` : facts;
+		return [{ need: step.need, line: `  ${task.id}: ${fitted}${tail}` }];
 	});
+	if (rows.length === 0)
+		return `nothing to act on; status --all lists ${tasks.size} task${tasks.size === 1 ? "" : "s"}`;
 	return NEEDS.flatMap((need) => {
 		const lines = rows.filter((row) => row.need === need).map((row) => row.line);
 		return lines.length ? [`${need}:`, ...lines] : [];
 	}).join("\n");
 }
 
+const SHORT_COLUMNS = 100;
+
+const shortPrFact = (line: string) =>
+	line
+		.replace(/; mergeability (?:MERGEABLE|UNKNOWN)$/, "")
+		.replace("; mergeability ", "; ")
+		.replace(/\b([a-f0-9]{7})(?:[a-f0-9]{33}|[a-f0-9]{57})\b/g, "$1");
+
 function nextStep(
 	tasks: Map<string, Task>,
 	task: Task,
 	unexplained: boolean,
 	now: Date,
+	behindMain: (task: Task) => boolean,
 	worktreeGone?: boolean,
-): { need: Need; next: string } {
+): { need: Need; next: string } | undefined {
 	const { id, state } = task;
 	const step = (need: Need, next: string) => ({ need, next });
 	if (unexplained) return step("needs the chief", "reconcile");
@@ -4189,28 +4204,21 @@ function nextStep(
 	const holding = heldBack(tasks, task);
 	if (holding.some((dependency) => dependency.state === "DROPPED" || mergedElsewhere(dependency)))
 		return step("needs the user", `ask: /chief drop ${id}, or what it waits for instead`);
-	if (finished(task))
-		return task.worktree === "made" && !worktreeGone
-			? step("needs the user", `/chief cleanup ${id}`)
-			: step("needs the chief", `status ${id}`);
+	if (finished(task)) {
+		if (task.worktree === "made" && !worktreeGone) return step("needs the user", `/chief cleanup ${id}`);
+		return behindMain(task) ? step("needs the chief", `status ${id}`) : undefined;
+	}
 	if (task.mergeIntent || task.updateIntent) return step("needs the chief", `status ${id}, then merge ${id}`);
 	if (state === "QUEUED")
 		return holding.length
-			? step(
-					"waiting",
-					`launch ${id} --model <provider/id> once ${holding.map((other) => other.id).join(", ")} ${holding.length === 1 ? "releases" : "release"} it`,
-				)
+			? step("waiting", `launch ${id} after ${holding.map((other) => other.id).join(", ")}`)
 			: step("needs the chief", `launch ${id} --model <provider/id>`);
-	if (state === "ASKED(chief)")
-		return step(
-			"needs the chief",
-			`answer ${id} --question <q> --answer <a> --source <s> --ref <r>, or escalate ${id}`,
-		);
+	if (state === "ASKED(chief)") return step("needs the chief", `answer or escalate ${id}`);
 	if (state === "FAILED") return step("needs the chief", `round ${id}`);
 	if (state === "GATED") return step("needs the chief", `merge ${id}`);
 	if (state === "REPORTED")
 		return task.pr && !task.noAdapter
-			? step(waitsForCi(task) ? "waiting" : "needs the chief", `gate ${id} --review <line>`)
+			? step(waitsForCi(task) ? "waiting" : "needs the chief", `gate ${id}`)
 			: step("needs the chief", `accept ${id}`);
 	return step("waiting", `status ${id}`);
 }

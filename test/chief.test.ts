@@ -7817,6 +7817,12 @@ for (const checkout of ["clean and idle", "dirty", "on another branch", "running
 		assert.equal(r.gitIn(r.repo, "branch", "--show-current"), branch);
 		assert.equal(r.gitIn(r.repo, "status", "--porcelain"), tree);
 		if (checkout !== "clean and idle") assert.match(r.run("status").out, /main checkout: main is 1 commit behind/);
+		if (checkout !== "clean and idle")
+			assert.match(
+				r.run("status", "--short").out,
+				/^needs the chief:\n {2}t: MERGED, run 1, PR #42: recorded merged \| next: status t$/m,
+			);
+		if (checkout === "clean and idle") assert.match(r.run("status", "--short").out, /^nothing to act on; /);
 	});
 }
 
@@ -7830,6 +7836,12 @@ test("an unresolved merge intent cannot be displaced by a second merge box", { t
 	assert.match(r.run("merge", "t").out, /intent pending/);
 	assert.match(requestMerge(r).out, /pending merge intent/);
 	assert.match(r.run("status").out, /merge intent pending/);
+	const short = r.run("status", "--short").out.split("\n");
+	assert.match(
+		short[1],
+		/^ {2}t: GATED, run 1, merge intent pending: PR #42 at [a-f0-9]{7} \(squash\).*… \| next: status t, then merge t$/,
+	);
+	assert.equal(short[1].length, 100);
 });
 
 for (const change of ["local head", "origin"] as const) {
@@ -10190,24 +10202,65 @@ test("status --short: ten tasks take at most thirteen lines, grouped by who acts
 	assert.equal(short.code, 0);
 	assert.deepEqual(short.out.split("\n"), [
 		"needs the user:",
-		"  asked: ASKED(user), run 1, head c0 | next: /chief answer asked <words>",
-		"  capped: FAILED(provider), run 2, head c0 | next: /chief lift capped",
-		"  kept: DROPPED, run 1, head c0 | next: /chief cleanup kept",
+		"  asked: ASKED(user), run 1 | next: /chief answer asked <words>",
+		"  capped: FAILED(provider), run 2 | next: /chief lift capped",
+		"  kept: DROPPED, run 1 | next: /chief cleanup kept",
 		"  orphan: QUEUED | next: ask: /chief drop orphan, or what it waits for instead",
 		"needs the chief:",
-		"  once: FAILED(provider), run 1, head c0 | next: round once",
-		"  question: ASKED(chief), run 1, head c0 | next: answer question --question <q> --answer <a> --source <s> --ref <r>, or escalate question",
-		"  done: REPORTED, run 1, head c0 | next: accept done",
+		"  once: FAILED(provider), run 1 | next: round once",
+		"  question: ASKED(chief), run 1 | next: answer or escalate question",
+		"  done: REPORTED, run 1 | next: accept done",
 		"  first: QUEUED | next: launch first --model <provider/id>",
 		"waiting:",
-		"  second: QUEUED | next: launch second --model <provider/id> once first releases it",
-		"  later: QUEUED | next: launch later --model <provider/id> once done releases it",
+		"  second: QUEUED | next: launch second after first",
+		"  later: QUEUED | next: launch later after done",
 	]);
 	assert.equal(
 		(await g.chief("status")).out.split("\n").filter((line) => !line.startsWith("  ")).length,
 		10,
 		"the default status lists the same ten tasks",
 	);
+});
+
+test("status --short: each line fits 100 columns for a 16-character task id, with no head sha", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	const long = (id: string) => `${id}-${"x".repeat(15 - id.length)}`;
+	shown(
+		g,
+		...tenTasks().map((e: { task?: string; after?: string[] }) => ({
+			...e,
+			...(e.task && { task: long(e.task) }),
+			...(e.after && { after: e.after.map(long) }),
+		})),
+	);
+	const short = await g.chief("status", "--short");
+	assert.equal(short.code, 0);
+	const lines = short.out.split("\n");
+	assert.equal(lines.filter((line) => line.startsWith("  ")).length, 10);
+	for (const line of lines) {
+		assert.ok(line.length <= 100, `${line.length} columns: ${line}`);
+		assert.doesNotMatch(line, /head |PR unknown/);
+	}
+});
+
+test("status --short omits a finished task with nothing to do, and says so when nothing is left", () => {
+	const r = readyToMerge("main");
+	greenOn(r);
+	r.forge.mergePullRequest = () => {
+		r.pr.state = "MERGED";
+		r.pr.mergeCommit = mergeSha;
+	};
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.match(r.run("status").out, /^t: MERGED/m);
+	assert.deepEqual(r.run("status", "--short"), { code: 0, out: "nothing to act on; status --all lists 1 task" });
+	assert.equal(r.run("add", "next", "--landing", "pr", "--brief", r.brief).code, 0);
+	r.forge.findPullRequest = (_cwd, head) => (head === "t" ? 42 : null);
+	assert.deepEqual(r.run("status", "--short").out.split("\n"), [
+		"needs the chief:",
+		"  next: QUEUED | next: launch next --model <provider/id>",
+	]);
 });
 
 test("status <task>: one task's block is the block `status --all` prints for it, and an unknown task is refused", async () => {
@@ -10259,19 +10312,23 @@ test("status --short and status <task> on pr tasks: the PR line is a fact, and t
 	const short = r.run("status", "--short");
 	assert.deepEqual(short.out.split("\n"), [
 		"needs the chief:",
-		`  t: GATED, run 1, PR #42: CI passed; mergeability MERGEABLE, head ${r.head.slice(0, 7)} | next: merge t`,
+		"  t: GATED, run 1, PR #42: CI passed | next: merge t",
 		"waiting:",
-		"  next: QUEUED, PR unknown: CI unknown; mergeability unknown | next: launch next --model <provider/id> once t releases it",
+		"  next: QUEUED | next: launch next after t",
 	]);
 	const all = r.run("status", "--all").out.split("\n");
 	const second = all.findIndex((line) => line.startsWith("next: "));
 	assert.deepEqual(r.run("status", "t"), { code: 0, out: all.slice(0, second).join("\n") });
 	assert.deepEqual(r.run("status", "next"), { code: 0, out: all.slice(second).join("\n") });
+	const pullRequest = r.forge.pullRequest;
 	r.forge.pullRequest = () => {
 		throw new ForgeUnavailable("down");
 	};
+	assert.match(r.run("status", "--short").out, /^ {2}t: GATED, run 1 \| next: merge t$/m);
+	r.pr.mergeable = "CONFLICTING";
+	r.forge.pullRequest = pullRequest;
 	assert.match(
 		r.run("status", "--short").out,
-		/^ {2}t: GATED, run 1, PR unknown: CI unknown; mergeability unknown, head /m,
+		/^ {2}t: GATED, run 1, PR #42: CI passed; CONFLICTING \| next: merge t$/m,
 	);
 });
