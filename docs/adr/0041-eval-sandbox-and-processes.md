@@ -1,6 +1,6 @@
 # Every eval attempt runs Pi in an isolated sandbox that cannot touch the live rig, and every process it starts is swept before anything is measured or removed
 
-Eval runners build one isolated Pi home per attempt. Pi starts under `env -i` with only the sandbox env, loads me-pi from a history-less clone, and gets no credential or user config from the live machine. This keeps a real-spend eval from changing the user's rig, pushing with their keys, or reading the hidden oracle; the live rig is snapshotted before and after a run. A stop from any path (cap, timeout, end, error, signal) ends the same way: stop the target, then sweep every process tied to the sandbox's directories. Nothing is measured until the sweep is done, so no process can change the worktree under the measurement, and nothing is deleted under a process that survived.
+Eval runners build one isolated Pi home per attempt. Pi starts under `env -i` with only the sandbox env, loads me-pi from a history-less clone, and gets no credential or user config from the live machine. This keeps a real-spend eval from changing the user's rig, pushing with their keys, or reading the hidden oracle; a run compares the live `~/.pi/agent` settings before and after. A stop from any path (cap, timeout, end, error, signal) ends the same way: stop the target, then sweep every process tied to the sandbox's directories. Nothing is measured until the sweep is done, so no process can change the worktree under the measurement, and nothing is deleted under a process that survived.
 
 ## Rules
 

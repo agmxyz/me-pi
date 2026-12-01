@@ -1,6 +1,6 @@
 # Eval sweeps are manual and interleaved, count only active time, and judge A/B outcomes from a fresh clone of HEAD and the report together
 
-The routing eval (`evals/run.ts`) and the A/B eval (`evals/ab.ts`) make real model calls and real spend, so they never run in `npm run check`. Their results are only worth the spend if differences come from what is compared, so a sweep spreads outside drift evenly, reruns attempts the machine disturbed, and measures delivery from facts the agent cannot bend.
+The routing eval (`evals/run.ts`) and the A/B eval (`evals/ab.ts`) make real model calls and real spend, so they never run in `npm run check`. Their results are only worth the spend if differences come from what is compared, so a sweep spreads outside drift evenly, the A/B runner reruns attempts the machine slept through, and delivery is measured from facts the agent cannot bend.
 
 ## Rules
 
