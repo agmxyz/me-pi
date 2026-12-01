@@ -399,7 +399,8 @@ export function classify(
 }
 
 const NPM_INSTALL = new RegExp(
-	`${AT_COMMAND}npm(?:\\s+--?[\\w-]+(?:=\\S*|\\s+[^-\\s;&|]\\S*)?)*\\s+(?:ci|clean-install|install|i|add)(?![\\w-])`,
+	`${AT_COMMAND}npm(?:\\s+--?[\\w-]+(?:=\\S*|\\s+[^-\\s;&|]\\S*)?)*\\s+(?:ci|clean-install|install|i|add)(?![\\w-])(${ARGS})`,
+	"g",
 );
 const LEADING_CD = /^\s*cd\s+([\w./-]+)\s*&&/;
 const NPM_ELSEWHERE = /(?:^|\s)(?:--prefix|-C)(?![\w-])/;
@@ -415,10 +416,12 @@ function linkTarget(path: string): string | undefined {
 
 function npmInstallRisk(command: string, cwd: string): string | undefined {
 	const plain = withoutMessages(command);
-	if (!NPM_INSTALL.test(plain)) return undefined;
 	const leading = LEADING_CD.exec(plain);
 	const rest = leading ? plain.slice(leading[0].length) : plain;
-	if (CD.test(rest) || NPM_ELSEWHERE.test(rest))
+	const installs = [...rest.matchAll(NPM_INSTALL)];
+	if (!installs.length) return undefined;
+	const last = installs[installs.length - 1];
+	if (CD.test(rest.slice(0, last.index)) || installs.some(([install]) => NPM_ELSEWHERE.test(install)))
 		return "npm ci or install after changing directory (node_modules unknown)";
 	const link = resolve(cwd, leading?.[1] ?? ".", "node_modules");
 	const target = linkTarget(link);
