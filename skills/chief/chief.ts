@@ -4019,8 +4019,8 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		throw new Refusal(
 			"status takes nothing, --all, --short or a task; usage: chief.ts status [--all | --short | <task>]",
 		);
-	const one = argv.length === 1 && !argv[0].startsWith("-") ? argv[0] : undefined;
-	const all = argv[0] === "--all" || one !== undefined;
+	const taskId = argv.length === 1 && !argv[0].startsWith("-") ? argv[0] : undefined;
+	const all = argv[0] === "--all" || taskId !== undefined;
 	const short = argv[0] === "--short";
 	const { repo, dir } = places(runner, cwd);
 	const settings = config(dir);
@@ -4036,7 +4036,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			return method === value ? [] : [`${key}: ${method}`];
 		}),
 	];
-	if (one !== undefined && !tasks.has(one)) throw new Refusal(`there is no task ${one}; add it first`);
+	if (taskId !== undefined && !tasks.has(taskId)) throw new Refusal(`there is no task ${taskId}; add it first`);
 	if (tasks.size === 0) return [...(short ? [] : settingsLines), "no tasks"].join("\n");
 	const now = runner.now();
 	const rules = new Map<string, BranchRules | null | undefined>();
@@ -4053,10 +4053,9 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		task.handMerge?.onTaskBase !== false &&
 		(behindCount(runner, repo, task.pr!.base, task.mergeCommit) ?? 0) > 0;
 	const listed = [...tasks.values()]
-		.filter((task) =>
-			one === undefined
-				? all || !finished(task) || task.worktree === "made" || task.boxlessWords !== undefined || behindMain(task)
-				: task.id === one,
+		.filter(
+			(task) =>
+				all || !finished(task) || task.worktree === "made" || task.boxlessWords !== undefined || behindMain(task),
 		)
 		.map((task) =>
 			task.pr ? prStatus(dir, runner, repo, by, task, rulesOf) : { task, line: undefined, pr: undefined },
@@ -4067,11 +4066,12 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
 	if (short) return shortStatus(current, listed, unexplained, now);
 	return [
-		...(one === undefined ? settingsLines : []),
+		...(taskId === undefined ? settingsLines : []),
 		...listed
+			.filter(({ task }) => taskId === undefined || task.id === taskId)
 			.sort((a, b) => Number(waitsOnUser(b.task)) - Number(waitsOnUser(a.task)))
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
-				`${task.id}: ${label(task)}${overdue(task, now) ? ", OVERDUE" : ""} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
+				`${task.id}: ${stateLabel(task, now)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
 				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
 				...(task.mergeCommit
@@ -4129,31 +4129,33 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	].join("\n");
 }
 
-type Need = "needs the user" | "needs the chief" | "waiting";
+const NEEDS = ["needs the user", "needs the chief", "waiting"] as const;
+
+type Need = (typeof NEEDS)[number];
+
+const stateLabel = (task: Task, now: Date) => `${label(task)}${overdue(task, now) ? ", OVERDUE" : ""}`;
 
 function shortStatus(
 	tasks: Map<string, Task>,
-	listed: { task: Task; worktreeGone?: boolean }[],
+	listed: { task: Task; line?: string; worktreeGone?: boolean }[],
 	unexplained: Map<string, string>,
 	now: Date,
 ): string {
-	const rows = listed.map(({ task, worktreeGone }) => {
-		const [need, next] = nextStep(tasks, task, unexplained.has(task.id), now, worktreeGone);
+	const rows = listed.map(({ task, line, worktreeGone }) => {
+		const { need, next } = nextStep(tasks, task, unexplained.has(task.id), now, worktreeGone);
 		const head = task.accepted ?? task.gated?.head ?? task.updated?.to ?? task.left?.commit;
 		const facts = [
-			`${label(task)}${overdue(task, now) ? ", OVERDUE" : ""}`,
+			stateLabel(task, now),
 			...(task.run ? [`run ${task.run}`] : []),
-			...(task.prNumber === undefined ? [] : [`PR #${task.prNumber}`]),
+			...(line === undefined ? [] : [line]),
 			...(head === undefined ? [] : [`head ${head.slice(0, 7)}`]),
 		];
 		return { need, line: `  ${task.id}: ${facts.join(", ")}; next: ${next}` };
 	});
-	return (["needs the user", "needs the chief", "waiting"] as const)
-		.flatMap((need) => {
-			const lines = rows.filter((row) => row.need === need).map((row) => row.line);
-			return lines.length ? [`${need}:`, ...lines] : [];
-		})
-		.join("\n");
+	return NEEDS.flatMap((need) => {
+		const lines = rows.filter((row) => row.need === need).map((row) => row.line);
+		return lines.length ? [`${need}:`, ...lines] : [];
+	}).join("\n");
 }
 
 function nextStep(
@@ -4162,35 +4164,41 @@ function nextStep(
 	unexplained: boolean,
 	now: Date,
 	worktreeGone?: boolean,
-): [Need, string] {
+): { need: Need; next: string } {
 	const { id, state } = task;
-	if (unexplained) return ["needs the chief", "reconcile"];
-	if (state === "ASKED(user)") return ["needs the user", `/chief answer ${id} <words>`];
-	if (state === "FAILED" && task.failures >= FAILURE_CAP) return ["needs the user", `/chief lift ${id}`];
-	if (task.request || greenRequestHolder(tasks, id)) return ["needs the user", "approve in the box"];
-	if (overdue(task, now)) return ["needs the user", `cancel ${id}, or wait`];
+	const step = (need: Need, next: string) => ({ need, next });
+	if (unexplained) return step("needs the chief", "reconcile");
+	if (waitsOnUser(task))
+		return step("needs the user", state === "ASKED(user)" ? `/chief answer ${id} <words>` : `/chief lift ${id}`);
+	if (task.request || greenRequestHolder(tasks, id)) return step("needs the user", "approve in the box");
+	if (overdue(task, now)) return step("needs the user", `cancel ${id}, or wait`);
 	const holding = heldBack(tasks, task);
 	if (holding.some((dependency) => dependency.state === "DROPPED" || mergedElsewhere(dependency)))
-		return ["needs the user", `ask: /chief drop ${id}, or what it waits for instead`];
+		return step("needs the user", `ask: /chief drop ${id}, or what it waits for instead`);
 	if (finished(task))
 		return task.worktree === "made" && !worktreeGone
-			? ["needs the user", `/chief cleanup ${id}`]
-			: ["needs the chief", `status ${id}`];
-	if (task.mergeIntent || task.updateIntent) return ["needs the chief", `status ${id}, then merge ${id}`];
+			? step("needs the user", `/chief cleanup ${id}`)
+			: step("needs the chief", `status ${id}`);
+	if (task.mergeIntent || task.updateIntent) return step("needs the chief", `status ${id}, then merge ${id}`);
 	if (state === "QUEUED")
-		return [
-			holding.length ? "waiting" : "needs the chief",
-			`launch ${id} --model <provider/id>${holding.length ? ` once ${holding.map((other) => other.id).join(", ")} release it` : ""}`,
-		];
+		return holding.length
+			? step(
+					"waiting",
+					`launch ${id} --model <provider/id> once ${holding.map((other) => other.id).join(", ")} ${holding.length === 1 ? "releases" : "release"} it`,
+				)
+			: step("needs the chief", `launch ${id} --model <provider/id>`);
 	if (state === "ASKED(chief)")
-		return ["needs the chief", `answer ${id} --question <q> --answer <a> --source <s> --ref <r>, or escalate ${id}`];
-	if (state === "FAILED") return ["needs the chief", `round ${id}`];
-	if (state === "GATED") return ["needs the chief", `merge ${id}`];
+		return step(
+			"needs the chief",
+			`answer ${id} --question <q> --answer <a> --source <s> --ref <r>, or escalate ${id}`,
+		);
+	if (state === "FAILED") return step("needs the chief", `round ${id}`);
+	if (state === "GATED") return step("needs the chief", `merge ${id}`);
 	if (state === "REPORTED")
 		return task.pr && !task.noAdapter
-			? [waitsForCi(task) ? "waiting" : "needs the chief", `gate ${id} --review <line>`]
-			: ["needs the chief", `accept ${id}`];
-	return ["waiting", `status ${id}`];
+			? step(waitsForCi(task) ? "waiting" : "needs the chief", `gate ${id} --review <line>`)
+			: step("needs the chief", `accept ${id}`);
+	return step("waiting", `status ${id}`);
 }
 
 function approvalLine(task: Task, a: Task["approvals"][number]): string {

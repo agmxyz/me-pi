@@ -10168,8 +10168,8 @@ test("status --short: ten tasks take at most thirteen lines, grouped by who acts
 		"  done: REPORTED, run 1, head c0; next: accept done",
 		"  first: QUEUED; next: launch first --model <provider/id>",
 		"waiting:",
-		"  second: QUEUED; next: launch second --model <provider/id> once first release it",
-		"  later: QUEUED; next: launch later --model <provider/id> once done release it",
+		"  second: QUEUED; next: launch second --model <provider/id> once first releases it",
+		"  later: QUEUED; next: launch later --model <provider/id> once done releases it",
 	]);
 	assert.equal(
 		(await g.chief("status")).out.split("\n").filter((line) => !line.startsWith("  ")).length,
