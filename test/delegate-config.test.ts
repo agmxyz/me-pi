@@ -416,14 +416,8 @@ test(
 				[SONNET, "low", false, 0, ["grep", "grep", "grep", "grep", "grep", "grep", "tool", "grep"]],
 			],
 		);
-		assert.match(
-			live.content[0].text,
-			/🧑[🏻-🏿]\u200d[🍳🌾] claude-haiku-5-5 @high turn 0 .*· (time to cook|doing honest work)$/mu,
-		);
-		assert.match(
-			live.content[0].text,
-			/🧑[🏻-🏿]\u200d[🍳🌾] claude-sonnet-5-5 @low turn 0 .*· (time to cook|doing honest work)$/mu,
-		);
+		assert.match(live.content[0].text, /🧑[🏻-🏿]\u200d🌾 claude-haiku-5-5 @high turn 0 .*· doing honest work$/mu);
+		assert.match(live.content[0].text, /🧑[🏻-🏿]\u200d🌾 claude-sonnet-5-5 @low turn 0 .*· doing honest work$/mu);
 		assert.doesNotMatch(live.content[0].text, /--\*/);
 		assert.doesNotMatch(JSON.stringify(live), /PRIVATE_(?:ARGUMENT|COMMAND|OUTPUT|REASONING)|\\u001b/);
 		const result = await pending;
