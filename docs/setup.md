@@ -53,13 +53,13 @@ This command assumes `node_modules` is absent or already the intended link; it m
 
 When a coordinator needs your decision, the chief explains the question. Answer in the chief session with `/chief answer <task> <words>`.
 
-Only you can use these in the chief session; the chief asks you for them:
+Only you can use these, in the chief session:
 
-- `/chief approve` or `ctrl+alt+a`: opens the oldest waiting approval request, where you approve, deny or approve with a note; `/chief approve <task>` opens that task's request, or with none waiting asks you for the action, its target and your words.
-- `/chief drop <task>`: gives up a task; it gets no further run, and its issue stays open.
-- `/chief lift <task>`: lifts the retry cap of a task whose runs failed in a row, so the chief may start another round.
+- `/chief approve` or `ctrl+alt+a`: opens the oldest waiting approval request, where you approve, deny or approve with a note; `/chief approve <task>` opens that task's request; if it has none, it records your own approval of one action on one target for that task's next run.
+- `/chief drop <task>`: gives up a task; it gets no further run, and any issue it was for stays open.
+- `/chief lift <task>`: lifts the retry cap of a task whose runs failed twice in a row, so the chief may start another round.
 - `/chief cleanup <task> [task ...]`: removes each named task's worktree and keeps its branch.
-- `/guard on` or `/guard off`: sets whether the runs the chief starts from then on are guarded; a live run keeps the guard state it started with.
+- `/guard on` or `/guard off`: turns guard on or off in this session, which also sets whether the runs the chief starts from then on are guarded; a live run keeps the guard state it started with.
 
 To inspect or continue an idle coordinator, run `node /path/to/me-pi/skills/chief/chief.ts attach <task>` in another terminal in the coordinated repo or one of its worktrees, with `pi` on `PATH`; the activation message gives the exact script path. Tell the chief when you leave so it can read status again. A fix you committed there needs a further run, started with `/chief answer <task> <words>`, before acceptance.
 
