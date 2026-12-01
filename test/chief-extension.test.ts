@@ -1551,7 +1551,7 @@ test("multiple waiting requests notify once each and never open a box", async (t
 		);
 	await tick(t, 4);
 	assert.equal(a.boxes.length, 0);
-	assert.match(a.status()!, /^🧑‍🍳 chief · 2 approvals waiting \(ctrl\+alt\+a\) · /);
+	assert.match(a.status()!, /^👨‍🍳 chief · 2 approvals waiting \(ctrl\+alt\+a\) · /);
 	assert.equal(a.notes.filter((note) => note.text.includes("requests approval")).length, 2);
 	await a.shutdown();
 });
@@ -3025,7 +3025,7 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	);
 	editor.setWorkingStatusIndicator(undefined);
 	assert.equal(editor.render(60)[0], lines[0]);
-	assert.equal(a.status(), "🧑‍🍳 chief · nothing unfinished");
+	assert.equal(a.status(), "👨‍🍳 chief · nothing unfinished");
 
 	r.seed(...r.launch("alpha", r.repo, "main", LIVE), ...r.launch("beta", r.worktree, "wt", LIVE));
 	r.seed({ type: "run-started", task: "alpha", run: 1, wrapper: LIVE, pi: LIVE });
@@ -3033,10 +3033,10 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	r.seed({ type: "task-added", task: "q", landing: "none" });
 	await tick(t);
 	assert.equal(a.drawEditor(60)![0], lines[0], "the border shows no counts: the footer does");
-	assert.equal(a.status(), "🧑‍🍳 chief · 2 running · 1 queued");
+	assert.equal(a.status(), "👨‍🍳 chief · 2 running · 1 queued");
 	r.seed({ type: "cancel", task: "beta" });
 	await tick(t);
-	assert.equal(a.status(), "🧑‍🍳 chief · 1 running · 1 stopping · 1 queued");
+	assert.equal(a.status(), "👨‍🍳 chief · 1 running · 1 stopping · 1 queued");
 
 	a.colors = true;
 	const painted = a.drawEditor(40)![0];
@@ -3047,6 +3047,8 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 		2 + visibleWidth(" chief · 1 running · 1 stopping · 1 queued"),
 		"the chef is two columns wide",
 	);
+	assert.equal(visibleWidth("\u{1F468}\u200D\u{1F373}"), 2);
+	assert.ok(a.status()!.startsWith("\u{1F468}\u200D\u{1F373} chief · "), "a man cook, no skin tone");
 	await a.shutdown();
 });
 
@@ -3091,7 +3093,7 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 	await tick(t);
 	assert.equal(
 		a.status(),
-		"🧑‍🍳 chief · 1 approval waiting (ctrl+alt+a) · 1 running · 1 waiting on you · 1 reported · 1 failed · 1 queued",
+		"👨‍🍳 chief · 1 approval waiting (ctrl+alt+a) · 1 running · 1 waiting on you · 1 reported · 1 failed · 1 queued",
 	);
 	assert.deepEqual(a.widget()!.slice(1), [
 		"  ● rep   reported · approval waiting (ctrl+alt+a)",
@@ -3103,7 +3105,7 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 	]);
 	a.colors = true;
 	await tick(t);
-	assert.match(a.status()!, /^🧑‍🍳 chief · <warning>\*\*1 approval waiting \(ctrl\+alt\+a\)\*\*<\/> · 1 running · /);
+	assert.match(a.status()!, /^👨‍🍳 chief · <warning>\*\*1 approval waiting \(ctrl\+alt\+a\)\*\*<\/> · 1 running · /);
 	await a.shutdown();
 
 	const b = session("b", r.repo);
@@ -3120,7 +3122,7 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 		{ type: "drop", task: "live" },
 	);
 	await b.chief();
-	assert.equal(b.status(), "🧑‍🍳 chief · nothing unfinished");
+	assert.equal(b.status(), "👨‍🍳 chief · nothing unfinished");
 	await b.shutdown();
 });
 
@@ -3163,7 +3165,7 @@ test("the footer and the widget take finished and waiting on you from the script
 	const a = session("a", r.repo);
 	await a.chief();
 	await tick(t);
-	assert.equal(a.status(), "🧑‍🍳 chief · 1 running · 1 waiting on you · 1 gated");
+	assert.equal(a.status(), "👨‍🍳 chief · 1 running · 1 waiting on you · 1 gated");
 	assert.deepEqual(a.widget(), [
 		"chief · main",
 		"  ● cap   failed at the retry cap",
@@ -3293,7 +3295,7 @@ test("the editor and the footer go back to what they were on release, on the lea
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.notEqual(a.editor(), undefined);
-	assert.equal(a.status(), "🧑‍🍳 chief · nothing unfinished");
+	assert.equal(a.status(), "👨‍🍳 chief · nothing unfinished");
 	await a.shutdown();
 	assert.equal(a.editor(), undefined, "Pi's own editor again");
 	assert.equal(a.status(), undefined);

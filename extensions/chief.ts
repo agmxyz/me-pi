@@ -371,7 +371,7 @@ export function createChief({
 			const { theme } = ui;
 			const waiting = tasks.filter((task) => task.request).length;
 			const approvals = waiting > 0 && theme.fg("warning", theme.bold(approvalsWaiting(waiting)));
-			ui.setStatus(KEY, ["🧑‍🍳 chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · "));
+			ui.setStatus(KEY, ["👨‍🍳 chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · "));
 			if (badge) return;
 			const name = sanitize(basename(chief.places.repo), 40);
 			const label: Relabel = (line, border) =>
