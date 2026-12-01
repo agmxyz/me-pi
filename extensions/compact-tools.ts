@@ -638,7 +638,7 @@ function lineRange(args: any): string {
 const SUMMARIES: Record<string, Summarize> = {
 	codemode(_args, result, theme, context) {
 		const output = outputLines(result);
-		const marker = output.findLastIndex((line) => line === "Script error:");
+		const marker = output.lastIndexOf("Script error:");
 		const reason = context.isError ? (marker >= 0 ? output[marker + 1] : output[0]) : undefined;
 		const calls = Array.isArray(result?.details?.calls) ? result.details.calls : [];
 		const failures = calls.filter((call: any) => call?.status === "error").length;
@@ -963,7 +963,7 @@ function compactRenderers(
 					);
 				return framed ? piShell(full, theme, context, "bottom") : cut(full);
 			}
-			if (state.piResult && (options.isPartial || !summarize)) {
+			if (state.piResult && (!summarize || (options.isPartial && toolName !== "codemode" && toolName !== "chief"))) {
 				const partial = indented(state.piResult, state, theme, context);
 				const hidden = () =>
 					held(context.args, state, theme, context) || (summarize !== undefined && overtaken(context.toolCallId));

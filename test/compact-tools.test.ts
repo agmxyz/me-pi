@@ -425,6 +425,11 @@ test("codemode and chief collapse their own details without changing expanded re
 			assert.ok(lines.every((line) => visibleWidth(line) <= width));
 		}
 	}
+	assert.deepEqual(row("codemode", args, result, { partial: true }), ["● codemode"]);
+	assert.deepEqual(
+		row("chief", { args: ["status"] }, { content: text("partial status preview") }, { partial: true }),
+		["● chief status"],
+	);
 	const expanded = row("codemode", args, result, { expanded: true }).join("\n");
 	assert.match(expanded, /Promise\.allSettled/);
 	assert.match(expanded, /denied/);
