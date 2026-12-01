@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { lstatSync, readlinkSync } from "node:fs";
+import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	ENV_GUARD,
@@ -396,6 +398,36 @@ export function classify(
 	return undefined;
 }
 
+const NPM_INSTALL = new RegExp(
+	`${AT_COMMAND}npm(?:\\s+--?[\\w-]+(?:=\\S*|\\s+[^-\\s;&|]\\S*)?)*\\s+(?:ci|clean-install|install|i|add)(?![\\w-])(${ARGS})`,
+	"g",
+);
+const LEADING_CD = /^\s*cd\s+([\w./-]+)\s*&&/;
+const NPM_ELSEWHERE = /(?:^|\s)(?:--prefix|-C)(?![\w-])/;
+
+function linkTarget(path: string): string | undefined {
+	try {
+		return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? readlinkSync(path) : undefined;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
+		throw error;
+	}
+}
+
+function npmInstallRisk(command: string, cwd: string): string | undefined {
+	const plain = withoutMessages(command).replaceAll("\\\n", " ");
+	const leading = LEADING_CD.exec(plain);
+	const rest = leading ? plain.slice(leading[0].length) : plain;
+	const installs = [...rest.matchAll(NPM_INSTALL)];
+	if (!installs.length) return undefined;
+	const last = installs[installs.length - 1];
+	if (CD.test(rest.slice(0, last.index)) || installs.some(([install]) => NPM_ELSEWHERE.test(install)))
+		return "npm ci or install after changing directory (node_modules unknown)";
+	const link = resolve(cwd, leading?.[1] ?? ".", "node_modules");
+	const target = linkTarget(link);
+	return target === undefined ? undefined : `npm ci or install through a linked node_modules (${link} -> ${target})`;
+}
+
 function branchIn(cwd: string): string | undefined {
 	const res = spawnSync("git", ["-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" });
 	return res.status === 0 ? res.stdout.trim() : undefined;
@@ -433,7 +465,9 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_call", async (event, ctx) => {
 		if (!enabled || event.toolName !== "bash") return undefined;
 		const command = String((event.input as { command?: unknown }).command ?? "");
-		const risk = classify(command, () => branchIn(ctx.cwd), { historyRewrites: isWorkerProcess() });
+		const risk =
+			classify(command, () => branchIn(ctx.cwd), { historyRewrites: isWorkerProcess() }) ??
+			npmInstallRisk(command, ctx.cwd);
 		if (!risk) return undefined;
 		const block = (reason: string) => {
 			if (isWorkerProcess()) {
