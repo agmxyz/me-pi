@@ -1,11 +1,11 @@
-- Live: every new or reloaded Pi session loads `GLOBAL_AGENTS.md` (its policy) and the `skills/*/` that `install.sh` links, so an edit to them changes those sessions. A skill useful only for me-pi goes in `.agents/skills/`, which Pi loads only inside this checkout.
+- Live: an edit to `GLOBAL_AGENTS.md` or `skills/*/` changes every new or reloaded Pi session and worker. A skill useful only for me-pi goes in `.agents/skills/`, which Pi loads only inside this checkout.
 - Run `./install.sh` only from the live checkout's main session, never from a worktree, temp clone, or worker: it registers the checkout it runs in. A pointer to a new installed path needs its link in `install.sh` and an `./install.sh` run first.
-- Code for delegate, guard and skill is in `packages/pi-workers/extensions/`, the published `@agmxyz/pi-workers`; root `extensions/{delegate,guard,skill}.ts` only re-export it.
+- Keep root `extensions/{delegate,guard,skill}.ts` as re-exports of `packages/pi-workers/extensions/`: existing Git installs and filters load them.
 - Changelog: a user-visible change to `packages/pi-workers/` adds its line under `## [Unreleased]` in that package's `CHANGELOG.md` (create the heading if missing).
 - Release `@agmxyz/pi-workers` by the header comment of [`.github/workflows/release.yml`](.github/workflows/release.yml).
 - Check: a code change is done when `npm run check --prefix extensions` passes.
 - Standards: when changing or reviewing code, follow [`docs/coding-standards.md`](docs/coding-standards.md).
 - Docs: put a detail in the guide that owns it: package behavior → [`packages/pi-workers/README.md`](packages/pi-workers/README.md), delegation → [`packages/pi-workers/docs/delegate.md`](packages/pi-workers/docs/delegate.md), rig setup → [`docs/setup.md`](docs/setup.md), using a small extension → [`docs/extensions.md`](docs/extensions.md). `README.md` keeps one short entry per installable extension under `## Extensions`.
-- Commits and PR titles: `type(scope): summary`.
+- Commits and PR titles follow `git log`: `type(scope): summary`.
 - Issues, specs and tickets are GitHub issues on `agmxyz/me-pi` (use `gh`); "publish to the issue tracker" means create one. Triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`; create a missing one when first needed.
 - Domain docs are single-context: `GLOSSARY.md` and `docs/adr/` at the root.
