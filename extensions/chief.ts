@@ -238,30 +238,22 @@ export interface Badge {
 
 export interface Paint {
 	border: (text: string) => string;
-	chief: (text: string) => string;
-	repo: (text: string) => string;
-	generation: (text: string) => string;
+	label: (text: string) => string;
 }
 
 const unpainted = (text: string) => text;
-const plain: Paint = { border: unpainted, chief: unpainted, repo: unpainted, generation: unpainted };
+const plain: Paint = { border: unpainted, label: unpainted };
+
+const neonGreen = (text: string) => `\x1b[38;2;57;255;20m${text}\x1b[39m`;
 
 export function borderLabel({ name, generation }: Badge, room: number, paint = plain): string | undefined {
-	const parts = (shown: string): [keyof Paint, string][] => [
-		["chief", "chief"],
-		["border", " · "],
-		["repo", shown],
-		["border", " · "],
-		["generation", `gen ${generation}`],
-	];
-	const segments = (shown: string) => parts(shown).map(([, words]) => words);
-	const gap = (shown: string) => room - 4 - visibleWidth(segments(shown).join(""));
+	const words = (shown: string) => `chief · ${shown} · gen ${generation}`;
+	const gap = (shown: string) => room - 4 - visibleWidth(words(shown));
 	let shown = name;
 	for (let max = [...name].length - 1; gap(shown) < 1 && max >= 1; max--) shown = sanitize(name, max);
 	const rest = gap(shown);
 	if (rest < 1) return undefined;
-	const label = parts(shown).map(([role, words]) => paint[role](words));
-	return `${paint.border("─ ")}${label.join("")}${paint.border(` ${"─".repeat(rest)}─`)}`;
+	return `${paint.border("─ ")}${paint.label(words(shown))}${paint.border(` ${"─".repeat(rest)}─`)}`;
 }
 
 export function labelBorder(line: string, badge: Badge, paint = plain): string {
@@ -379,22 +371,13 @@ export function createChief({
 			const { theme } = ui;
 			const waiting = tasks.filter((task) => task.request).length;
 			const approvals = waiting > 0 && theme.fg("warning", theme.bold(approvalsWaiting(waiting)));
-			ui.setStatus(KEY, ["🐙 chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · "));
+			ui.setStatus(KEY, ["🧑‍🍳 chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · "));
 			if (badge) return;
 			const name = sanitize(basename(chief.places.repo), 40);
 			const label: Relabel = (line, border) =>
 				badge !== drawn
 					? line
-					: labelBorder(
-							line,
-							{ name, generation: chief.generation },
-							{
-								border,
-								chief: (text) => theme.fg("accent", text),
-								repo: (text) => theme.fg("success", text),
-								generation: (text) => theme.fg("warning", text),
-							},
-						);
+					: labelBorder(line, { name, generation: chief.generation }, { border, label: neonGreen });
 			const previous = ui.getEditorComponent();
 			const drawn: Badged = {
 				previous,
