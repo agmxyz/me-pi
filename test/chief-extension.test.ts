@@ -2854,14 +2854,18 @@ test("with more finished tasks than the cap, the pipeline draws the approval, th
 	await a.chief();
 	for (const task of done) r.seed(...merged(r, task));
 	await tick(t);
-	assert.deepEqual(a.widget(), [
-		"chief · main",
-		"  ● mrq   gated #42 · approval waiting (ctrl+alt+a)",
-		"  ⠿ live  run 1 · 0s · no tool yet",
-		"  · q     waits for live",
-		"  ✓ 21 merged",
-		"you: approve mrq (ctrl+alt+a)",
-	]);
+	const drawn = a.widget()!;
+	assert.match(drawn[2], /^ {2}⠿ live {2}run 1 · \d+s · no tool yet$/);
+	assert.deepEqual(
+		[...drawn.slice(0, 2), ...drawn.slice(3)],
+		[
+			"chief · main",
+			"  ● mrq   gated #42 · approval waiting (ctrl+alt+a)",
+			"  · q     waits for live",
+			"  ✓ 21 merged",
+			"you: approve mrq (ctrl+alt+a)",
+		],
+	);
 	await a.shutdown();
 });
 
