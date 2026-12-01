@@ -1,8 +1,8 @@
 # The chief removes worktrees and local branches when nothing can be lost
 
-On 2026-11-28 we decided that the chief's script removes a task's worktree and local branch without asking when the task is `MERGED`, the forge confirms the PR merged and the local tip still matches, or when a dropped task has no commits beyond its base and a clean tree. Symlinks and rebuildable files do not block removal; other ignored files, changes, unmerged commits and moved tips do. The script itself calls git, so its checks are the protection. This supersedes the earlier decisions that the user alone runs cleanup and that no branch is deleted without the user.
+The chief's script removes a task's worktree and local branch without asking when nothing can be lost by it: a merged task whose merge the forge confirms and whose local tip still matches, or a dropped task with no commits beyond its base and a clean tree. The script itself calls git, so its own checks are the protection.
 
-**2026-11-29:** For a script-created task worktree, ignored files of any kind do not block removal unless the user ever attached to any task in that checkout; after an attach, ignored files block and are named. This replaces the rebuildable-path list above. Tracked modifications and unignored untracked files still block. User-initiated cleanup keeps the local branch; automatic cleanup remains future work.
+Ignored files block a removal only when the user ever attached to a task in that checkout. The script makes a task's worktree from tracked files only, so every ignored file found there was produced by the task's setup or its coordinator, unless the user had a session there and may have put one in. This rule replaced a list of rebuildable paths, which had to name each ecosystem's directories.
 
 ## Considered options
 
@@ -10,5 +10,4 @@ On 2026-11-28 we decided that the chief's script removes a task's worktree and l
 
 ## Consequences
 
-- Squash merges require a forced local branch deletion, guarded by the recorded and forge-confirmed facts.
-- Every refusal needs a test; possible loss goes to the user.
+- After a squash merge the branch's commits are not contained in the base, so git cannot tell that the branch is merged: the local branch delete is forced, and rests on the recorded tip and the forge's confirmation instead.
