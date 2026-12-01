@@ -99,6 +99,13 @@ function initialActivity(
 const HISTORY_KEY = Symbol.for("me-pi.delegate.history");
 const JOB_COUNT_KEY = Symbol.for("me-pi.delegate.job-count");
 const SESSION_ENDED = "session ended";
+
+export function resetDelegateState(): void {
+	const shared = globalThis as any;
+	shared[HISTORY_KEY] = [];
+	shared[JOB_COUNT_KEY] = 0;
+}
+
 function piCommand(args: string[]): { command: string; args: string[] } {
 	if (process.env.PI_BIN) return { command: process.env.PI_BIN, args };
 	const script = process.argv[1];

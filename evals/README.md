@@ -50,7 +50,7 @@ node evals/run.ts --auth <file> --only 3 --skill ~/.agents/skills/code-review
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--ref` | `HEAD` | Ref to test; repeat to compare. Attempts interleave across refs, so drift during the sweep hits every ref alike |
+| `--ref` | `HEAD` | Ref to test; repeat to compare. Attempts interleave across refs, so drift during the sweep hits every ref alike. A ref without `packages/pi-workers/extensions/` (before `c7c2f1e`) is refused |
 | `--only` | all but opt-in | Comma-separated check ids |
 | `--n` | 1 | Attempts per check and ref. n=1 is noisy; use 5 where wording changed |
 | `--jobs` | 4 | Attempts in parallel |
@@ -66,7 +66,7 @@ The run prints one line per attempt, then a table of passes over completed attem
 
 Each record holds:
 - the commit, Pi and node versions, the coordinator and the policy;
-- hashes of the prompts, assertions, fixture commit, pool, and the git trees of `packages/pi-workers/extensions/` (`extensions/` for refs before the package move), `GLOBAL_AGENTS.md`, and `skills/`;
+- hashes of the prompts, assertions, fixture commit, pool, and the git trees of `packages/pi-workers/extensions/`, `GLOBAL_AGENTS.md`, and `skills/`;
 - the duration, call count, and estimated cost;
 - the state, `completed`, `void` (`STOPPED: infra` in `ME_PI_STATUS_LOG`), or `incomplete` (account stop, timeout, or no session log), and the outcome, `pass`, `fail`, or `unknown`;
 - a verdict with evidence for every assertion.
