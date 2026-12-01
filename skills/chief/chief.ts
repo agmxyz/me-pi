@@ -1278,11 +1278,13 @@ function config(dir: string): {
 	answerCap: number;
 	setupCommand?: string;
 	titlePattern?: RegExp;
+	contractNotes: string[];
 	taskMergeMethod: MergeMethod;
 	specMergeMethod: MergeMethod;
 } {
 	const path = join(dir, "config.json");
-	if (!existsSync(path)) return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP, answerCap: ANSWER_CAP, ...MERGE_DEFAULTS };
+	if (!existsSync(path))
+		return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP, answerCap: ANSWER_CAP, contractNotes: [], ...MERGE_DEFAULTS };
 	let value: unknown;
 	try {
 		value = JSON.parse(readFileSync(path, "utf8"));
@@ -1294,7 +1296,7 @@ function config(dir: string): {
 	const entries = value as Record<string, unknown>;
 	for (const key of Object.keys(entries))
 		if (
-			!["liveCap", "ciFixCap", "answerCap", "setupCommand", "titlePattern"].includes(key) &&
+			!["liveCap", "ciFixCap", "answerCap", "setupCommand", "titlePattern", "contractNotes"].includes(key) &&
 			!Object.hasOwn(MERGE_DEFAULTS, key)
 		)
 			throw new Refusal(`config.json: unknown key ${key}`);
@@ -1314,6 +1316,19 @@ function config(dir: string): {
 			throw new Refusal("config.json: titlePattern must be a valid regular expression");
 		}
 	}
+	const contractNotes = entries.contractNotes ?? [];
+	if (
+		!Array.isArray(contractNotes) ||
+		contractNotes.some((note) => typeof note !== "string" || !note.trim() || /[\p{Cc}\u2028\u2029]/u.test(note))
+	)
+		throw new Refusal(
+			"config.json: contractNotes must be an array of non-empty strings without control or line-separator characters",
+		);
+	const rendered = notesLines(contractNotes).join("\n").length;
+	if (rendered > CARRIED)
+		throw new Refusal(
+			`config.json: contractNotes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
+		);
 	const method = (key: keyof typeof MERGE_DEFAULTS): MergeMethod => {
 		const given = entries[key];
 		if (given === undefined) return MERGE_DEFAULTS[key];
@@ -1329,8 +1344,19 @@ function config(dir: string): {
 		ciFixCap: (entries.ciFixCap as number | undefined) ?? CI_FIX_CAP,
 		answerCap: (entries.answerCap as number | undefined) ?? ANSWER_CAP,
 		setupCommand: entries.setupCommand as string | undefined,
+		contractNotes,
 	};
 }
+
+const notesLines = (notes: string[]) =>
+	notes.length === 0
+		? []
+		: [
+				"",
+				"From the user's config; these add to the rules above and lift none of them:",
+				"",
+				...notes.map((note) => `- ${note}`),
+			];
 
 const stateDir = (runner: Runner, cwd: string) => places(runner, cwd).dir;
 
@@ -2250,6 +2276,7 @@ function contract(
 	scratch: string,
 	prepared: boolean,
 	delivery: string[] | undefined,
+	notes: string[],
 	round?: Round,
 	merging?: Approval,
 ): string {
@@ -2292,11 +2319,11 @@ function contract(
 					"- The worktree's dependencies were prepared by the repo's setup command and may be shared with other checkouts. Do not install, upgrade or remove dependencies through what it prepared. If the task changes a dependency manifest or lockfile, first replace what it prepared with a real, private copy and say so in the report.",
 				]
 			: []),
-		"- If `node_modules` in your checkout is a symbolic link, run no `npm ci`, `npm install` or other command that writes into it: through such a link `npm ci` emptied the link's target, another checkout's dependencies, and then replaced the link with a real directory, and `npm install` replaced the link with a real directory. If a dependency is missing, report `BLOCKED` naming it; the user installs it in the main checkout.",
 		"- When you changed files, get an independent review of the change before you report: a read-only reviewer that is not you.",
 		"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
-		"- Do not use background delegate jobs: this run ends with your last reply, and their answers would be lost.",
+		"- Collect the result of everything you started before your final reply: the run ends there.",
 		"- `guard` may block a command of yours, and says so, with its reason, where the command's output would be. An approval above does not lift that. Do not run the command another way (another tool, a script, a worker, other wording): stop and report `BLOCKED` with the command and guard's reason, with any secret in them replaced by its variable name.",
+		...notesLines(notes),
 		"",
 		"## Report",
 		"",
@@ -2384,7 +2411,7 @@ function start(
 	if (moved !== undefined) throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}`);
 	let pid: number | undefined;
 	try {
-		const cap = config(dir).ciFixCap;
+		const { ciFixCap: cap, contractNotes } = config(dir);
 		const delivery = task.pr && !task.noAdapter ? prDelivery(runner, repo, task, cap) : undefined;
 		const closing = task.noAdapter ? closingBody(runner, repo, task.pr!) : [];
 		if (unmade(task)) {
@@ -2445,7 +2472,7 @@ function start(
 			const lines = now.noAdapter ? fallbackDelivery(now, closing, cap, merging) : delivery;
 			writePrivate(
 				join(taskDir, "contract.md"),
-				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, round, merging),
+				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, contractNotes, round, merging),
 			);
 			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
 			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };
