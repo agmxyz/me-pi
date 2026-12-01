@@ -2376,6 +2376,7 @@ function start(
 	type: "launch" | "round" | "answer",
 	reserve: (run: {
 		task: Task;
+		tasks: Map<string, Task>;
 		session: string;
 		launcher: Identity;
 		brief: string;
@@ -2402,7 +2403,7 @@ function start(
 		if (before.broken) lost = { ended: before.broken };
 		afterReport = type === "round" && before.state === "REPORTED";
 		const found = now === undefined || typeof now === "string" ? undefined : now.at;
-		const event = reserve({ task: before, session: nextSession(before), launcher, brief, found });
+		const event = reserve({ task: before, tasks, session: nextSession(before), launcher, brief, found });
 		if (event.type === "launch") holdsMerges(runner, repo, tasks, before, event.as.commit);
 		if (moved === undefined) return lease?.unguarded ? { ...event, guard: GUARD_OFF } : event;
 		if (alreadyAsked(before.finding, before.detail, moved, found)) return undefined;
@@ -2522,7 +2523,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		checkInPlace(runner, here, checkedBranch);
 	}
 	const cut = requested.pr && fetchCut(runner, at.repo, requested.pr);
-	return start(at, runner, by, id, "launch", ({ task, session, launcher }) => {
+	return start(at, runner, by, id, "launch", ({ task, tasks, session, launcher }) => {
 		const now = look(runner, here);
 		if (typeof now === "string") throw new Refusal(`checkout ${here} cannot be read: ${now}`);
 		if (task.landing === "in-place" && now.at.branch !== checkedBranch)
@@ -2538,12 +2539,26 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 				`task ${id} has landing ${task.landing}, which is given a new worktree and branch, and ${why}; nothing was touched`,
 			);
 		if (!cut && now.at.commit === UNBORN) throw refused(`${here} has no commit to make them from`);
+		const pending = cut ? undefined : unacceptedInPlace(tasks, here);
+		if (pending)
+			throw refused(
+				`${here}, the checkout it would be made from, has in-place task ${pending.id} (${label(pending)}), whose commits it would take as its base: accept or drop ${pending.id} first`,
+			);
 		if (lstatSync(checkout, { throwIfNoEntry: false })) throw refused(`${checkout} exists already`);
 		if (runner.exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: at.repo }).code === 0)
 			throw refused(`branch ${branch} exists already`);
 		return { ...reserved, checkout, as: { branch, commit: cut || now.at.commit, tree: "" } };
 	});
 }
+
+const unacceptedInPlace = (tasks: Map<string, Task>, checkout: string) =>
+	[...tasks.values()].find(
+		(other) =>
+			other.landing === "in-place" &&
+			other.run > 0 &&
+			other.checkout === checkout &&
+			!FINISHED.includes(other.state),
+	);
 
 function fetchCut(runner: Runner, repo: string, pr: PrFields): string {
 	const from = onRemote(runner, repo, pr.head) ? pr.head : pr.base;
