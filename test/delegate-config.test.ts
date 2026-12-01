@@ -500,7 +500,14 @@ test("resolveModelRef agrees with the installed Pi's resolveCliModel on exact re
 		[GLM, [ZAI, OR, NV], ["openrouter"]],
 		[GLM, [ZAI, OR, NV], []],
 		[GLM, [ZAI, OR, NV], ["openrouter", "nvidia"]],
-		["z-ai/glm", [["z-ai", "z-ai/glm"]], []],
+		[
+			"z-ai/glm",
+			[
+				["z-ai", "z-ai/glm"],
+				["openrouter", "z-ai/glm"],
+			],
+			[],
+		],
 		[
 			"gateway/v1/claude-haiku-5-5",
 			[
@@ -530,13 +537,13 @@ test("resolveModelRef agrees with the installed Pi's resolveCliModel on exact re
 		const ambiguous = piResult.error?.match(/is ambiguous across providers: (.*?)\. /)?.[1];
 		const piOutcome =
 			piResult.model && !piResult.warning
-				? `${piResult.model.provider}/${piResult.model.id}`
+				? [piResult.model.provider, piResult.model.id]
 				: ambiguous
 					? ambiguous.split(", ")
 					: "unknown";
 		const delegateOutcome =
 			delegateResult.status === "resolved"
-				? delegateResult.model
+				? [delegateResult.provider, delegateResult.id]
 				: delegateResult.status === "ambiguous"
 					? [...delegateResult.candidates].sort((a, b) => a.localeCompare(b))
 					: "unknown";
