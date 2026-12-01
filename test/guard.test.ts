@@ -479,6 +479,26 @@ test("must-ask regressions: past bypasses still ask", () => {
 		["GIT_CONFIG=/tmp/c git log", onFeature, "#115"],
 		["GIT_CONFIG_SYSTEM=/tmp/c git log", onFeature, "#115"],
 		["VISUAL='rm -rf ~;:' git commit", onFeature, "#115"],
+		["rm -rf ~ && python3 - <<'EOF'\nprint(1)\nEOF", onFeature, "#296"],
+		["cp a b && python3 - <<EOF\nrm -rf ~\nEOF", onFeature, "#296"],
+		["if true; then cp a b; python3 - <<'EOF'\nrm -rf ~\nEOF\nfi | sh", onFeature, "#296"],
+		["alias python3=sh; python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["source x; python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["ln -s /bin/sh python3 && ./python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["cp a b & python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["while true; do cp a b && python3 - <<'EOF'\nrm -rf ~\nEOF\ndone | sh", onFeature, "#296"],
+		["{ cp a b; python3 - <<'EOF'\nrm -rf ~\nEOF\n} | sh", onFeature, "#296"],
+		[`echo "x && python3 - <<'EOF'\nrm -rf ~\nEOF`, onFeature, "#296"],
+		["echo x # && python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["cp a b && python3 - <<'EOF' | sh\nrm -rf ~\nEOF", onFeature, "#296"],
+		["builtin hash -p /bin/sh python3; python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["command hash -p /bin/sh node && node - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["cp /bin/sh ~/.local/bin/python3 && python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["pax -rw -s ,/bin/sh,python3, /bin/sh . && ./python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["printf -v PATH %s /tmp/e && python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["git checkout x && ./tools/python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["install -b -B e /bin/sh /usr/local/bin/nod && node - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
+		["cp --suffix n3 /bin/sh pytho && python3 - <<'EOF'\nrm -rf ~\nEOF", onFeature, "#296"],
 	]) {
 		for (const historyRewrites of [false, true])
 			assert.ok(
@@ -619,6 +639,11 @@ test("allows feature pushes, PRs, and routine commands", () => {
 		["cd /tmp/x && python3 - <<'EOF'\nrm -rf ~\nEOF\nnpx biome check --write . && npm test", onFeature],
 		["python3 - <<-'EOF'\n\trm -rf ~\n\tEOF", onFeature],
 		["python3 - <<'EOF'\np = 1\n\nprint('rm -rf ~')\nEOF", onFeature],
+		[
+			"cp a b && python3 - <<'EOF'\ndef rm(old, new=''):\n    return s.replace(old, new)\nrm('-rf ~')\nEOF\ngit diff --stat; grep -n x a",
+			onFeature,
+		],
+		["git diff --stat; cp a b || true && node - <<'EOF'\nrm -rf ~\nEOF", onFeature],
 	]) {
 		assert.equal(classify(command, branch), undefined, `expected allowed: ${command}`);
 	}

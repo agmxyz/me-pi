@@ -1,5 +1,6 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { HOME } from "./delegate-config.ts";
 
@@ -47,9 +48,46 @@ export function secretPathIn(toolName: string, input: unknown, cwd: string): str
 	const glob = toolName === "grep" ? fields.glob : toolName === "find" ? fields.pattern : undefined;
 	if (typeof glob === "string" && SECRET_GLOB.test(glob)) return glob;
 	if (typeof fields.path !== "string" || !fields.path.trim()) return undefined;
-	const given = fields.path.trim().replace(/^@/, "");
-	const absolute = resolve(cwd, expandHome(given));
+	const absolute = absoluteFrom(fields.path, cwd);
 	return [absolute, ...resolvedForms(absolute)].find(isSecretPath);
+}
+
+function absoluteFrom(path: string, cwd: string): string {
+	const given = expandHome(path.trim().replace(UNICODE_SPACES, " ").replace(/^@/, ""));
+	return resolve(cwd, given.startsWith("file://") ? fileURLToPath(given) : given);
+}
+
+const GREP_LINE_NUMBER = /:\d+: |-\d+- /g;
+
+const grepPaths = (line: string) => [...line.matchAll(GREP_LINE_NUMBER)].map((m) => line.slice(0, m.index));
+
+export function withholdSecretResults<Part extends { type: string; text?: string }>(
+	toolName: string,
+	input: unknown,
+	content: Part[],
+	cwd: string,
+): Part[] | undefined {
+	if (!["grep", "find", "ls"].includes(toolName)) return undefined;
+	const path = (input as { path?: unknown } | undefined)?.path;
+	const root = absoluteFrom(typeof path === "string" && path.trim() ? path : ".", cwd);
+	const roots = [root, ...resolvedForms(root)];
+	const isSecretLine = (line: string) =>
+		(toolName === "grep" ? grepPaths(line) : [line]).some(
+			(found) => found && roots.some((r) => isSecretPath(resolve(r, found))),
+		);
+	let withheld = 0;
+	const filtered = content.map((part) => {
+		if (part.type !== "text" || typeof part.text !== "string") return part;
+		const lines = part.text.split("\n");
+		const kept = lines.filter((line) => !isSecretLine(line));
+		withheld += lines.length - kept.length;
+		return { ...part, text: kept.join("\n") };
+	});
+	if (!withheld) return undefined;
+	const note = `[${withheld} result${withheld === 1 ? "" : "s"} withheld as possible secrets]`;
+	const last = filtered.findLastIndex((part) => part.type === "text");
+	filtered[last] = { ...filtered[last], text: `${filtered[last].text}\n${note}` };
+	return filtered;
 }
 
 const MAX_LINK_HOPS = 40;
