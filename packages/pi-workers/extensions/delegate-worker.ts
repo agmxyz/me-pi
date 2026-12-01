@@ -197,14 +197,12 @@ export const workerSystemPrompt = ({ role, answer, web }: Job, outDir?: string) 
 const policySection = (marker: string) =>
 	new RegExp(`^## [^\\n]*\\(${marker}\\)[^\\n]*\\n(?:(?!## )[^\\n]*(?:\\n|$))*`, "gm");
 const COORDINATOR_ONLY = policySection("coordinator only");
-const LEGACY_WRITER_ONLY = policySection("coordinator and implement only");
 
 export function scopeWorkerPrompt(
 	options: { contextFiles?: { content: string }[]; skills?: { name: string }[]; appendSystemPrompt?: string },
 	{ skills }: { skills?: string[] },
 ) {
-	for (const file of options.contextFiles ?? [])
-		file.content = file.content.replace(COORDINATOR_ONLY, "").replace(LEGACY_WRITER_ONLY, "");
+	for (const file of options.contextFiles ?? []) file.content = file.content.replace(COORDINATOR_ONLY, "");
 	if (skills && options.skills) {
 		const kept = options.skills.filter((s) => skills.includes(s.name));
 		options.skills.splice(0, options.skills.length, ...kept);
