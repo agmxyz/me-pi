@@ -14,7 +14,7 @@ The module wraps Pi's renderers for every tool. Pi has no interface for the fact
 
 ### What the module does around Pi
 
-- While it shows calls, the live area above the editor keeps one height, so the editor does not jump as calls come and go.
+- Once it has shown in a session, the live area above the editor is always one row, cut to width and never removed, so the editor does not jump as calls come and go: Pi does not clear rows when what sits below the transcript shrinks.
 - `middleCut` cuts by hand, because Pi's truncation appends a style reset that would unstyle the end of the line.
 - A Pi component cut to width is wrapped in a `MouseRegion`, so mouse events still reach it.
 
