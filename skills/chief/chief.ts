@@ -445,6 +445,8 @@ function guard(task: Task, type: LifecycleEvent["type"]): void {
 	throw new Refusal(`${why}; allowed commands: ${allowed.map(asked).join(", ") || "none"}`);
 }
 
+const releasesBaseTurn = (state: State) => state === "FAILED" || state === "ASKED(user)";
+
 function fold(task: Task, e: LifecycleEvent): void {
 	if ((e.type === "run-started" || e.type === "wrapper-started") && e.run <= task.startedRun) return;
 	if ((e.type === "run-ended" || e.type === "launch-failed") && e.run <= task.endedRun) return;
@@ -461,7 +463,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			delete task.forward;
 			delete task.updated;
 		}
-		if (state === "FAILED" || state === "ASKED(user)") delete task.lastUpdate;
+		if (releasesBaseTurn(state)) delete task.lastUpdate;
 		task.state = state;
 		task.reason = reason;
 		task.detail = detail;
@@ -3558,8 +3560,7 @@ function baseTurn(dir: string, base: string, task: string, runner: Runner) {
 			const done =
 				owner &&
 				(finished(owner) ||
-					owner.state === "FAILED" ||
-					owner.state === "ASKED(user)" ||
+					releasesBaseTurn(owner.state) ||
 					(value.kind === "merge" && owner.mergeIntent?.id !== value.intent) ||
 					(value.kind === "update" &&
 						owner.updateIntent?.id !== value.intent &&

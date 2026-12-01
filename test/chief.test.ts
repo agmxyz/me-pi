@@ -9213,7 +9213,7 @@ test("a holder keeps its reservation through regating and releases it after merg
 	assert.match(r.run("merge", "u").out, /use the user approval route/);
 });
 
-test("an unknown update keeps its original deadline across a retry", { timeout: 15000 }, () => {
+test("an unknown update keeps its deadline across a retry, then a sibling takes over", { timeout: 15000 }, () => {
 	const r = behindGated();
 	let now = Date.now();
 	r.runner.now = () => new Date(now);
@@ -9251,6 +9251,7 @@ test("an unknown update keeps its original deadline across a retry", { timeout: 
 	];
 	assert.deepEqual(writes, expectedWrites);
 	assert.notEqual(sibling.head, siblingHead);
+	now += 30 * 60_000;
 	assert.match(r.run("merge", "t").out, /base main is reserved by task u/);
 	assert.deepEqual(writes, expectedWrites);
 });
