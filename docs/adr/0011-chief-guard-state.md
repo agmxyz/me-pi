@@ -2,7 +2,7 @@
 
 Whether a coordinator run is guarded is fixed when the run is reserved, from the guard state the chief lease records, and the run keeps it for its whole life. That state reaches the lease only through the extension in Pi's own process, which relays the user's `/guard` choice. A model's `bash` runs the script as a separate process, so a model cannot turn guard off for its own runs.
 
-Every new lease starts with guard on. If recording a guard-on state fails, the lease still says off, and that recorded off would leak into new runs: the extension therefore blocks the session's `bash`, the model's only way to start a run, until the recording succeeds.
+Every new lease starts with guard on. When the user turns guard on again after a recorded off and that recording fails, the lease still says off, and the recorded off would leak into new runs: the extension therefore blocks the session's `bash`, the model's only way to start a run, until the recording succeeds.
 
 ## Consequences
 

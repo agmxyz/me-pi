@@ -10,4 +10,4 @@ Ignored files block a removal only when the user ever attached to a task in that
 
 ## Consequences
 
-- After a squash merge the branch's commits are not behind the base, so git cannot tell that the branch is merged: the local branch delete is forced, and rests on the recorded tip and the forge's confirmation instead.
+- After a squash merge the branch's commits are not contained in the base, so git cannot tell that the branch is merged: the local branch delete is forced, and rests on the recorded tip and the forge's confirmation instead.

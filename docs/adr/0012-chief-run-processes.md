@@ -2,6 +2,8 @@
 
 The chief must tell whether a run is still alive, and stop all of it on a cancel, from what the log names and the process table shows.
 
+## Rules
+
 - The system reuses a bare pid, so a recorded pid counts as the run's process only while the process holding it has the recorded start time.
 - Pi starts each coordinator command in a process group of its own, so a run's processes are found by closure over groups and parents, not as one group.
 - On macOS, `EPERM` on `kill(-pgid, 0)` means the group exists: its members are zombies whose parents have not collected them.

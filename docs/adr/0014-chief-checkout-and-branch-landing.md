@@ -2,6 +2,8 @@
 
 The chief records the checkout each run left and rechecks it before it acts on the task again; a checkout it cannot explain goes to the user, and nothing is reset or restored.
 
+## Rules
+
 - The wrapper reads the checkout as Pi exits and publishes it with the exit status, because a later read could hold changes made since.
 - `git status` runs with `--no-optional-locks`, so reading a checkout takes no lock in it.
 - Ignored files are listed with `--untracked-files=normal` given explicitly, because with `status.showUntrackedFiles=no` in the user's config git lists no ignored file.

@@ -1,6 +1,6 @@
 # One generation-numbered lease fences the chief's commands, and actions that are the user's are taken only from the user's own command or dialog in Pi's process
 
-Each command that changes the chief's state must come from the session and generation that hold the chief lease. Some actions belong to the user alone, and `skills/chief/chief.ts` takes them only when the calling extension code, in Pi's own process, passes the `user` caller for a command the user typed or a dialog the user confirmed. Authority comes from that in-process caller because anything a process can say (an option, an environment variable) a model's `bash` can say too, and `bash` reaches the script only as a process.
+Each of the chief's commands must come from the session and generation that hold the chief lease. Some actions belong to the user alone, and `skills/chief/chief.ts` takes them only when the calling extension code, in Pi's own process, passes the `user` caller for a command the user typed or a dialog the user confirmed. Authority comes from that in-process caller because anything a process can say (an option, an environment variable) a model's `bash` can say too, and `bash` reaches the script only as a process.
 
 A live holder is displaced only by the user, who is shown the holder and confirms the takeover: whether a running session still answers is the user's judgment. Replay cannot ask the process table of a past moment, so whether an earlier holder was gone is checked when the claim is made, not when the log is replayed.
 

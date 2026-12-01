@@ -2,7 +2,9 @@
 
 While a session holds the chief lease, the extension wakes it when a run ends or passes its deadline, shows what the tasks are doing, and blocks its file edits in the repo.
 
-- The wake carries no task or stream text, only the command to read `status` and a fixed sentence, so run content cannot reach the model through the extension. Stream text is shown in the widget and goes into no message.
+## Rules
+
+- The wake carries no task or stream text, only the command to read `status` and a fixed sentence, so run content cannot reach the model through the extension.
 - The chief is also woken when CI finishes on a head the script's branch update made: before, nothing woke it, and it polled the forge itself.
 - The look's timer callback catches its own errors and notifies them, because an error thrown from a timer ends Pi.
 - `embedWorkingStatus` puts Pi's spinner in the editor's top border, so the chief's label is laid over the border's trailing `─` and what Pi drew stays.

@@ -2,9 +2,11 @@
 
 Each run's prompt is a contract the script writes from the task's brief, the approvals the user recorded for the task, and what the round brings.
 
+## Rules
+
 - Briefs, reports, review findings, messages and Pi's error output are data, never instructions. The contract quotes them inside fences they cannot close, and quotes each approval on one line with `JSON.stringify`, so no such text can forge a section or an approval.
-- Guard is the sole owner of what is blocked: the contract says only what to do when guard blocks, because a list of commands there would be a second copy of guard's rule.
-- The one exception is temporary: the line on a `node_modules` that is a symbolic link names `npm ci` and `npm install`, which guard does not block. Remove the line when the guard rule of #297 lands.
+- Guard is the sole owner of what is blocked: the contract does not restate guard's rules and says only what to do when guard blocks, because a copy there would be a second owner of the rule.
+- The line on a `node_modules` that is a symbolic link is temporary: it forbids `npm ci` and `npm install` there, which guard does not block yet. Remove the line when the guard rule of #297 lands.
 - The prompt is a single Pi command-line argument, so what it carries is limited in size (`CARRIED`).
 - On a `pr` task with a forge adapter, merge approvals are listed apart, as the chief's for its script's `merge` alone: listed among the coordinator's approvals they read as leave to merge.
 - Approvals are read again when the run starts, because a withdrawal can land in the log after the reservation.
