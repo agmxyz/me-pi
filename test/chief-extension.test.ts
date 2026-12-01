@@ -445,7 +445,7 @@ test("when a run ends the chief receives one status wake with request guidance",
 		content,
 		/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. Only the user approves a protected action, a merge into a protected base included: file `request <task> --merge --reason <reason>` for a gated merge and `request <task> --action <action> --target <target> --reason <reason>` for any other, and the user answers in the box\.$/,
 	);
-	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
+	assert.doesNotMatch(content.replace(/node \S+chief\.ts/, ""), /\bt\b|launch|FAILED|run 1/);
 	const said = /`node \S+ ([^`]+)`/.exec(content)![1].split(" ");
 	assert.match(script(r.repo, ...said).out, /^t: FAILED\(launch\) \(landing none, run 1\)/);
 
@@ -856,7 +856,7 @@ for (const ci of ["passed", "failed"]) {
 			wakes[0].message.content,
 			/^Read the chief's status: `node \S+chief\.ts --session a --generation 1 status`\. Only the user approves/,
 		);
-		assert.doesNotMatch(wakes[0].message.content, /\bt\b|42|passed|failed|2222/);
+		assert.doesNotMatch(wakes[0].message.content.replace(/node \S+chief\.ts/, ""), /\bt\b|42|passed|failed|2222/);
 		await a.shutdown();
 	});
 }
