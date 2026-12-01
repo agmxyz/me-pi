@@ -2542,7 +2542,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		const pending = cut ? undefined : unacceptedInPlace(tasks, here);
 		if (pending)
 			throw refused(
-				`${here}, the checkout it would be made from, has in-place task ${pending.id} (${label(pending)}), whose commits it would take as its base: accept or drop ${pending.id} first`,
+				`${here}, the checkout it would be made from, has in-place task ${pending.id} (${label(pending)}), whose commits it would take as its base, until ${pending.id} is accepted or dropped`,
 			);
 		if (lstatSync(checkout, { throwIfNoEntry: false })) throw refused(`${checkout} exists already`);
 		if (runner.exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: at.repo }).code === 0)

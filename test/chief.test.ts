@@ -4890,10 +4890,11 @@ test("a `branch` launch is refused, and touches nothing, while the checkout it i
 	assert.equal(f.run("add", "b", "--landing", "branch", "--brief", f.brief).code, 0);
 	const refused = (state: string) => ({
 		code: 1,
-		out: `refused: task b has landing branch, which is given a new worktree and branch, and ${f.repo}, the checkout it would be made from, has in-place task t (${state}), whose commits it would take as its base: accept or drop t first; nothing was touched`,
+		out: `refused: task b has landing branch, which is given a new worktree and branch, and ${f.repo}, the checkout it would be made from, has in-place task t (${state}), whose commits it would take as its base, until t is accepted or dropped; nothing was touched`,
 	});
 	const before = f.log();
 	assert.deepEqual(f.run("launch", "b", "--model", "m"), refused("LAUNCHING"));
+	assert.equal(f.log(), before, "a refused launch records nothing");
 	f.checkout({ commit: "c1" });
 	await f.runWrapper();
 	const reported = f.log();
@@ -4914,6 +4915,13 @@ test("a `branch` launch is refused, and touches nothing, while the checkout it i
 		commit: "c1",
 		tree: "",
 	});
+
+	const dropped = await reportedAs("in-place", { commit: "c1" });
+	assert.equal(dropped.run("add", "b", "--landing", "branch", "--brief", dropped.brief).code, 0);
+	assert.equal(dropped.run("launch", "b", "--model", "m").code, 1);
+	assert.equal(dropped.runAsUser("drop", "t").code, 0);
+	dropped.script({});
+	assert.equal(dropped.run("launch", "b", "--model", "m").code, 0);
 });
 
 test("a `branch` launch from another checkout is not held by a live in-place run in the main checkout", () => {
