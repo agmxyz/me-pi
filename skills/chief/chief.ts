@@ -1363,7 +1363,7 @@ function mend(dir: string): void {
 	if (whole < log.length) truncateSync(path, whole);
 }
 
-const OTHER_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["type"]>, true> = {
+const NON_LIFECYCLE_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["type"]>, true> = {
 	"lease-claimed": true,
 	"lease-guard": true,
 	"lease-released": true,
@@ -1375,7 +1375,7 @@ const OTHER_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["type"]>, 
 	"merge-when-green-voided": true,
 };
 
-const EVENT_TYPES = new Set([...Object.keys(ACCEPTS), ...Object.keys(OTHER_EVENTS)]);
+const EVENT_TYPES = new Set([...Object.keys(ACCEPTS), ...Object.keys(NON_LIFECYCLE_EVENTS)]);
 
 function replay(dir: string): Log {
 	const log: Log = { tasks: new Map<string, Task>(), attachedCheckouts: new Set<string>(), requestCount: 0 };
