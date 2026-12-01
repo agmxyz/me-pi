@@ -461,6 +461,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			delete task.forward;
 			delete task.updated;
 		}
+		if (state === "FAILED" || state === "ASKED(user)") delete task.lastUpdate;
 		task.state = state;
 		task.reason = reason;
 		task.detail = detail;

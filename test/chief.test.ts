@@ -9127,13 +9127,14 @@ function behindGated(base = "main") {
 	const baseTip = r.advance(base, "a sibling merged");
 	const other = join(r.dir, "other");
 	const writes: unknown[][] = [];
-	const mergeBaseIn = () => {
+	const mergeBaseIn = (task = "t") => {
 		r.gitIn(other, "fetch", "-q", "origin");
-		r.gitIn(other, "checkout", "-q", "-B", "t", "origin/t");
+		r.gitIn(other, "checkout", "-q", "-B", task, `origin/${task}`);
 		r.gitIn(other, "merge", "-q", "--no-edit", `origin/${base}`);
-		r.gitIn(other, "push", "-q", "origin", "t");
-		r.pr.head = r.gitIn(other, "rev-parse", "HEAD");
-		return r.pr.head;
+		r.gitIn(other, "push", "-q", "origin", task);
+		const head = r.gitIn(other, "rev-parse", "HEAD");
+		if (task === "t") r.pr.head = head;
+		return head;
 	};
 	r.forge.updateBranch = (...args: unknown[]) => {
 		writes.push(args);
@@ -9220,15 +9221,38 @@ test("an unknown update keeps its original deadline across a retry", { timeout: 
 	r.forge.findPullRequest = (_repo, head) => (head === "u" ? 43 : 42);
 	r.forge.pullRequest = (_repo, number) => (number === 43 ? sibling : r.pr);
 	assert.equal(r.run("gate", "u", "--review", "No open findings.").code, 0);
-	r.forge.updateBranch = () => {
+	const writes: unknown[][] = [];
+	r.forge.updateBranch = (...args) => {
+		writes.push(args);
 		throw new ForgeUnavailable("timed out");
 	};
 	assert.match(r.run("merge", "t").out, /update outcome unknown/);
 	assert.match(r.run("merge", "u").out, /reserved by task t/);
 	now += 30 * 60_000;
 	assert.match(r.run("merge", "t").out, /update outcome unknown/);
+	assert.deepEqual(writes, [
+		[r.repo, 42, r.gatedHead],
+		[r.repo, 42, r.gatedHead],
+	]);
 	now += 30 * 60_000 + 1;
-	assert.match(r.run("merge", "u").out, /use the user approval route/);
+	r.advance("main", "another base change");
+	r.forge.updateBranch = (...args) => {
+		writes.push(args);
+		sibling.head = r.mergeBaseIn("u");
+		return undefined;
+	};
+	const siblingHead = sibling.head;
+	const takeover = r.run("merge", "u");
+	assert.equal(takeover.code, 0, takeover.out);
+	const expectedWrites = [
+		[r.repo, 42, r.gatedHead],
+		[r.repo, 42, r.gatedHead],
+		[r.repo, 43, siblingHead],
+	];
+	assert.deepEqual(writes, expectedWrites);
+	assert.notEqual(sibling.head, siblingHead);
+	assert.match(r.run("merge", "t").out, /base main is reserved by task u/);
+	assert.deepEqual(writes, expectedWrites);
 });
 
 for (const outcome of ["rejected", "user wait"] as const) {
@@ -9242,6 +9266,15 @@ for (const outcome of ["rejected", "user wait"] as const) {
 		else writeFileSync(join(r.checkout, "untracked"), "keep this");
 		const result = r.run("merge", "t");
 		assert.match(result.out, outcome === "rejected" ? /forge refused/ : /ASKED\(user\)/);
+		if (outcome === "user wait") {
+			const answer = main(
+				["--session", "s", "--generation", "1", "answer", "t", "--words", "continue"],
+				r.runner,
+				r.repo,
+				"user",
+			);
+			assert.equal(answer.code, 0, answer.out);
+		}
 		assert.match(r.run("merge", "u").out, /use the user approval route/);
 	});
 }
@@ -9293,6 +9326,8 @@ test("base turns are independent and a failed holder releases its base", { timeo
 	assert.match(r.run("merge", "v").out, /use the user approval route/);
 	r.pr.checks = [{ name: "ci", status: "COMPLETED", conclusion: "FAILURE", attempt: 2 }];
 	assert.match(r.run("gate", "t", "--review", "No open findings.").out, /failed/i);
+	const round = r.run("round", "t", "--message", r.brief);
+	assert.equal(round.code, 0, round.out);
 	assert.match(r.run("merge", "u").out, /use the user approval route/);
 });
 
