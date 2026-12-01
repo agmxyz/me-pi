@@ -4,8 +4,10 @@ import test from "node:test";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import {
 	CTX,
+	commandCtx,
 	HAIKU,
 	LUNA,
+	loadModelSet,
 	ONE_OFF,
 	OPUS,
 	POOL_SET,
@@ -20,6 +22,53 @@ import {
 	text,
 	UNAUTHENTICATED,
 } from "./helpers/delegate-harness.ts";
+
+test("/delegate models prints a v3 config of the session model, lists the other logged-in models, and writes nothing", async (t) => {
+	const main = setup(t, { config: POOL_SET });
+	const path = process.env.ME_PI_DELEGATE_CONFIG;
+	const original = readFileSync(path, "utf8");
+	const context = (model, thinkingLevel) => {
+		const { ctx, notes } = commandCtx({ catalog: [HAIKU, OPUS, SONNET], available: [HAIKU, OPUS] });
+		return { ctx: Object.assign(ctx, { model, thinkingLevel }), notes };
+	};
+	const printed = async (model, thinkingLevel) => {
+		const { ctx, notes } = context(model, thinkingLevel);
+		await main.commands.delegate.handler("models", ctx);
+		assert.equal(notes.length, 1);
+		assert.equal(notes[0][1], "info");
+		const message = notes[0][0];
+		const json = message.slice(message.indexOf("\n{") + 1, message.lastIndexOf("\n}") + 2);
+		const file = scratch("printed-delegate.json");
+		writeFileSync(file, json);
+		return { message, config: JSON.parse(json), loaded: loadModelSet(file) };
+	};
+
+	const session = await printed({ provider: "anthropic", id: "claude-opus-5-5" }, "high");
+	assert.equal(session.config.version, 3);
+	assert.deepEqual(session.loaded.scout.models, [{ model: OPUS, thinking: "low" }]);
+	assert.deepEqual(session.loaded.worker.models, [{ model: OPUS, thinking: "high" }]);
+	assert.ok(session.message.includes(path), session.message);
+	assert.ok(session.message.includes(HAIKU), session.message);
+	assert.ok(!session.message.includes(SONNET), session.message);
+
+	const unavailable = await printed({ provider: "anthropic", id: "claude-sonnet-5-5" }, "high");
+	assert.deepEqual(unavailable.loaded.scout.models, []);
+	assert.deepEqual(unavailable.loaded.worker.models, []);
+	assert.ok(unavailable.message.includes(HAIKU) && unavailable.message.includes(OPUS), unavailable.message);
+	assert.ok(!unavailable.message.includes(SONNET), unavailable.message);
+
+	const unknownThinking = context({ provider: "anthropic", id: "claude-opus-5-5" }, undefined);
+	await assert.rejects(
+		main.commands.delegate.handler("models", unknownThinking.ctx),
+		/the session's thinking level is unknown/,
+	);
+	const noLookup = context({ provider: "anthropic", id: "claude-opus-5-5" }, "high");
+	noLookup.ctx.modelRegistry = {};
+	await assert.rejects(main.commands.delegate.handler("models", noLookup.ctx), /model registry lacks lookup/);
+	assert.deepEqual([...unknownThinking.notes, ...noLookup.notes], []);
+
+	assert.equal(readFileSync(path, "utf8"), original, "/delegate models never writes the config");
+});
 
 test("model pools resolve per-model thinking, the first pool model, and independent overrides", () => {
 	assert.deepEqual(resolveRun("scout", {}, POOL_SET), {

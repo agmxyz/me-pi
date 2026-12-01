@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
 	commandCtx,
 	HAIKU,
 	modelSet,
 	OPUS,
-	POOL_SET,
 	pool,
 	registryFixture,
 	run,
@@ -185,16 +183,6 @@ test("/delegate status keeps the last 20 calls", async (t) => {
 	await main.commands.delegate.handler("", ctx);
 	assert.match(notes[0][0], /\nLast 20 calls, \$0\.0400:\n/);
 	assert.equal(notes[0][0].split("\n").filter((l) => l.includes("general claude-haiku")).length, 20);
-});
-
-test("/delegate models directs users to edit JSON manually without writing it", async (t) => {
-	const main = setup(t, { config: POOL_SET });
-	const path = process.env.ME_PI_DELEGATE_CONFIG;
-	const original = readFileSync(path, "utf8");
-	const { ctx, notes } = commandCtx();
-	await main.commands.delegate.handler("models", ctx);
-	assert.deepEqual(notes, [[`Edit ${path} to set ordered models and per-model thinking, then run /reload.`, "info"]]);
-	assert.equal(readFileSync(path, "utf8"), original);
 });
 
 test("/delegate status tells logged-in-but-unavailable from not logged in", async (t) => {

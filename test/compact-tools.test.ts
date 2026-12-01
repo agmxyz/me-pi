@@ -22,6 +22,7 @@ const {
 } = await import("@earendil-works/pi-coding-agent");
 const { default: registerCompactTools } = await import("../extensions/compact-tools.ts");
 const { visibleWidth } = await import("@earendil-works/pi-tui");
+const { MAX_ROWS } = await import("../extensions/steps.ts");
 
 initTheme("dark", false);
 let resolver: any;
@@ -866,6 +867,24 @@ test("a failed command folds once the same command passes on a later run", () =>
 		/^✓ \$ \.\/check\.sh .*&& git status --short · 1 line$/,
 		"and the chain keeps its line",
 	);
+});
+
+test("a failure shrinks only while the screen also holds the steps widget at its full height", (t) => {
+	const rows = Object.getOwnPropertyDescriptor(process.stdout, "rows");
+	t.after(() => {
+		if (rows) Object.defineProperty(process.stdout, "rows", rows);
+		else delete (process.stdout as any).rows;
+	});
+	const shrinks = (height: number) => {
+		Object.defineProperty(process.stdout, "rows", { value: height, configurable: true });
+		const s = session();
+		s.step([ran("make", "Error: boom\n\nCommand exited with code 1", { isError: true })]);
+		s.step([ran("make", "ok")]);
+		s.step([ran("true", "")]);
+		return s.screen().includes("✗ $ make · exit 1 · passed later");
+	};
+	assert.equal(shrinks(14 + MAX_ROWS), true, "the other chrome and the widget fit");
+	assert.equal(shrinks(13 + MAX_ROWS), false, "one row short of them");
 });
 
 test("a failed command that has scrolled away keeps its output when the command passes", (t) => {
