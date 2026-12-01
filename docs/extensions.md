@@ -84,4 +84,4 @@ Removes the `Thinking...` label, and the blank lines around it, that Pi shows fo
 
 Source: [`extensions/chief.ts`](../extensions/chief.ts) · filter entry: `"extensions/chief.ts"`
 
-`/chief` makes an interactive session the repo's chief, which coordinates tasks through headless Pi coordinator sessions and tracks their runs and results. It needs the whole repo: it imports the script and `packages/pi-workers`. Configuration and use: [setup](setup.md#using-chief).
+`/chief` makes an interactive session the repo's chief, which coordinates tasks through headless Pi coordinator sessions and tracks their runs and results. It needs a Git install of this repo, because it imports the script in `skills/chief/` and files of `packages/pi-workers`. Load `extensions/guard.ts` with it, or the runs it starts are unguarded, and `extensions/delegate.ts`, which the chief uses to re-review a result. It also needs `git`, `gh`, POSIX `ps` and `pi` on `PATH`, and Node ≥22.19. Configuration and use: [setup](setup.md#using-chief).
