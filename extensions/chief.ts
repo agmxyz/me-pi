@@ -678,7 +678,6 @@ export function createChief({
 					if (done.code === 0) {
 						const content = `The user answered the approval box of task ${current.id}: ${done.out}`;
 						pi.sendMessage({ customType: KEY, content, display: true }, ANSWERED);
-						dialogs.notify(done.out, "info");
 						return;
 					}
 					if (done.code !== 1) throw new Error(done.out);
@@ -850,17 +849,35 @@ export function createChief({
 
 		pi.registerMessageRenderer<{ activation?: Activation }>(KEY, (message, options, theme) => {
 			const activation = message.details?.activation;
-			if (!activation) return undefined;
-			const line = theme.fg("customMessageLabel", activationLine(activation, options.keyText("app.tools.expand")));
-			const box = new Box(options.outputPad, 0);
-			if (!options.expanded) {
-				box.addChild(new TruncatedText(line));
-				return box;
-			}
 			const content =
 				typeof message.content === "string"
 					? message.content
 					: message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+			const box = new Box(options.outputPad, 0);
+			if (!activation) {
+				if (options.expanded) return undefined;
+				const [first, ...rest] = stripTerminalSequences(content)
+					.replace(/\S*\.worktrees\//g, "…/")
+					.split("\n");
+				const relayed = /^The user typed `([^`]+)`: (.*)$/.exec(first);
+				const head = relayed ? `chief: ${relayed[1]}: ${relayed[2]}` : first;
+				const hint = rest.length > 0 ? ` (+${rest.length} lines, ${options.keyText("app.tools.expand")})` : "";
+				box.addChild({
+					render: (width) => {
+						const cut = (text: string, room: number) =>
+							visibleWidth(text) <= room ? text : `${sliceByColumn(text, 0, room - 1, true)}…`;
+						const room = width - visibleWidth(hint);
+						return [theme.fg("muted", room > 1 ? cut(head, room) + hint : cut(head + hint, width))];
+					},
+					invalidate() {},
+				});
+				return box;
+			}
+			const line = theme.fg("customMessageLabel", activationLine(activation, options.keyText("app.tools.expand")));
+			if (!options.expanded) {
+				box.addChild(new TruncatedText(line));
+				return box;
+			}
 			box.addChild(new Text(line, 0, 0));
 			box.addChild(new Text(content, 0, 0));
 			return box;
@@ -938,6 +955,12 @@ export function createChief({
 					if (argv[0] === "cleanup" && argv.length > 2 && done.code !== 0) {
 						const content = `The user typed \`/chief cleanup ${argv.slice(1).join(" ")}\`: ${done.out}`;
 						pi.sendMessage({ customType: KEY, content, display: true });
+						return ctx.ui.notify(
+							done.code === 1
+								? "/chief cleanup: refused for a task; the message above says which"
+								: "/chief cleanup: the script failed, and may or may not have recorded it; read `status` before typing it again",
+							"error",
+						);
 					}
 					if (done.code === 1) return ctx.ui.notify(`/chief ${argv[0]}: ${done.out}`, "error");
 					if (done.code !== 0)
@@ -951,7 +974,7 @@ export function createChief({
 						{ customType: KEY, content, display: true },
 						argv[0] === "approve" ? ANSWERED : undefined,
 					);
-					return ctx.ui.notify(done.out, "info");
+					return;
 				}
 				if (held) {
 					tell(held);
