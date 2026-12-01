@@ -7817,6 +7817,12 @@ for (const checkout of ["clean and idle", "dirty", "on another branch", "running
 		assert.equal(r.gitIn(r.repo, "branch", "--show-current"), branch);
 		assert.equal(r.gitIn(r.repo, "status", "--porcelain"), tree);
 		if (checkout !== "clean and idle") assert.match(r.run("status").out, /main checkout: main is 1 commit behind/);
+		if (checkout !== "clean and idle")
+			assert.match(
+				r.run("status", "--short").out,
+				/^needs the chief:\n {2}t: MERGED, run 1, PR #42: recorded merged \| next: status t$/m,
+			);
+		if (checkout === "clean and idle") assert.match(r.run("status", "--short").out, /^nothing to act on; /);
 	});
 }
 
@@ -7830,6 +7836,12 @@ test("an unresolved merge intent cannot be displaced by a second merge box", { t
 	assert.match(r.run("merge", "t").out, /intent pending/);
 	assert.match(requestMerge(r).out, /pending merge intent/);
 	assert.match(r.run("status").out, /merge intent pending/);
+	const short = r.run("status", "--short").out.split("\n");
+	assert.match(
+		short[1],
+		/^ {2}t: GATED, run 1, merge intent pending: PR #42 at [a-f0-9]{7} \(squash\).*… \| next: status t, then merge t$/,
+	);
+	assert.equal(short[1].length, 100);
 });
 
 for (const change of ["local head", "origin"] as const) {
@@ -10200,8 +10212,8 @@ test("status --short: ten tasks take at most thirteen lines, grouped by who acts
 		"  done: REPORTED, run 1 | next: accept done",
 		"  first: QUEUED | next: launch first --model <provider/id>",
 		"waiting:",
-		"  second: QUEUED | next: launch second once first releases it",
-		"  later: QUEUED | next: launch later once done releases it",
+		"  second: QUEUED | next: launch second after first",
+		"  later: QUEUED | next: launch later after done",
 	]);
 	assert.equal(
 		(await g.chief("status")).out.split("\n").filter((line) => !line.startsWith("  ")).length,
@@ -10302,7 +10314,7 @@ test("status --short and status <task> on pr tasks: the PR line is a fact, and t
 		"needs the chief:",
 		"  t: GATED, run 1, PR #42: CI passed | next: merge t",
 		"waiting:",
-		"  next: QUEUED | next: launch next once t releases it",
+		"  next: QUEUED | next: launch next after t",
 	]);
 	const all = r.run("status", "--all").out.split("\n");
 	const second = all.findIndex((line) => line.startsWith("next: "));

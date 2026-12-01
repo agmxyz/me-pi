@@ -4076,10 +4076,10 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			task.pr ? prStatus(dir, runner, repo, by, task, rulesOf) : { task, line: undefined, pr: undefined },
 		)
 		.map(({ task, line, pr }) => ({ line, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
-	if (listed.length === 0)
-		return [...(short ? [] : settingsLines), `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
 	if (short) return shortStatus(current, listed, unexplained, now, behindMain);
+	if (listed.length === 0)
+		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
 		...(taskId === undefined ? settingsLines : []),
 		...listed
@@ -4158,14 +4158,17 @@ function shortStatus(
 	behindMain: (task: Task) => boolean,
 ): string {
 	const rows = listed.flatMap(({ task, line, worktreeGone }) => {
-		const { need, next } = nextStep(tasks, task, unexplained.has(task.id), now, worktreeGone);
-		if (finished(task) && next === `status ${task.id}` && !behindMain(task)) return [];
+		const step = nextStep(tasks, task, unexplained.has(task.id), now, behindMain, worktreeGone);
+		if (!step) return [];
 		const facts = [
 			stateLabel(task, now),
 			...(task.run ? [`run ${task.run}`] : []),
 			...(line === undefined || line === PR_UNKNOWN || task.noAdapter ? [] : [shortPrFact(line)]),
-		];
-		return [{ need, line: `  ${task.id}: ${facts.join(", ")} | next: ${next}` }];
+		].join(", ");
+		const tail = ` | next: ${step.next}`;
+		const room = SHORT_COLUMNS - `  ${task.id}: `.length - tail.length;
+		const fitted = facts.length > room ? `${facts.slice(0, Math.max(room - 1, 0))}…` : facts;
+		return [{ need: step.need, line: `  ${task.id}: ${fitted}${tail}` }];
 	});
 	if (rows.length === 0)
 		return `nothing to act on; status --all lists ${tasks.size} task${tasks.size === 1 ? "" : "s"}`;
@@ -4174,6 +4177,8 @@ function shortStatus(
 		return lines.length ? [`${need}:`, ...lines] : [];
 	}).join("\n");
 }
+
+const SHORT_COLUMNS = 100;
 
 const shortPrFact = (line: string) =>
 	line
@@ -4186,8 +4191,9 @@ function nextStep(
 	task: Task,
 	unexplained: boolean,
 	now: Date,
+	behindMain: (task: Task) => boolean,
 	worktreeGone?: boolean,
-): { need: Need; next: string } {
+): { need: Need; next: string } | undefined {
 	const { id, state } = task;
 	const step = (need: Need, next: string) => ({ need, next });
 	if (unexplained) return step("needs the chief", "reconcile");
@@ -4198,17 +4204,14 @@ function nextStep(
 	const holding = heldBack(tasks, task);
 	if (holding.some((dependency) => dependency.state === "DROPPED" || mergedElsewhere(dependency)))
 		return step("needs the user", `ask: /chief drop ${id}, or what it waits for instead`);
-	if (finished(task))
-		return task.worktree === "made" && !worktreeGone
-			? step("needs the user", `/chief cleanup ${id}`)
-			: step("needs the chief", `status ${id}`);
+	if (finished(task)) {
+		if (task.worktree === "made" && !worktreeGone) return step("needs the user", `/chief cleanup ${id}`);
+		return behindMain(task) ? step("needs the chief", `status ${id}`) : undefined;
+	}
 	if (task.mergeIntent || task.updateIntent) return step("needs the chief", `status ${id}, then merge ${id}`);
 	if (state === "QUEUED")
 		return holding.length
-			? step(
-					"waiting",
-					`launch ${id} once ${holding.map((other) => other.id).join(", ")} ${holding.length === 1 ? "releases" : "release"} it`,
-				)
+			? step("waiting", `launch ${id} after ${holding.map((other) => other.id).join(", ")}`)
 			: step("needs the chief", `launch ${id} --model <provider/id>`);
 	if (state === "ASKED(chief)") return step("needs the chief", `answer or escalate ${id}`);
 	if (state === "FAILED") return step("needs the chief", `round ${id}`);
