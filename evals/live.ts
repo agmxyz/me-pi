@@ -127,5 +127,5 @@ export async function sweepProcesses(
 
 export function piCommand(pi: string, sandbox: Sandbox, extra: Record<string, string>, sessionDir: string): string[] {
 	const env = Object.entries({ ...sandbox.env, ...extra }).map(([k, v]) => `${k}=${v}`);
-	return ["env", "-i", ...env, pi, "--session-dir", sessionDir];
+	return ["env", "-i", ...env, pi, "--session-dir", sessionDir, "--approve"];
 }
