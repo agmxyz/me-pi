@@ -314,10 +314,7 @@ async function prepare(task: Task, coordinator: Coordinator, arm: Arm, n: number
 	return a;
 }
 
-const coordinatorCommand = (a: Attempt) => [
-	...piCommand(pi, a.sandbox, coordinatorEnv(a.status, cap), a.sessions),
-	"--approve",
-];
+const coordinatorCommand = (a: Attempt) => piCommand(pi, a.sandbox, coordinatorEnv(a.status, cap), a.sessions);
 
 async function dryRun(task: Task, coordinator: Coordinator, arm: Arm): Promise<boolean> {
 	const a = await prepare(task, coordinator, arm, 0);
