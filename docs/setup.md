@@ -57,7 +57,7 @@ Only you can use these, in the chief session:
 
 - `/chief approve` or `ctrl+alt+a`: opens the oldest waiting approval request, where you approve, deny or approve with a note; `/chief approve <task>` opens that task's request; if it has none, it records your own approval of one action on one target for that task's next run.
 - `/chief drop <task>`: gives up a task; it gets no further run, and any issue it was for stays open.
-- `/chief lift <task>`: lifts the retry cap of a task whose runs failed twice in a row, so the chief may start another round.
+- `/chief lift <task>`: lifts the retry cap of a task that failed twice in a row, so the chief may start another round.
 - `/chief cleanup <task> [task ...]`: removes each named task's worktree and keeps its branch.
 - `/guard on` or `/guard off`: turns guard on or off in this session, which also sets whether the runs the chief starts from then on are guarded; a live run keeps the guard state it started with.
 
