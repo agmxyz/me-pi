@@ -236,18 +236,30 @@ export interface Badge {
 
 export interface Paint {
 	border: (text: string) => string;
-	label: (text: string) => string;
+	chief: (text: string) => string;
+	repo: (text: string) => string;
+	generation: (text: string) => string;
 }
 
-const plain: Paint = { border: (text) => text, label: (text) => text };
+const same = (text: string) => text;
+const plain: Paint = { border: same, chief: same, repo: same, generation: same };
 
 export function borderLabel({ name, generation }: Badge, room: number, paint = plain): string | undefined {
-	const label = (shown: string) => ` 🐙 chief · ${shown} · gen ${generation} `;
+	const label = (shown: string) => ` chief · ${shown} · gen ${generation} `;
 	const gap = (left: string) => room - 2 - visibleWidth(left);
-	let left = label(name);
-	for (let max = [...name].length - 1; gap(left) < 1 && max >= 1; max--) left = label(sanitize(name, max));
-	if (gap(left) < 1) return undefined;
-	return `${paint.border("─")}${paint.label(left)}${paint.border(`${"─".repeat(gap(left))}─`)}`;
+	let shown = name;
+	for (let max = [...name].length - 1; gap(label(shown)) < 1 && max >= 1; max--) shown = sanitize(name, max);
+	const rest = gap(label(shown));
+	if (rest < 1) return undefined;
+	return [
+		paint.border("─ "),
+		paint.chief("chief"),
+		paint.border(" · "),
+		paint.repo(shown),
+		paint.border(" · "),
+		paint.generation(`gen ${generation}`),
+		paint.border(` ${"─".repeat(rest)}─`),
+	].join("");
 }
 
 export function labelBorder(line: string, badge: Badge, paint = plain): string {
@@ -372,7 +384,12 @@ export function createChief({
 					: labelBorder(
 							line,
 							{ name, generation: chief.generation },
-							{ border, label: (text) => theme.fg("success", text) },
+							{
+								border,
+								chief: (text) => theme.fg("accent", text),
+								repo: (text) => theme.fg("success", text),
+								generation: (text) => theme.fg("warning", text),
+							},
 						);
 			const previous = ui.getEditorComponent();
 			const drawn: Badged = {
