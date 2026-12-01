@@ -122,7 +122,6 @@ export function renderContract(template: string, task: Task, arm: Arm, paths: Co
 		RUN: paths.run,
 		SKILL: skillOf(arm),
 		BRIEF: paths.brief,
-		WORKER_CLAUSE: arm === "A" ? " and your implement worker; give the worker that path" : "",
 		WORKTREE: paths.worktree,
 		BRANCH: task.branch,
 		BASE: task.base,
@@ -176,18 +175,15 @@ export const coordinatorEnv = (statusLog: string, capUsd: number): Record<string
 export type AttemptState = "completed" | "capped" | "timeout" | "incomplete" | "void";
 
 export function finalState(o: {
-	arm: Arm;
 	state: AttemptState;
 	note: string;
 	statusLog: string;
 	hasLog: boolean;
-	implementCalls: number;
 	suspendedMs: number;
 }): { state: AttemptState; note: string } {
 	if (/STOPPED: account/.test(o.statusLog)) return { state: "incomplete", note: "account" };
 	if (o.suspendedMs > 0) return { state: "incomplete", note: "suspended" };
 	if (/STOPPED: infra/.test(o.statusLog)) return { state: "void", note: "infra" };
-	if (o.arm === "B" && o.implementCalls > 0) return { state: "void", note: "arm B used implement" };
 	if (!o.hasLog && o.state === "completed") return { state: "incomplete", note: "no session log" };
 	return { state: o.state, note: o.note };
 }

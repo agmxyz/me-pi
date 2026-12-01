@@ -3,7 +3,7 @@
 You are the Pi coordinator for one task in an **isolated eval sandbox**. Nobody watches this session; there is no chief and no user to ask. This file pre-answers every question step 1 of `{{SKILL}}` would ask.
 
 ## Task
-- Brief: `{{BRIEF}}`. It binds you{{WORKER_CLAUSE}}.
+- Brief: `{{BRIEF}}`. It binds you.
 - Checkout: `{{WORKTREE}}` (your cwd), branch `{{BRANCH}}`, created clean from `{{BASE}}`. Dependencies are installed.
 - Fixed review point: `{{BASE}}`.
 - Check: `{{CHECK}}`. Run it alone, with no pipe, chain, redirect or extra flags.
