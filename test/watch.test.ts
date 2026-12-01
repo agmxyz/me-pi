@@ -617,10 +617,10 @@ test("a stream shows the last tool and its age in the footer, and changes at the
 	table.set(42, { lstart: START });
 	await s.watch({ label: "t181", pid: 42, stream: "stream.jsonl" });
 	assert.match(s.footer() ?? "", /^⏵ t181 · \d+s$/, "a missing stream shows nothing yet");
-	writeFileSync(stream, toolStart("1", "read", { path: "docs/watch/design.md" }));
+	writeFileSync(stream, toolStart("1", "read", { path: "docs/extensions.md" }));
 	t.mock.timers.tick(INTERVAL);
 	await settle();
-	assert.match(s.footer() ?? "", /^⏵ t181 · read docs\/watch\/design\.md \d+s ago · \d+s$/);
+	assert.match(s.footer() ?? "", /^⏵ t181 · read docs\/extensions\.md \d+s ago · \d+s$/);
 	appendFileSync(stream, toolStart("2", "bash", { command: "npm run check" }) + delta("d".repeat(3 * MiB)));
 	t.mock.timers.tick(INTERVAL);
 	await settle();
