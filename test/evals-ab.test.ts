@@ -122,31 +122,11 @@ test("sessionSpend counts a call that never returned as pending, without cost, a
 	});
 });
 
-test("finalState voids an arm-B attempt that used implement, and keeps arm A's", () => {
-	const base = {
-		state: "completed" as const,
-		note: "",
-		statusLog: "",
-		hasLog: true,
-		implementCalls: 1,
-		suspendedMs: 0,
-	};
-	assert.deepEqual(finalState({ ...base, arm: "B" }), { state: "void", note: "arm B used implement" });
-	assert.deepEqual(finalState({ ...base, arm: "B", state: "capped", note: "$30" }), {
-		state: "void",
-		note: "arm B used implement",
-	});
-	assert.deepEqual(finalState({ ...base, arm: "A" }), { state: "completed", note: "" });
-	assert.deepEqual(finalState({ ...base, arm: "B", implementCalls: 0 }), { state: "completed", note: "" });
-});
-
 test("finalState: status-log stops win, and a completed run with no log is incomplete", () => {
 	const base = {
-		arm: "A" as const,
 		state: "completed" as const,
 		note: "",
 		hasLog: true,
-		implementCalls: 0,
 		suspendedMs: 0,
 	};
 	assert.deepEqual(finalState({ ...base, statusLog: "STOPPED: account 401" }), {
@@ -165,7 +145,7 @@ test("finalState: status-log stops win, and a completed run with no log is incom
 });
 
 test("finalState: an attempt the machine slept through is incomplete, so --resume runs it again", () => {
-	const base = { arm: "A" as const, note: "", statusLog: "", hasLog: true, implementCalls: 1 };
+	const base = { note: "", statusLog: "", hasLog: true };
 	assert.deepEqual(finalState({ ...base, state: "completed", suspendedMs: 7_213_000 }), {
 		state: "incomplete",
 		note: "suspended",
@@ -365,11 +345,12 @@ const TASK: Task = {
 const template = readFileSync(join(import.meta.dirname, "..", "evals", "ab", "contract.md"), "utf8");
 const paths = { run: "s A1", brief: "/a/brief.md", worktree: "/a/worktree", report: "/a/report.md" };
 
-test("the arm A contract names implement-me-pi and binds the implement worker to the brief", () => {
+test("the arm A contract names implement-me-pi and binds only the coordinator to the brief", () => {
 	const c = renderContract(template, TASK, "A", paths);
 	assert.doesNotMatch(c, /\{\{/);
 	assert.match(c, /step 1 of `implement-me-pi`/);
-	assert.match(c, /Brief: `\/a\/brief\.md`\. It binds you and your implement worker; give the worker that path\./);
+	assert.match(c, /Brief: `\/a\/brief\.md`\. It binds you\./);
+	assert.doesNotMatch(c, /implement worker/);
 	assert.match(c, /Checkout: `\/a\/worktree` \(your cwd\), branch `feat\/x`, created clean from `abc123`/);
 	assert.match(c, /Check: `npm run check`/);
 	assert.match(c, /Write `\/a\/report\.md`/);

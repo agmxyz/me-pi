@@ -451,12 +451,10 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 	const log = sessionLog(a);
 	const spend = log ? sessionSpend(log) : undefined;
 	({ state, note } = finalState({
-		arm: a.arm,
 		state,
 		note,
 		statusLog: existsSync(a.status) ? readFileSync(a.status, "utf8") : "",
 		hasLog: !!log,
-		implementCalls: spend?.byRole.implement?.calls ?? 0,
 		suspendedMs: clock.suspendedMs,
 	}));
 
@@ -548,7 +546,6 @@ async function runAttempt(a: Attempt): Promise<Record<string, any>> {
 			: { coordinator: 0, worker: 0, total: 0, source: "unavailable", pending: [] },
 		workerCostByRole: Object.fromEntries(Object.entries(byRole).map(([r, v]) => [r, v.cost])),
 		delegateCalls: Object.fromEntries(Object.entries(byRole).map(([r, v]) => [r, v.calls])),
-		implementWorkerSeconds: Math.round((byRole.implement?.ms ?? 0) / 1000),
 		orphansKilled,
 		compactions: facts?.compactions ?? null,
 		blocked: facts?.blocked ?? null,
