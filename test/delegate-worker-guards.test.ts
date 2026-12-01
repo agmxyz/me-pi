@@ -277,9 +277,11 @@ test("workers do not see secret paths in grep, find, or ls results over a parent
 	const ctx = { cwd: dir };
 	const result = (toolName, input, text) =>
 		hook({ type: "tool_result", toolName, input, content: [{ type: "text", text }], isError: false }, ctx);
-	assert.deepEqual((await hook({ toolName: "ls", input: {}, content: listed.content, isError: false }, ctx)).content, [
-		{ type: "text", text: "certs/\nnotes.txt\n[1 result withheld as possible secrets]" },
-	]);
+	assert.deepEqual(
+		(await hook({ type: "tool_result", toolName: "ls", input: {}, content: listed.content, isError: false }, ctx))
+			.content,
+		[{ type: "text", text: "certs/\nnotes.txt\n[1 result withheld as possible secrets]" }],
+	);
 	assert.deepEqual(
 		(
 			await result(
@@ -300,10 +302,25 @@ test("workers do not see secret paths in grep, find, or ls results over a parent
 			.content,
 		[{ type: "text", text: "notes.txt\n\n[2 results limit reached]\n[2 results withheld as possible secrets]" }],
 	);
+	assert.deepEqual(
+		(await result("grep", { pattern: "TOKEN", path: "." }, "a-1- b/.env:3: TOKEN=x\nnotes.txt:1: TOKEN")).content,
+		[{ type: "text", text: "notes.txt:1: TOKEN\n[1 result withheld as possible secrets]" }],
+	);
+	symlinkSync(TEST_HOME, join(dir, "home link"));
+	for (const path of [`file://${TEST_HOME}`, "home\u00A0link", `@${TEST_HOME}`]) {
+		assert.deepEqual(
+			(await result("grep", { pattern: "x", path }, ".ssh/config:1: x\nnotes.txt:1: x")).content,
+			[{ type: "text", text: "notes.txt:1: x\n[1 result withheld as possible secrets]" }],
+			path,
+		);
+	}
 	assert.equal(await result("grep", { pattern: "TOKEN" }, "notes.txt:1: TOKEN"), undefined);
 	assert.equal(await result("read", { path: "notes.txt" }, ".env:1: TOKEN"), undefined);
 	assert.equal(
-		await hook({ toolName: "ls", input: {}, content: [{ type: "text", text: ".env" }], isError: true }, ctx),
+		await hook(
+			{ type: "tool_result", toolName: "ls", input: {}, content: [{ type: "text", text: ".env" }], isError: true },
+			ctx,
+		),
 		undefined,
 	);
 });

@@ -1,5 +1,6 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { HOME } from "./delegate-config.ts";
 
@@ -51,9 +52,14 @@ export function secretPathIn(toolName: string, input: unknown, cwd: string): str
 	return [absolute, ...resolvedForms(absolute)].find(isSecretPath);
 }
 
-const absoluteFrom = (path: string, cwd: string) => resolve(cwd, expandHome(path.trim().replace(/^@/, "")));
+function absoluteFrom(path: string, cwd: string): string {
+	const given = expandHome(path.trim().replace(UNICODE_SPACES, " ").replace(/^@/, ""));
+	return resolve(cwd, given.startsWith("file://") ? fileURLToPath(given) : given);
+}
 
-const GREP_LINE = /^(.*?)(?::\d+: |-\d+- )/;
+const GREP_LINE_NUMBER = /:\d+: |-\d+- /g;
+
+const grepPaths = (line: string) => [...line.matchAll(GREP_LINE_NUMBER)].map((m) => line.slice(0, m.index));
 
 export function withholdSecretResults<Part extends { type: string; text?: string }>(
 	toolName: string,
@@ -65,11 +71,10 @@ export function withholdSecretResults<Part extends { type: string; text?: string
 	const path = (input as { path?: unknown } | undefined)?.path;
 	const root = absoluteFrom(typeof path === "string" && path.trim() ? path : ".", cwd);
 	const roots = [root, ...resolvedForms(root)];
-	const resultPath = (line: string) => (toolName === "grep" ? GREP_LINE.exec(line)?.[1] : line);
-	const isSecretLine = (line: string) => {
-		const found = resultPath(line);
-		return Boolean(found) && roots.some((r) => isSecretPath(resolve(r, found as string)));
-	};
+	const isSecretLine = (line: string) =>
+		(toolName === "grep" ? grepPaths(line) : [line]).some(
+			(found) => found && roots.some((r) => isSecretPath(resolve(r, found))),
+		);
 	let withheld = 0;
 	const filtered = content.map((part) => {
 		if (part.type !== "text" || typeof part.text !== "string") return part;
