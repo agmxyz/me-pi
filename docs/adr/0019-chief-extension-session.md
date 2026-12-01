@@ -4,7 +4,8 @@ While a session holds the chief lease, the extension wakes it when a run ends or
 
 ## Rules
 
-- The wake carries no task or stream text, only the command to read `status` and a fixed sentence, so run content cannot reach the model through the extension.
+- The wake carries no task or stream text, only the instruction to read `status` and a fixed sentence, so run content cannot reach the model through the extension's messages.
+- The extension registers a `chief` tool once the session claims the lease. It runs the script as a child of Pi's own Node (`process.execPath`), as the look's `reconcile` does, with the session and generation the extension holds, so the model never types them or the script's path. Its output is the script's, as `bash` gave it before; the tool shows its first lines and the rest on expand. The script's command line stays for `attach` and for tests.
 - The chief is also woken when CI finishes on a head the script's branch update made: before, nothing woke it, and it polled the forge itself.
 - The look's timer callback catches its own errors and notifies them, because an error thrown from a timer ends Pi.
 - `embedWorkingStatus` puts Pi's spinner in the editor's top border, so the chief's label is laid over the border's trailing `─` and what Pi drew stays.
@@ -15,3 +16,4 @@ While a session holds the chief lease, the extension wakes it when a run ends or
 
 - Accepted gap: the user's answer to an approval, sent as a follow-up during a busy turn, is queued by Pi and may be delivered after a takeover to a session that no longer holds the lease. It grants nothing: the script refuses that session's commands by generation.
 - `bash` is not covered by the write block.
+- The `chief` tool returns the script's output, `status` included, to the model, as `bash` did before it; the wake rule above is about the extension's own messages.

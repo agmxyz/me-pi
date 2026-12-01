@@ -964,6 +964,37 @@ test("every recorded event the task lifecycle does not allow is refused when the
 	}
 });
 
+test("a log holding an event of an unknown type fails every command, naming the line and the type", () => {
+	const f = fixture();
+	f.seed({ type: "task-added", task: "t", landing: "none" }, { type: "launch-retried", task: "t" });
+	const result = f.run("status");
+	assert.equal(result.code, 2);
+	assert.match(
+		result.out,
+		/events\.jsonl:2 holds an event the task lifecycle refuses: unknown event type "launch-retried"/,
+	);
+});
+
+const REPLAY_DIR = process.env.CHIEF_REPLAY_DIR;
+
+test(
+	"every events*.jsonl log in CHIEF_REPLAY_DIR replays",
+	{ skip: !REPLAY_DIR && "CHIEF_REPLAY_DIR is not set" },
+	() => {
+		const logs = readdirSync(REPLAY_DIR!, { recursive: true, encoding: "utf8" }).filter((path) =>
+			/(^|\/)events[^/]*\.jsonl$/.test(path),
+		);
+		assert.notEqual(logs.length, 0, `no events*.jsonl under ${REPLAY_DIR}`);
+		for (const path of logs) {
+			const f = fixture();
+			mkdirSync(f.state, { recursive: true });
+			writeFileSync(join(f.state, "events.jsonl"), readFileSync(join(REPLAY_DIR!, path)));
+			const result = f.raw("state");
+			assert.equal(result.code, 0, `${path}: ${result.out}`);
+		}
+	},
+);
+
 test("a log holding an event the lifecycle refuses fails every command, naming the line", () => {
 	const wrapperEvents: [reach: object[], event: object][] = [
 		[[], started],

@@ -9,4 +9,5 @@ A repo's chief state is an append-only log in the repo's worktrees directory, re
 - The extension runs `reconcile` as a child process, because it waits for the repo lock and Pi's event loop must never wait on it.
 - After the claim, the script is called in the repo's main checkout, because the session's own directory may be a worktree that is removed under it.
 - The state is created private, because run streams hold every command a coordinator ran.
+- A tighter rule goes in the command that appends the event, not in the fold, because a fold rule that refuses an event already in a log makes that log unreplayable.
 - The script exits 1 for its own refusal and 2 for an unexpected failure. The two are distinct because after a failure it is not known whether anything was recorded.
