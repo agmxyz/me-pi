@@ -34,7 +34,7 @@ You choose the landing; the user is not asked to pick.
 
 For a PR-only branch, use the `pr` landing. It authorizes a named, non-force push and one pull request, not a merge. `add` and `launch` refuse `in-place` on a PR-only branch, or when the forge's rules for it cannot be read. When `add` says the remote has no forge adapter, the task follows the no-adapter rule under Reviewing a result.
 
-The main checkout takes one run at a time, so a `none` or `in-place` task runs there alone; `branch` and `pr` tasks each run in a worktree of their own. A `branch` task starts from the commit the checkout you launch it in is at, so launch it there only while no `in-place` run is live or unaccepted in that checkout: it would take that run's commits as its base. A `pr` task is cut from the remote and is not held by that rule. Nothing is merged by you or by `accept` on the other three landings: their result waits for the user.
+The main checkout takes one run at a time, so a `none` or `in-place` task runs there alone; `branch` and `pr` tasks each run in a worktree of their own. A `branch` task starts from the commit the checkout you launch it in is at, so `launch` refuses it while an `in-place` task launched in that checkout is neither accepted nor dropped: it would take that run's commits as its base. A `pr` task is cut from the remote and is not held by that rule. Nothing is merged by you or by `accept` on the other three landings: their result waits for the user.
 
 ## Writing a brief
 

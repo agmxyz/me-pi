@@ -4885,6 +4885,60 @@ test("a `branch` launch is refused, and touches nothing, while its worktree's pa
 	assert.deepEqual(f.events()[1].as, { branch: "t", commit: "c3", tree: "" });
 });
 
+test("a `branch` launch is refused, and touches nothing, while the checkout it is cut from has a live or unaccepted in-place run; once that run is accepted it cuts from the accepted commit, and once it is dropped it launches", async () => {
+	const f = launchedAs("in-place");
+	assert.equal(f.run("add", "b", "--landing", "branch", "--brief", f.brief).code, 0);
+	const refused = (state: string) => ({
+		code: 1,
+		out: `refused: task b has landing branch, which is given a new worktree and branch, and ${f.repo}, the checkout it would be made from, has in-place task t (${state}), not yet accepted or dropped, whose commits it would take as its base; nothing was touched`,
+	});
+	const before = f.log();
+	assert.deepEqual(f.run("launch", "b", "--model", "m"), refused("LAUNCHING"));
+	assert.equal(f.log(), before, "a refused launch records nothing");
+	f.checkout({ commit: "c1" });
+	await f.runWrapper();
+	const reported = f.log();
+	assert.notEqual(reported, before);
+	assert.deepEqual(f.run("launch", "b", "--model", "m"), refused("REPORTED"));
+	assert.equal(f.log(), reported, "a refused launch records nothing");
+	assert.equal(existsSync(f.worktree("b")), false);
+	assert.deepEqual(
+		f.gits.filter((line) => line.startsWith("git worktree")),
+		[],
+	);
+
+	assert.equal(f.run("accept", "t").code, 0);
+	f.script({});
+	assert.equal(f.run("launch", "b", "--model", "m").code, 0);
+	assert.deepEqual(f.events().find((e) => e.type === "launch" && e.task === "b").as, {
+		branch: "b",
+		commit: "c1",
+		tree: "",
+	});
+
+	const dropped = await reportedAs("in-place", { commit: "c1" });
+	assert.equal(dropped.run("add", "b", "--landing", "branch", "--brief", dropped.brief).code, 0);
+	assert.equal(dropped.run("launch", "b", "--model", "m").code, 1);
+	assert.equal(dropped.runAsUser("drop", "t").code, 0);
+	dropped.script({});
+	assert.equal(dropped.run("launch", "b", "--model", "m").code, 0);
+});
+
+test("a `branch` launch from another checkout is not held by a live in-place run in the main checkout", () => {
+	const f = launchedAs("in-place");
+	const other = join(f.repo, "..", "other");
+	mkdirSync(other);
+	f.checkouts.set(other, { branch: "topic", commit: "c5" });
+	assert.equal(f.run("add", "b", "--landing", "branch", "--brief", f.brief).code, 0);
+	const launched = main(["--session", "s", "--generation", "1", "launch", "b", "--model", "m"], f.runner, other);
+	assert.equal(launched.code, 0, launched.out);
+	assert.deepEqual(f.events().find((e) => e.type === "launch" && e.task === "b").as, {
+		branch: "b",
+		commit: "c5",
+		tree: "",
+	});
+});
+
 test("a `branch` launch whose worktree git does not make is FAILED(launch), and a round makes it; one killed after making it finds it made", async () => {
 	const f = fixture();
 	assert.equal(f.run("add", "t", "--landing", "branch", "--brief", f.brief).code, 0);
@@ -6548,6 +6602,22 @@ test("pr landing: launch fetches and cuts the worktree from the remote's base, w
 	assert.ok(contract.includes("The landing is `pr`:"));
 	assert.ok(contract.includes(`from \`${tip}\``));
 	assert.match(r.run("status").out, new RegExp(`^ {2}worktree ${worktree}, on branch t made from ${tip}$`, "m"));
+});
+
+test("pr landing: a launch is cut from the remote, so a live in-place run in the checkout it is launched from does not hold it", () => {
+	const r = remoteRepo();
+	assert.equal(r.run("add", "local", "--landing", "in-place", "--brief", r.brief).code, 0);
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "local", "--model", "m").code, 0);
+	r.gitIn(r.repo, "commit", "-q", "--allow-empty", "-m", "unaccepted in-place work");
+	const tip = r.advance("main", "landed elsewhere");
+	const launched = r.run("launch", "t", "--model", "m");
+	assert.equal(launched.code, 0, launched.out);
+	assert.deepEqual(r.events().find((e) => e.type === "launch" && e.task === "t").as, {
+		branch: "t",
+		commit: tip,
+		tree: "",
+	});
 });
 
 test("pr landing: a head branch that exists on the remote is used as it is there", () => {
