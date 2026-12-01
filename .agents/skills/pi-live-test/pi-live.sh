@@ -93,16 +93,18 @@ cmd_ask() {
 }
 
 editor_holds() {
-  screen "$1" | EDITOR_TEXT="$2" awk '
+  local shown
+  shown="$(screen "$1")" || exit 1
+  printf '%s\n' "$shown" | EDITOR_TEXT="$2" awk '
     { line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
-    prev ~ /^─/ && line == ENVIRON["EDITOR_TEXT"] { found = 1 }
+    prev ~ /^─/ { held[++borders] = line == ENVIRON["EDITOR_TEXT"] }
     { prev = $0 }
-    END { exit !found }'
+    END { exit !held[borders > 1 ? borders - 1 : borders] }'
 }
 
 left_editor() {
-  local tries
-  for tries in 1 2 3 4 5 6 7 8 9 10; do
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
     editor_holds "$1" "$2" || return 0
     sleep 0.2
   done
