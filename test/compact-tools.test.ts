@@ -448,7 +448,7 @@ test("a call stays out of the transcript until the next step shows what became o
 	);
 });
 
-test("a call made with one that shows at once shows with it, so no line is added above a drawn row", () => {
+test("a call made with one that shows at once shows with it, so no line is added above a drawn row", (t) => {
 	const s = session();
 	s.step([ran("make", "ok"), ran("npm run lint", "Error: boom\n\nCommand exited with code 1", { isError: true })]);
 	assert.deepEqual(s.screen(), ["", "✓ $ make · 1 line", "", "✗ $ npm run lint · exit 1", "Error: boom"]);
@@ -458,6 +458,7 @@ test("a call made with one that shows at once shows with it, so no line is added
 	const slot = widgetSlot();
 	handlers.agent_start({}, slot.ctx);
 	const running = session();
+	t.after(running.finish);
 	running.step([
 		["bash", { command: "sleep 3" }, undefined],
 		ran("false", "Command exited with code 1", { isError: true }),
@@ -478,7 +479,6 @@ test("a call made with one that shows at once shows with it, so no line is added
 	});
 	assert.deepEqual(slot.lines(), [""], "once it ends the area keeps its one row for the next call");
 	handlers.agent_end({}, slot.ctx);
-	running.finish();
 	const lookup = session();
 	lookup.step([ran("ls", "a"), ran("false", "Command exited with code 1", { isError: true })]);
 	lookup.step([ran("make", "ok")]);
