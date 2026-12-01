@@ -43,7 +43,7 @@ Roles, limits, environment variables and recovery are in the [delegation guide](
 - **Keep the main context focused.** A worker can search files or review a diff and return findings instead of filling the session with its process.
 - **One writer.** Only your session edits; workers read, research and review, so nothing writes behind your back.
 - **Limits by default.** Hard time limits (5 / 15 min for `scout` / `general`), a $5 cap on Pi's estimated cost per run (configurable, or off), and at most four workers at once.
-- **No blind retries.** A provider failure is retried on the same model only after an attempt that did nothing but read. pi-workers never switches models on its own.
+- **No blind retries.** An infrastructure failure (HTTP 409/429/5xx, timeout, network) is retried on the same model only after an attempt that did nothing but read. pi-workers never switches models on its own.
 
 ## Where it's weaker
 
@@ -58,7 +58,7 @@ Packages such as [`pi-subagents`](https://www.npmjs.com/package/pi-subagents) an
 
 Everything here is optional.
 
-Model pools live in `~/.pi/agent/delegate.json` (`ME_PI_DELEGATE_CONFIG` points elsewhere). Without it, workers use your session's model.
+Model pools live in `~/.pi/agent/delegate.json` (set `ME_PI_DELEGATE_CONFIG` to use another path). Without it, workers use your session's model.
 
 ```json
 {
@@ -84,7 +84,7 @@ To skip `guard`, replace the package entry in `~/.pi/agent/settings.json` with a
 
 ## Safety
 
-- Not a sandbox. Extensions and workers run with your OS permissions; `guard` and the fences are guardrails, not security boundaries.
+- Not a sandbox. Extensions and workers run with your OS permissions; `guard` and the secret-path fence are guardrails, not security boundaries.
 - `guard` matches each command's text; it can't see what earlier commands left on disk. For example, it allows `rm -rf /tmp/x/old` even if `/tmp/x` is a symlink to `/`. It also allows a recursive `rm` of a plain relative path (`rm -rf src`) wherever the session's directory is, so uncommitted, untracked, and ignored files under it go without a prompt.
 - Worker file-read tools refuse common secret paths (`.env*`, keys, `~/.ssh`, `~/.pi/agent/auth.json`).
 - The [recovery rules](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md#coordinator-recovery) are guidance for the main session, not runtime enforcement.

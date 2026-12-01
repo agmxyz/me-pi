@@ -12,6 +12,8 @@ The `delegate` tool starts child Pi workers, each with its role's tools and a de
 
 Workers load the same global and repo `AGENTS.md` as the main session, minus every `## ` section whose heading is marked `(coordinator only)`. Mark a policy section that way when it governs only the coordinator. Name in the brief any skill the worker should load with `Skill`. Workers cannot delegate.
 
+## Coordinate work
+
 The extension does not enforce one writer per checkout. For a second writing session, run `git worktree add ../<repo>.worktrees/<name> -b <branch>` and start Pi there: a session cannot move into another directory.
 
 ### Coordinator recovery
@@ -26,7 +28,7 @@ A failed handback links this section by absolute path. Recovery is coordinator p
 
 ## Configure model pools
 
-Optional model pools live at `~/.pi/agent/delegate.json` (`ME_PI_DELEGATE_CONFIG` points elsewhere). Without a file, workers use the main session's model and thinking level; `scout` thinking is capped at `low` (or remains `off`).
+Optional model pools live at `~/.pi/agent/delegate.json` (set `ME_PI_DELEGATE_CONFIG` to use another path). Without a file, workers use the main session's model and thinking level; `scout` thinking is capped at `low` (or remains `off`).
 
 ```json
 {
@@ -43,10 +45,10 @@ Optional model pools live at `~/.pi/agent/delegate.json` (`ME_PI_DELEGATE_CONFIG
 Edit the file yourself, then `/reload`. `/delegate models` shows the config path; `/delegate status` shows what each pool ref resolves to, whether it is usable, and missing tools.
 
 - **Pools.** `scout` serves scouts; `worker` serves `general`. The first entry is the role's default model. Later entries are not a failover sequence: they only set the thinking level for a run that names that model. The coordinator is not told the pool, so a later entry runs only when you ask for it by name, for example "review this with Sonnet".
-- **Model refs.** A ref is `provider/id` or, as with Pi's `--model`, a bare model id when exactly one logged-in provider offers it. An ambiguous ref fails the call; a ref Pi's catalog does not match is passed to Pi unchanged.
+- **Model refs.** A ref is `provider/id` or, as with Pi's `--model`, a bare model id when exactly one logged-in provider offers it (for example `z-ai/glm-5.3-flash` resolves to `openrouter/z-ai/glm-5.3-flash`). An ambiguous ref fails the call; a ref Pi's catalog does not match is passed to Pi unchanged.
 - **Thinking.** Each entry needs a `thinking` value: scout entries accept `low` or `off`; worker entries accept `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. An optional pool-level `thinking` applies to models without an entry of their own; without it the session level is used.
 - **`readOnlySkills`** (optional, top level) lists the skills workers see in their prompt and can load with `Skill`, for example `["code-review", "research"]`. Without it they see all discovered skills. A listed name that Pi did not discover is ignored.
-- **`costCapUsd`** (optional, top level) is the hard cap on Pi's estimated cost per worker run: a positive number of USD, or `false` for no cost cap. The default is $5. Any other value (`0`, a negative number, a string, `true`, `null`) fails every call with an error naming `costCapUsd`. With a subscription (for example `claude-code` or `openai-codex`), Pi's cost is an estimate at API list prices, not a charge, so `false` leaves the time limits in charge.
+- **`costCapUsd`** (optional, top level) is the hard cap on Pi's estimated cost per worker run: a positive number of USD (`"costCapUsd": 2`), or `false` for no cost cap (`"costCapUsd": false`). The default is $5. Any other value (`0`, a negative number, a string, `true`, `null`) fails every call with an error naming `costCapUsd`. With a subscription (for example `claude-code` or `openai-codex`), Pi's cost is an estimate at API list prices, not a charge, so a subscription-only setup can use `false` and rely on the time limits, which do not change.
 
 Only `"version": 3` is accepted. An older file (v1 `{ "models": [...], "default": ... }` or v2 string-list pools) fails every call until it is rewritten in the shape above, and so does a file with an unknown key; the file is never rewritten for you. A session must `/reload` after an upgrade before you add a key the new version introduced.
 
@@ -58,13 +60,13 @@ Each run uses exactly one model and never switches to another pool entry or prov
 
 ## Run and stop work
 
-For a long task, ask Pi to use `background: true`. It returns a `bg<n>` job ID; `/delegate status` shows running jobs and recent calls, and `/delegate cancel <id>` requests cancellation. `/reload`, session replacement, or Pi exit ends background jobs. While any run, `/new`, `/resume`, `/fork`, and `/clone` ask first; Pi has no such hook for `/reload` or exit, so wait for jobs before reloading. In print (`-p`) and JSON (`--mode json`) modes Pi exits when the reply ends, so `background: true` returns an error there and starts no worker.
+For a long task, ask Pi to use `background: true`. It returns a `bg<n>` job ID; `/delegate status` shows running jobs and recent calls, and `/delegate cancel <id>` requests cancellation. `/reload`, session replacement, or Pi exit ends background jobs. While any job runs, `/new`, `/resume`, `/fork`, and `/clone` ask first; Pi has no such hook for `/reload` or exit, so wait for jobs before reloading. In print (`-p`) and JSON (`--mode json`) modes Pi exits when the reply ends, so `background: true` returns an error there and starts no worker.
 
 These variables are read from the environment Pi starts in:
 
 - `ME_PI_STATUS_LOG=<path>`, for a supervisor that watches a file: when a coordinator turn ends on a provider error after Pi's own retries, the extension appends one `<ISO time> STOPPED: <infra|account|model/task>: <error>` line (account limits add `(BLOCKER: needs the user)`). A coordinator that stalls without an error, or a session killed outright, leaves no line.
 - `ME_PI_SPEND_BUDGET_USD=<n>` adds `WARNING:` and then `BUDGET:` lines to that log, and UI warnings, once the session's estimated spend (coordinator turns plus workers) passes 80% and 100% of the budget. Pi's cost is an estimate and the extension cannot see a provider's account limit, so set the budget below it.
-- `ME_PI_UNATTENDED=1`, for a session whose pane something other than the user may type into (a supervising session or a script): a `guard` confirm would be answered by the next Enter that arrives, so `guard` refuses every command it would ask about, and `/guard off` is refused.
+- `ME_PI_UNATTENDED=1`, for a session whose pane something other than the user may type into (a supervising session or a script): a `guard` confirm would be answered by the next Enter that arrives, so `guard` refuses every command it would ask about, and `/guard off` is refused. It does not turn on a `guard` that was started off.
 - `ME_PI_GUARD=off` starts the session with `guard` off, until `/guard on`. Only the value `off` does this. It is the launcher's decision: a supervisor's recorded approvals do not reach `guard`, so a destructive command the user approved needs a session started this way.
 
 Workers inherit `ME_PI_UNATTENDED` but neither the log nor the budget, and a worker always starts with `guard` on.
