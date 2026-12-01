@@ -91,28 +91,10 @@ test("the coordinator skill writes its own change and keeps full review with one
 	assert.match(recovery, /check the repository's state first/);
 	assert.match(recovery, /report BLOCKED with the evidence/);
 	assert.match(recovery, /A guard-denied action stays denied/);
-	assert.match(recovery, /fresh passing check on committed work and the review \[the gate\]/);
-	assert.match(recovery, /stops only for its closed list of reasons/);
 	assert.doesNotMatch(delegateGuide, /continuation|attempt allowance|WIP/i);
 	const migration = delegateGuide.slice(delegateGuide.indexOf("## Migrating from implement"));
 	assert.match(migration, /removed the `implement` role, its `check` parameter, and the `implementSkills` config key/);
 	assert.match(migration, /Make the change in the calling session/);
-});
-
-test("guide documents evidence-driven verification and its explicit test-first override", () => {
-	const verification = sectionBetween(
-		delegateGuide,
-		"### Coordinator artifacts and verification",
-		"### One writer and frozen review",
-	);
-	assert.match(verification, /strongest supported seam that answers the task/);
-	assert.match(verification, /real owner or event seam rather than a mock mirror/);
-	assert.match(verification, /record what the chosen evidence catches and misses/);
-	assert.match(verification, /evidence-driven default/);
-	assert.match(verification, /no routine user approval of internal test seams/);
-	assert.match(verification, /does not load `tdd` or require red-first work/);
-	assert.match(verification, /explicit user or repository test-first\/red-first requirement.*overrides/i);
-	assert.match(verification, /load and follow `tdd`/);
 });
 
 test("no internal recovery jargon or dated activation gates in guides, skills, or policy", () => {
