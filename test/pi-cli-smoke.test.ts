@@ -4,13 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { createAttemptLedger, type RunResult } from "../packages/pi-workers/extensions/delegate-attempt.ts";
+import {
+	type AttemptBudget,
+	createAttemptLedger,
+	type RunResult,
+} from "../packages/pi-workers/extensions/delegate-attempt.ts";
 import { startWorkerProcess } from "../packages/pi-workers/extensions/delegate-process.ts";
 import { type Job, ROLES, workerLaunch } from "../packages/pi-workers/extensions/delegate-worker.ts";
 
 const PI_CLI = fileURLToPath(new URL("./bundle/cli.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
 const FAUX_EXTENSION = fileURLToPath(new URL("./fixtures/faux-provider-extension.ts", import.meta.url));
-const FAR = Date.now() + 3_600_000;
+const FAR_DEADLINE = Date.now() + 3_600_000;
+const HARD_STOP_MS = 20_000;
 
 test(
 	"the installed pi CLI, launched with the worker's arguments, hands back through the delegate parser",
@@ -29,24 +34,30 @@ test(
 
 		const job: Job = { ...ROLES.scout, role: "scout", web: false, output: false, jobId: "smoke-job" };
 		const run = { model: "faux/faux-1", thinking: "off" };
+		const budget: AttemptBudget = {
+			limitSecs: HARD_STOP_MS / 1000,
+			hardDeadline: FAR_DEADLINE,
+			limitCostUsd: 5,
+			hardCostCapUsd: null,
+			toolDeadline: FAR_DEADLINE,
+			toolCostCapUsd: null,
+			toolCalls: 60,
+		};
 		const launch = workerLaunch(
 			job,
-			{ run, outDir: undefined, attemptIndex: 1, budget: { tools: 60, deadline: FAR, cost: null } },
+			{
+				run,
+				outDir: undefined,
+				attemptIndex: 1,
+				budget: { tools: budget.toolCalls, deadline: budget.toolDeadline, cost: budget.toolCostCapUsd },
+			},
 			{ PATH: process.env.PATH, HOME: home, TMPDIR: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1" },
 		);
 		const ledger = createAttemptLedger({
 			job,
 			run,
 			outDir: undefined,
-			budget: {
-				limitSecs: 30,
-				hardDeadline: FAR,
-				limitCostUsd: 5,
-				hardCostCapUsd: null,
-				toolDeadline: FAR,
-				toolCostCapUsd: null,
-				toolCalls: 60,
-			},
+			budget,
 			attemptIndex: 1,
 			onProgress: () => {},
 		});
@@ -67,11 +78,16 @@ test(
 				onStderr: (chunk) => ledger.stderr(chunk),
 				onKillFailure: (failure) => ledger.killFailure(failure),
 				onExit: (code, problem) => {
+					clearTimeout(timer);
 					ledger.close();
 					done(ledger.settle(code, problem));
 				},
 			});
 			ledger.attach(() => proc.stop());
+			const timer = setTimeout(
+				() => ledger.stop("smoke hard stop", ledger.parentFact("hard-timeout", "hard-time")),
+				HARD_STOP_MS,
+			);
 		});
 
 		assert.deepEqual(malformed, []);
