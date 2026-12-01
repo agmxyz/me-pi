@@ -25,7 +25,7 @@ Install pi-workers with its command, then restart Pi or run `/reload`. For the o
 { "packages": [{ "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/steps.ts", "extensions/minimal-footer.ts"] }] }
 ```
 
-The chief needs guard and delegate loaded from this repo, not from npm, so this entry replaces the npm install:
+For the chief, the recommended setup loads guard and delegate from this same Git source, so one source provides every extension; use it instead of the npm install:
 
 ```json
 { "packages": [{ "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/chief.ts", "extensions/guard.ts", "extensions/delegate.ts", "extensions/skill.ts"] }] }
@@ -56,10 +56,6 @@ node --test test/guard.test.ts   # one test file
 - Follow [docs/coding-standards.md](docs/coding-standards.md) and [GLOSSARY.md](GLOSSARY.md).
 - A user-visible change to `packages/pi-workers/` adds a line under `## [Unreleased]` in [its changelog](packages/pi-workers/CHANGELOG.md) (create the heading if missing).
 - Before changing `GLOBAL_AGENTS.md` or the delegate tool's prompt, description or schema, run the [routing evals](evals/README.md). They cost real money and don't run in CI.
-
-## Credits
-
-The skills adapt or build on Matt Pocock's [skills](https://github.com/mattpocock/skills) and Lauren Tan's [pstack](https://github.com/cursor/plugins), both MIT; pinned sources are in each adapted skill's frontmatter `metadata.credits`.
 
 ## License
 
