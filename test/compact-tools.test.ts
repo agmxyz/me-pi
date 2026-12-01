@@ -1087,6 +1087,7 @@ test("the live area is absent until the first call of the session, then stays", 
 	own.agent_end({}, slot.ctx);
 	own.agent_start({}, slot.ctx);
 	assert.deepEqual(slot.lines(), [""], "from then on a new turn keeps the row");
+	own.agent_end({}, slot.ctx);
 });
 
 test("the live area shows no output of a command, running or done", () => {
@@ -1148,10 +1149,6 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	};
 
 	handlers.agent_start({}, slot.ctx);
-	handlers.agent_end({}, slot.ctx);
-	assert.deepEqual(slot.lines(), [""], "a run without a call has no receipt");
-
-	handlers.agent_start({}, slot.ctx);
 	call("1", "bash", { command: "npm test" }, true);
 	call("2", "edit", { path: "a.ts" });
 	call("3", "edit", { path: "a.ts" });
@@ -1161,6 +1158,10 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	t.mock.timers.tick(72_000);
 	handlers.agent_end({}, slot.ctx);
 	assert.deepEqual(slot.lines(), [" ✗ open: npm run lint · 2 files changed · 6 calls · 1m 12s"]);
+
+	handlers.agent_start({}, slot.ctx);
+	handlers.agent_end({}, slot.ctx);
+	assert.deepEqual(slot.lines(), [""], "a run without a call has no receipt");
 
 	handlers.agent_start({}, slot.ctx);
 	const failed = (id: string, command: string, code: number) => {
