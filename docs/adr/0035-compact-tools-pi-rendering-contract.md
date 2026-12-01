@@ -8,9 +8,9 @@ The module wraps Pi's renderers for every tool. Pi has no interface for the fact
 
 - Pi draws every row on every frame, so a row's lines are cached until Pi next updates the row.
 - Pi asks a row for its call part before its result part, so a call line that depends on the result is measured again when the result is drawn.
-- Pi puts a blank line only above a row that draws something, so a folded row takes no space.
+- Pi puts a blank line only above a row that draws something, so a row that draws nothing takes no space.
 - Pi draws a `read`'s image under the row when the call ends, so that row shows at once: a line added above it later would push the image down.
-- Changing a row that has scrolled away, or adding a line above a drawn row, makes Pi repaint the whole screen. So a drawn line is permanent, and a row changes only while it and everything after it still fit on the screen.
+- Changing a row that has scrolled away, or adding a line above a drawn row, makes Pi repaint the whole screen. So the module treats a drawn line as permanent, and a row changes only while it and everything after it still fit on the screen.
 
 ### What the module does around Pi
 
