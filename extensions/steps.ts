@@ -8,7 +8,7 @@ import { Type } from "typebox";
 type Plan = { steps: string[]; done: number };
 type Called = Plan & { heading?: number };
 const WIDGET = "steps";
-const MAX_ROWS = 8;
+export const MAX_ROWS = 8;
 const TOOL = "plan";
 
 const settingsPath = () => join(getAgentDir(), "steps.json");
