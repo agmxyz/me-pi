@@ -272,10 +272,10 @@ function session(
 		drawEditor: (width = 80) => editor?.(TUI_STUB, EDITOR_THEME, {}).render(width),
 		makeEditor: () => editor?.(TUI_STUB, EDITOR_THEME, {}) as any,
 		status: () => statuses.get("chief"),
-		drawMessage: (index: number, expanded = false, width = 200) => {
+		drawMessage: (index: number, expanded = false, width = 200, look = PLAIN) => {
 			const { message } = sent[index];
 			const options = { expanded, outputPad: 0, keyText: () => "ctrl+o", keyHint: () => "" };
-			const lines: string[] | undefined = renderers[message.customType]?.(message, options, PLAIN)?.render(width);
+			const lines: string[] | undefined = renderers[message.customType]?.(message, options, look)?.render(width);
 			return lines?.map((line) => line.trimEnd());
 		},
 		dialogs,
@@ -288,6 +288,10 @@ const RULE = "─".repeat(120);
 const body = (frame: string[]) => frame.filter((line) => !/^─*$/.test(line) && !line.startsWith("["));
 const keyRow = (frame: string[]) => frame.find((line) => line.startsWith("["));
 
+const COLORS = {
+	fg: (color: string, text: string) => `<${color}>${text}</>`,
+	bg: (_color: string, text: string) => text,
+};
 const PLAIN = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text };
 const TUI_STUB = { terminal: { rows: 40, columns: 80 }, requestRender() {} };
 const EDITOR_THEME = {
@@ -1710,7 +1714,9 @@ test("approving in the box sends the chief the script's answer and starts a turn
 	request();
 	const sent = a.sent.length;
 	a.keys = [" ", "a"];
+	const notes = a.notes.length;
 	await a.chief("approve t");
+	assert.equal(a.notes.length, notes, "the answer is sent as a message, not notified again");
 	assert.deepEqual(a.sent.slice(sent), [
 		{
 			message: {
@@ -1886,6 +1892,7 @@ test("what only the user may do succeeds when the user types it after /chief, an
 	assert.deepEqual(types(), before);
 
 	a.inputs = ["git branch -D", " branch old-spike ", "yes, delete it"];
+	const notes = a.notes.length;
 	await a.chief("approve t");
 	assert.deepEqual(
 		a.dialogs.map((d) => [d.kind, d.title]),
@@ -1904,7 +1911,7 @@ test("what only the user may do succeeds when the user types it after /chief, an
 		target: "branch old-spike",
 		words: "yes, delete it",
 	});
-	assert.equal(a.notes.at(-1)!.type, "info");
+	assert.equal(a.notes.length, notes, "the result is sent as a message, not notified again");
 	assert.match(
 		a.sent.at(-1)!.message.content,
 		/^The user typed `\/chief approve t`: task t: the user approved action/,
@@ -1920,9 +1927,13 @@ test("what only the user may do succeeds when the user types it after /chief, an
 	assert.equal(a.asUser.length, 1);
 
 	await a.chief("lift t");
-	assert.deepEqual(a.notes.at(-1), { text: "task t: the retry cap is lifted; a round may start", type: "info" });
+	assert.equal(
+		a.sent.at(-1)!.message.content,
+		"The user typed `/chief lift t`: task t: the retry cap is lifted; a round may start",
+	);
 	await a.chief("drop q");
-	assert.deepEqual(a.notes.at(-1), { text: "task q: DROPPED", type: "info" });
+	assert.equal(a.sent.at(-1)!.message.content, "The user typed `/chief drop q`: task q: DROPPED");
+	assert.equal(a.notes.length, notes + 1, "only the refused approval was notified");
 	assert.deepEqual(types().slice(before.length), ["approval", "cap-lifted", "drop"]);
 	await a.chief("drop q");
 	assert.deepEqual(a.notes.at(-1), {
@@ -2110,7 +2121,8 @@ test("cleanup reports all refused tasks and rejects option-like task names", asy
 	assert.match(result.out, /task missing: refused:[\s\S]*task -bad: refused: task id "-bad"/);
 	await a.chief("cleanup missing -bad");
 	assert.equal(a.notes.at(-1)!.type, "error");
-	assert.match(a.notes.at(-1)!.text, /task missing:[\s\S]*task -bad:/);
+	assert.match(a.sent.at(-1)!.message.content, /task missing:[\s\S]*task -bad:/);
+	assert.doesNotMatch(a.notes.at(-1)!.text, /task missing:/, "the result is shown once, in the message");
 	await a.shutdown();
 });
 
@@ -2205,7 +2217,8 @@ test("/chief cleanup handles three worktrees and reports a refusal without stopp
 	assert.equal(existsSync(r.worktree), false);
 	assert.equal(existsSync(join(r.worktrees, "two", "notes")), true);
 	assert.equal(existsSync(join(r.worktrees, "three")), false);
-	assert.match(a.notes.at(-1)!.text, /task one:[\s\S]*task two:[\s\S]*notes[\s\S]*task three:/);
+	assert.match(a.sent.at(-1)!.message.content, /task one:[\s\S]*task two:[\s\S]*notes[\s\S]*task three:/);
+	assert.doesNotMatch(a.notes.at(-1)!.text, /task one:/, "the result is shown once, in the message");
 	await a.shutdown();
 });
 
@@ -2256,12 +2269,14 @@ test("/chief cleanup, typed by the user, refuses untracked files and keeps the b
 	assert.equal(readFileSync(join(r.worktree, "cache/big"), "utf8"), "x", "nothing was removed");
 	assert.deepEqual(types(), before);
 	rmSync(join(r.worktree, "notes.txt"));
+	const notes = a.notes.length;
 	await a.chief("cleanup t");
 	assert.deepEqual(a.asUser.at(-1), [...as, "cleanup", "t"]);
-	assert.deepEqual(a.notes.at(-1), {
-		text: `task t: worktree ${r.worktree} is removed, and branch wt is kept; the task is now ASKED(user)`,
-		type: "info",
-	});
+	assert.equal(
+		a.sent.at(-1)!.message.content,
+		`The user typed \`/chief cleanup t\`: task t: worktree ${r.worktree} is removed, and branch wt is kept; the task is now ASKED(user)`,
+	);
+	assert.equal(a.notes.length, notes, "the result is shown once, in the message");
 	assert.equal(existsSync(r.worktree), false);
 	assert.equal(git(r.repo, "rev-parse", "wt").trim(), head, "the branch and its commit are kept");
 	assert.doesNotMatch(git(r.repo, "worktree", "list"), /\/wt /);
@@ -3362,13 +3377,85 @@ test("the message that makes a session the chief is drawn as one line, expands t
 	assert.deepEqual(a.drawMessage(again), ["chief of repo (generation 1) · guard off · ctrl+o for the rules"]);
 	const other = a.sent.findIndex(({ message }) => !message.details);
 	assert.match(a.sent[other].message.content, /^The user typed `\/guard off`/);
-	assert.equal(a.drawMessage(other), undefined);
+	assert.equal(a.drawMessage(other, true), undefined, "expanded, a relayed command is drawn as Pi draws it");
 
 	const b = session("b", repository().repo);
 	await b.chief();
 	assert.deepEqual(b.drawMessage(0), ["chief of repo (generation 1) · no guard loaded · ctrl+o for the rules"]);
 	await a.shutdown();
 	await b.shutdown();
+});
+
+test("every chief message is drawn collapsed as one muted line with no [chief] heading, and expands to all it says", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	for (const [id, branch, checkout] of [
+		["one", "wt", r.worktree],
+		["two", "two", join(r.worktrees, "two")],
+	]) {
+		if (id !== "one") git(r.repo, "worktree", "add", "-q", "-b", branch, checkout);
+		r.seed(
+			{ type: "task-added", task: id, landing: "branch" },
+			{
+				type: "launch",
+				task: id,
+				run: 1,
+				session: `${id}-1`,
+				model: "m",
+				checkout,
+				as: { branch, commit, tree: "" },
+				launcher: GONE,
+			},
+			{ type: "worktree-created", task: id, run: 1 },
+		);
+	}
+	const a = session("a", r.repo, { guard: true });
+	await a.chief();
+	const draw = (index: number, width = 200) => {
+		const lines = a.drawMessage(index, false, width, COLORS)!;
+		assert.equal(lines.length, 1);
+		assert.match(lines[0], /^<muted>[^<]*<\/>$/, "one line in the muted colour");
+		assert.doesNotMatch(lines[0], /\[chief\]/);
+		return lines[0].slice("<muted>".length, -"</>".length);
+	};
+
+	await a.chief("cleanup one two");
+	const cleanup = a.sent.length - 1;
+	const content: string = a.sent[cleanup].message.content;
+	assert.equal(content.split("\n").length, 2, content);
+	assert.ok(content.includes(r.worktrees), "the model is given the full path");
+	assert.equal(
+		draw(cleanup),
+		"chief: /chief cleanup one two: task one: worktree …/wt is removed, and branch wt is kept; the task is now ASKED(user) (+1 lines, ctrl+o)",
+	);
+	const narrow = draw(cleanup, 60);
+	assert.ok(visibleWidth(narrow) <= 60, narrow);
+	assert.match(narrow, /^chief: \/chief cleanup one two: .*… \(\+1 lines, ctrl\+o\)$/);
+	assert.equal(a.drawMessage(cleanup, true), undefined, "expanded, Pi draws the full content as before");
+	const tiny = draw(cleanup, 10);
+	assert.ok(visibleWidth(tiny) <= 10, tiny);
+	a.sent.push({
+		message: {
+			customType: "chief",
+			content: `The user typed \`/chief cleanup x\`: task x:\tworktree \`${r.worktrees}/x\` (\x1b[31mred\x1b[0m) at ${r.worktrees}/y\r`,
+			display: true,
+		},
+		options: undefined,
+	});
+	assert.equal(draw(a.sent.length - 1), "chief: /chief cleanup x: task x: worktree `…/x` (red) at …/y ");
+
+	await a.guard("off");
+	assert.equal(
+		draw(a.sent.length - 1),
+		"chief: /guard off: chief lease: guard off; a run started from now is unguarded, and a run that is live stays guarded if it started so",
+	);
+
+	r.seed(...r.launch("t", r.repo, "main"));
+	await tick(t);
+	const wake = a.sent.findIndex(({ options }) => options?.triggerTurn);
+	assert.equal(draw(wake), "chief: status changed — call the `chief` tool with `status --short`.");
+	await a.shutdown();
 });
 
 const fileChecked = (cwd: string, ...extra: string[]) =>
