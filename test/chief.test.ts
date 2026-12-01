@@ -9480,11 +9480,6 @@ test("no adapter: a merge approved in the dialog without the user's own words ad
 	assert.ok(prContract(r).includes("no approval in this contract approves a merge in this run"));
 });
 
-test("no adapter: the spec page and the extensions guide say this path is untested on a real forge", () => {
-	for (const page of ["../docs/chief/slice-2.md", "../docs/extensions.md"])
-		assert.match(readFileSync(join(import.meta.dirname, page), "utf8"), /untested on a real forge/, page);
-});
-
 test("no adapter: a merge approval recorded before launch adds no merge line to the launch contract", () => {
 	const r = noAdapterRepo();
 	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);

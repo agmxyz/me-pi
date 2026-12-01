@@ -61,7 +61,7 @@ Extensions under test read and write Pi settings, files under the agent dir, git
 
 ### Independent statements of the spec and pinned wording
 
-- The `LIFECYCLE` table restates the task lifecycle of `docs/chief/slice-1.md` independently of `skills/chief/chief.ts` (each state, the events that reach it from QUEUED, the commands it allows), so the test is a second, separate statement of the spec rather than a copy of the code's table.
+- The `LIFECYCLE` table restates the task lifecycle independently of `skills/chief/chief.ts` (each state, the events that reach it from QUEUED, the commands it allows), so the test is a second, separate statement of the lifecycle rather than a copy of the code's table.
 - `test/implementation-skills.test.ts` pins the steps and rules of the `implement-me-pi` variant that won the synthetic A/B (draft B: 18/18 solvable, s5 3/3 blocked).
 - The delegate guide's coordinator-recovery section defers unattended stopping to the skill's closed list instead of restating a rule that conflicts with it; the test asserts that deferral.
 - `ticket-readiness` is model-invocable (`disableModelInvocation: false`): it is read-only, and "which tickets are ready?" should reach it without a slash command (`test/fixtures/user-skill-discovery-harness.ts`).

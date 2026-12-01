@@ -1,1 +1,0 @@
-The project skill appeared in the worktree under a trusted parent, without explicit approval.
