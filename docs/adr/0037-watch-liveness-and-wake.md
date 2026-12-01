@@ -1,24 +1,28 @@
 # Watch decides a job's end from the process table and an exit file, and wakes the model exactly once
 
-`watch.ts` tracks background work by the wrapper shell's pid and its start time, checked with `ps` on a timer that costs no tokens. It is read-only towards the job: it never signals a process and reads only sizes, mtimes, newline counts, one integer and a stream's tail. Watches are stored in session entries so they survive `/reload` and resume, and the wake is recorded before it is sent so a restore never wakes the model twice.
+`watch` tracks background work by the pid of the wrapper shell that launched it, checked with `ps` on a timer that costs no tokens. It only reads: it never signals a process and never runs a command the model chose. The model is woken once when the work ends.
 
 ## Rules
 
-- A pid that is gone, or whose start time changed (reused), has ended.
-- `assess` is the only place that decides running, finished or died.
-- The wrapper writes its exit file before it exits, so a gone pid with an exit file is finished, even on the second check.
-- One miss can be the moment between the job's exit and the wrapper's `echo $? > exit`, so death needs two consecutive misses.
-- `runPs` runs `ps -o lstart= -p <pid>` with fixed argv, no shell, `LC_ALL=C`, `TZ=UTC` (so a Pi restored under another TZ reads the same start time) and a 2 s timeout; exit 1 with no output is a gone pid.
-- The extension is off outside the TUI, including delegate workers: no tool, no timer.
-- `readProgress` keeps only the progress file's newline count and mtime, never its content.
-- A stored `Watch` holds its end once ended; `notified` is set and the entry appended before the wake message is sent.
-- `generation` is bumped on shutdown, so a check still awaiting `ps` from the old session does nothing when it returns.
-- A result for a watch dropped or replaced while `ps` ran is discarded.
-- An unreadable progress file is shown but never keeps the check from seeing the end.
-- An end found by a live timer check wakes the model; one found by the `session_start` check (ended while no Pi watched) is only added to the session; a death confirmed by the timer whose first miss was on `session_start` also counts as unwatched.
-- Registration refuses an existing exit file: one left by an earlier run would read as this run's clean finish.
-- Registration re-checks label and slot room after `ps`, since a parallel `watch` call may have taken them.
+- A job is identified by its pid and its start time, because the OS reuses pids: a pid with another start time is another process, and the job has ended.
+- "Died" needs two misses in a row: one miss can be the moment between the job's exit and the wrapper's `echo $? > exit`.
+- `ps` runs with `LC_ALL=C`, because its date output follows the locale (`de_DE` prints `Mi. 25 Nov. …`), and with `TZ=UTC`, so a Pi restored under another time zone reads the same start time instead of taking the job for a reused pid.
+- The start time comes from `ps -o lstart=`: `etimes` does not exist on macOS.
+- The session entry that marks a watch as notified is appended before the wake is sent, so a restore never wakes the model twice.
+- An end found by the `session_start` check (the work ended while no Pi watched) is added to the session without starting a turn: resuming an old session must not set the model running on its own.
+
+## Considered options
+
+- **The launcher sends a `herdr agent prompt` per item.** Rejected: each prompt costs a turn, an hour-long attempt sends nothing, and a dead launcher sends nothing either, so silence reads as progress.
+- **The launcher writes a herdr pane title.** Rejected: it shows in herdr, not in the session, and freezes at its last value when the launcher dies.
+- **A status file the extension reads.** Rejected: a file that stopped changing cannot tell a long attempt from a dead one, and something would still have to tie it to this session.
+- **A `/watch` command.** Rejected: the user would type a pid and paths the model already knows.
+- **A shell command set by the model and run on a timer.** Rejected: guard sees only the `bash` tool, so this would run unattended outside it.
+- **A custom widget, as `steps` has.** Rejected: a custom component can overflow the terminal width and crash the TUI; a footer status is truncated by Pi.
+- **`deliverAs: "nextTurn"` for an end found on resume.** Rejected: Pi holds such a message in memory only, so a `/reload` before the next prompt would lose it.
 
 ## Consequences
 
-- A job is reported dead at the earliest on the second check after it vanished without an exit file.
+- A job that vanished without an exit file is reported dead on the second check at the earliest.
+- A wake queued as a `followUp` while a turn streams is lost when the user aborts that turn: Pi's abort clears the queue, and the watch is already marked notified. The footer still shows the end until the next prompt. Accepted.
+- Two sessions watching one pid each wake their own model once. There is no lock.
