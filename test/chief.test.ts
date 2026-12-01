@@ -6007,7 +6007,7 @@ test("status: by default accepted and dropped tasks with no worktree are hidden,
 	);
 	assert.deepEqual(await g.chief("status", "--later"), {
 		code: 1,
-		out: "refused: status takes nothing or --all; usage: chief.ts status [--all]",
+		out: "refused: status takes nothing, --all, --short or a task; usage: chief.ts status [--all | --short | <task>]",
 	});
 });
 
@@ -10122,4 +10122,99 @@ test("a failure of the script run as a process shows its stderr in the failed as
 			return true;
 		},
 	);
+});
+
+const tenTasks = () => {
+	const failed = ended({ outcome: "failed", reason: "provider", detail: "quota" });
+	return [
+		...ranAs("asked", "none", { type: "escalate" }).map((e) =>
+			e.type === "run-ended" ? { ...e, outcome: "asked" } : e,
+		),
+		...ranAs("capped", "none").filter((e) => e.type !== "run-ended"),
+		{ task: "capped", ...failed },
+		{ task: "capped", type: "round", session: "capped-2", launcher: LAUNCHER },
+		{ task: "capped", ...started, run: 2 },
+		{ task: "capped", ...failed, run: 2 },
+		...ranAs("once", "none").filter((e) => e.type !== "run-ended"),
+		{ task: "once", ...failed },
+		...ranAs("question", "none").map((e) => (e.type === "run-ended" ? { ...e, outcome: "asked" } : e)),
+		...ranAs("done", "none"),
+		...ranAs("kept", "branch", { type: "drop" }),
+		{ type: "task-added", task: "gone", landing: "none" },
+		{ type: "drop", task: "gone" },
+		{ type: "task-added", task: "orphan", landing: "none", after: ["gone"] },
+		{ type: "task-added", task: "first", landing: "none" },
+		{ type: "task-added", task: "second", landing: "none", after: ["first"] },
+		{ type: "task-added", task: "later", landing: "none", after: ["done"] },
+	];
+};
+
+test("status --short: ten tasks take at most thirteen lines, grouped by who acts next, each with its next command", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	shown(g, ...tenTasks());
+	const short = await g.chief("status", "--short");
+	assert.equal(short.code, 0);
+	assert.deepEqual(short.out.split("\n"), [
+		"needs the user:",
+		"  asked: ASKED(user), run 1, head c0; next: /chief answer asked <words>",
+		"  capped: FAILED(provider), run 2, head c0; next: /chief lift capped",
+		"  kept: DROPPED, run 1, head c0; next: /chief cleanup kept",
+		"  orphan: QUEUED; next: ask: /chief drop orphan, or what it waits for instead",
+		"needs the chief:",
+		"  once: FAILED(provider), run 1, head c0; next: round once",
+		"  question: ASKED(chief), run 1, head c0; next: answer question --question <q> --answer <a> --source <s> --ref <r>, or escalate question",
+		"  done: REPORTED, run 1, head c0; next: accept done",
+		"  first: QUEUED; next: launch first --model <provider/id>",
+		"waiting:",
+		"  second: QUEUED; next: launch second --model <provider/id> once first release it",
+		"  later: QUEUED; next: launch later --model <provider/id> once done release it",
+	]);
+	assert.equal(
+		(await g.chief("status")).out.split("\n").filter((line) => !line.startsWith("  ")).length,
+		10,
+		"the default status lists the same ten tasks",
+	);
+});
+
+test("status <task>: one task's block is the block `status --all` prints for it, and an unknown task is refused", async () => {
+	const g = gitRepo();
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	await g.chief("status");
+	writeFileSync(join(g.state, "config.json"), JSON.stringify({ liveCap: 2 }));
+	shown(g, ...tenTasks());
+	const blocks = new Map<string, string[]>();
+	let id = "";
+	for (const line of (await g.chief("status", "--all")).out.split("\n").slice(1)) {
+		if (!line.startsWith("  ")) id = line.slice(0, line.indexOf(":"));
+		blocks.set(id, [...(blocks.get(id) ?? []), line]);
+	}
+	assert.equal(blocks.size, 11);
+	for (const [task, block] of blocks)
+		assert.deepEqual(await g.chief("status", task), { code: 0, out: block.join("\n") });
+	assert.deepEqual(await g.chief("status", "nope"), { code: 1, out: "refused: there is no task nope; add it first" });
+	assert.deepEqual(await g.chief("status", "--later"), {
+		code: 1,
+		out: "refused: status takes nothing, --all, --short or a task; usage: chief.ts status [--all | --short | <task>]",
+	});
+	assert.equal((await g.chief("status", "done", "--all")).code, 1);
+});
+
+test("status reads each base's branch rules from the forge once per call", () => {
+	const r = remoteRepo();
+	const read: string[] = [];
+	r.runner.forge!.branchRules = (_cwd, branch) => {
+		read.push(branch);
+		return null;
+	};
+	r.advance("spec", "spec");
+	for (const id of ["a", "b"]) r.run("add", id, "--landing", "pr", "--brief", r.brief);
+	r.run("add", "c", "--landing", "pr", "--brief", r.brief, "--base", "spec");
+	read.length = 0;
+	assert.equal(r.run("status").code, 0);
+	assert.deepEqual(read, ["main", "spec"]);
+	read.length = 0;
+	assert.equal(r.run("status", "--short").code, 0);
+	assert.deepEqual(read, ["main", "spec"]);
 });
