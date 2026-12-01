@@ -448,7 +448,7 @@ test("a call stays out of the transcript until the next step shows what became o
 	);
 });
 
-test("a call made with one that shows at once shows with it, so no line is added above a drawn row", () => {
+test("a call made with one that shows at once shows with it, so no line is added above a drawn row", (t) => {
 	const s = session();
 	s.step([ran("make", "ok"), ran("npm run lint", "Error: boom\n\nCommand exited with code 1", { isError: true })]);
 	assert.deepEqual(s.screen(), ["", "✓ $ make · 1 line", "", "✗ $ npm run lint · exit 1", "Error: boom"]);
@@ -458,6 +458,7 @@ test("a call made with one that shows at once shows with it, so no line is added
 	const slot = widgetSlot();
 	handlers.agent_start({}, slot.ctx);
 	const running = session();
+	t.after(running.finish);
 	running.step([
 		["bash", { command: "sleep 3" }, undefined],
 		ran("false", "Command exited with code 1", { isError: true }),
@@ -469,16 +470,15 @@ test("a call made with one that shows at once shows with it, so no line is added
 		["", "● $ sleep 3", "", "✗ $ false · exit 1"],
 		"one still running takes its line at once, so none is added above the failure later",
 	);
-	assert.deepEqual(slot.lines(), [], "and is not in the live area as well, which takes no line while it runs");
+	assert.deepEqual(slot.lines(), [""], "and is not in the live area as well, which keeps a blank row while it runs");
 	handlers.tool_execution_end({
 		toolCallId: "call-0",
 		toolName: "bash",
 		result: { content: text("tick 1\ntick 2") },
 		isError: false,
 	});
-	assert.deepEqual(slot.lines(), ["", "", ""], "once it ends the area is back at its height for the next call");
+	assert.deepEqual(slot.lines(), [""], "once it ends the area keeps its one row for the next call");
 	handlers.agent_end({}, slot.ctx);
-	running.finish();
 	const lookup = session();
 	lookup.step([ran("ls", "a"), ran("false", "Command exited with code 1", { isError: true })]);
 	lookup.step([ran("make", "ok")]);
@@ -995,18 +995,19 @@ function widgetSlot() {
 			content = typeof next === "function" ? next({ requestRender: () => redraws++ }, theme) : next;
 		},
 	};
+	const render = (width: number): string[] => content?.render(width) ?? [];
 	return {
 		ctx: { hasUI: true, cwd: ROOT, ui },
 		redraws: () => redraws,
-		render: (width: number): string[] => content?.render(width) ?? [],
+		render,
 		lines: (): string[] | undefined =>
-			(Array.isArray(content) ? content : content?.render(60))?.map((line: string) =>
-				stripVTControlCharacters(line).trimEnd(),
-			),
+			content === undefined
+				? undefined
+				: render(120).map((line: string) => stripVTControlCharacters(line).trimEnd()),
 	};
 }
 
-test("while the agent works, three lines above the editor show its last calls and the running one's time", (t) => {
+test("the live area above the editor is one row from the first turn on: the newest running call, the receipt, or a blank", (t) => {
 	t.mock.timers.enable({ apis: ["Date", "setInterval"] });
 	const slot = widgetSlot();
 	const start = (toolCallId: string, toolName: string, args: any, more = {}) =>
@@ -1014,40 +1015,31 @@ test("while the agent works, three lines above the editor show its last calls an
 	const end = (toolCallId: string, toolName: string, output: string, more = {}) =>
 		handlers.tool_execution_end({ toolCallId, toolName, result: { content: text(output) }, isError: false, ...more });
 
+	assert.equal(slot.lines(), undefined, "nothing before the first turn");
 	handlers.agent_start({}, slot.ctx);
-	assert.equal(slot.lines(), undefined, "nothing before the first call");
 	start("1", "bash", { command: "make" });
-	assert.deepEqual(slot.lines(), ["", "", " ● $ make"], "blank lines keep the height at three");
+	assert.deepEqual(slot.lines(), [" ● $ make"]);
 	t.mock.timers.tick(12_000);
 	assert.ok(slot.redraws() >= 12, "the area redraws every second");
-	assert.deepEqual(slot.lines(), ["", "", " ● $ make · 12s"]);
-	const long = `\x1b[31m${"x".repeat(9000)}\x1b[0m\nstep 1`;
-	handlers.tool_execution_update({ toolCallId: "1", partialResult: { content: text(long) } });
-	assert.deepEqual(slot.lines(), ["", " ● $ make · 12s", " │ step 1"], "a long output is read from its end only");
-	handlers.tool_execution_update({ toolCallId: "1", partialResult: { content: text("step 1\nstep 2\nstep 3") } });
-	assert.deepEqual(slot.lines(), [" ● $ make · 12s", " │ step 2", " │ step 3"], "with the end of its output");
+	assert.deepEqual(slot.lines(), [" ● $ make · 12s"]);
 	end("1", "bash", "step 1\nstep 2\nstep 3", { durationMs: 12_300 });
-	assert.deepEqual(
-		slot.lines(),
-		[" ✓ $ make · 3 lines · 12.3s", " │ step 2", " │ step 3"],
-		"the newest call keeps the end of its output once it is done",
-	);
+	assert.deepEqual(slot.lines(), [" ✓ $ make · 3 lines · 12.3s"], "a finished call stays until its row is drawn");
 
-	start("2", "read", { path: join(ROOT, "a.ts") });
-	start("3", "bash", { command: "npm test" });
-	start("nested", "bash", { command: "ls" }, { parentToolCallId: "3" });
-	end("2", "read", "one\ntwo");
+	start("2", "bash", { command: "npm test" });
+	start("3", "read", { path: join(ROOT, "a.ts") });
+	end("3", "read", "one\ntwo");
+	start("nested", "bash", { command: "ls" }, { parentToolCallId: "2" });
 	assert.deepEqual(
 		slot.lines(),
-		[" ✓ $ make · 3 lines · 12.3s", " ✓ read a.ts · 2 lines", " ● $ npm test"],
-		"a call made by another tool is left out",
+		[" ● $ npm test"],
+		"the newest running call shows, not one that ended after it, nor a call made by another tool",
 	);
-	end("3", "bash", "Error: boom\n\nCommand exited with code 1", { isError: true });
+	end("2", "bash", "Error: boom\n\nCommand exited with code 1", { isError: true });
 	start("4", "edit", { path: join(ROOT, "a.ts") });
 	end("4", "edit", "ok");
 	assert.deepEqual(
 		slot.lines(),
-		["", " ✓ $ make · 3 lines · 12.3s", " ✓ read a.ts · 2 lines"],
+		[" ✓ read a.ts · 2 lines"],
 		"a failure and an edit are in the transcript once they end",
 	);
 	const calls = ["1", "2", "3", "4"].map((id) => ({ type: "toolCall", id, name: "bash", arguments: {} }));
@@ -1058,7 +1050,7 @@ test("while the agent works, three lines above the editor show its last calls an
 		handlers.message_end({ message: { role: "assistant", content } });
 	}
 	start("5", "bash", { command: "git status" });
-	assert.deepEqual(slot.lines(), ["", "", " ● $ git status"], "a call leaves the area when its row is drawn");
+	assert.deepEqual(slot.lines(), [" ● $ git status"], "a call leaves the area when its row is drawn");
 
 	const before = slot.redraws();
 	handlers.agent_end({}, slot.ctx);
@@ -1066,11 +1058,86 @@ test("while the agent works, three lines above the editor show its last calls an
 	assert.equal(slot.redraws(), before, "the stopped area no longer redraws");
 	assert.deepEqual(
 		slot.lines(),
-		["✗ open: npm test · exit 1 · 1 file changed · 5 calls · 12.0s"],
+		[" ✗ open: npm test · exit 1 · 1 file changed · 5 calls · 12.0s"],
 		"the receipt takes its place",
 	);
 	handlers.agent_start({}, slot.ctx);
-	assert.equal(slot.lines(), undefined, "a new run clears the receipt");
+	assert.deepEqual(slot.lines(), [""], "a new turn blanks the receipt and keeps the row");
+	handlers.agent_end({}, slot.ctx);
+	assert.deepEqual(slot.lines(), [""], "a turn without a call leaves the row blank");
+});
+
+test("the live area is absent until the first call of the session, then stays", () => {
+	const own: Record<string, (event: any, ctx?: any) => void> = {};
+	registerCompactTools({
+		registerToolRenderer() {},
+		on(name: string, handler: any) {
+			own[name] = handler;
+		},
+	} as any);
+	const slot = widgetSlot();
+	own.agent_start({}, slot.ctx);
+	own.agent_end({}, slot.ctx);
+	assert.equal(slot.lines(), undefined, "a turn without a call adds no area");
+	own.agent_start({}, slot.ctx);
+	assert.equal(slot.lines(), undefined);
+	own.tool_execution_start({ toolCallId: "f1", toolName: "bash", args: { command: "make" } }, slot.ctx);
+	assert.deepEqual(slot.lines(), [" ● $ make"]);
+	own.tool_execution_end({ toolCallId: "f1", toolName: "bash", result: { content: text("ok") }, isError: false });
+	own.agent_end({}, slot.ctx);
+	own.agent_start({}, slot.ctx);
+	assert.deepEqual(slot.lines(), [""], "from then on a new turn keeps the row");
+	own.agent_end({}, slot.ctx);
+});
+
+test("the live area shows no output of a command, running or done", () => {
+	const slot = widgetSlot();
+	handlers.agent_start({}, slot.ctx);
+	handlers.tool_execution_start({ toolCallId: "o1", toolName: "bash", args: { command: "make" } }, slot.ctx);
+	assert.deepEqual(slot.lines(), [" ● $ make"]);
+	handlers.tool_execution_end({
+		toolCallId: "o1",
+		toolName: "bash",
+		result: { content: text("step 1\nstep 2\nstep 3") },
+		isError: false,
+		durationMs: 1_500,
+	});
+	assert.deepEqual(slot.lines(), [" ✓ $ make · 3 lines · 1.5s"]);
+	handlers.agent_end({}, slot.ctx);
+});
+
+test("the live area and the receipt are each one row at width 20 and at width 200", () => {
+	const slot = widgetSlot();
+	const rows = (what: string) =>
+		[20, 200].map((width) => {
+			const drawn = slot.render(width);
+			assert.equal(drawn.length, 1, `${what} at width ${width}: ${JSON.stringify(drawn)}`);
+			assert.ok(visibleWidth(drawn[0]) <= width, `${what} fits width ${width}`);
+			return stripVTControlCharacters(drawn[0]);
+		});
+	const command = `npm run ${"build:".repeat(12)}all`;
+	handlers.agent_start({}, slot.ctx);
+	handlers.tool_execution_start({ toolCallId: "n1", toolName: "bash", args: { command } }, slot.ctx);
+	const [narrow, wide] = rows("the live area");
+	assert.ok(narrow.includes("…") && wide.includes("build:all"), "cut, not wrapped");
+	handlers.tool_execution_end({
+		toolCallId: "n1",
+		toolName: "bash",
+		result: { content: text("Error: boom\n\nCommand exited with code 1") },
+		isError: true,
+	});
+	handlers.tool_execution_start({ toolCallId: "n2", toolName: "bash", args: { command } }, slot.ctx);
+	handlers.tool_execution_end({ toolCallId: "n2", toolName: "bash", result: { content: text("ok") }, isError: false });
+	rows("a finished call");
+	for (const path of ["a.ts", "b.ts"]) {
+		handlers.tool_execution_start({ toolCallId: path, toolName: "write", args: { path } }, slot.ctx);
+		handlers.tool_execution_end({ toolCallId: path, toolName: "write", result: { content: [] }, isError: false });
+	}
+	handlers.agent_end({}, slot.ctx);
+	rows("the receipt");
+	handlers.agent_start({}, slot.ctx);
+	rows("a blank row");
+	handlers.agent_end({}, slot.ctx);
 });
 
 test("when the agent stops, one line sums up the run: open failures, files changed, calls, time", (t) => {
@@ -1082,10 +1149,6 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	};
 
 	handlers.agent_start({}, slot.ctx);
-	handlers.agent_end({}, slot.ctx);
-	assert.equal(slot.lines(), undefined, "a run without a call has no receipt");
-
-	handlers.agent_start({}, slot.ctx);
 	call("1", "bash", { command: "npm test" }, true);
 	call("2", "edit", { path: "a.ts" });
 	call("3", "edit", { path: "a.ts" });
@@ -1094,7 +1157,11 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	call("6", "bash", { command: "npm test" });
 	t.mock.timers.tick(72_000);
 	handlers.agent_end({}, slot.ctx);
-	assert.deepEqual(slot.lines(), ["✗ open: npm run lint · 2 files changed · 6 calls · 1m 12s"]);
+	assert.deepEqual(slot.lines(), [" ✗ open: npm run lint · 2 files changed · 6 calls · 1m 12s"]);
+
+	handlers.agent_start({}, slot.ctx);
+	handlers.agent_end({}, slot.ctx);
+	assert.deepEqual(slot.lines(), [""], "a run without a call has no receipt");
 
 	handlers.agent_start({}, slot.ctx);
 	const failed = (id: string, command: string, code: number) => {
@@ -1107,7 +1174,7 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	handlers.agent_end({}, slot.ctx);
 	assert.deepEqual(
 		slot.lines(),
-		["✗ open: pytest tests/a_long_n…ng_name.py · exit 1 (+1 more) · 2 calls · 0.0s"],
+		[" ✗ open: pytest tests/a_long_n…ng_name.py · exit 1 (+1 more) · 2 calls · 0.0s"],
 		"the newest open failure is named with its exit code, cut in the middle; the others are counted",
 	);
 
@@ -1132,7 +1199,7 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	handlers.agent_end({}, slot.ctx);
 	assert.deepEqual(
 		slot.lines(),
-		["2 calls · 0.0s"],
+		[" 2 calls · 0.0s"],
 		"a lookup that found nothing, and a call made inside another tool, leave nothing open",
 	);
 
@@ -1151,7 +1218,7 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	handlers.agent_end({}, slot.ctx);
 	assert.deepEqual(
 		slot.lines(),
-		["✗ open: test -f a.ts · exit 1 (+1 more) · 5 calls · 0.0s"],
+		[" ✗ open: test -f a.ts · exit 1 (+1 more) · 5 calls · 0.0s"],
 		"a search that then found nothing settles its earlier failure, also after a cd; a check, or a chain with one, stays open",
 	);
 
@@ -1161,14 +1228,14 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 	handlers.agent_end({}, slot.ctx);
 	assert.deepEqual(
 		slot.lines(),
-		["✗ open: ./check.sh · exit 1 · 2 calls · 0.0s"],
+		[" ✗ open: ./check.sh · exit 1 · 2 calls · 0.0s"],
 		"after `;` it may have failed unseen",
 	);
 	handlers.agent_start({}, slot.ctx);
 	failed("11", "./check.sh", 1);
 	call("12", "bash", { command: "./check.sh && git diff --check" });
 	handlers.agent_end({}, slot.ctx);
-	assert.deepEqual(slot.lines(), ["2 calls · 0.0s"], "a passing && chain settles each of its commands");
+	assert.deepEqual(slot.lines(), [" 2 calls · 0.0s"], "a passing && chain settles each of its commands");
 	const unproven = [
 		"./check.sh |& cat && true",
 		"./check.sh &> /dev/null && true",
@@ -1185,7 +1252,7 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 		failed(`f${index}`, "./check.sh", 1);
 		call(`p${index}`, "bash", { command });
 		handlers.agent_end({}, slot.ctx);
-		assert.match(slot.lines()?.[0] ?? "", /^✗ open: \.\/check\.sh/, `${JSON.stringify(command)} settles nothing`);
+		assert.match(slot.lines()?.[0] ?? "", /^ ✗ open: \.\/check\.sh/, `${JSON.stringify(command)} settles nothing`);
 	}
 });
 
@@ -1358,10 +1425,6 @@ test("no row kind draws a line wider than the terminal at widths 1 to 20", () =>
 		isError: false,
 	});
 	handlers.tool_execution_start({ toolCallId: "w2", toolName: "bash", args: { command: long } }, slot.ctx);
-	handlers.tool_execution_update({
-		toolCallId: "w2",
-		partialResult: { content: text(`${"out ".repeat(20)}\nstep 2`) },
-	});
 	assert.deepEqual(
 		overWide((width) => slot.render(width)),
 		[],

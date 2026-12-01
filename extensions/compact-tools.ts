@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import type { ExtensionAPI, Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
 	getCapabilities,
@@ -350,13 +350,6 @@ const textLines = (text: string) =>
 		.split("\n")
 		.filter((line) => line.trim() && line !== NO_OUTPUT);
 const outputLines = (result: Result | undefined) => textLines(resultText(result));
-const OUTPUT_END = 8192;
-function outputEnd(result: Result | undefined): string[] {
-	const text = resultText(result);
-	if (text.length <= OUTPUT_END) return textLines(text);
-	const end = text.slice(-OUTPUT_END);
-	return end.includes("\n") ? textLines(end.slice(end.indexOf("\n") + 1)) : [];
-}
 function formatDuration(ms: number): string {
 	const seconds = ms / 1000;
 	return seconds < 60 ? `${seconds.toFixed(1)}s` : `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
@@ -383,7 +376,6 @@ interface Shown {
 	result?: Result;
 	failed?: boolean;
 	durationMs?: number;
-	output: string[];
 	summary?: Summary;
 }
 interface Run {
@@ -396,7 +388,6 @@ interface Run {
 	shown: Map<string, Shown>;
 }
 const AREA = "compact-tools";
-const AREA_LINES = 3;
 const newRun = (): Run => ({
 	startedAt: Date.now(),
 	calls: 0,
@@ -439,9 +430,8 @@ function receipt(run: Run, theme: Theme): string | undefined {
 	return facts.join(theme.fg("dim", " · "));
 }
 function liveArea(run: Run, theme: Theme, cwd: string, width: number): string[] {
-	const rows: { head: string[]; call: Shown; context: Context; printed: boolean }[] = [];
+	const rows: { summary: Summary; call: Shown; context: Context }[] = [];
 	for (const [id, call] of [...run.shown].toReversed()) {
-		if (rows.length >= AREA_LINES) break;
 		if (drawsOwnRow.has(call.toolName) || inTranscript(id)) continue;
 		if (overtaken(id)) continue;
 		const context = { cwd, isError: call.failed === true, outputPad: 1, state: { compactTools: call } } as Context;
@@ -449,20 +439,10 @@ function liveArea(run: Run, theme: Theme, cwd: string, width: number): string[] 
 		const summary = call.summary ?? summarize(call.args, call.result, theme, context);
 		if (call.result) call.summary = summary;
 		if (call.result && showsAtOnce(call.failed, summary)) continue;
-		const head = headLine(summary, call, theme, context).render(width);
-		rows.unshift({ head, call, context, printed: !call.result || (summary.count ?? 0) > 0 });
+		rows.push({ summary, call, context });
 	}
-	const newest = rows.at(-1);
-	const room = AREA_LINES - rows.length;
-	const output =
-		newest?.printed && room > 0 ? (newest.call.result ? outputLines(newest.call.result) : newest.call.output) : [];
-	const end = output.slice(-room).map((line) => theme.fg("toolOutput", line));
-	const drawn = [
-		...rows.flatMap((row) => row.head),
-		...(newest && end.length > 0 ? indented(end, newest.call, theme, newest.context).render(width) : []),
-	];
-	if (drawn.length === 0 && [...run.shown.values()].some((call) => !call.result)) return [];
-	return [...Array(Math.max(0, AREA_LINES - drawn.length)).fill(""), ...drawn];
+	const newest = rows.find((row) => !row.call.result) ?? rows[0];
+	return newest ? headLine(newest.summary, newest.call, theme, newest.context).render(width) : [""];
 }
 
 const CD_PREFIX = /^cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;|\n)\s*/;
@@ -1014,23 +994,9 @@ export default function (pi: ExtensionAPI) {
 
 	let run = newRun();
 	let redraw: (() => void) | undefined;
-	pi.on("agent_start", (_event, ctx) => {
-		run = newRun();
-		if (ctx.hasUI) ctx.ui.setWidget(AREA, undefined);
-	});
-	pi.on("tool_execution_start", (event, ctx) => {
-		run.tried.set(event.toolCallId, attempt(event.toolName, event.args));
-		if (event.toolName === "bash" && !provesPass(event.args?.command)) run.unproven.add(event.toolCallId);
-		if (event.parentToolCallId) return;
-		run.calls++;
-		for (const id of run.shown.keys()) if (inTranscript(id)) run.shown.delete(id);
-		run.shown.set(event.toolCallId, {
-			toolName: event.toolName,
-			args: event.args,
-			startedAt: Date.now(),
-			output: [],
-		});
-		if (redraw || !ctx.hasUI || drawsOwnRow.has(event.toolName)) return redraw?.();
+	let shownArea = false;
+	const showLive = (ctx: ExtensionContext) => {
+		shownArea = true;
 		const shown = run;
 		ctx.ui.setWidget(AREA, (tui, theme) => {
 			redraw = () => tui.requestRender();
@@ -1044,12 +1010,24 @@ export default function (pi: ExtensionAPI) {
 				},
 			};
 		});
+	};
+	pi.on("agent_start", (_event, ctx) => {
+		run = newRun();
+		if (ctx.hasUI && shownArea) showLive(ctx);
 	});
-	pi.on("tool_execution_update", (event) => {
-		const call = run.shown.get(event.toolCallId);
-		if (!call) return;
-		call.output = outputEnd(event.partialResult).slice(-AREA_LINES);
-		redraw?.();
+	pi.on("tool_execution_start", (event, ctx) => {
+		run.tried.set(event.toolCallId, attempt(event.toolName, event.args));
+		if (event.toolName === "bash" && !provesPass(event.args?.command)) run.unproven.add(event.toolCallId);
+		if (event.parentToolCallId) return;
+		run.calls++;
+		for (const id of run.shown.keys()) if (inTranscript(id)) run.shown.delete(id);
+		run.shown.set(event.toolCallId, {
+			toolName: event.toolName,
+			args: event.args,
+			startedAt: Date.now(),
+		});
+		if (redraw || !ctx.hasUI || drawsOwnRow.has(event.toolName)) return redraw?.();
+		showLive(ctx);
 	});
 	pi.on("tool_execution_end", (event) => {
 		const call = run.shown.get(event.toolCallId);
@@ -1076,7 +1054,9 @@ export default function (pi: ExtensionAPI) {
 		settle(transcript.turn);
 		if (!ctx.hasUI) return;
 		const line = receipt(run, ctx.ui.theme);
-		ctx.ui.setWidget(AREA, line ? [line] : undefined);
+		if (!line && !shownArea) return;
+		shownArea = true;
+		ctx.ui.setWidget(AREA, () => lines(() => [` ${line ?? ""}`]));
 	});
 	pi.registerToolRenderer((toolName, next) => {
 		const renderers = next();
