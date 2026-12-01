@@ -384,7 +384,12 @@ test("invalid contractNotes are refused before any reservation", () => {
 		writeFileSync(join(f.state, "config.json"), JSON.stringify({ contractNotes: notes }));
 		const result = f.run("launch", "t", "--model", "m");
 		assert.equal(result.code, 1);
-		assert.match(result.out, /config\.json: contractNotes /);
+		assert.match(
+			result.out,
+			typeof notes !== "string" && notes[0] === "x".repeat(20_000)
+				? /config\.json: contractNotes render to \d+ characters, and a contract carries at most 20000/
+				: /config\.json: contractNotes must be an array of non-empty strings/,
+		);
 	}
 	assert.equal(f.log(), before);
 	assert.deepEqual(f.wrappers, []);
