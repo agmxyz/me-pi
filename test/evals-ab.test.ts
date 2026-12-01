@@ -360,7 +360,7 @@ test("the arm A contract names implement-me-pi and binds only the coordinator to
 	);
 });
 
-test("the arm B contract names implement-direct and has no worker clause", () => {
+test("the arm B contract names implement-direct and binds only the coordinator to the brief", () => {
 	const c = renderContract(template, TASK, "B", paths);
 	assert.match(c, /step 1 of `implement-direct`/);
 	assert.match(c, /Brief: `\/a\/brief\.md`\. It binds you\./);
