@@ -3042,7 +3042,11 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	const painted = a.drawEditor(40)![0];
 	assert.equal(painted, `─ \x1b[38;2;57;255;20mchief · repo · gen 1\x1b[39m ${"─".repeat(17)}`);
 	assert.equal(visibleWidth(painted), 40);
-	assert.equal(visibleWidth(a.status()!), visibleWidth("🐙 chief · 1 running · 1 stopping · 1 queued"));
+	assert.equal(
+		visibleWidth(a.status()!),
+		2 + visibleWidth(" chief · 1 running · 1 stopping · 1 queued"),
+		"the chef is two columns wide",
+	);
 	await a.shutdown();
 });
 
