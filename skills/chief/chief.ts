@@ -800,12 +800,12 @@ const greenInForce = (task: Task) => !!task.pr && !!task.green && !task.green.vo
 
 function lapse(tasks: Map<string, Task>, task: Task): void {
 	const why = task.state === "ASKED(user)" ? "asked-user" : task.failures >= FAILURE_CAP ? "failed-twice" : undefined;
-	if (FINISHED.includes(task.state)) shrinkGreenRequests(tasks, task.id);
+	if (FINISHED.includes(task.state)) shrinkGreenRequest(tasks, task.id);
 	else if (why) dropGreenRequests(tasks, task.id);
 	if (why && greenInForce(task)) task.green!.lapsed = why;
 }
 
-const batchNaming = (tasks: Map<string, Task>, id: string) =>
+const greenRequestHolder = (tasks: Map<string, Task>, id: string) =>
 	[...tasks.values()].find((other) => other.request?.green?.tasks.some((named) => named.id === id));
 
 function dropGreenRequests(tasks: Map<string, Task>, id: string): void {
@@ -813,15 +813,17 @@ function dropGreenRequests(tasks: Map<string, Task>, id: string): void {
 		if (other.request?.green?.tasks.some((named) => named.id === id)) delete other.request;
 }
 
-function shrinkGreenRequests(tasks: Map<string, Task>, id: string): void {
-	const holder = batchNaming(tasks, id);
+function shrinkGreenRequest(tasks: Map<string, Task>, id: string): void {
+	const holder = greenRequestHolder(tasks, id);
 	if (!holder) return;
 	const request = holder.request!;
-	const rest = request.green!.tasks.filter((named) => named.id !== id);
+	const left = request.green!.tasks.filter((named) => named.id !== id);
 	const order = holder.requestOrder;
 	delete holder.request;
-	const next = rest.length ? tasks.get(rest[0].id)! : undefined;
-	if (!next || next.request) return;
+	const free = left.find((named) => !tasks.get(named.id)!.request);
+	if (!free) return;
+	const rest = [free, ...left.filter((named) => named !== free)];
+	const next = tasks.get(free.id)!;
 	next.request = {
 		...request,
 		target: namesTasks(rest.map((named) => named.id)),
@@ -831,10 +833,10 @@ function shrinkGreenRequests(tasks: Map<string, Task>, id: string): void {
 }
 
 function refuseOverBatch(tasks: Map<string, Task>, id: string): void {
-	const holder = batchNaming(tasks, id);
+	const holder = greenRequestHolder(tasks, id);
 	if (holder)
 		throw new Refusal(
-			`task ${id} has a pending merge-when-green request for ${namesTasks(holder.request!.green!.tasks.map((named) => named.id))}; the user answers it in the box first`,
+			`task ${id} holds a pending merge-when-green request for ${namesTasks(holder.request!.green!.tasks.map((named) => named.id))}; the user answers it in the box first`,
 		);
 }
 
@@ -4067,7 +4069,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 							`  approval requested: action ${JSON.stringify(task.request.action)} on target ${JSON.stringify(task.request.target)}`,
 						]
 					: []),
-				...[batchNaming(current, task.id)?.request?.green]
+				...[greenRequestHolder(current, task.id)?.request?.green]
 					.filter((green) => green !== undefined)
 					.map(
 						(green) =>

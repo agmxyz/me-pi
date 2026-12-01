@@ -9995,7 +9995,7 @@ test("pending requests: no request is filed over a pending merge-when-green batc
 	assert.equal(fileGreen(r, "t,b").code, 0);
 	const id = r.events().at(-1).id;
 	const refused =
-		/^refused: task [tb] has a pending merge-when-green request for tasks t, b; the user answers it in the box first$/;
+		/^refused: task [tb] holds a pending merge-when-green request for tasks t, b; the user answers it in the box first$/;
 	assert.match(r.run("request", "t", "--merge", "--reason=ship").out, refused);
 	for (const task of ["t", "b"]) {
 		assert.match(r.run("request", task, "--action=close", "--target=PR #1", "--reason=done").out, refused);
@@ -10061,6 +10061,22 @@ test("pending requests: a named task finishing leaves the batch pending for the 
 		});
 		assert.ok(taskBlock(r.run("status").out, rest).includes(GREEN_IN_FORCE("merge a and b when green")));
 	}
+});
+
+test("pending requests: a named task merging leaves the batch pending for the rest", { timeout: 5000 }, (t) => {
+	const r = readyToMerge();
+	assert.equal(r.run("add", "b", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(fileGreen(r, "t,b").code, 0);
+	const id = r.events().at(-1).id;
+	r.forge.mergePullRequest = () => {
+		r.pr.state = "MERGED";
+		r.pr.mergeCommit = mergeSha;
+	};
+	assert.match(r.run("merge", "t").out, /^task t: MERGED/);
+	const status = r.run("status").out;
+	t.diagnostic(status);
+	assert.ok(taskBlock(status, "b").includes("  approval requested: merge when green, with task b"));
+	assert.equal(pendingRequest(r, "b").id, id);
 });
 
 test("the state view names the chief's state directory beside its notes area", () => {
