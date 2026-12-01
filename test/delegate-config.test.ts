@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { runToolCall } from "@earendil-works/pi-agent-core";
+import { resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { IMPLEMENT_REMOVED } from "../packages/pi-workers/extensions/delegate.ts";
 import { loadModelSet, resolveModelRef, resolveRun } from "../packages/pi-workers/extensions/delegate-config.ts";
 import { SUBAGENT_LINE } from "../packages/pi-workers/extensions/delegate-worker.ts";
@@ -476,4 +477,80 @@ test("resolveModelRef mirrors Pi's exact --model precedence", () => {
 	assert.deepEqual(resolveModelRef("nope", registry([HAIKU])), { status: "unknown" });
 	assert.equal((resolveModelRef("Anthropic/Claude-HAIKU-5-5", registry([HAIKU])) as any).model, HAIKU);
 	assert.equal((resolveModelRef("Z-AI/GLM-5.3-FLASH", registry([OR])) as any).model, OR);
+});
+
+test("resolveModelRef agrees with the installed Pi's resolveCliModel on exact refs", () => {
+	const GLM = "z-ai/glm-5.3-flash";
+	const OR = ["openrouter", GLM];
+	const NV = ["nvidia", GLM];
+	const ZAI = ["z-ai", "glm-5.3-flash"];
+	const HAIKU_MODEL = ["anthropic", "claude-haiku-5-5"];
+	const cases: [string, string[][], string[]][] = [
+		[HAIKU, [HAIKU_MODEL], ["anthropic"]],
+		["claude-haiku-5-5", [HAIKU_MODEL], ["anthropic"]],
+		["claude-haiku-5-5", [HAIKU_MODEL], []],
+		[GLM, [OR], ["openrouter"]],
+		[`openrouter/${GLM}`, [OR], ["openrouter"]],
+		[GLM, [OR, NV], ["openrouter"]],
+		[GLM, [OR, NV], ["nvidia"]],
+		[GLM, [OR, NV], ["openrouter", "nvidia"]],
+		[GLM, [OR, NV], []],
+		[GLM, [ZAI, OR], ["z-ai", "openrouter"]],
+		[GLM, [ZAI, OR], ["openrouter"]],
+		[GLM, [ZAI, OR, NV], ["openrouter"]],
+		[GLM, [ZAI, OR, NV], []],
+		[GLM, [ZAI, OR, NV], ["openrouter", "nvidia"]],
+		[
+			"z-ai/glm",
+			[
+				["z-ai", "z-ai/glm"],
+				["openrouter", "z-ai/glm"],
+			],
+			[],
+		],
+		[
+			"gateway/v1/claude-haiku-5-5",
+			[
+				["gateway", "v1/claude-haiku-5-5"],
+				["gateway/v1", "claude-haiku-5-5"],
+			],
+			[],
+		],
+		["gateway/v1/claude-haiku-5-5", [["gateway/v1", "claude-haiku-5-5"], HAIKU_MODEL], ["anthropic"]],
+		["anthropic/nope", [HAIKU_MODEL], ["anthropic"]],
+		["nope", [HAIKU_MODEL], ["anthropic"]],
+		["Anthropic/Claude-HAIKU-5-5", [HAIKU_MODEL], ["anthropic"]],
+		["Z-AI/GLM-5.3-FLASH", [OR], ["openrouter"]],
+	];
+	for (const [ref, catalog, authenticated] of cases) {
+		const models = catalog.map(([provider, id]) => ({ provider, id, name: id }));
+		const usable = (provider: string) => authenticated.includes(provider);
+		const delegateResult = resolveModelRef(ref, {
+			getAll: () => models,
+			getAvailable: () => [],
+			hasConfiguredAuth: (model) => usable(model.provider),
+		});
+		const piResult = resolveCliModel({
+			cliModel: ref,
+			modelRuntime: { getModels: () => models, hasConfiguredAuth: usable } as any,
+		});
+		const ambiguous = piResult.error?.match(/is ambiguous across providers: (.*?)\. /)?.[1];
+		const piOutcome =
+			piResult.model && !piResult.warning
+				? [piResult.model.provider, piResult.model.id]
+				: ambiguous
+					? ambiguous.split(", ")
+					: "unknown";
+		const delegateOutcome =
+			delegateResult.status === "resolved"
+				? [delegateResult.provider, delegateResult.id]
+				: delegateResult.status === "ambiguous"
+					? [...delegateResult.candidates].sort((a, b) => a.localeCompare(b))
+					: "unknown";
+		assert.deepEqual(
+			delegateOutcome,
+			piOutcome,
+			`${ref} in ${JSON.stringify(catalog)} with auth ${JSON.stringify(authenticated)}`,
+		);
+	}
 });
