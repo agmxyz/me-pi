@@ -21,7 +21,11 @@ const {
 	ToolExecutionComponent,
 } = await import("@earendil-works/pi-coding-agent");
 const { default: registerCompactTools } = await import("../extensions/compact-tools.ts");
-const { visibleWidth } = await import("@earendil-works/pi-tui");
+const { Text, visibleWidth } = await import("@earendil-works/pi-tui");
+const { Type } = await import("typebox");
+const { createCodemodeToolDefinition } = await import(
+	new URL("./extensions/codemode/tool.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href
+);
 const { MAX_ROWS } = await import("../extensions/steps.ts");
 
 initTheme("dark", false);
@@ -337,6 +341,109 @@ test("a tool without renderers shows its arguments and a line count, and the end
 	assert.ok(expanded.includes("line 1") && expanded.includes("line 40"));
 	const failed = row("mcp__x__y", {}, { content: text(numbered(40)), isError: true });
 	assert.ok(failed.includes("line 21") && !failed.includes("line 20"));
+});
+
+test("a real codemode batch reports a rejected chief call without dumping its output", async () => {
+	const codemode = createCodemodeToolDefinition();
+	PI.codemode = codemode;
+	const chief = { name: "chief", description: "chief", parameters: Type.Object({ args: Type.Array(Type.String()) }) };
+	const args = {
+		code: 'const results = await Promise.allSettled([tools.bash({command:"printf ok"}), tools.chief({args:["status"]})]);\ntext(results);',
+	};
+	let id = 0;
+	const context = {
+		tools: [PI.bash, chief],
+		sessionManager: { getBranch: () => [] },
+		async executeTool(name: string, input: any, options: any) {
+			const toolCall = { id: `batch/${++id}` };
+			if (name === "chief") return { toolCall, isError: true, result: { content: text("chief refused") } };
+			return {
+				toolCall,
+				isError: false,
+				result: await PI.bash.execute(toolCall.id, input, options.signal, undefined, {
+					cwd: ROOT,
+					sessionManager: { getSessionId: () => "test", getSessionFile: () => undefined },
+				}),
+			};
+		},
+	};
+	const result = await codemode.execute("batch", args, undefined, undefined, context);
+	assert.equal(result.isError, undefined);
+	assert.match(JSON.stringify(result.content), /rejected/);
+	assert.deepEqual(
+		result.details.calls.map((call: any) => call.status).sort(),
+		["error", "ok"],
+		JSON.stringify(result),
+	);
+	const saved = structuredClone(result);
+	assert.deepEqual(row("codemode", args, result), ["✓ codemode · 1 nested failure"]);
+	assert.match(row("codemode", args, result, { expanded: true }).join("\n"), /chief refused/);
+	assert.deepEqual(result, saved);
+});
+
+test("codemode and chief collapse their own details without changing expanded results", async () => {
+	PI.codemode = createCodemodeToolDefinition();
+	PI.chief = {
+		renderResult: (result: any) => new Text(result.content.map((part: any) => part.text).join("\n"), 0, 0),
+	};
+	const args = {
+		code: 'const results = await Promise.allSettled([tools.bash({command:"true"}), tools.chief({args:["status"]})]);\ntext(results);',
+	};
+	const result = {
+		content: text(
+			'Script completed\nWall time 0.1 seconds\nOutput:\n[{"status":"fulfilled"},{"status":"rejected","reason":"error"}]',
+		),
+		details: {
+			calls: [
+				{ id: "1/1", name: "bash", args: '{"command":"true"}', status: "ok" },
+				{ id: "1/2", name: "chief", args: '{"args":["status"]}', status: "error", error: "denied" },
+			],
+		},
+	};
+	const saved = structuredClone({ args, result });
+	assert.deepEqual(row("codemode", args, result), ["✓ codemode · 1 nested failure"]);
+	assert.deepEqual(row("chief", { args: ["status"] }, { content: text("task: RUNNING\nlong status preview") }), [
+		"✓ chief status",
+	]);
+	assert.deepEqual(row("codemode", args, { content: text("error is just text"), details: {} }), ["✓ codemode"]);
+	assert.deepEqual(
+		row("codemode", args, {
+			content: text("Script failed\nWall time 0.1 seconds\nOutput:\nScript error:\nboom"),
+			isError: true,
+		}),
+		["✗ codemode: boom"],
+	);
+	assert.deepEqual(row("chief", { args: ["status"] }, { content: text("not the chief\nmore"), isError: true }), [
+		"✗ chief status: not the chief",
+	]);
+	for (const width of [1, 10, 20, 40]) {
+		for (const lines of [
+			rawRow("codemode", args, result, { width }),
+			rawRow("chief", { args: ["status"] }, { content: text(numbered(10)) }, { width }),
+		]) {
+			assert.equal(lines.length, 1);
+			assert.ok(lines.every((line) => visibleWidth(line) <= width));
+		}
+	}
+	assert.deepEqual(row("codemode", args, result, { partial: true }), ["● codemode"]);
+	assert.deepEqual(
+		row("chief", { args: ["status"] }, { content: text("partial status preview") }, { partial: true }),
+		["● chief status"],
+	);
+	const expanded = row("codemode", args, result, { expanded: true }).join("\n");
+	assert.match(expanded, /Promise\.allSettled/);
+	assert.match(expanded, /denied/);
+	assert.match(expanded, /rejected/);
+	assert.match(
+		row(
+			"chief",
+			{ args: ["status"] },
+			{ content: text("task: RUNNING\nlong status preview") },
+			{ expanded: true },
+		).join("\n"),
+		/long status preview/,
+	);
+	assert.deepEqual({ args, result }, saved);
 });
 
 test("a tool that draws its own row keeps its lines, behind the glyph and without the box", () => {
@@ -1065,6 +1172,34 @@ test("the live area above the editor is one row from the first turn on: the newe
 	assert.deepEqual(slot.lines(), [""], "a new turn blanks the receipt and keeps the row");
 	handlers.agent_end({}, slot.ctx);
 	assert.deepEqual(slot.lines(), [""], "a turn without a call leaves the row blank");
+});
+
+test("codemode and chief keep the live area to one bounded row", () => {
+	const slot = widgetSlot();
+	handlers.agent_start({}, slot.ctx);
+	for (const [toolName, args, result] of [
+		[
+			"codemode",
+			{ code: "text('script noise')" },
+			{ content: text("error output"), details: { calls: [{ status: "error" }] } },
+		],
+		["chief", { args: ["status"] }, { content: text("status preview\nsecond line") }],
+	] as const) {
+		handlers.tool_execution_start({ toolCallId: toolName, toolName, args }, slot.ctx);
+		for (const width of [1, 20, 80]) {
+			const running = slot.render(width);
+			assert.equal(running.length, 1);
+			assert.ok(visibleWidth(running[0]) <= width);
+		}
+		handlers.tool_execution_end({ toolCallId: toolName, toolName, result, isError: false });
+		for (const width of [1, 20, 80]) {
+			const done = slot.render(width);
+			assert.equal(done.length, 1);
+			assert.ok(visibleWidth(done[0]) <= width);
+			assert.doesNotMatch(done[0], /script noise|status preview|error output/);
+		}
+	}
+	handlers.agent_end({}, slot.ctx);
 });
 
 test("the live area is absent until the first call of the session, then stays", () => {
