@@ -84,18 +84,14 @@ function hasShort(words: string[], letter: string, long?: string): boolean {
 	return words.some((w) => (long !== undefined && w === long) || new RegExp(`^-[A-Za-z]*${letter}[A-Za-z]*$`).test(w));
 }
 
-function hasPrefix(words: string[], long: string, shortest: number): boolean {
-	return words.some((w) => w.length >= shortest && long.startsWith(w));
-}
-
 function forced(words: string[]): boolean {
-	return hasShort(words, "f") || hasPrefix(words, "--force", 3);
+	return hasShort(words, "f") || hasLong(words, "--force");
 }
 
 function pushRisk(words: string[], currentBranch: () => string | undefined, elsewhere: boolean): string | undefined {
 	if (hasShort(words, "f", "--force") || words.some((w) => w.startsWith("--force-") || /^\+/.test(w)))
 		return "force push";
-	if (words.includes("--all") || hasPrefix(words, "--mirror", 3)) return "push to main/master";
+	if (words.includes("--all") || hasLong(words, "--mirror")) return "push to main/master";
 	const positional = words.filter((w, i) => !w.startsWith("-") && !PUSH_VALUE_OPTIONS.has(words[i - 1]));
 	const hasRepo = words.some((w, i) => w.startsWith("--repo=") || (w === "--repo" && i < words.length - 1));
 	const refspecs = hasRepo ? positional : positional.slice(1);
@@ -206,10 +202,10 @@ function configWriteRisk(words: string[]): string | undefined {
 	return configMayRun(key, value.join(" ")) ? `git runs a command (git config ${key})` : undefined;
 }
 
-function hasLong(words: string[], name: string): boolean {
+function hasLong(words: string[], name: string, shortest = 3): boolean {
 	return words.some((w) => {
 		const option = w.split("=")[0];
-		return option.length >= 3 && name.startsWith(option);
+		return option.length >= shortest && name.startsWith(option);
 	});
 }
 
@@ -298,16 +294,16 @@ function gitRisk(
 		case "stash":
 			return words[0] === "drop" || words[0] === "clear" ? `git stash ${words[0]}` : undefined;
 		case "reset":
-			if (hasPrefix(words, "--hard", 3)) return "git reset --hard";
-			return hasPrefix(words, "--merge", 4) ? "git reset --merge" : undefined;
+			if (hasLong(words, "--hard")) return "git reset --hard";
+			return hasLong(words, "--merge", 4) ? "git reset --merge" : undefined;
 		case "clean":
 			return forced(words) && !hasShort(words, "n", "--dry-run") ? "git clean -f" : undefined;
 		case "checkout":
 			return words.includes("--") ||
 				words.includes(".") ||
-				hasShort(words, "f", "--force") ||
+				forced(words) ||
 				hasShort(words, "p") ||
-				hasPrefix(words, "--patch", 6)
+				hasLong(words, "--patch", 6)
 				? "discard changes (git checkout)"
 				: undefined;
 		case "rm":
@@ -319,7 +315,7 @@ function gitRisk(
 				? "discard changes (git submodule deinit -f)"
 				: undefined;
 		case "read-tree":
-			return hasPrefix(words, "--reset", 5) || hasShort(words, "u") ? "discard changes (git read-tree)" : undefined;
+			return hasLong(words, "--reset", 5) || hasShort(words, "u") ? "discard changes (git read-tree)" : undefined;
 		case "checkout-index":
 			return forced(words) ? "discard changes (git checkout-index -f)" : undefined;
 		case "restore": {

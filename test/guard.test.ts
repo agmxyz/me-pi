@@ -508,6 +508,7 @@ test("must-ask regressions: past bypasses still ask", () => {
 		["git checkout -p", onFeature, "#342"],
 		["git checkout --patch src/a.ts", onFeature, "#342"],
 		["git checkout --patc", onFeature, "#342"],
+		["git checkout --fo main", onFeature, "#342"],
 		["git rm -f src/a.ts", onFeature, "#342"],
 		["git rm -rf src", onFeature, "#342"],
 		["git rm --force src/a.ts", onFeature, "#342"],
