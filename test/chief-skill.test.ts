@@ -268,7 +268,7 @@ test("the chief skill: gate and merge cover review at the gate, conflicts as a r
 	);
 	assert.match(
 		merging,
-		/On that refusal file `request <task> --merge --reason <reason>` and tell the user an approval waits in the box; while `status` says `approve in the box`, wait, and once they approve the exact commit there, call `merge <task>`\. If the gate changes, get a new gate and file a new request; a manual approval never unlocks a protected merge/,
+		/On that refusal file `request <task> --merge --reason <reason>` and tell the user an approval waits in the box; while `status` says `approve in the box`, wait, and once they approve the exact commit there, call `merge <task>`\. If the gate changes, get a new gate and follow `status` again; a manual approval never unlocks a protected merge/,
 	);
 	assert.match(
 		merging,
