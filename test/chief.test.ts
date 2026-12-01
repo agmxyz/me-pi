@@ -9979,6 +9979,90 @@ test(
 	},
 );
 
+const pendingRequest = (r: ReturnType<typeof remoteRepo>, id: string) =>
+	JSON.parse(main(["state"], r.runner, r.repo).out).tasks.find((task: { id: string }) => task.id === id).request;
+
+function pendingBatch() {
+	const r = remoteRepo();
+	for (const id of ["a", "b", "c"]) assert.equal(r.run("add", id, "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(fileGreen(r, "a,b", "merge a and b when green").code, 0);
+	return { r, id: r.events().at(-1).id as string };
+}
+
+test("pending requests: no request is filed over a pending merge-when-green batch", { timeout: 5000 }, () => {
+	const r = readyToMerge("main");
+	assert.equal(r.run("add", "b", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(fileGreen(r, "t,b").code, 0);
+	const id = r.events().at(-1).id;
+	const refused =
+		/^refused: task [tb] has a pending merge-when-green request for tasks t, b; the user answers it in the box first$/;
+	assert.match(r.run("request", "t", "--merge", "--reason=ship").out, refused);
+	for (const task of ["t", "b"]) {
+		assert.match(r.run("request", task, "--action=close", "--target=PR #1", "--reason=done").out, refused);
+		assert.match(fileGreen(r, task).out, refused);
+	}
+	assert.equal(pendingRequest(r, "t").id, id);
+	assert.equal(pendingRequest(r, "b"), undefined);
+	assert.equal(r.events().filter((e) => e.type === "approval-request").length, 1);
+});
+
+test("pending requests: a batch is not filed over a named task's pending request", { timeout: 5000 }, () => {
+	const r = remoteRepo();
+	for (const id of ["a", "b"]) assert.equal(r.run("add", id, "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(r.run("request", "b", "--action=close", "--target=PR #1", "--reason=done").code, 0);
+	const id = r.events().at(-1).id;
+	assert.equal(
+		fileGreen(r, "a,b").out,
+		'refused: task b has a pending request: action "close" on target "PR #1"; the user answers it in the box first',
+	);
+	assert.equal(pendingRequest(r, "b").id, id);
+	assert.equal(pendingRequest(r, "a"), undefined);
+});
+
+test("pending requests: filing over a single pending request says what it replaced", { timeout: 5000 }, () => {
+	const r = remoteRepo();
+	assert.equal(r.run("add", "a", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(
+		r.run("request", "a", "--action=close", "--target=PR #1", "--reason=done").out.includes("replaced"),
+		false,
+	);
+	assert.deepEqual(r.run("request", "a", "--action=publish", "--target=artifact", "--reason=needed"), {
+		code: 0,
+		out: 'task a: request filed; no approval was recorded; replaced the pending request: action "close" on target "PR #1"',
+	});
+});
+
+test("pending requests: status shows a pending batch under every task it names", { timeout: 5000 }, (t) => {
+	const { r } = pendingBatch();
+	const status = r.run("status").out;
+	t.diagnostic(status);
+	for (const id of ["a", "b"])
+		assert.ok(taskBlock(status, id).includes("  approval requested: merge when green, with tasks a, b"));
+	assert.ok(!taskBlock(status, "c").some((line) => line.includes("approval requested")));
+	assert.equal(status.match(/approval requested/g)?.length, 2);
+});
+
+test("pending requests: a named task finishing leaves the batch pending for the rest", { timeout: 5000 }, (t) => {
+	for (const finish of ["a", "b"]) {
+		const { r, id } = pendingBatch();
+		const rest = finish === "a" ? "b" : "a";
+		assert.equal(asUser(r, "drop", finish).code, 0);
+		const status = r.run("status").out;
+		t.diagnostic(status);
+		assert.ok(taskBlock(status, rest).includes(`  approval requested: merge when green, with task ${rest}`));
+		const request = pendingRequest(r, rest);
+		assert.deepEqual(
+			{ id: request.id, target: request.target, tasks: request.green.tasks },
+			{ id, target: `task ${rest}`, tasks: [{ id: rest, base: "main", head: rest }] },
+		);
+		assert.deepEqual(asUser(r, "resolve", rest, `--id=${id}`, "--choice=approve"), {
+			code: 0,
+			out: `task ${rest}: request approved`,
+		});
+		assert.ok(taskBlock(r.run("status").out, rest).includes(GREEN_IN_FORCE("merge a and b when green")));
+	}
+});
+
 test("the state view names the chief's state directory beside its notes area", () => {
 	const f = fixture();
 	const view = JSON.parse(f.raw("state").out);

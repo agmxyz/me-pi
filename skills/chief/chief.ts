@@ -667,7 +667,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			task.handMerge = e.hand;
 			if (e.hand) task.prNumber = e.hand.pr;
 			delete task.observedMerge;
-			delete task.request;
+			if (!task.request?.green) delete task.request;
 			become("MERGED");
 			break;
 		case "merge-rejected":
@@ -749,12 +749,12 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (task.landing !== "none" && found.commit === task.base)
 				throw new Refusal(`${needsCommit(task)}: it is at ${found.commit}, the commit it was launched at`);
 			task.accepted = found.commit;
-			delete task.request;
+			if (!task.request?.green) delete task.request;
 			become("ACCEPTED");
 			break;
 		}
 		case "drop":
-			delete task.request;
+			if (!task.request?.green) delete task.request;
 			become("DROPPED");
 			break;
 	}
@@ -800,14 +800,48 @@ const greenInForce = (task: Task) => !!task.pr && !!task.green && !task.green.vo
 
 function lapse(tasks: Map<string, Task>, task: Task): void {
 	const why = task.state === "ASKED(user)" ? "asked-user" : task.failures >= FAILURE_CAP ? "failed-twice" : undefined;
-	if (why || FINISHED.includes(task.state)) dropGreenRequests(tasks, task.id);
+	if (FINISHED.includes(task.state)) shrinkGreenRequests(tasks, task.id);
+	else if (why) dropGreenRequests(tasks, task.id);
 	if (why && greenInForce(task)) task.green!.lapsed = why;
 }
+
+const batchNaming = (tasks: Map<string, Task>, id: string) =>
+	[...tasks.values()].find((other) => other.request?.green?.tasks.some((named) => named.id === id));
 
 function dropGreenRequests(tasks: Map<string, Task>, id: string): void {
 	for (const other of tasks.values())
 		if (other.request?.green?.tasks.some((named) => named.id === id)) delete other.request;
 }
+
+function shrinkGreenRequests(tasks: Map<string, Task>, id: string): void {
+	const holder = batchNaming(tasks, id);
+	if (!holder) return;
+	const request = holder.request!;
+	const rest = request.green!.tasks.filter((named) => named.id !== id);
+	const order = holder.requestOrder;
+	delete holder.request;
+	const next = rest.length ? tasks.get(rest[0].id)! : undefined;
+	if (!next || next.request) return;
+	next.request = {
+		...request,
+		target: namesTasks(rest.map((named) => named.id)),
+		green: { ...request.green!, tasks: rest },
+	};
+	next.requestOrder = order;
+}
+
+function refuseOverBatch(tasks: Map<string, Task>, id: string): void {
+	const holder = batchNaming(tasks, id);
+	if (holder)
+		throw new Refusal(
+			`task ${id} has a pending merge-when-green request for ${namesTasks(holder.request!.green!.tasks.map((named) => named.id))}; the user answers it in the box first`,
+		);
+}
+
+const replacedLine = (pending: ApprovalRequest | undefined) =>
+	pending
+		? `; replaced the pending request: action ${JSON.stringify(pending.action)} on target ${JSON.stringify(pending.target)}`
+		: "";
 
 const isGreenAction = (action: unknown) =>
 	typeof action === "string" &&
@@ -2703,10 +2737,13 @@ function fileMergeRequest(argv: string[], runner: Runner, cwd: string, by: Chief
 	carriable(values.reason, "the request's reason");
 	const dir = stateDir(runner, cwd);
 	settle(dir, runner, by);
+	let replaced: ApprovalRequest | undefined;
 	commit(dir, runner, by, (tasks) => {
 		const task = tasks.get(id);
 		if (task?.state !== "GATED" || !task.gated || !task.pr) throw new Refusal(`task ${id} is not gated`);
 		if (task.mergeIntent) throw new Refusal(`task ${id} has a pending merge intent; see status`);
+		refuseOverBatch(tasks, id);
+		replaced = task.request;
 		const { pr, head, review, mergeFacts } = task.gated;
 		if (!mergeFacts) throw new Refusal(`task ${id} was gated without merge box evidence; round and gate again`);
 		return {
@@ -2719,7 +2756,7 @@ function fileMergeRequest(argv: string[], runner: Runner, cwd: string, by: Chief
 			merge: { pr, head, base: task.pr.base, review: boxLine(review), facts: mergeFacts },
 		};
 	});
-	return `task ${id}: merge request filed; no approval was recorded`;
+	return `task ${id}: merge request filed; no approval was recorded${replacedLine(replaced)}`;
 }
 
 function fileGreenRequest(argv: string[], runner: Runner, cwd: string, by: Chief): string {
@@ -2744,6 +2781,11 @@ function fileGreenRequest(argv: string[], runner: Runner, cwd: string, by: Chief
 			if (!task.pr)
 				throw new Refusal(`task ${id} has landing ${task.landing}: merge when green is only for pr tasks`);
 			if (FINISHED.includes(task.state)) throw new Refusal(`task ${id} is ${task.state}`);
+			refuseOverBatch(tasks, id);
+			if (task.request)
+				throw new Refusal(
+					`task ${id} has a pending request: action ${JSON.stringify(task.request.action)} on target ${JSON.stringify(task.request.target)}; the user answers it in the box first`,
+				);
 			return { id, base: task.pr.base, head: task.pr.head };
 		});
 		return {
@@ -2800,7 +2842,10 @@ function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Calle
 	if (!known) throw new Refusal(`there is no task ${task}; add it first`);
 	const branch = known.branch;
 	const forgeWarnings = command === undefined || known.noAdapter ? [] : pushWarnings(runner, repo, command, branch);
+	let replaced: ApprovalRequest | undefined;
 	commit(dir, runner, by, (tasks, lease) => {
+		refuseOverBatch(tasks, task);
+		replaced = tasks.get(task)?.request;
 		const base = {
 			type: "approval-request" as const,
 			task,
@@ -2825,7 +2870,7 @@ function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Calle
 		];
 		return { ...base, command, ...(warnings.length && { warnings }) };
 	});
-	return `task ${task}: request filed; no approval was recorded`;
+	return `task ${task}: request filed; no approval was recorded${replacedLine(replaced)}`;
 }
 
 function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
@@ -4017,11 +4062,17 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 				...(task.autoCleanup === "done" ? ["  automatic cleanup: worktree and local branch removed"] : []),
 				...(cleanupLine?.split("\n").map((line, i) => `  ${i === 0 ? "automatic cleanup: " : ""}${line}`) ?? []),
 				...(task.detail?.split("\n").map((line) => `  ${line}`) ?? []),
-				...(task.request
+				...(task.request && !task.request.green
 					? [
 							`  approval requested: action ${JSON.stringify(task.request.action)} on target ${JSON.stringify(task.request.target)}`,
 						]
 					: []),
+				...[batchNaming(current, task.id)?.request?.green]
+					.filter((green) => green !== undefined)
+					.map(
+						(green) =>
+							`  approval requested: ${GREEN_ACTION}, with ${namesTasks(green.tasks.map((named) => named.id))}`,
+					),
 				...(task.denial
 					? [
 							`  denied: action ${JSON.stringify(task.denial.action)} on target ${JSON.stringify(task.denial.target)}`,
