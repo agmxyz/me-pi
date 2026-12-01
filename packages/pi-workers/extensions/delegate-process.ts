@@ -9,13 +9,14 @@ function liveGroups(): Set<number> {
 		const groups = new Set<number>();
 		shared[GROUPS_KEY] = groups;
 		process.on("exit", () => {
-			for (const pid of groups) {
-				const failure = killGroup(pid);
-				if (failure) writeSync(2, `delegate: ${failure}\n`);
-			}
+			for (const failure of killLiveGroups()) writeSync(2, `delegate: ${failure}\n`);
 		});
 	}
 	return shared[GROUPS_KEY];
+}
+
+export function killLiveGroups(): string[] {
+	return [...liveGroups()].flatMap((pid) => killGroup(pid) ?? []);
 }
 
 function killGroup(pid: number): string | undefined {
