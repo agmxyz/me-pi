@@ -10158,18 +10158,18 @@ test("status --short: ten tasks take at most thirteen lines, grouped by who acts
 	assert.equal(short.code, 0);
 	assert.deepEqual(short.out.split("\n"), [
 		"needs the user:",
-		"  asked: ASKED(user), run 1, head c0; next: /chief answer asked <words>",
-		"  capped: FAILED(provider), run 2, head c0; next: /chief lift capped",
-		"  kept: DROPPED, run 1, head c0; next: /chief cleanup kept",
-		"  orphan: QUEUED; next: ask: /chief drop orphan, or what it waits for instead",
+		"  asked: ASKED(user), run 1, head c0 | next: /chief answer asked <words>",
+		"  capped: FAILED(provider), run 2, head c0 | next: /chief lift capped",
+		"  kept: DROPPED, run 1, head c0 | next: /chief cleanup kept",
+		"  orphan: QUEUED | next: ask: /chief drop orphan, or what it waits for instead",
 		"needs the chief:",
-		"  once: FAILED(provider), run 1, head c0; next: round once",
-		"  question: ASKED(chief), run 1, head c0; next: answer question --question <q> --answer <a> --source <s> --ref <r>, or escalate question",
-		"  done: REPORTED, run 1, head c0; next: accept done",
-		"  first: QUEUED; next: launch first --model <provider/id>",
+		"  once: FAILED(provider), run 1, head c0 | next: round once",
+		"  question: ASKED(chief), run 1, head c0 | next: answer question --question <q> --answer <a> --source <s> --ref <r>, or escalate question",
+		"  done: REPORTED, run 1, head c0 | next: accept done",
+		"  first: QUEUED | next: launch first --model <provider/id>",
 		"waiting:",
-		"  second: QUEUED; next: launch second --model <provider/id> once first releases it",
-		"  later: QUEUED; next: launch later --model <provider/id> once done releases it",
+		"  second: QUEUED | next: launch second --model <provider/id> once first releases it",
+		"  later: QUEUED | next: launch later --model <provider/id> once done releases it",
 	]);
 	assert.equal(
 		(await g.chief("status")).out.split("\n").filter((line) => !line.startsWith("  ")).length,
@@ -10217,4 +10217,28 @@ test("status reads each base's branch rules from the forge once per call", () =>
 	read.length = 0;
 	assert.equal(r.run("status", "--short").code, 0);
 	assert.deepEqual(read, ["main", "spec"]);
+});
+
+test("status --short and status <task> on pr tasks: the PR line is a fact, and the task's block equals its block in --all", () => {
+	const r = reportedForGate();
+	assert.equal(r.gate().code, 0);
+	assert.equal(r.run("add", "next", "--landing", "pr", "--brief", r.brief, "--after", "t").code, 0);
+	const short = r.run("status", "--short");
+	assert.deepEqual(short.out.split("\n"), [
+		"needs the chief:",
+		`  t: GATED, run 1, PR #42: CI passed; mergeability MERGEABLE, head ${r.head.slice(0, 7)} | next: merge t`,
+		"waiting:",
+		"  next: QUEUED, PR #42: CI passed; mergeability MERGEABLE | next: launch next --model <provider/id> once t releases it",
+	]);
+	const all = r.run("status", "--all").out.split("\n");
+	const second = all.findIndex((line) => line.startsWith("next: "));
+	assert.deepEqual(r.run("status", "t"), { code: 0, out: all.slice(0, second).join("\n") });
+	assert.deepEqual(r.run("status", "next"), { code: 0, out: all.slice(second).join("\n") });
+	r.forge.pullRequest = () => {
+		throw new ForgeUnavailable("down");
+	};
+	assert.match(
+		r.run("status", "--short").out,
+		/^ {2}t: GATED, run 1, PR unknown: CI unknown; mergeability unknown, head /m,
+	);
 });

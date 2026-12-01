@@ -4150,7 +4150,7 @@ function shortStatus(
 			...(line === undefined ? [] : [line]),
 			...(head === undefined ? [] : [`head ${head.slice(0, 7)}`]),
 		];
-		return { need, line: `  ${task.id}: ${facts.join(", ")}; next: ${next}` };
+		return { need, line: `  ${task.id}: ${facts.join(", ")} | next: ${next}` };
 	});
 	return NEEDS.flatMap((need) => {
 		const lines = rows.filter((row) => row.need === need).map((row) => row.line);
