@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { lstatSync, readlinkSync } from "node:fs";
+import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	ENV_GUARD,
@@ -396,6 +398,19 @@ export function classify(
 	return undefined;
 }
 
+const NPM_INSTALL = new RegExp(
+	`${AT_COMMAND}npm(?:\\s+--?[\\w-]+(?:=\\S*)?)*\\s+(?:ci|clean-install|install|i|add)(?![\\w-])`,
+);
+const LEADING_CD = /^\s*cd\s+([\w./-]+)\s*&&/;
+
+export function npmInstallRisk(command: string, cwd: string): string | undefined {
+	const plain = withoutMessages(command);
+	if (!NPM_INSTALL.test(plain)) return undefined;
+	const link = resolve(cwd, LEADING_CD.exec(plain)?.[1] ?? ".", "node_modules");
+	if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
+	return `npm ci or install through a linked node_modules (${link} -> ${readlinkSync(link)})`;
+}
+
 function branchIn(cwd: string): string | undefined {
 	const res = spawnSync("git", ["-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" });
 	return res.status === 0 ? res.stdout.trim() : undefined;
@@ -433,7 +448,9 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_call", async (event, ctx) => {
 		if (!enabled || event.toolName !== "bash") return undefined;
 		const command = String((event.input as { command?: unknown }).command ?? "");
-		const risk = classify(command, () => branchIn(ctx.cwd), { historyRewrites: isWorkerProcess() });
+		const risk =
+			classify(command, () => branchIn(ctx.cwd), { historyRewrites: isWorkerProcess() }) ??
+			npmInstallRisk(command, ctx.cwd);
 		if (!risk) return undefined;
 		const block = (reason: string) => {
 			if (isWorkerProcess()) {

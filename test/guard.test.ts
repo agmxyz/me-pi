@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 const {
@@ -1084,4 +1087,93 @@ test("/guard completes on and off", () => {
 		{ value: "off", label: "off" },
 	]);
 	assert.deepEqual(command.getArgumentCompletions("of"), [{ value: "off", label: "off" }]);
+});
+
+const npmFixture = (t) => {
+	const saved = {
+		HOME: process.env.HOME,
+		TMPDIR: process.env.TMPDIR,
+		PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+	};
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "guard-npm-test-")));
+	process.env.HOME = root;
+	process.env.TMPDIR = root;
+	process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+	t.after(() => {
+		for (const [name, value] of Object.entries(saved)) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+		rmSync(root, { recursive: true, force: true });
+	});
+	const target = join(root, "main", "node_modules");
+	mkdirSync(target, { recursive: true });
+	const linked = join(root, "linked");
+	mkdirSync(linked);
+	symlinkSync(target, join(linked, "node_modules"));
+	const real = join(root, "real");
+	mkdirSync(join(real, "node_modules"), { recursive: true });
+	const bare = join(root, "bare");
+	mkdirSync(bare);
+	return { root, target, linked, real, bare };
+};
+
+test("npm ci and npm install block when node_modules in the command's directory is a symbolic link (#297)", async (t) => {
+	setUnattended(t, "1");
+	const { root, target, linked, real, bare } = npmFixture(t);
+	const { handler } = setup();
+	const link = join(linked, "node_modules");
+	for (const [command, cwd] of [
+		["npm ci", linked],
+		["npm clean-install", linked],
+		["npm install", linked],
+		["npm i", linked],
+		["npm add left-pad", linked],
+		["npm install --save-dev left-pad", linked],
+		["npm --silent ci", linked],
+		["git status && npm ci", linked],
+		["rtk npm install", linked],
+		["cd linked && npm ci", root],
+		["cd ./linked && npm install", root],
+	]) {
+		const outcome = await handler(bashCall(command), { cwd, hasUI: false });
+		assert.equal(outcome?.block, true, command);
+		assert.ok(outcome.reason.includes(`${link} -> ${target}`), `${command}: ${outcome.reason}`);
+	}
+	for (const [command, cwd] of [
+		["npm ci", real],
+		["npm install", real],
+		["npm ci", bare],
+		["npm install", bare],
+		["cd ../real && npm ci", linked],
+		["npm run check", linked],
+		["npm test", linked],
+		["npm ls", linked],
+		["echo npm ci", linked],
+		['git commit -m "fix; npm ci"', linked],
+		["grep 'npm install' README.md", linked],
+	])
+		assert.equal(await handler(bashCall(command), { cwd, hasUI: false }), undefined, `${command} in ${cwd}`);
+});
+
+test("npm ci through a linked node_modules asks with a UI and blocks a worker (#297)", async (t) => {
+	setUnattended(t, undefined);
+	const { linked } = npmFixture(t);
+	const { handler } = setup();
+	const asked = [];
+	const outcome = await handler(bashCall("npm ci"), {
+		cwd: linked,
+		hasUI: true,
+		ui: {
+			confirm: async (title) => {
+				asked.push(title);
+				return false;
+			},
+		},
+	});
+	assert.equal(outcome?.block, true);
+	assert.equal(asked.length, 1);
+	assert.match(asked[0], /npm ci or install through a linked node_modules/);
+	process.env.ME_PI_RUN = "1";
+	assert.equal((await handler(bashCall("npm install"), { cwd: linked, hasUI: false }))?.block, true);
 });
