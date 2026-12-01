@@ -13,13 +13,10 @@ export function pickPersona(role: string, random: () => number = Math.random): P
 	const pick = <T>(items: readonly T[]): T => items[Math.min(items.length - 1, Math.floor(random() * items.length))];
 	const tone = pick(SKIN_TONES);
 	if (role === "scout") return { emoji: `\u{1F9DD}${tone}`, phrase: "what do your elf-eyes see?" };
-	return pick([
-		{ emoji: `\u{1F9D1}${tone}\u200D\u{1F373}`, phrase: "time to cook" },
-		{ emoji: `\u{1F9D1}${tone}\u200D\u{1F33E}`, phrase: "doing honest work" },
-	]);
+	return { emoji: `\u{1F9D1}${tone}\u200D\u{1F33E}`, phrase: "doing honest work" };
 }
 
-const DEFAULT_PERSONA: Persona = { emoji: "🧑‍🍳", phrase: "" };
+const DEFAULT_PERSONA: Persona = { emoji: "🧑‍🌾", phrase: "" };
 
 export interface RunView {
 	persona?: Persona;

@@ -99,7 +99,7 @@ test(
 );
 
 test("each worker keeps one persona across progress, widget rerenders, and the rebuttal round", async (t) => {
-	const draws = [0, 0, 0.99, 0.9];
+	const draws = [0, 0.99];
 	t.mock.method(Math, "random", () => draws.shift() ?? 0.5);
 	const { tool } = setup(t, {
 		config: modelSet([HAIKU, OPUS]),
@@ -115,12 +115,12 @@ test("each worker keeps one persona across progress, widget rerenders, and the r
 		ui.ctx,
 	);
 	assert.equal(result.isError, false);
-	const chef = { emoji: "🧑🏻‍🍳", phrase: "time to cook" };
-	const farmer = { emoji: "🧑🏿‍🌾", phrase: "doing honest work" };
+	const light = { emoji: "🧑🏻‍🌾", phrase: "doing honest work" };
+	const dark = { emoji: "🧑🏿‍🌾", phrase: "doing honest work" };
 	for (const update of updates)
 		assert.deepEqual(
 			update.details.view.runs.map((r) => r.persona),
-			[chef, farmer],
+			[light, dark],
 		);
 	assert.ok(
 		updates.some((u) => u.details.view.stage === "Rebuttal"),
@@ -132,7 +132,7 @@ test("each worker keeps one persona across progress, widget rerenders, and the r
 		"the widget showed the rebuttal round",
 	);
 	for (const line of rows) {
-		if (line.includes("claude-haiku-5-5")) assert.ok(line.startsWith("🧑🏻‍🍳 claude-haiku-5-5"), line);
+		if (line.includes("claude-haiku-5-5")) assert.ok(line.startsWith("🧑🏻‍🌾 claude-haiku-5-5"), line);
 		else assert.ok(line.startsWith("🧑🏿‍🌾 claude-opus-5-5"), line);
 	}
 	assert.deepEqual(
