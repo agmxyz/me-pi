@@ -121,3 +121,54 @@ test("start refuses -- without a command", (t) => {
 	assert.equal(res.status, 2);
 	assert.deepEqual(res.calls, []);
 });
+
+function editorStub(entersToSubmit: number, read = '[ "$1" = capture-pane ]', enter = "send-keys -t s1 Enter") {
+	return `if ${read}; then
+  enters=$(grep -c "${enter}" "$(dirname "$0")/calls.log")
+  echo "────────"; echo " /reload"
+  if [ "$enters" -lt ${entersToSubmit} ]; then echo "────────"; echo " /reload  "; else echo "────────"; echo " "; fi
+  echo "────────"
+  [ "$enters" -lt ${entersToSubmit} ] && echo "  /reload   Reload extensions"
+fi
+exit 0`;
+}
+
+function enters(calls: string[], enter = "tmux send-keys -t s1 Enter") {
+	return calls.filter((c) => c === enter).length;
+}
+
+test("cmd sends one Enter when the first submits the command", (t) => {
+	const res = piLive(t, { tmux: editorStub(1) }, () => ["cmd", "tmux:s1", "/reload"], { PI_LIVE_SETTLE: "2" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(enters(res.calls), 1, res.calls.join("\n"));
+});
+
+test("cmd sends a second Enter when autocomplete took the first", (t) => {
+	const res = piLive(t, { tmux: editorStub(2) }, () => ["cmd", "tmux:s1", "/reload"], { PI_LIVE_SETTLE: "2" });
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(enters(res.calls), 2, res.calls.join("\n"));
+});
+
+test("cmd fails when the command is still in the editor after a second Enter", (t) => {
+	const res = piLive(t, { tmux: editorStub(3) }, () => ["cmd", "tmux:s1", "/reload"], { PI_LIVE_SETTLE: "2" });
+	assert.equal(res.status, 1);
+	assert.match(res.stderr, /\/reload is still in the editor/);
+	assert.equal(enters(res.calls), 2, res.calls.join("\n"));
+});
+
+test("herdr cmd sends a second Enter when autocomplete took the first", (t) => {
+	const res = piLive(
+		t,
+		{ herdr: editorStub(2, '[ "$1 $2" = "agent read" ]', "pane send-keys p1 Enter") },
+		() => ["cmd", "herdr:p1", "/reload"],
+		{ PI_LIVE_SETTLE: "2" },
+	);
+	assert.equal(res.status, 0, res.stderr);
+	assert.equal(enters(res.calls, "herdr pane send-keys p1 Enter"), 2, res.calls.join("\n"));
+});
+
+test("cmd fails when it cannot read the screen", (t) => {
+	const res = piLive(t, { tmux: '[ "$1" = capture-pane ] && exit 1; exit 0' }, () => ["cmd", "tmux:s1", "/reload"]);
+	assert.equal(res.status, 1);
+	assert.equal(res.calls.filter((c) => c.startsWith("tmux capture-pane")).length, 1, res.calls.join("\n"));
+});
