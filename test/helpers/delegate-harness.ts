@@ -11,7 +11,10 @@ const {
 	LIMITS,
 	PROMPT_GUIDELINES,
 	PROMPT_SNIPPET,
+	resetDelegateState,
 } = await import("../../packages/pi-workers/extensions/delegate.ts");
+
+const { killLiveGroups } = await import("../../packages/pi-workers/extensions/delegate-process.ts");
 
 const { classifyProviderError } = await import("../../packages/pi-workers/extensions/delegate-attempt.ts");
 
@@ -43,11 +46,8 @@ const { registerDelegateCommand } = await import("../../packages/pi-workers/exte
 const DEFAULT_LIMITS = { ...LIMITS };
 
 after(() => {
-	for (const pid of globalThis[Symbol.for("me-pi.delegate.groups")] ?? []) {
-		try {
-			process.kill(-pid, "SIGKILL");
-		} catch {}
-	}
+	const failures = killLiveGroups();
+	if (failures.length) throw new Error(failures.join("\n"));
 });
 const HAIKU = "anthropic/claude-haiku-5-5";
 
@@ -476,10 +476,7 @@ function setup(t, { env = {}, config, limits = {}, keepHistory = false, withGuar
 			};
 		},
 	};
-	if (!keepHistory) {
-		globalThis[Symbol.for("me-pi.delegate.history")] = [];
-		globalThis[Symbol.for("me-pi.delegate.job-count")] = 0;
-	}
+	if (!keepHistory) resetDelegateState();
 	registerExtension(pi);
 	if (withGuard) registerGuard(pi);
 	return { tool: tools.delegate, handlers, commands, pi, events, messages, messageRenderers };
