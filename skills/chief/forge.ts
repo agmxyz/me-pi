@@ -76,8 +76,8 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 				? [...args, "--hostname", "github.com"]
 				: args,
 			{
-				...options,
 				timeout: 5000,
+				...options,
 			},
 		);
 	function remoteRepo(cwd: string, name: string): string | null {
