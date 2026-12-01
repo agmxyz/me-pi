@@ -25,7 +25,7 @@ Install pi-workers with its command, then restart Pi or run `/reload`. For the o
 { "packages": [{ "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/steps.ts", "extensions/minimal-footer.ts"] }] }
 ```
 
-The chief needs guard and delegate loaded from this repo, not from npm:
+The chief needs guard and delegate loaded from this repo, not from npm, so this entry replaces the npm install:
 
 ```json
 { "packages": [{ "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/chief.ts", "extensions/guard.ts", "extensions/delegate.ts", "extensions/skill.ts"] }] }
