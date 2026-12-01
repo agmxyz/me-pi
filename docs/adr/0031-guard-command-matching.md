@@ -10,6 +10,7 @@ Guard is the only rule for local git and rm safety. It is a pattern match, not a
 - This is the only rule for local git and rm safety.
 - It is a pattern match, not a parser: it sees bash only.
 - It misses commands it cannot read: interpreter code, a non-recursive rm.
+- `npmInstallRisk` asks before `npm ci`, `npm clean-install`, `npm install`, `npm i` or `npm add` when `node_modules` in the session's directory, or in the directory of a leading `cd <dir> &&`, is a symbolic link, because through such a link `npm ci` empties the target (another checkout's dependencies) and `npm install` replaces the link with a real directory (#297); any other `cd`/`pushd` before the install, or `--prefix`/`-C` in its arguments, makes the directory unknown and asks. It reads the file system when the command arrives, and covers only those npm forms: not other npm aliases, `env -C`, pnpm, yarn or bun.
 - How a command starts another Pi is not looked at: one started with `ME_PI_GUARD=off`, like one started with `--no-extensions`, has no guard, and neither command is asked about.
 
 ### Session behaviour
