@@ -241,25 +241,25 @@ export interface Paint {
 	generation: (text: string) => string;
 }
 
-const same = (text: string) => text;
-const plain: Paint = { border: same, chief: same, repo: same, generation: same };
+const unpainted = (text: string) => text;
+const plain: Paint = { border: unpainted, chief: unpainted, repo: unpainted, generation: unpainted };
 
 export function borderLabel({ name, generation }: Badge, room: number, paint = plain): string | undefined {
-	const label = (shown: string) => ` chief · ${shown} · gen ${generation} `;
-	const gap = (left: string) => room - 2 - visibleWidth(left);
+	const parts = (shown: string): [keyof Paint, string][] => [
+		["chief", "chief"],
+		["border", " · "],
+		["repo", shown],
+		["border", " · "],
+		["generation", `gen ${generation}`],
+	];
+	const segments = (shown: string) => parts(shown).map(([, words]) => words);
+	const gap = (shown: string) => room - 4 - visibleWidth(segments(shown).join(""));
 	let shown = name;
-	for (let max = [...name].length - 1; gap(label(shown)) < 1 && max >= 1; max--) shown = sanitize(name, max);
-	const rest = gap(label(shown));
+	for (let max = [...name].length - 1; gap(shown) < 1 && max >= 1; max--) shown = sanitize(name, max);
+	const rest = gap(shown);
 	if (rest < 1) return undefined;
-	return [
-		paint.border("─ "),
-		paint.chief("chief"),
-		paint.border(" · "),
-		paint.repo(shown),
-		paint.border(" · "),
-		paint.generation(`gen ${generation}`),
-		paint.border(` ${"─".repeat(rest)}─`),
-	].join("");
+	const label = parts(shown).map(([role, words]) => paint[role](words));
+	return `${paint.border("─ ")}${label.join("")}${paint.border(` ${"─".repeat(rest)}─`)}`;
 }
 
 export function labelBorder(line: string, badge: Badge, paint = plain): string {
