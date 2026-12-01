@@ -10,6 +10,5 @@ On 2026-11-27 we decided that the per-repo chief is an ordinary interactive Pi s
 
 ## Consequences
 
-- Nobody can type into a coordinator mid-run. The user attaches to its session between runs instead.
 - Two runs on one session are not refused by Pi 1.6.1 and silently fork the session (spike of 2026-11-27), so a per-task run lock is required and attach must take it.
 - A background delegate job's answer was not visible after a one-shot run exited; whether the job was cancelled or finished unseen was not determined. One-shot runs therefore refuse `background: true`.

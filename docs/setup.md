@@ -49,7 +49,7 @@ For this repo, to share the main checkout's dependencies without installing in e
 {"setupCommand":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules","titlePattern":"^(feat|fix|docs|refactor|test|chore|build|ci|perf|style|revert)\\([^)]+\\): .+$"}
 ```
 
-This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory. For a manifest or lockfile change, first replace the link with a real private copy.
+This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
 
 When a coordinator needs your decision, the chief explains the question. Answer in the chief session with `/chief answer <task> <words>`.
 

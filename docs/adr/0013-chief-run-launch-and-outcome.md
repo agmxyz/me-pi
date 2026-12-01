@@ -4,11 +4,10 @@ Launching a run is a sequence of steps, and the launching command or the run's w
 
 ## Rules
 
-- Evidence already in the run's directory before Pi starts cannot be told apart from the run's own, so the wrapper refuses to start Pi and the launch fails.
-- The stream must state completion, not merely fail to deny it. The exit status cannot stand in for it: in JSON mode Pi exits 0 on a failed or aborted reply (only text mode exits 1), which is why the result is read from the stream.
+- The stream must state completion, not merely fail to deny it. The exit status cannot stand in for it: in JSON mode Pi (1.6.0) exits 0 on a failed or aborted reply (only text mode exits 1), which is why the result is read from the stream.
 - The exit status is published by rename, so a wrapper killed while writing leaves only a temporary file, which is not evidence.
 - If the wrapper cannot record that Pi started, it SIGKILLs Pi (which cannot be ignored), because a Pi the log does not know must not keep running.
 
 ## Consequences
 
-- A run directory holding a report or exit file before the run starts fails the launch, and that failure counts toward the consecutive-failure cap like any other.
+- Evidence already in the run's directory before Pi starts cannot be told apart from the run's own, so the wrapper refuses to start Pi and the launch fails.
