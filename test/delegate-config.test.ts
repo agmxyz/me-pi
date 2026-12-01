@@ -80,18 +80,17 @@ test("workers drop coordinator-only policy and unlisted skills", (t) => {
 	});
 	assert.equal(unlisted.skills.length, 3, "no allowlist keeps every skill");
 
-	const legacy = {
-		contextFiles: [
-			{
-				path: "/g/AGENTS.md",
-				content: POLICY.replace("(coordinator only)\n- protected", "(coordinator and implement only)\n- protected"),
-			},
-		],
-		skills: [],
-	};
-	assert.match(legacy.contextFiles[0].content, /## Approval \(coordinator and implement only\)/);
+	const legacyPolicy = POLICY.replace(
+		"(coordinator only)\n- protected",
+		"(coordinator and implement only)\n- protected",
+	);
+	const legacy = { contextFiles: [{ path: "/g/AGENTS.md", content: legacyPolicy }], skills: [] };
+	assert.match(legacyPolicy, /## Approval \(coordinator and implement only\)/);
 	setup(t, { env: { ME_PI_RUN: "1" } }).handlers.before_agent_start({ systemPromptOptions: legacy });
-	assert.equal(legacy.contextFiles[0].content, "## Output\n- lead with the result\n## Secrets\n- never read keys");
+	assert.equal(
+		legacy.contextFiles[0].content,
+		"## Output\n- lead with the result\n## Approval (coordinator and implement only)\n- protected actions\n## Secrets\n- never read keys",
+	);
 });
 
 test("a general worker with no context files or skills drops the subagent line", (t) => {
