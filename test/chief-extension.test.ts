@@ -2297,7 +2297,7 @@ test("the chief's lease records the guard state of its session: as it is at /chi
 			.filter((e) => e.type === "lease-guard")
 			.map(({ at: _at, type: _type, ...e }) => e);
 	const told = (s: ReturnType<typeof session>) =>
-		s.sent[0].message.content.split("\n").find((line: string) => /guard/i.test(line));
+		s.sent[0].message.content.split("\n").find((line: string) => /^Guard is/.test(line));
 
 	const a = session("a", r.repo, { guard: true });
 	await a.chief();
