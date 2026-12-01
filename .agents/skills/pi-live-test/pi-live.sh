@@ -92,14 +92,37 @@ cmd_ask() {
   screen "$target"
 }
 
+editor_holds() {
+  local shown
+  shown="$(screen "$1")" || exit 1
+  printf '%s\n' "$shown" | EDITOR_TEXT="$2" awk '
+    { line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
+    prev ~ /^─/ { held[borders] = line == ENVIRON["EDITOR_TEXT"] }
+    /^─/ { borders++ }
+    { prev = $0 }
+    END { exit !held[borders > 1 ? borders - 1 : borders] }'
+}
+
+left_editor() {
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    editor_holds "$1" "$2" || return 0
+    sleep 0.2
+  done
+  return 1
+}
+
 cmd_cmd() {
   local target="$1" command="$2"
   send_line "$target" "$command"
-  sleep 1
-  case "$(backend "$target")" in
-    tmux) tm send-keys -t "$(id "$target")" Enter ;;
-    herdr) herdr pane send-keys "$(id "$target")" Enter ;;
-  esac
+  if ! left_editor "$target" "$command"; then
+    case "$(backend "$target")" in
+      tmux) tm send-keys -t "$(id "$target")" Enter ;;
+      herdr) herdr pane send-keys "$(id "$target")" Enter ;;
+    esac
+    left_editor "$target" "$command" ||
+      { echo "$command is still in the editor after a second Enter" >&2; exit 1; }
+  fi
   settle "$target"
   screen "$target"
 }
