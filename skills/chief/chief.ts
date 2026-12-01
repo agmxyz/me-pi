@@ -3519,6 +3519,61 @@ function updateLine(task: Task, number: number, newHead: string): string {
 	return `${said}; task ${task.id} is now ${label(task)}; ${worktree}; gate again once CI finishes`;
 }
 
+const BASE_TURN_MS = 60 * 60_000;
+
+function baseTurn(dir: string, base: string, task: string, runner: Runner) {
+	const turns = join(dir, "base-turns");
+	mkdirSync(turns, { recursive: true, mode: 0o700 });
+	const key = createHash("sha256").update(base).digest("hex");
+	let release: () => void;
+	try {
+		release = acquire(join(turns, `${key}.lock`), 0);
+	} catch (error) {
+		if (!(error instanceof Held)) throw error;
+		throw new Refusal(`base ${base} has another merge or update in progress; retry`);
+	}
+	const path = join(turns, `${key}.json`);
+	try {
+		let heldUntil: number | undefined;
+		if (existsSync(path)) {
+			const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+			if (
+				!value ||
+				typeof value !== "object" ||
+				!("task" in value) ||
+				typeof value.task !== "string" ||
+				!("until" in value) ||
+				typeof value.until !== "number" ||
+				!Number.isFinite(value.until)
+			)
+				throw new Refusal(`base turn for ${base} is invalid; inspect ${path}`);
+			const owner = replay(dir).tasks.get(value.task);
+			const done = owner && (finished(owner) || owner.state === "FAILED" || owner.state === "ASKED(user)");
+			if (!done && runner.now().getTime() < value.until) {
+				if (value.task !== task)
+					throw new Refusal(
+						`base ${base} is reserved by task ${value.task} until ${new Date(value.until).toISOString()}; retry after its merge or the deadline`,
+					);
+				heldUntil = value.until;
+			}
+		}
+		return {
+			reserve() {
+				const tmp = join(turns, `${key}.${randomUUID()}.tmp`);
+				writePrivate(tmp, JSON.stringify({ task, until: heldUntil ?? runner.now().getTime() + BASE_TURN_MS }));
+				renameSync(tmp, path);
+			},
+			clear() {
+				rmSync(path, { force: true });
+			},
+			release,
+		};
+	} catch (error) {
+		release();
+		throw error;
+	}
+}
+
 function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id } = parse(argv, {}, "merge <task>");
 	const { repo, dir } = places(runner, cwd);
@@ -3527,149 +3582,174 @@ function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 	try {
 		const initial = request(dir, runner, by, id, "merge-intent");
 		const { base, head } = initial.pr!;
-		const gate = initial.gated!;
-		const forge = forgeOf(runner);
-		const defaultBranch = readForge(() => forge.defaultBranch(repo));
-		const rules = readForge(() => forge.branchRules(repo, base));
-		const behind = rules?.upToDate && !initial.mergeIntent ? behindBase(runner, repo, base, gate.head) : false;
-		const protectedBase =
-			typeof defaultBranch !== "string" ||
-			!defaultBranch.trim() ||
-			!rules ||
-			rules.prOnly !== false ||
-			base === defaultBranch;
-		const methods = readForge(() => forge.mergeMethods?.(repo))?.filter(
-			(method) => rules?.mergeMethods?.includes(method) ?? true,
-		);
-		const remote = taskPullRequest(forge, repo, head, {
-			pinned: gate.pr,
-			attempts: false,
-			sources: !!initial.mergeIntent && !!rules?.checkSources?.length,
-		});
-		const protectionRefusal = () =>
-			new Refusal(
-				`base ${base} is protected or its protection is unknown; use the user approval route: request ${id} --merge --reason <reason>`,
-			);
-		if (!remote)
-			throw protectedBase ? protectionRefusal() : new Refusal(`PR #${gate.pr} could not be read; see status`);
-		let intent = initial.mergeIntent;
-		let update = initial.updateIntent;
-		let mismatch = false;
-		let updating = false;
-		let released = false;
-		const reserved = commit(dir, runner, by, (tasks) => {
-			const current = tasks.get(id)!;
-			guard(current, "merge-intent");
-			if (
-				current.run !== initial.run ||
-				JSON.stringify(current.gated) !== JSON.stringify(gate) ||
-				current.mergeIntent?.id !== intent?.id ||
-				current.updateIntent?.id !== update?.id
-			)
-				throw new Refusal(`task ${id} changed while reading the forge; see status`);
-			if (gate.mergeFacts !== undefined && originMoved(current, runner, repo))
-				throw new Refusal(`origin changed since gate for task ${id}; no merge was attempted`);
-			const local =
-				!intent && (current.mergeApproval || greenInForce(current)) ? look(runner, current.checkout!) : undefined;
-			if (typeof local === "string") throw new Refusal(`cannot verify the gated checkout for task ${id}`);
-			if (
-				!matchingMergePr(current, remote.pr) ||
-				(local && (local.at.commit !== gate.head || local.at.branch !== head))
-			) {
-				mismatch = true;
-				return update && updatedPr(current, remote.pr) ? undefined : { type: "head-moved", task: id };
-			}
-			if (update || (!intent && rules?.upToDate && behind !== false)) {
-				if (behind === undefined && !update)
-					throw new Refusal(
-						`cannot tell whether PR #${gate.pr} is behind base ${base}, which requires it up to date; no update or merge was attempted`,
-					);
-				if (!forge.updateBranch)
-					throw new Refusal(
-						`the forge cannot update PR #${gate.pr} pinned to the gated commit; base ${base} requires it up to date, and nothing was written`,
-					);
-				if (remote.pr.state !== "OPEN") {
-					if (!update) throw new Refusal(`PR #${gate.pr} is not open; see status`);
-					released = true;
-					return { type: "update-rejected", task: id, intentId: update.id };
-				}
-				updating = true;
-				if (update) return undefined;
-				update = { id: randomUUID(), pr: gate.pr, head: gate.head };
-				return { type: "update-intent", task: id, intent: update };
-			}
-			const pinned = !!usableMergeApproval(current);
-			const green =
-				protectedBase && !pinned && greenInForce(current) && gate.mergeFacts !== undefined
-					? current.green!.words
-					: undefined;
-			if (protectedBase && !pinned && green === undefined) throw protectionRefusal();
-			if (!forge.mergePullRequest) throw new Refusal("the forge cannot pin a merge to the gated commit");
-			if (!methods) throw new Refusal(`allowed merge methods for base ${base} are unknown`);
-			if (remote.pr.state !== "OPEN") throw new Refusal(`PR #${gate.pr} is not open; see status`);
-			if (
-				intent &&
-				(remote.pr.mergeable !== "MERGEABLE" ||
-					assessCi(remote.pr.checks, remote.pr.checkSourcesUnknown ? undefined : rules).status !== "passed")
-			)
-				throw new Refusal(
-					`PR #${gate.pr} retry requires a mergeable PR with passing CI on the gated commit; intent pending`,
-				);
-			const settings = config(dir);
-			const specHead = [...tasks.values()].some((task) => task.pr?.base === head);
-			const method = intent?.method ?? (specHead ? settings.specMergeMethod : settings.taskMergeMethod);
-			if (!methods.includes(method))
-				throw new Refusal(
-					`base ${base} does not allow ${method}; allowed merge methods: ${methods.join(", ") || "none"}`,
-				);
-			if (intent) return undefined;
-			intent = {
-				id: randomUUID(),
-				pr: gate.pr,
-				head: gate.head,
-				method,
-				...(green !== undefined && { greenWords: green }),
-			};
-			return { type: "merge-intent", task: id, intent };
-		}).get(id)!;
-		if (mismatch && update && updatedPr(reserved, remote.pr)) {
-			const after = recordUpdate(dir, runner, repo, by, reserved, remote.pr.head);
-			return updateLine(after, gate.pr, remote.pr.head);
-		}
-		if (released) throw new Refusal(`task ${id} is now REPORTED: ${reserved.detail}`);
-		if (updating) return updateBranch(dir, runner, repo, by, reserved, forge);
-		if (mismatch)
-			throw new Refusal(
-				`PR #${gate.pr} no longer matches the gated base, head branch or commit; task ${id} is now REPORTED`,
-			);
-		const { id: intentId, pr, head: pinnedHead, method } = reserved.mergeIntent!;
-		let write: "rejected" | undefined;
+		const turn = baseTurn(dir, base, id, runner);
 		try {
-			write = forge.mergePullRequest!(repo, pr, pinnedHead, method);
-		} catch (error) {
-			if (!(error instanceof ForgeUnavailable)) throw error;
-			throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
+			const gate = initial.gated!;
+			const forge = forgeOf(runner);
+			const defaultBranch = readForge(() => forge.defaultBranch(repo));
+			const rules = readForge(() => forge.branchRules(repo, base));
+			const behind = rules?.upToDate && !initial.mergeIntent ? behindBase(runner, repo, base, gate.head) : false;
+			const protectedBase =
+				typeof defaultBranch !== "string" ||
+				!defaultBranch.trim() ||
+				!rules ||
+				rules.prOnly !== false ||
+				base === defaultBranch;
+			const methods = readForge(() => forge.mergeMethods?.(repo))?.filter(
+				(method) => rules?.mergeMethods?.includes(method) ?? true,
+			);
+			const remote = taskPullRequest(forge, repo, head, {
+				pinned: gate.pr,
+				attempts: false,
+				sources: !!initial.mergeIntent && !!rules?.checkSources?.length,
+			});
+			const protectionRefusal = () =>
+				new Refusal(
+					`base ${base} is protected or its protection is unknown; use the user approval route: request ${id} --merge --reason <reason>`,
+				);
+			if (!remote)
+				throw protectedBase ? protectionRefusal() : new Refusal(`PR #${gate.pr} could not be read; see status`);
+			let intent = initial.mergeIntent;
+			let update = initial.updateIntent;
+			let mismatch = false;
+			let updating = false;
+			let released = false;
+			const reserved = commit(dir, runner, by, (tasks) => {
+				const current = tasks.get(id)!;
+				guard(current, "merge-intent");
+				if (
+					current.run !== initial.run ||
+					JSON.stringify(current.gated) !== JSON.stringify(gate) ||
+					current.mergeIntent?.id !== intent?.id ||
+					current.updateIntent?.id !== update?.id
+				)
+					throw new Refusal(`task ${id} changed while reading the forge; see status`);
+				if (gate.mergeFacts !== undefined && originMoved(current, runner, repo))
+					throw new Refusal(`origin changed since gate for task ${id}; no merge was attempted`);
+				const local =
+					!intent && (current.mergeApproval || greenInForce(current))
+						? look(runner, current.checkout!)
+						: undefined;
+				if (typeof local === "string") throw new Refusal(`cannot verify the gated checkout for task ${id}`);
+				if (
+					!matchingMergePr(current, remote.pr) ||
+					(local && (local.at.commit !== gate.head || local.at.branch !== head))
+				) {
+					mismatch = true;
+					return update && updatedPr(current, remote.pr) ? undefined : { type: "head-moved", task: id };
+				}
+				if (update || (!intent && rules?.upToDate && behind !== false)) {
+					if (behind === undefined && !update)
+						throw new Refusal(
+							`cannot tell whether PR #${gate.pr} is behind base ${base}, which requires it up to date; no update or merge was attempted`,
+						);
+					if (!forge.updateBranch)
+						throw new Refusal(
+							`the forge cannot update PR #${gate.pr} pinned to the gated commit; base ${base} requires it up to date, and nothing was written`,
+						);
+					if (remote.pr.state !== "OPEN") {
+						if (!update) throw new Refusal(`PR #${gate.pr} is not open; see status`);
+						released = true;
+						return { type: "update-rejected", task: id, intentId: update.id };
+					}
+					updating = true;
+					if (update) return undefined;
+					update = { id: randomUUID(), pr: gate.pr, head: gate.head };
+					return { type: "update-intent", task: id, intent: update };
+				}
+				const pinned = !!usableMergeApproval(current);
+				const green =
+					protectedBase && !pinned && greenInForce(current) && gate.mergeFacts !== undefined
+						? current.green!.words
+						: undefined;
+				if (protectedBase && !pinned && green === undefined) throw protectionRefusal();
+				if (!forge.mergePullRequest) throw new Refusal("the forge cannot pin a merge to the gated commit");
+				if (!methods) throw new Refusal(`allowed merge methods for base ${base} are unknown`);
+				if (remote.pr.state !== "OPEN") throw new Refusal(`PR #${gate.pr} is not open; see status`);
+				if (
+					intent &&
+					(remote.pr.mergeable !== "MERGEABLE" ||
+						assessCi(remote.pr.checks, remote.pr.checkSourcesUnknown ? undefined : rules).status !== "passed")
+				)
+					throw new Refusal(
+						`PR #${gate.pr} retry requires a mergeable PR with passing CI on the gated commit; intent pending`,
+					);
+				const settings = config(dir);
+				const specHead = [...tasks.values()].some((task) => task.pr?.base === head);
+				const method = intent?.method ?? (specHead ? settings.specMergeMethod : settings.taskMergeMethod);
+				if (!methods.includes(method))
+					throw new Refusal(
+						`base ${base} does not allow ${method}; allowed merge methods: ${methods.join(", ") || "none"}`,
+					);
+				if (intent) return undefined;
+				intent = {
+					id: randomUUID(),
+					pr: gate.pr,
+					head: gate.head,
+					method,
+					...(green !== undefined && { greenWords: green }),
+				};
+				return { type: "merge-intent", task: id, intent };
+			}).get(id)!;
+			if (mismatch && update && updatedPr(reserved, remote.pr)) {
+				const after = recordUpdate(dir, runner, repo, by, reserved, remote.pr.head);
+				return updateLine(after, gate.pr, remote.pr.head);
+			}
+			if (released) {
+				turn.clear();
+				throw new Refusal(`task ${id} is now REPORTED: ${reserved.detail}`);
+			}
+			if (updating) {
+				turn.reserve();
+				return updateBranch(dir, runner, repo, by, reserved, forge, turn.clear);
+			}
+			if (mismatch)
+				throw new Refusal(
+					`PR #${gate.pr} no longer matches the gated base, head branch or commit; task ${id} is now REPORTED`,
+				);
+			const { id: intentId, pr, head: pinnedHead, method } = reserved.mergeIntent!;
+			turn.reserve();
+			let write: "rejected" | undefined;
+			try {
+				write = forge.mergePullRequest!(repo, pr, pinnedHead, method);
+			} catch (error) {
+				if (!(error instanceof ForgeUnavailable)) throw error;
+				throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
+			}
+			if (write === "rejected" && !initial.mergeIntent) {
+				const current = commit(dir, runner, by, (tasks) =>
+					tasks.get(id)?.mergeIntent?.id === intentId ? { type: "merge-rejected", task: id, intentId } : undefined,
+				).get(id)!;
+				if (current.state === "REPORTED") {
+					turn.clear();
+					throw new Refusal(`forge rejected the merge of PR #${pr}; task ${id} is now REPORTED`);
+				}
+			}
+			const observed = taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false })?.pr;
+			const result = recordMerge(dir, runner, repo, by, reserved, observed);
+			if (result.state !== "MERGED")
+				throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
+			turn.clear();
+			automaticCleanup(dir, runner, repo, by, result, observed);
+			const boxless = result.boxlessWords === undefined ? "" : `, without a box, on the user's ${GREEN_ACTION_NAME}`;
+			return `task ${id}: MERGED PR #${gate.pr} at ${result.mergeCommit}${boxless}`;
+		} finally {
+			turn.release();
 		}
-		if (write === "rejected" && !initial.mergeIntent) {
-			const current = commit(dir, runner, by, (tasks) =>
-				tasks.get(id)?.mergeIntent?.id === intentId ? { type: "merge-rejected", task: id, intentId } : undefined,
-			).get(id)!;
-			if (current.state === "REPORTED")
-				throw new Refusal(`forge rejected the merge of PR #${pr}; task ${id} is now REPORTED`);
-		}
-		const observed = taskPullRequest(forge, repo, head, { pinned: gate.pr, attempts: false })?.pr;
-		const result = recordMerge(dir, runner, repo, by, reserved, observed);
-		if (result.state !== "MERGED")
-			throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
-		automaticCleanup(dir, runner, repo, by, result, observed);
-		const boxless = result.boxlessWords === undefined ? "" : `, without a box, on the user's ${GREEN_ACTION_NAME}`;
-		return `task ${id}: MERGED PR #${gate.pr} at ${result.mergeCommit}${boxless}`;
 	} finally {
 		release();
 	}
 }
 
-function updateBranch(dir: string, runner: Runner, repo: string, by: Chief, task: Task, forge: Forge): string {
+function updateBranch(
+	dir: string,
+	runner: Runner,
+	repo: string,
+	by: Chief,
+	task: Task,
+	forge: Forge,
+	clearTurn: () => void,
+): string {
 	const { id: intentId, pr, head } = task.updateIntent!;
 	let write: "rejected" | undefined;
 	try {
@@ -3685,7 +3765,10 @@ function updateBranch(dir: string, runner: Runner, repo: string, by: Chief, task
 				? { type: "update-rejected", task: task.id, intentId }
 				: undefined,
 		).get(task.id)!;
-		if (current.state === "REPORTED") throw new Refusal(`task ${task.id} is now REPORTED: ${current.detail}`);
+		if (current.state === "REPORTED") {
+			clearTurn();
+			throw new Refusal(`task ${task.id} is now REPORTED: ${current.detail}`);
+		}
 	}
 	if (!updatedPr(task, observed))
 		throw new Refusal(`PR #${pr} update requested; its new head is not yet seen; update intent pending; see status`);

@@ -91,7 +91,8 @@ When the user says up front, in their own words, that named tasks merge when gre
 
 What `merge` and `status` can report instead of a merge:
 
-- **Behind.** A PR behind a base that requires it up to date is not merged: `merge <task>` updates it by merging the base in and returns the task to `REPORTED`, so gate it again once CI finishes and file a new request, since the update voids a pinned approval; merge when green survives it and needs none, unless the update leaves the task `ASKED(user)`, which voids it.
+- **Behind.** A PR behind a base that requires it up to date is not merged: `merge <task>` updates it by merging the base in and returns the task to `REPORTED`. Review the new head, gate it once CI finishes, and file a new request: neither review nor pinned approval carries to the new head. Merge when green survives it and needs no new request, unless the update leaves the task `ASKED(user)`, which voids it.
+- **Base reserved.** Another task is updating or merging into that base. Finish its gate and merge first, or retry after the deadline in the refusal; different bases proceed independently. A turn lasts at most one hour, so a stopped holder or stalled CI cannot block the base indefinitely.
 - **Conflict.** If the forge refuses the update, or the PR conflicts with its base, start a round whose message has the coordinator merge `origin/<base>` in, resolve the conflict, run the check and push, never rebasing or forcing; re-review that fix before you gate it, as a change after the last review. A conflict whose winning side the coordinator cannot decide goes to the user.
 - **Head moved.** `status` returns a gated task whose head moved to `REPORTED`: read the new work and gate again.
 - **Outcome unknown.** Read `status` before retrying; retry only when it says the PR is still open at the gated commit.

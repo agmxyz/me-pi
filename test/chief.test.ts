@@ -9146,6 +9146,68 @@ function behindGated(base = "main") {
 
 const taskState = (r: ReturnType<typeof reportedForGate>) => JSON.parse(main(["state"], r.runner, r.repo).out).tasks[0];
 
+function siblingForUpdate(r: ReturnType<typeof behindGated>, task: string, base = "main") {
+	assert.equal(r.run("add", task, "--landing", "pr", "--base", base, "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", task, "--model", "m").code, 0);
+	const checkout = join(`${r.repo}.worktrees`, task);
+	r.gitIn(checkout, "commit", "-q", "--allow-empty", "-m", `${task} change`);
+	const head = r.gitIn(checkout, "rev-parse", "HEAD");
+	const runDir = join(r.state, `tasks/${task}/runs/1`);
+	appendFileSync(
+		join(r.state, "events.jsonl"),
+		`${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", task, type: "run-started", run: 1, wrapper: { pid: 1, start: "x" }, pi: { pid: 2, start: "y" } })}\n`,
+	);
+	writeFileSync(join(runDir, "stream.jsonl"), SETTLED.map((event) => JSON.stringify(event)).join("\n"));
+	writeFileSync(join(runDir, "stderr.log"), "");
+	writeFileSync(join(runDir, "checkout.json"), JSON.stringify({ branch: task, commit: head, tree: "" }));
+	writeFileSync(join(runDir, "report.md"), "DONE\nCI attempts\n");
+	writeFileSync(join(runDir, "exit"), "0\n");
+	assert.equal(r.run("reconcile").code, 0);
+	r.gitIn(checkout, "push", "-q", "origin", task);
+	const pr: PullRequest = { ...r.pr, head, headBranch: task, base, body: "", checks: [...r.pr.checks] };
+	return pr;
+}
+
+test("same-base updates serialize across calls, concurrent contenders and a stopped holder", { timeout: 15000 }, () => {
+	const r = behindGated();
+	let now = Date.now();
+	r.runner.now = () => new Date(now);
+	const sibling = siblingForUpdate(r, "u");
+	r.forge.findPullRequest = (_repo, head) => (head === "u" ? 43 : 42);
+	r.forge.pullRequest = (_repo, number) => (number === 43 ? sibling : r.pr);
+	assert.equal(r.run("gate", "u", "--review", "No open findings.").code, 0);
+	const update = r.forge.updateBranch!;
+	let concurrent = "";
+	r.forge.updateBranch = (...args) => {
+		concurrent = r.run("merge", "u").out;
+		return update(...args);
+	};
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.match(concurrent, /another merge or update in progress/);
+	assert.match(r.run("merge", "u").out, /base main is reserved by task t/);
+	assert.equal(r.writes.length, 1);
+	now += 60 * 60_000 + 1;
+	r.forge.updateBranch = () => assert.fail("an up-to-date sibling does not update");
+	assert.match(r.run("merge", "u").out, /use the user approval route/);
+});
+
+test("base turns are independent and a failed holder releases its base", { timeout: 15000 }, () => {
+	const r = behindGated();
+	const sibling = siblingForUpdate(r, "u");
+	assert.equal(r.run("base", "spec").code, 0);
+	const different = siblingForUpdate(r, "v", "spec");
+	r.forge.findPullRequest = (_repo, head) => (head === "u" ? 43 : head === "v" ? 44 : 42);
+	r.forge.pullRequest = (_repo, number) => (number === 43 ? sibling : number === 44 ? different : r.pr);
+	assert.equal(r.run("gate", "u", "--review", "No open findings.").code, 0);
+	assert.equal(r.run("gate", "v", "--review", "No open findings.").code, 0);
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.match(r.run("merge", "u").out, /reserved by task t/);
+	assert.match(r.run("merge", "v").out, /use the user approval route/);
+	r.pr.checks = [{ name: "ci", status: "COMPLETED", conclusion: "FAILURE", attempt: 2 }];
+	assert.match(r.run("gate", "t", "--review", "No open findings.").out, /failed/i);
+	assert.match(r.run("merge", "u").out, /use the user approval route/);
+});
+
 test(
 	"update: merge brings a behind PR up to date, pinned, records the moved head and fast-forwards the worktree",
 	{ timeout: 10000 },
