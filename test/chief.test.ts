@@ -7695,6 +7695,7 @@ const resolveMerge = (r: ReturnType<typeof reportedForGate>, id: string, caller:
 test("a merge request requires a gate and only the gate supplies its action, target and pin", { timeout: 5000 }, () => {
 	const r = reportedForGate();
 	assert.match(requestMerge(r).out, /not gated/);
+	r.forge.pullRequestUrl = (_repo, number) => `https://forge.example/ag/test/pr/${number}`;
 	const exec = r.runner.exec;
 	r.runner.exec = (cmd, args, options) =>
 		cmd === "git" && args.join(" ") === "config --get remote.origin.url"
@@ -7715,7 +7716,7 @@ test("a merge request requires a gate and only the gate supplies its action, tar
 		"check ci: passed on attempt 2",
 		"Mergeability: MERGEABLE",
 		"Files changed: 0",
-		"PR: https://github.com/ag/test/pull/42",
+		"PR: https://forge.example/ag/test/pr/42",
 	]);
 });
 
