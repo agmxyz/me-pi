@@ -21,7 +21,7 @@ const {
 	ToolExecutionComponent,
 } = await import("@earendil-works/pi-coding-agent");
 const { default: registerCompactTools } = await import("../extensions/compact-tools.ts");
-const { Text, visibleWidth } = await import("@earendil-works/pi-tui");
+const { visibleWidth } = await import("@earendil-works/pi-tui");
 const { MAX_ROWS } = await import("../extensions/steps.ts");
 
 initTheme("dark", false);
@@ -995,10 +995,7 @@ function widgetSlot() {
 			content = typeof next === "function" ? next({ requestRender: () => redraws++ }, theme) : next;
 		},
 	};
-	const render = (width: number): string[] =>
-		Array.isArray(content)
-			? content.flatMap((line: string) => new Text(line, 1, 0).render(width))
-			: (content?.render(width) ?? []);
+	const render = (width: number): string[] => content?.render(width) ?? [];
 	return {
 		ctx: { hasUI: true, cwd: ROOT, ui },
 		redraws: () => redraws,
@@ -1070,11 +1067,32 @@ test("the live area above the editor is one row from the first turn on: the newe
 	assert.deepEqual(slot.lines(), [""], "a turn without a call leaves the row blank");
 });
 
+test("the live area is absent until the first call of the session, then stays", () => {
+	const own: Record<string, (event: any, ctx?: any) => void> = {};
+	registerCompactTools({
+		registerToolRenderer() {},
+		on(name: string, handler: any) {
+			own[name] = handler;
+		},
+	} as any);
+	const slot = widgetSlot();
+	own.agent_start({}, slot.ctx);
+	own.agent_end({}, slot.ctx);
+	assert.equal(slot.lines(), undefined, "a turn without a call adds no area");
+	own.agent_start({}, slot.ctx);
+	assert.equal(slot.lines(), undefined);
+	own.tool_execution_start({ toolCallId: "f1", toolName: "bash", args: { command: "make" } }, slot.ctx);
+	assert.deepEqual(slot.lines(), [" ● $ make"]);
+	own.tool_execution_end({ toolCallId: "f1", toolName: "bash", result: { content: text("ok") }, isError: false });
+	own.agent_end({}, slot.ctx);
+	own.agent_start({}, slot.ctx);
+	assert.deepEqual(slot.lines(), [""], "from then on a new turn keeps the row");
+});
+
 test("the live area shows no output of a command, running or done", () => {
 	const slot = widgetSlot();
 	handlers.agent_start({}, slot.ctx);
 	handlers.tool_execution_start({ toolCallId: "o1", toolName: "bash", args: { command: "make" } }, slot.ctx);
-	handlers.tool_execution_update?.({ toolCallId: "o1", partialResult: { content: text("step 1\nstep 2") } });
 	assert.deepEqual(slot.lines(), [" ● $ make"]);
 	handlers.tool_execution_end({
 		toolCallId: "o1",
@@ -1099,7 +1117,6 @@ test("the live area and the receipt are each one row at width 20 and at width 20
 	const command = `npm run ${"build:".repeat(12)}all`;
 	handlers.agent_start({}, slot.ctx);
 	handlers.tool_execution_start({ toolCallId: "n1", toolName: "bash", args: { command } }, slot.ctx);
-	handlers.tool_execution_update?.({ toolCallId: "n1", partialResult: { content: text("out\n".repeat(5)) } });
 	const [narrow, wide] = rows("the live area");
 	assert.ok(narrow.includes("…") && wide.includes("build:all"), "cut, not wrapped");
 	handlers.tool_execution_end({
@@ -1108,6 +1125,9 @@ test("the live area and the receipt are each one row at width 20 and at width 20
 		result: { content: text("Error: boom\n\nCommand exited with code 1") },
 		isError: true,
 	});
+	handlers.tool_execution_start({ toolCallId: "n2", toolName: "bash", args: { command } }, slot.ctx);
+	handlers.tool_execution_end({ toolCallId: "n2", toolName: "bash", result: { content: text("ok") }, isError: false });
+	rows("a finished call");
 	for (const path of ["a.ts", "b.ts"]) {
 		handlers.tool_execution_start({ toolCallId: path, toolName: "write", args: { path } }, slot.ctx);
 		handlers.tool_execution_end({ toolCallId: path, toolName: "write", result: { content: [] }, isError: false });
@@ -1129,7 +1149,7 @@ test("when the agent stops, one line sums up the run: open failures, files chang
 
 	handlers.agent_start({}, slot.ctx);
 	handlers.agent_end({}, slot.ctx);
-	assert.deepEqual(slot.lines() ?? [""], [""], "a run without a call has no receipt");
+	assert.deepEqual(slot.lines(), [""], "a run without a call has no receipt");
 
 	handlers.agent_start({}, slot.ctx);
 	call("1", "bash", { command: "npm test" }, true);
