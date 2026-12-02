@@ -4,6 +4,7 @@ import { registerHooks, stripTypeScriptTypes } from "node:module";
 
 const sources = new Set(
 	[
+		"approvals.ts",
 		"chief.ts",
 		"contract.ts",
 		"delivery.ts",

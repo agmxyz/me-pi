@@ -29,6 +29,7 @@
     "CHANGELOG.md",
     "LICENSE",
     "SKILL.md",
+    "approvals.ts",
     "chief-cli.mjs",
     "chief.ts",
     "contract.ts",

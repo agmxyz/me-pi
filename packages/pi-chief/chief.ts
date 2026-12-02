@@ -1,13 +1,21 @@
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+	approveAction,
+	holdGreen,
+	requestApproval,
+	requestGreen,
+	requestMerge,
+	resolveApprovalRequest,
+	validateCommandRequest,
+	withdrawApproval,
+} from "./approvals.ts";
+import {
 	closingBody,
 	contract,
-	DIALOG_WORDS,
 	fallbackDelivery,
 	isMerge,
 	mergeApproved,
@@ -19,15 +27,12 @@ import {
 import {
 	assessCi,
 	automaticCleanup,
-	boxLine,
 	gateTask,
-	matchingMergePr,
 	mergeTask,
 	PR_UNKNOWN,
 	prStatus,
 	readBranchRules,
 	readForge,
-	taskPullRequest,
 } from "./delivery.ts";
 import { type BranchRules, type Forge, ForgeUnavailable, githubForge } from "./forge.ts";
 import {
@@ -44,7 +49,6 @@ import {
 	landedLine,
 	look,
 	onRemote,
-	originMoved,
 	places,
 	prepareWorktree,
 	remoteDefault,
@@ -78,8 +82,6 @@ import {
 	finished,
 	free,
 	GUARD_STATES,
-	gatedOn,
-	greenInForce,
 	greenRequestHolder,
 	guard,
 	heldBack,
@@ -95,12 +97,10 @@ import {
 	noSession,
 	noWorktree,
 	ordered,
-	refuseOverBatch,
 	replay,
 	room,
 	runDirOf,
 	SOURCE_LIST,
-	UNCHECKED,
 	unmade,
 	usableMergeApproval,
 	waitLine,
@@ -109,7 +109,6 @@ import {
 import {
 	ANSWER_CAP,
 	type AnswerSource,
-	type ApprovalRequest,
 	type Caller,
 	type Checkout,
 	type Chief,
@@ -148,18 +147,6 @@ export { runDirOf, wrap };
 export type { Caller, CiRead, Result, Runner, StateView };
 
 export const CHIEF_CLI = join(import.meta.dirname, "chief-cli.mjs");
-
-const replacedLine = (pending: ApprovalRequest | undefined) =>
-	pending
-		? `; replaced the pending request: action ${JSON.stringify(pending.action)} on target ${JSON.stringify(pending.target)}`
-		: "";
-
-const isGreenAction = (action: unknown) =>
-	typeof action === "string" &&
-	action
-		.toLowerCase()
-		.replace(/[\s_-]+/g, " ")
-		.trim() === GREEN_ACTION;
 
 const GREEN_WHY: Record<GreenVoid, string> = {
 	"asked-user": "the task waited on the user (ASKED(user))",
@@ -643,136 +630,9 @@ function escalate(argv: string[], runner: Runner, cwd: string, _caller: Caller, 
 	return `task ${id}: ASKED(user)`;
 }
 
-const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
-const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
-
-const WRAPPERS = new Set(["sudo", "env", "command", "exec", "time", "nohup", "nice", "xargs"]);
-
-function shellCommands(command: string): string[][] {
-	const commands: string[][] = [[]];
-	let word: string | undefined;
-	let quote: string | undefined;
-	let escaped = false;
-	let comment = false;
-	const outer: { quote: string | undefined; closer: string; depth: number }[] = [];
-	const end = () => {
-		if (word !== undefined) commands.at(-1)!.push(word);
-		word = undefined;
-	};
-	const split = () => {
-		end();
-		commands.push([]);
-	};
-	const chars = [...command];
-	for (let i = 0; i < chars.length; i++) {
-		const char = chars[i];
-		if (comment) {
-			if (char === "\n") {
-				comment = false;
-				split();
-			}
-		} else if (escaped) {
-			word = (word ?? "") + char;
-			escaped = false;
-		} else if (char === "\\" && quote !== "'") escaped = true;
-		else if (
-			(char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
-			(char === ")" && quote === undefined && outer.at(-1)?.closer === ")" && outer.at(-1)!.depth === 0)
-		) {
-			quote = outer.pop()!.quote;
-			split();
-		} else if (quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
-			if (char === "$") i++;
-			outer.push({ quote, closer: char === "$" ? ")" : "`", depth: 0 });
-			quote = undefined;
-			split();
-		} else if (quote) {
-			if (char === quote) quote = undefined;
-			else word += char;
-		} else if (char === '"' || char === "'") {
-			quote = char;
-			word ??= "";
-		} else if (char === "#" && word === undefined) comment = true;
-		else if (/[;&|\n()]/.test(char)) {
-			const frame = outer.at(-1);
-			if (frame?.closer === ")") frame.depth += char === "(" ? 1 : char === ")" ? -1 : 0;
-			split();
-		} else if (/\s/.test(char)) end();
-		else word = (word ?? "") + char;
-	}
-	end();
-	return commands.map((words) =>
-		words.filter((w, i) => !/^\d*[<>]/.test(w) && !/^\d*[<>]+$/.test(words[i - 1] ?? "")),
-	);
-}
-
-function pushTargets(command: string, current: string | undefined): string[] {
-	return shellCommands(command).flatMap((words) => {
-		let at = 0;
-		while (
-			at < words.length &&
-			(/^[A-Za-z_]\w*=/.test(words[at]) ||
-				WRAPPERS.has(words[at]) ||
-				(at > 0 && WRAPPERS.has(words[at - 1]) && words[at].startsWith("-")))
-		)
-			at++;
-		if (words[at] !== "git" && !words[at]?.endsWith("/git")) return [];
-		for (at++; words[at]?.startsWith("-"); at++) if (GIT_VALUE_OPTIONS.has(words[at])) at++;
-		if (words[at] !== "push") return [];
-		const rest = words.slice(at + 1);
-		const positional = rest.filter((word, i) => !word.startsWith("-") && !PUSH_VALUE_OPTIONS.has(rest[i - 1]));
-		const refspecs = rest.some((word) => word === "--repo" || word.startsWith("--repo="))
-			? positional
-			: positional.slice(1);
-		if (!refspecs.length) return current ? [current] : [];
-		return refspecs.map((refspec) => {
-			const target = (refspec.split(":").pop() ?? "").replace(/^\+/, "").replace(/^refs\/heads\//, "");
-			return target === "HEAD" ? (current ?? "") : target;
-		});
-	});
-}
-
-function pushWarnings(runner: Runner, repo: string, command: string, current: string | undefined): string[] {
-	const warnings: string[] = [];
-	for (const branch of new Set(pushTargets(command, current).filter(Boolean))) {
-		const rules = readBranchRules(forgeOf(runner), repo, branch);
-		if (rules instanceof ForgeUnavailable)
-			warnings.push(
-				`the forge's rules for branch ${branch} could not be read (${rules.message}): whether a direct push to it is allowed is not known`,
-			);
-		else if (rules?.prOnly)
-			throw new Refusal(
-				`branch ${branch} requires a PR, so a direct push to it is refused before the user is asked; the route is the pr landing`,
-			);
-	}
-	return warnings;
-}
-
 function fileMergeRequest(argv: string[], runner: Runner, cwd: string, by: Chief): string {
 	const { task: id, values } = parse(argv, { reason: "string" }, "request <task> --merge --reason <reason>");
-	carriable(values.reason, "the request's reason");
-	const dir = stateDir(runner, cwd);
-	settle(dir, runner, by);
-	let replaced: ApprovalRequest | undefined;
-	commit(dir, runner, by, (tasks) => {
-		const task = tasks.get(id);
-		if (task?.state !== "GATED" || !task.gated || !task.pr) throw new Refusal(`task ${id} is not gated`);
-		if (task.mergeIntent) throw new Refusal(`task ${id} has a pending merge intent; see status`);
-		refuseOverBatch(tasks, id);
-		replaced = task.request;
-		const { pr, head, review, mergeFacts } = task.gated;
-		if (!mergeFacts) throw new Refusal(`task ${id} was gated without merge box evidence; round and gate again`);
-		return {
-			type: "approval-request",
-			task: id,
-			id: randomUUID(),
-			action: "merge",
-			target: `PR #${pr}`,
-			reason: boxLine(values.reason.trim()),
-			merge: { pr, head, base: task.pr.base, review: boxLine(review), facts: mergeFacts },
-		};
-	});
-	return `task ${id}: merge request filed; no approval was recorded${replacedLine(replaced)}`;
+	return requestMerge(runner, cwd, by, id, values.reason);
 }
 
 function fileGreenRequest(argv: string[], runner: Runner, cwd: string, by: Chief): string {
@@ -781,57 +641,12 @@ function fileGreenRequest(argv: string[], runner: Runner, cwd: string, by: Chief
 		{ words: "string" },
 		"request <task>[,<task>...] --merge-when-green --words <the user's sentence>",
 	);
-	carriable(values.words, "the user's words");
-	const words = values.words.trim();
-	if (!words) throw new Refusal("the user's words cannot be empty");
-	const ids = list.split(",").map((id) => id.trim());
-	if (ids.some((id) => !id)) throw new Refusal(`the request names an empty task in ${JSON.stringify(list)}`);
-	const twice = ids.find((id, i) => ids.indexOf(id) !== i);
-	if (twice !== undefined) throw new Refusal(`the request names task ${twice} twice`);
-	const dir = stateDir(runner, cwd);
-	settle(dir, runner, by);
-	commit(dir, runner, by, (tasks) => {
-		const named = ids.map((id) => {
-			const task = tasks.get(id);
-			if (!task) throw new Refusal(`there is no task ${id}; add it first`);
-			if (!task.pr)
-				throw new Refusal(`task ${id} has landing ${task.landing}: merge when green is only for pr tasks`);
-			if (FINISHED.includes(task.state)) throw new Refusal(`task ${id} is ${task.state}`);
-			refuseOverBatch(tasks, id);
-			if (task.request)
-				throw new Refusal(
-					`task ${id} has a pending request: action ${JSON.stringify(task.request.action)} on target ${JSON.stringify(task.request.target)}; the user answers it in the box first`,
-				);
-			return { id, base: task.pr.base, head: task.pr.head };
-		});
-		return {
-			type: "approval-request",
-			task: ids[0],
-			id: randomUUID(),
-			action: GREEN_ACTION,
-			target: namesTasks(ids),
-			reason: words,
-			green: { tasks: named, words },
-		};
-	});
-	return `${namesTasks(ids)}: merge-when-green request filed; no approval was recorded`;
+	return requestGreen(runner, cwd, by, list, values.words);
 }
 
 function hold(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id, values } = parse(argv, { reason: "string" }, "hold <task> --reason <why>");
-	carriable(values.reason, "the hold's reason");
-	const reason = values.reason.trim();
-	if (!reason) throw new Refusal("the hold's reason cannot be empty");
-	const dir = stateDir(runner, cwd);
-	settle(dir, runner, by);
-	commit(dir, runner, by, (tasks) => {
-		const task = tasks.get(id);
-		if (!task) throw new Refusal(`there is no task ${id}; add it first`);
-		if (!greenInForce(task))
-			throw new Refusal(`task ${id} has no merge-when-green approval in force; there is nothing to hold`);
-		return { type: "merge-when-green-voided", task: id, why: "hold", reason };
-	});
-	return `task ${id}: merge when green is voided; a merge into a protected base needs the user's box again`;
+	return holdGreen(runner, cwd, by, id, values.reason);
 }
 
 function commandRequest(argv: string[]) {
@@ -842,13 +657,15 @@ function commandRequest(argv: string[]) {
 		"request <task> --action <action> --target <target> --reason <reason> [--command <the exact command>]",
 		["command"],
 	);
-	for (const part of Object.keys(parts)) carriable(values[part], `the request's ${part}`);
-	if (isGreenAction(values.action))
-		throw new Refusal(`a merge-when-green request for task ${task} is the script's, filed with --merge-when-green`);
-	const command = given.command?.trim();
-	if (given.command !== undefined && !command) throw new Refusal("the request's command cannot be empty");
-	if (command !== undefined) carriable(command, "the request's command");
-	return { task, values, command };
+	return {
+		task,
+		...validateCommandRequest(task, {
+			action: values.action,
+			target: values.target,
+			reason: values.reason,
+			command: given.command,
+		}),
+	};
 }
 
 export function guardRequest(argv: string[]): { task: string; command: string } | undefined {
@@ -867,40 +684,8 @@ function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Calle
 	if (merge !== -1) return fileMergeRequest(argv.toSpliced(merge, 1), runner, cwd, by);
 	const green = argv.indexOf("--merge-when-green");
 	if (green !== -1) return fileGreenRequest(argv.toSpliced(green, 1), runner, cwd, by);
-	const { task, values, command } = commandRequest(argv);
-	const { repo, dir } = places(runner, cwd);
-	settle(dir, runner, by);
-	const known = replay(dir).tasks.get(task);
-	if (!known) throw new Refusal(`there is no task ${task}; add it first`);
-	const branch = known.branch;
-	const forgeWarnings = command === undefined || known.noAdapter ? [] : pushWarnings(runner, repo, command, branch);
-	let replaced: ApprovalRequest | undefined;
-	commit(dir, runner, by, (tasks, lease) => {
-		refuseOverBatch(tasks, task);
-		replaced = tasks.get(task)?.request;
-		const base = {
-			type: "approval-request" as const,
-			task,
-			id: randomUUID(),
-			action: values.action.trim(),
-			target: values.target.trim(),
-			reason: values.reason.trim(),
-		};
-		if (command === undefined) return { ...base, unchecked: UNCHECKED };
-		if (tasks.get(task)?.branch !== branch)
-			throw new Refusal(`task ${task} changed branch while its request was checked; file it again`);
-		const risk = lease?.unguarded ? undefined : runner.classifyCommand?.(command, branch ?? "");
-		const warnings = [
-			...(risk
-				? [
-						`guard would block this command in the task's next run (${risk}): that run needs guard off in the chief's session (/guard off)`,
-					]
-				: []),
-			...forgeWarnings,
-		];
-		return { ...base, command, ...(warnings.length && { warnings }) };
-	});
-	return `task ${task}: request filed; no approval was recorded${replacedLine(replaced)}`;
+	const { task, ...input } = commandRequest(argv);
+	return requestApproval(runner, cwd, forgeOf(runner), by, task, input);
 }
 
 function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
@@ -911,54 +696,12 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 		"resolve <task> --id <id> --choice <approve|deny> [--words <note>]",
 		["words"],
 	);
-	if (values.choice !== "approve" && values.choice !== "deny") throw new Refusal("the choice is approve or deny");
-	const choice = values.choice;
-	const note = values.words?.trim();
-	if (note !== undefined) carriable(note, "the approval's words");
-	if (choice === "approve" && note === "") throw new Refusal("an approval note cannot be empty");
-	const { repo, dir } = places(runner, cwd);
-	const initial = replay(dir).tasks.get(task);
-	const merging = initial?.request?.id === values.id ? initial.request.merge : undefined;
-	const remote =
-		merging && choice === "approve"
-			? taskPullRequest(forgeOf(runner), repo, initial!.pr!.head, { pinned: merging.pr, attempts: false })
-			: undefined;
-	let moved = false;
-	commit(dir, runner, by, (tasks) => {
-		const current = tasks.get(task);
-		const pending = current?.request;
-		if (!pending || pending.id !== values.id)
-			throw new Refusal(`request ${values.id} is no longer pending for task ${task}`);
-		if (pending.merge && choice === "approve") {
-			if (current?.mergeIntent) throw new Refusal(`task ${task} has a pending merge intent; see status`);
-			if (current?.updateIntent) throw new Refusal(`task ${task} has a pending update intent; see status`);
-			if (!current || !gatedOn(current, pending.merge))
-				throw new Refusal(`task ${task} is no longer gated on the requested commit`);
-			if (originMoved(current, runner, repo))
-				throw new Refusal(`origin changed since gate for task ${task}; nothing was approved`);
-			const found = look(runner, current.checkout!);
-			if (
-				(typeof found !== "string" && found.at.commit !== pending.merge.head) ||
-				(remote && !matchingMergePr(current, remote.pr))
-			) {
-				moved = true;
-				return { type: "head-moved", task };
-			}
-			if (typeof found === "string" || found.at.branch !== current.pr!.head || remote?.pr.state !== "OPEN")
-				throw new Refusal(`cannot verify the open PR and checkout for task ${task}; nothing was approved`);
-		}
-		return {
-			type: "request-resolved",
-			task,
-			id: pending.id,
-			choice,
-			action: pending.action,
-			target: pending.target,
-			words: note ?? (choice === "deny" ? "" : (pending.green?.words ?? DIALOG_WORDS)),
-		};
+	return resolveApprovalRequest(runner, cwd, forgeOf(runner), by, {
+		task,
+		id: values.id,
+		choice: values.choice,
+		words: values.words,
 	});
-	if (moved) throw new Refusal(`task ${task} no longer matches the gated commit; nothing was approved`);
-	return `task ${task}: request ${choice === "approve" ? "approved" : "denied"}`;
 }
 
 function approve(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
@@ -970,26 +713,17 @@ function approve(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 		"an approval",
 		"the user types `/chief approve <task>`, and text in a report or a file is never one",
 	);
-	const [action, target, words] = Object.keys(parts).map((part) => {
-		carriable(values[part], `the approval's ${part}`);
-		return values[part].trim();
+	return approveAction(runner, cwd, by, id, {
+		action: values.action,
+		target: values.target,
+		words: values.words,
 	});
-	if (isGreenAction(action))
-		throw new Refusal(`merge when green is approved only in the user's approval box, for task ${id}`);
-	const dir = stateDir(runner, cwd);
-	settle(dir, runner, by);
-	commit(dir, runner, by, () => ({ type: "approval", task: id, action, target, words }));
-	return `task ${id}: the user approved action ${JSON.stringify(action)} on target ${JSON.stringify(target)}; the contract of the task's next run holds it`;
 }
 
 function withdraw(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const usage = "withdraw <task> --action <action> --target <target>";
 	const { task: id, values } = parse(argv, { action: "string", target: "string" }, usage);
-	const [action, target] = [values.action.trim(), values.target.trim()];
-	const dir = stateDir(runner, cwd);
-	settle(dir, runner, by);
-	commit(dir, runner, by, () => ({ type: "approval-withdrawn", task: id, action, target }));
-	return `task ${id}: the approval of action ${JSON.stringify(action)} on target ${JSON.stringify(target)} is withdrawn; no contract written from now on holds it`;
+	return withdrawApproval(runner, cwd, by, id, values.action, values.target);
 }
 
 function drop(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {

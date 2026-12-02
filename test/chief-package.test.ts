@@ -18,6 +18,7 @@ const publishedFiles = [
 	"LICENSE",
 	"README.md",
 	"SKILL.md",
+	"approvals.ts",
 	"chief-cli.mjs",
 	"chief.ts",
 	"contract.ts",
@@ -143,6 +144,7 @@ test("pi-chief internal imports are acyclic and keep Layer 0-2 boundaries", () =
 	const layer0AndStore = new Set([...layer0, "store.ts"]);
 	const layer0And1 = new Set([...layer0AndStore, "git.ts", "contract.ts"]);
 	const layer01AndProcess = new Set([...layer0And1, "process.ts"]);
+	const layer01ProcessAndDelivery = new Set([...layer01AndProcess, "delivery.ts"]);
 	assert.deepEqual(edges.get("forge.ts"), []);
 	assert.deepEqual(edges.get("guard-protocol.ts"), []);
 	assert.deepEqual(
@@ -157,6 +159,9 @@ test("pi-chief internal imports are acyclic and keep Layer 0-2 boundaries", () =
 	assert.ok(edges.has("delivery.ts"));
 	for (const { target } of edges.get("delivery.ts") ?? [])
 		assert.ok(layer01AndProcess.has(target), `delivery.ts -> ${target}`);
+	assert.ok(edges.has("approvals.ts"));
+	for (const { target } of edges.get("approvals.ts") ?? [])
+		assert.ok(layer01ProcessAndDelivery.has(target), `approvals.ts -> ${target}`);
 });
 
 test(
