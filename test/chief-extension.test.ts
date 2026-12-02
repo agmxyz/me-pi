@@ -29,9 +29,8 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 for (const name of ["ME_PI_UNATTENDED", "ME_PI_RUN", "ME_PI_GUARD"]) delete process.env[name];
 
-const { activityRow, borderLabel, createChief, labelBorder, reconcileInChild } = await import(
-	"../packages/pi-chief/extensions/chief.ts"
-);
+const { createChief, reconcileInChild } = await import("../packages/pi-chief/extensions/chief.ts");
+const { activityRow, borderLabel, labelBorder } = await import("../packages/pi-chief/extensions/chief-ui.ts");
 const { CHIEF_CLI, main, systemRunner } = await import("../packages/pi-chief/chief.ts");
 const { default: registerGuard } = await import("../packages/pi-workers/extensions/guard.ts");
 

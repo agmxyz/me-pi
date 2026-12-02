@@ -20,6 +20,7 @@ const publishedFiles = [
 	"SKILL.md",
 	"chief-cli.mjs",
 	"chief.ts",
+	"extensions/chief-ui.ts",
 	"extensions/chief.ts",
 	"extensions/pi-stream.ts",
 	"extensions/write-fence.ts",
