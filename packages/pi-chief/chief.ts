@@ -1,6 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { constants } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -17,18 +15,16 @@ import {
 	closingBody,
 	contract,
 	fallbackDelivery,
-	isMerge,
 	mergeApproved,
 	prDelivery,
 	type Round,
 	reportBefore,
 	usableBrief,
 } from "./contract.ts";
-import { automaticCleanup, cleanupTask, gateTask, mergeTask, prStatus, readTaskCi } from "./delivery.ts";
+import { automaticCleanup, cleanupTask, gateTask, mergeTask } from "./delivery.ts";
 import { type Forge, ForgeUnavailable, githubForge, readBranchRules } from "./forge.ts";
 import {
 	alreadyAsked,
-	behindCount,
 	branchName,
 	changed,
 	checkoutChanged,
@@ -36,7 +32,6 @@ import {
 	detached,
 	fetchCut,
 	holdsMerges,
-	landedLine,
 	look,
 	onRemote,
 	places,
@@ -48,37 +43,22 @@ import {
 	withRemote,
 	worktreePrepared,
 } from "./git.ts";
-import { GUARD_OFF, ME_PI_CHIEF_GUARD_CHECK } from "./guard-protocol.ts";
-import {
-	blocked,
-	cancelRun,
-	identity,
-	processes,
-	reconcile as reconcileTasks,
-	request,
-	seenIn,
-	settle,
-	stillOpen,
-	wrap,
-} from "./process.ts";
+import { GUARD_OFF } from "./guard-protocol.ts";
+import { cancelRun, identity, processes, reconcile as reconcileTasks, request, seenIn, wrap } from "./process.ts";
+import { CHIEF_CLI, systemRunner } from "./runner.ts";
+import { answerLines, readCi, renderStatus, stateView } from "./status.ts";
 import {
 	acquire,
 	carriable,
 	comesAfter,
 	config,
-	finished,
 	free,
 	GUARD_STATES,
-	greenRequestHolder,
 	guard,
-	heldBack,
 	isDeadline,
 	isSession,
 	label,
 	leaseLabel,
-	MERGE_DEFAULTS,
-	mergedElsewhere,
-	namesTasks,
 	needsCommit,
 	nextSession,
 	noSession,
@@ -88,35 +68,23 @@ import {
 	runDirOf,
 	SOURCE_LIST,
 	unmade,
-	usableMergeApproval,
-	waitLine,
 	writePrivate,
 } from "./store.ts";
 import {
-	ANSWER_CAP,
 	type AnswerSource,
 	type Caller,
 	type Checkout,
 	type Chief,
-	type ChiefAnswer,
 	type ChiefEvent,
-	CI_FIX_CAP,
 	type CiRead,
-	FAILURE_CAP,
 	FINISHED,
-	GREEN_ACTION,
-	GREEN_ACTION_NAME,
-	type GreenVoid,
 	Held,
 	type Identity,
 	LANDINGS,
 	type Lease,
-	LIVE,
-	LIVE_CAP,
 	type Looked,
 	ownWorktree,
 	type Places,
-	type PrFields,
 	REMOTE,
 	Refusal,
 	type Result,
@@ -129,25 +97,8 @@ import {
 	type Unstamped,
 } from "./types.ts";
 
-export { runDirOf, wrap };
+export { answerLines, CHIEF_CLI, runDirOf, systemRunner, wrap };
 export type { Caller, CiRead, Result, Runner, StateView };
-
-export const CHIEF_CLI = join(import.meta.dirname, "chief-cli.mjs");
-
-const GREEN_WHY: Record<GreenVoid, string> = {
-	"asked-user": "the task waited on the user (ASKED(user))",
-	"failed-twice": "the task failed twice in a row",
-	hold: "the chief called hold",
-};
-
-function greenLine(task: Task): string {
-	const { words, voided, lapsed } = task.green!;
-	const why = voided ?? (lapsed && { why: lapsed, reason: undefined });
-	if (!why)
-		return `  merge when green: approved by the user, with no commit pinned; the user's words: ${JSON.stringify(words)}`;
-	const reason = why.reason === undefined ? "" : `: ${JSON.stringify(why.reason)}`;
-	return `  merge when green: voided, ${GREEN_WHY[why.why]}${reason}; only a new approval from the user restores it`;
-}
 
 const CALLER = "--session <id> --generation <n>";
 
@@ -746,12 +697,6 @@ function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	return gateTask(runner, cwd, forgeOf(runner), by, id, given.review);
 }
 
-function mainBehind(runner: Runner, repo: string, base: string, tip: string): string[] {
-	const behind = behindCount(runner, repo, base, tip);
-	if (behind === undefined) return [`  main checkout: ${base} behind count unknown`];
-	return behind ? [`  main checkout: ${base} is ${behind} commit${behind === 1 ? "" : "s"} behind`] : [];
-}
-
 function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id } = parse(argv, {}, "merge <task>");
 	return mergeTask(runner, cwd, forgeOf(runner), by, id);
@@ -784,300 +729,28 @@ function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	return `task ${id}: ACCEPTED at commit ${task.accepted}`;
 }
 
-const overdue = (task: Task, now: Date) =>
-	LIVE.includes(task.state) && now.getTime() - Date.parse(task.since!) > task.deadline * 60_000;
-
-const late = (task: Task) => `run ${task.run} is past its deadline of ${task.deadline} minutes; nothing was stopped`;
-
-const waitsOnUser = (task: Task) =>
-	task.state === "ASKED(user)" || (task.state === "FAILED" && task.failures >= FAILURE_CAP);
-
-const prLine = ({ base, head, issues }: PrFields) =>
-	`base ${base}, head branch ${head}, ${issues.length ? `issues ${issues.map((n) => `#${n}`).join(", ")}` : "no issues"}`;
-
 function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	if (argv.length > 1 || (argv.length === 1 && argv[0].startsWith("-") && !["--all", "--short"].includes(argv[0])))
 		throw new Refusal(
 			"status takes nothing, --all, --short or a task; usage: chief.ts status [--all | --short | <task>]",
 		);
 	const taskId = argv.length === 1 && !argv[0].startsWith("-") ? argv[0] : undefined;
-	const all = argv[0] === "--all" || taskId !== undefined;
-	const short = argv[0] === "--short";
-	const { repo, dir } = places(runner, cwd);
-	const settings = config(dir);
-	const { tasks, unexplained, stopping, open } = settle(dir, runner, by);
-	const settingsLines = [
-		...(settings.liveCap === LIVE_CAP ? [] : [`liveCap: ${settings.liveCap}`]),
-		...(settings.ciFixCap === CI_FIX_CAP ? [] : [`ciFixCap: ${settings.ciFixCap}`]),
-		...(settings.answerCap === ANSWER_CAP ? [] : [`answerCap: ${settings.answerCap}`]),
-		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
-		...(settings.titlePattern === undefined ? [] : [`titlePattern: ${settings.titlePattern.source}`]),
-		...Object.entries(MERGE_DEFAULTS).flatMap(([key, value]) => {
-			const method = settings[key as keyof typeof MERGE_DEFAULTS];
-			return method === value ? [] : [`${key}: ${method}`];
-		}),
-	];
-	if (taskId !== undefined && !tasks.has(taskId)) throw new Refusal(`there is no task ${taskId}; add it first`);
-	if (tasks.size === 0) return [...(short ? [] : settingsLines), "no tasks"].join("\n");
-	const now = runner.now();
-	const forge = forgeOf(runner);
-	const rulesCache = new Map<string, ReturnType<Forge["branchRules"]> | undefined>();
-	const behindMain = (task: Task) =>
-		!!task.mergeCommit &&
-		task.handMerge?.onTaskBase !== false &&
-		(behindCount(runner, repo, task.pr!.base, task.mergeCommit) ?? 0) > 0;
-	const listed = [...tasks.values()]
-		.filter(
-			(task) =>
-				all || !finished(task) || task.worktree === "made" || task.boxlessWords !== undefined || behindMain(task),
-		)
-		.map((task) =>
-			task.pr
-				? prStatus(dir, runner, repo, forge, by, task, rulesCache)
-				: { task, line: undefined, pr: undefined, unknown: undefined },
-		)
-		.map(({ task, line, pr, unknown }) => ({ line, unknown, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
-	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
-	if (short) return shortStatus(current, listed, unexplained, now, behindMain);
-	if (listed.length === 0)
-		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
-	return [
-		...(taskId === undefined ? settingsLines : []),
-		...listed
-			.filter(({ task }) => taskId === undefined || task.id === taskId)
-			.sort((a, b) => Number(waitsOnUser(b.task)) - Number(waitsOnUser(a.task)))
-			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
-				`${task.id}: ${stateLabel(task, now)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.unguarded ? ", unguarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
-				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
-				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
-				...(task.mergeCommit
-					? [
-							`  merge commit ${task.mergeCommit}`,
-							...(task.handMerge?.onTaskBase === false
-								? []
-								: mainBehind(runner, repo, task.pr!.base, task.mergeCommit)),
-						]
-					: []),
-				...(overdue(task, now) ? [`  ${late(task)}`] : []),
-				...(task.worktree === "made" && !worktreeGone
-					? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]
-					: []),
-				...(task.autoCleanup === "done" ? ["  automatic cleanup: worktree and local branch removed"] : []),
-				...(cleanupLine?.split("\n").map((line, i) => `  ${i === 0 ? "automatic cleanup: " : ""}${line}`) ?? []),
-				...(task.detail?.split("\n").map((line) => `  ${line}`) ?? []),
-				...(task.request && !task.request.green
-					? [
-							`  approval requested: action ${JSON.stringify(task.request.action)} on target ${JSON.stringify(task.request.target)}`,
-						]
-					: []),
-				...[greenRequestHolder(current, task.id)?.request?.green]
-					.filter((green) => green !== undefined)
-					.map(
-						(green) =>
-							`  approval requested: ${GREEN_ACTION}, with ${namesTasks(green.tasks.map((named) => named.id))}`,
-					),
-				...(task.denial
-					? [
-							`  denied: action ${JSON.stringify(task.denial.action)} on target ${JSON.stringify(task.denial.target)}`,
-						]
-					: []),
-				...(task.state === "ACCEPTED" && task.landing === "branch" ? [`  ${landedLine(runner, repo, task)}`] : []),
-				...new Set((all || !finished(task) ? task.approvals : []).map((a) => approvalLine(task, a))),
-				...(task.green && (all || !finished(task)) && task.boxlessWords === undefined ? [greenLine(task)] : []),
-				...(task.boxlessWords === undefined
-					? []
-					: [
-							`  merged without a box, on the user's ${GREEN_ACTION_NAME}; the user's words: ${JSON.stringify(task.boxlessWords)}`,
-						]),
-				...(all || !finished(task) || task.boxlessWords !== undefined
-					? answerLines(task.answers, JSON.stringify)
-					: []
-				).flatMap(({ head, asked, answered }, i) => [
-					`  chief answer ${i + 1} of ${settings.answerCap} (${head})`,
-					...(asked === undefined ? [] : [`    asked: ${asked}`]),
-					`    answered: ${answered}`,
-				]),
-				...(unexplained.has(task.id) ? [`  ${blocked(task, unexplained.get(task.id)!)}`] : []),
-				...(stopping.has(task.id) ? [`  ${stopping.get(task.id)}`] : []),
-				...(task.attached ? [`  ${attachedLine(task)}`] : []),
-				...(open.has(task.id) ? [`  ${stillOpen(open.get(task.id)!)}`] : []),
-			]),
-	].join("\n");
-}
-
-const NEEDS = ["needs the user", "needs the chief", "waiting"] as const;
-
-type Need = (typeof NEEDS)[number];
-
-const stateLabel = (task: Task, now: Date) => `${label(task)}${overdue(task, now) ? ", OVERDUE" : ""}`;
-
-function shortStatus(
-	tasks: Map<string, Task>,
-	listed: { task: Task; line?: string; unknown?: true; worktreeGone?: boolean }[],
-	unexplained: Map<string, string>,
-	now: Date,
-	behindMain: (task: Task) => boolean,
-): string {
-	const rows = listed.flatMap(({ task, line, unknown, worktreeGone }) => {
-		const step = nextStep(tasks, task, unexplained.has(task.id), now, behindMain, worktreeGone);
-		if (!step) return [];
-		const facts = [
-			stateLabel(task, now),
-			...(task.run ? [`run ${task.run}`] : []),
-			...(line === undefined || unknown || task.noAdapter ? [] : [shortPrFact(line)]),
-		].join(", ");
-		const tail = ` | next: ${step.next}`;
-		const room = SHORT_COLUMNS - `  ${task.id}: `.length - tail.length;
-		const fitted = facts.length > room ? `${facts.slice(0, Math.max(room - 1, 0))}…` : facts;
-		return [{ need: step.need, line: `  ${task.id}: ${fitted}${tail}` }];
+	return renderStatus(runner, cwd, forgeOf(runner), by, {
+		taskId,
+		all: argv[0] === "--all",
+		short: argv[0] === "--short",
 	});
-	if (rows.length === 0)
-		return `nothing to act on; status --all lists ${tasks.size} task${tasks.size === 1 ? "" : "s"}`;
-	return NEEDS.flatMap((need) => {
-		const lines = rows.filter((row) => row.need === need).map((row) => row.line);
-		return lines.length ? [`${need}:`, ...lines] : [];
-	}).join("\n");
-}
-
-const SHORT_COLUMNS = 100;
-
-const shortPrFact = (line: string) =>
-	line
-		.replace(/; mergeability (?:MERGEABLE|UNKNOWN)$/, "")
-		.replace("; mergeability ", "; ")
-		.replace(/\b([a-f0-9]{7})(?:[a-f0-9]{33}|[a-f0-9]{57})\b/g, "$1");
-
-function nextStep(
-	tasks: Map<string, Task>,
-	task: Task,
-	unexplained: boolean,
-	now: Date,
-	behindMain: (task: Task) => boolean,
-	worktreeGone?: boolean,
-): { need: Need; next: string } | undefined {
-	const { id, state } = task;
-	const step = (need: Need, next: string) => ({ need, next });
-	if (unexplained) return step("needs the chief", "reconcile");
-	if (waitsOnUser(task))
-		return step("needs the user", state === "ASKED(user)" ? `/chief answer ${id} <words>` : `/chief lift ${id}`);
-	if (task.request || greenRequestHolder(tasks, id)) return step("needs the user", "approve in the box");
-	if (overdue(task, now)) return step("needs the user", `cancel ${id}, or wait`);
-	const holding = heldBack(tasks, task);
-	if (holding.some((dependency) => dependency.state === "DROPPED" || mergedElsewhere(dependency)))
-		return step("needs the user", `ask: /chief drop ${id}, or what it waits for instead`);
-	if (finished(task)) {
-		if (task.worktree === "made" && !worktreeGone) return step("needs the user", `/chief cleanup ${id}`);
-		return behindMain(task) ? step("needs the chief", `status ${id}`) : undefined;
-	}
-	if (task.mergeIntent || task.updateIntent) return step("needs the chief", `status ${id}, then merge ${id}`);
-	if (state === "QUEUED")
-		return holding.length
-			? step("waiting", `launch ${id} after ${holding.map((other) => other.id).join(", ")}`)
-			: step("needs the chief", `launch ${id} --model <provider/id>`);
-	if (state === "ASKED(chief)") return step("needs the chief", `answer or escalate ${id}`);
-	if (state === "FAILED") return step("needs the chief", `round ${id}`);
-	if (state === "GATED") return step("needs the chief", `merge ${id}`);
-	if (state === "REPORTED")
-		return task.pr && !task.noAdapter
-			? step(waitsForCi(task) ? "waiting" : "needs the chief", `gate ${id}`)
-			: step("needs the chief", `accept ${id}`);
-	return step("waiting", `status ${id}`);
-}
-
-function approvalLine(task: Task, a: Task["approvals"][number]): string {
-	const named = `action ${JSON.stringify(a.action)} on target ${JSON.stringify(a.target)}`;
-	if (task.landing !== "pr" || task.noAdapter || !isMerge(a)) return `  approved: ${named}`;
-	if (!a.pin) return `  void: ${named}, pinned to no commit; it approves no merge, and merge will not use it`;
-	const at = `${named}, pinned to commit ${a.pin.head.slice(0, 7)}`;
-	const { pr, base, head } = a.pin;
-	const used =
-		task.state === "MERGED" ? task.gated && { pr: task.gated.pr, head: task.gated.head } : usableMergeApproval(task);
-	const usable = used?.pr === pr && used.head === head && task.pr?.base === base;
-	return usable ? `  approved: ${at}` : `  void: ${at}; it no longer approves a merge, and merge will not use it`;
-}
-
-export function answerLines(
-	answers: ChiefAnswer[],
-	quote: (text: string) => string,
-): { head: string; asked?: string; answered: string }[] {
-	return answers.map(({ run, question, words, source, model }) => ({
-		head: `run ${run}, model ${model === undefined || model === "unknown" ? "unknown" : quote(model)}, source ${source ? `${source.kind} ${quote(source.ref)}` : "not recorded"}`,
-		...(question !== undefined && { asked: quote(question) }),
-		answered: quote(words),
-	}));
 }
 
 function state(argv: string[], runner: Runner, cwd: string): string {
 	if (argv.length > 0) throw new Refusal("state takes nothing; usage: chief.ts state");
-	const { repo, worktrees, dir } = places(runner, cwd);
-	const { tasks, lease } = replay(dir);
-	const held = lease?.held ? lease : undefined;
-	const table = held && processes(runner);
-	const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
-	const here = top.code === 0 ? topOf(top) : undefined;
-	const now = runner.now();
-	const view: StateView = {
-		repo,
-		worktrees,
-		stateDir: dir,
-		notes: join(dir, "notes"),
-		...(held && {
-			lease: {
-				session: held.session,
-				generation: held.generation,
-				pid: held.holder.pid,
-				process: table ? seenIn(table, held.holder) : "unclear",
-				...(held.unguarded && { unguarded: true as const }),
-			},
-		}),
-		tasks: [...tasks.values()].map((task) => {
-			const live = LIVE.includes(task.state) || task.state === "STOPPING";
-			const holding = heldBack(tasks, task);
-			return {
-				id: task.id,
-				state: label(task),
-				run: task.run,
-				ended: task.endedRun,
-				live,
-				overdue: overdue(task, now),
-				writing: live && task.checkout === here,
-				finished: finished(task),
-				waitsOnUser: waitsOnUser(task),
-				finishedThisGeneration: finished(task) && !!held && task.finishedInGeneration === held.generation,
-				waitsForCi: waitsForCi(task) && task.updated!.to,
-				landing: task.landing,
-				...(task.branch !== undefined && { branch: task.branch }),
-				...(task.after && {
-					after: task.after.map((id) => ({ id, holds: holding.some((other) => other.id === id) })),
-				}),
-				...(task.pr && {
-					pr: {
-						base: task.pr.base,
-						head: task.pr.head,
-						...(task.prNumber !== undefined && { number: task.prNumber }),
-					},
-				}),
-				...(task.request && { request: task.request, requestOrder: task.requestOrder }),
-				...(task.answers.length && { answers: task.answers }),
-			};
-		}),
-	};
-	return JSON.stringify(view);
+	return JSON.stringify(stateView(runner, cwd));
 }
-
-const waitsForCi = (task: Task) => task.state === "REPORTED" && task.updated !== undefined;
 
 function ciRead(argv: string[], runner: Runner, cwd: string): string {
 	if (argv.length > 0) throw new Refusal("ci takes nothing; usage: chief.ts ci");
-	const { repo, dir } = places(runner, cwd);
-	const waiting = [...replay(dir).tasks.values()].filter(waitsForCi);
-	if (waiting.length === 0) return "[]";
-	const forge = forgeOf(runner);
-	return JSON.stringify(waiting.map((task) => readTaskCi(forge, repo, task)));
+	return JSON.stringify(readCi(runner, cwd, forgeOf(runner)));
 }
-
-const attachedLine = (task: Task) =>
-	`the user has session ${task.opened} open in ${task.checkout} (attach pid ${task.attached!.holder.pid}); no round starts on the task until they leave it`;
 
 function reconcile(_argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	return reconcileTasks(stateDir(runner, cwd), runner, by);
@@ -1251,132 +924,6 @@ export function main(
 		return { code: 2, out: `error: ${(error as Error).message}` };
 	}
 }
-
-export const systemRunner: Runner = {
-	classifyCommand(_command, branch) {
-		const raw = process.env[ME_PI_CHIEF_GUARD_CHECK];
-		if (!raw) return;
-		try {
-			const check: unknown = JSON.parse(raw);
-			if (
-				check &&
-				typeof check === "object" &&
-				"branch" in check &&
-				check.branch === branch &&
-				"risk" in check &&
-				typeof check.risk === "string" &&
-				check.risk
-			)
-				return check.risk;
-		} catch (error) {
-			if (!(error instanceof SyntaxError)) throw error;
-		}
-	},
-	startWrapper(dir, task, run, checkout) {
-		const log = openSync(join(runDirOf(dir, task, run), "wrapper.log"), "a", 0o600);
-		try {
-			const child = spawn(process.execPath, [CHIEF_CLI, "wrap", dir, task, String(run)], {
-				cwd: checkout,
-				detached: true,
-				stdio: ["ignore", log, log],
-			});
-			child.on("error", () => {});
-			if (!child.pid) {
-				const spawnError = spawnSync(process.execPath, ["--version"], { cwd: checkout, stdio: "ignore" }).error;
-				const cause = spawnError ? `: ${spawnError.message}` : "";
-				throw new Error(`could not start the run wrapper${cause}`);
-			}
-			child.unref();
-			return child.pid;
-		} finally {
-			closeSync(log);
-		}
-	},
-	groupExists(pgid) {
-		try {
-			process.kill(-pgid, 0);
-			return true;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "EPERM") return true;
-			if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-			throw error;
-		}
-	},
-	kill(pid, signal) {
-		try {
-			process.kill(pid, signal);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-		}
-	},
-	sleep(ms) {
-		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-	},
-	hasTerminal: () => process.stdin.isTTY === true && process.stdout.isTTY === true,
-	openSession(session, checkout) {
-		const pi = spawnSync("pi", ["--session", session], { cwd: checkout, stdio: "inherit" });
-		if (pi.error) throw new Error(`pi could not be started in ${checkout}: ${pi.error.message}`);
-		return pi.status ?? 128 + constants.signals[pi.signal!];
-	},
-	now: () => new Date(),
-	exec(cmd, args, options) {
-		const env = options?.env && { ...process.env, ...options.env };
-		if (options?.output !== undefined) {
-			const fd = openSync(options.output, "a", 0o600);
-			try {
-				const supervisor = `
-const { spawn, execFile } = require('node:child_process');
-const [command, args, timeout] = JSON.parse(process.argv[1]);
-const child = spawn(command, args, { detached: true, stdio: ['ignore', 1, 2] });
-let expired = false, ended = false, status = 1, checking = false, probe;
-const kill = () => { if (!child.pid) return; try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; } };
-const finish = code => { clearTimeout(timer); clearInterval(poll); probe?.kill('SIGKILL'); process.exit(code); };
-const timer = setTimeout(() => { expired = true; kill(); setTimeout(() => finish(124), 2000); }, timeout);
-const poll = setInterval(() => {
-  if (!ended || checking) return;
-  checking = true;
-  probe = execFile('ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' }, (error, rows) => {
-    checking = false;
-    if (error) { console.error(error.message); kill(); finish(expired ? 124 : 1); return; }
-    const live = rows.split('\\n').some(row => { const [group, state] = row.trim().split(/\\s+/); return Number(group) === child.pid && state && !state.startsWith('Z'); });
-    if (!live) finish(expired ? 124 : status);
-  });
-}, 25);
-child.on('error', error => { console.error(error.message); ended = true; });
-child.on('close', code => { ended = true; status = code ?? 1; });`;
-				const result = spawnSync(
-					process.execPath,
-					["-e", supervisor, JSON.stringify([cmd, args, options.timeout])],
-					{
-						cwd: options.cwd,
-						env,
-						stdio: ["ignore", fd, fd],
-					},
-				);
-				if (result.error) throw result.error;
-				return { code: result.status ?? 1, stdout: "", stderr: "" };
-			} finally {
-				closeSync(fd);
-			}
-		}
-		const result = spawnSync(cmd, args, {
-			cwd: options?.cwd,
-			env,
-			encoding: "utf8",
-			timeout: options?.timeout,
-			killSignal: "SIGKILL",
-		});
-		if (result.error) {
-			const errorCode = (result.error as NodeJS.ErrnoException).code;
-			return {
-				code: errorCode === "ENOENT" ? 127 : errorCode === "ETIMEDOUT" ? 124 : 1,
-				stdout: "",
-				stderr: result.error.message,
-			};
-		}
-		return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
-	},
-};
 
 export async function cli() {
 	if (process.argv[2] === "wrap") await wrap(process.argv.slice(3), systemRunner);

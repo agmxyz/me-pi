@@ -12,6 +12,8 @@ const sources = new Set(
 		"git.ts",
 		"guard-protocol.ts",
 		"process.ts",
+		"runner.ts",
+		"status.ts",
 		"store.ts",
 		"types.ts",
 	].map((file) => new URL(file, import.meta.url).href),

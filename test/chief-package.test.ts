@@ -31,6 +31,8 @@ const publishedFiles = [
 	"git.ts",
 	"guard-protocol.ts",
 	"process.ts",
+	"runner.ts",
+	"status.ts",
 	"store.ts",
 	"types.ts",
 ];
@@ -128,7 +130,7 @@ test("ts and CLI imports cannot escape the pi-chief package", () => {
 			assert.ok(target !== ".." && !target.startsWith(`..${sep}`) && !isAbsolute(target), `${file}: ${specifier}`);
 });
 
-test("pi-chief internal imports are acyclic and keep Layer 0-2 boundaries", () => {
+test("pi-chief internal imports are acyclic and keep Layer 0-3 and extension boundaries", () => {
 	const { files, edges } = packageImports();
 	const state = new Map<string, "visiting" | "done">();
 	const visit = (file: string, stack: string[]) => {
@@ -145,8 +147,26 @@ test("pi-chief internal imports are acyclic and keep Layer 0-2 boundaries", () =
 	const layer0And1 = new Set([...layer0AndStore, "git.ts", "contract.ts"]);
 	const layer01AndProcess = new Set([...layer0And1, "process.ts"]);
 	const layer01ProcessAndDelivery = new Set([...layer01AndProcess, "delivery.ts"]);
-	assert.deepEqual(edges.get("forge.ts"), []);
-	assert.deepEqual(edges.get("guard-protocol.ts"), []);
+	const layer012 = new Set([...layer01ProcessAndDelivery, "approvals.ts", "status.ts"]);
+	const layer012AndRunner = new Set([...layer012, "runner.ts"]);
+	const extensionAllowed = new Set([
+		...layer012AndRunner,
+		"chief.ts",
+		"extensions/pi-stream.ts",
+		"extensions/write-fence.ts",
+	]);
+	const expectedFiles = new Set([
+		...layer012AndRunner,
+		"chief.ts",
+		"chief-cli.mjs",
+		"extensions/pi-stream.ts",
+		"extensions/write-fence.ts",
+		"extensions/chief-ui.ts",
+		"extensions/chief.ts",
+	]);
+	assert.deepEqual([...files].sort(), [...expectedFiles].sort());
+	for (const file of ["forge.ts", "guard-protocol.ts", "extensions/pi-stream.ts", "extensions/write-fence.ts"])
+		assert.deepEqual(edges.get(file), [], file);
 	assert.deepEqual(
 		(edges.get("types.ts") ?? []).filter(({ typeOnly }) => !typeOnly),
 		[],
@@ -156,12 +176,73 @@ test("pi-chief internal imports are acyclic and keep Layer 0-2 boundaries", () =
 	for (const file of ["git.ts", "contract.ts"])
 		for (const { target } of edges.get(file) ?? []) assert.ok(layer0AndStore.has(target), `${file} -> ${target}`);
 	for (const { target } of edges.get("process.ts") ?? []) assert.ok(layer0And1.has(target), `process.ts -> ${target}`);
-	assert.ok(edges.has("delivery.ts"));
 	for (const { target } of edges.get("delivery.ts") ?? [])
 		assert.ok(layer01AndProcess.has(target), `delivery.ts -> ${target}`);
-	assert.ok(edges.has("approvals.ts"));
-	for (const { target } of edges.get("approvals.ts") ?? [])
-		assert.ok(layer01ProcessAndDelivery.has(target), `approvals.ts -> ${target}`);
+	for (const file of ["approvals.ts", "status.ts"])
+		for (const { target } of edges.get(file) ?? [])
+			assert.ok(layer01ProcessAndDelivery.has(target), `${file} -> ${target}`);
+	for (const { target } of edges.get("runner.ts") ?? []) assert.ok(layer012.has(target), `runner.ts -> ${target}`);
+	for (const { target } of edges.get("chief.ts") ?? [])
+		assert.ok(layer012AndRunner.has(target), `chief.ts -> ${target}`);
+	assert.deepEqual(
+		(edges.get("chief-cli.mjs") ?? []).map(({ target }) => target),
+		["chief.ts"],
+	);
+	for (const { target } of edges.get("extensions/chief-ui.ts") ?? [])
+		assert.ok(extensionAllowed.has(target), `extensions/chief-ui.ts -> ${target}`);
+	for (const { target } of edges.get("extensions/chief.ts") ?? [])
+		assert.ok(
+			extensionAllowed.has(target) || target === "extensions/chief-ui.ts",
+			`extensions/chief.ts -> ${target}`,
+		);
+});
+
+test("running CLI entrypoints directly with node works for state and attach with no build step", (t) => {
+	const temp = mkdtempSync(join(tmpdir(), "pi-chief-cli."));
+	t.after(() => rmSync(temp, { recursive: true, force: true }));
+	const work = join(temp, "repo");
+	const home = join(temp, "home");
+	const agent = join(temp, "agent");
+	mkdirSync(work);
+	mkdirSync(home);
+	mkdirSync(agent);
+	const env = {
+		PATH: process.env.PATH ?? "",
+		HOME: home,
+		TMPDIR: temp,
+		PI_CODING_AGENT_DIR: agent,
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_CONFIG_NOSYSTEM: "1",
+	};
+	execFileSync("git", ["init", "-q"], { cwd: work, env, encoding: "utf8" });
+	for (const entry of [join(root, "chief-cli.mjs"), join(root, "chief.ts")]) {
+		const state = spawnSync(process.execPath, [entry, "state"], {
+			cwd: work,
+			env,
+			encoding: "utf8",
+			timeout: 10_000,
+		});
+		assert.ifError(state.error);
+		assert.equal(state.status, 0, `${entry} state: ${state.stderr}`);
+		const parsed = JSON.parse(state.stdout);
+		assert.equal(
+			parsed.repo,
+			execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: work, env, encoding: "utf8" }).trim(),
+		);
+		assert.deepEqual(parsed.tasks, []);
+		const attach = spawnSync(process.execPath, [entry, "attach", "t"], {
+			cwd: work,
+			env,
+			encoding: "utf8",
+			timeout: 10_000,
+		});
+		assert.ifError(attach.error);
+		assert.equal(attach.status, 1, `${entry} attach: ${attach.stderr}`);
+		assert.match(
+			attach.stdout,
+			/^refused: attach opens the session of task t interactively, and this process has no terminal/,
+		);
+	}
 });
 
 test(
