@@ -1,0 +1,520 @@
+import { spawn } from "node:child_process";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync } from "node:fs";
+import { constants } from "node:os";
+import { join } from "node:path";
+import { commit, detached, look, NOTHING_REMOVED } from "./git.ts";
+import { GUARD_OFF, ME_PI_CHIEF_GUARD_CHECK, ME_PI_GUARD, ME_PI_UNATTENDED } from "./guard-protocol.ts";
+import {
+	acquire,
+	asked,
+	type CommandEvent,
+	free,
+	guard,
+	isCheckout,
+	label,
+	ownReport,
+	runDirOf,
+	writePrivate,
+} from "./store.ts";
+import {
+	type Checkout,
+	type Chief,
+	type ChiefEvent,
+	type FailReason,
+	Held,
+	type Identity,
+	type Landing,
+	Refusal,
+	type Runner,
+	type RunResult,
+	type Task,
+	UNFENCED,
+	type Unstamped,
+} from "./types.ts";
+
+function runResult(runDir: string, landing: Landing): { exit: number | null } & RunResult {
+	const exitText = readFileSync(join(runDir, "exit"), "utf8");
+	const exit = /^\d{1,3}\n$/.test(exitText) ? Number(exitText) : null;
+	const failed = (reason: FailReason, detail: string) => ({ exit, outcome: "failed" as const, reason, detail });
+	if (exit === null)
+		return failed("crash", `the exit evidence is not a status: ${JSON.stringify(exitText.slice(0, 200))}`);
+	const missing = ["stream.jsonl", "stderr.log"].find((name) => !existsSync(join(runDir, name)));
+	if (missing) return failed("crash", `the run's ${missing} is missing`);
+	const stream = readFileSync(join(runDir, "stream.jsonl"), "utf8");
+	if (exit !== 0) {
+		const stderr = readFileSync(join(runDir, "stderr.log"), "utf8").trim().slice(-2000);
+		const signalled = Object.values(constants.signals).includes(exit - 128);
+		const how = signalled ? `was ended by signal ${exit - 128}` : `exited with status ${exit}`;
+		const what = stream.trim() ? "" : " before it wrote any event";
+		return failed("crash", `pi ${how}${what}${stderr ? `: ${stderr}` : ""}`);
+	}
+	const events: {
+		type?: string;
+		aborted?: unknown;
+		message?: { role?: string; stopReason?: string; errorMessage?: string };
+	}[] = [];
+	for (const line of stream.split("\n")) {
+		if (!line.trim()) continue;
+		let event: unknown;
+		try {
+			event = JSON.parse(line);
+		} catch {
+			event = undefined;
+		}
+		if (typeof event !== "object" || event === null || Array.isArray(event))
+			return failed("crash", `the stream holds a line that is not an event: ${JSON.stringify(line.slice(0, 200))}`);
+		events.push(event);
+	}
+	const last = events.findLast((e) => e.type === "message_end" && e.message?.role === "assistant")?.message;
+	if (last?.stopReason === "error" || last?.stopReason === "aborted")
+		return failed("provider", `the last reply stopped with ${last.stopReason}: ${last.errorMessage ?? "no message"}`);
+	const settled = events.at(-1);
+	if (settled?.type !== "agent_settled") return failed("crash", "the stream does not end with agent_settled");
+	if (settled.aborted === true) return failed("provider", "the run settled as aborted");
+	if (settled.aborted !== false) return failed("crash", "agent_settled does not say whether the run was aborted");
+	if (!last) return failed("provider", "the stream holds no assistant message");
+	if (typeof last.stopReason !== "string") return failed("crash", "the last reply in the stream has no stop reason");
+	if (last.stopReason !== "stop")
+		return failed("provider", `the last reply stopped with ${last.stopReason}, not stop`);
+	const report = ownReport(runDir);
+	if (!report) return failed("no_report", `the run left no report file of its own at ${join(runDir, "report.md")}`);
+	const first = readFileSync(report, "utf8").split("\n", 1)[0];
+	if (first === "DONE") return { exit, outcome: "reported" };
+	if (first === "BLOCKED") return { exit, outcome: "asked" };
+	if (landing === "pr" && first === "RED") return failed("ci", "the report says CI did not reach green");
+	return failed(
+		"no_report",
+		`the report's first line is ${landing === "pr" ? "not DONE, BLOCKED or RED" : "neither DONE nor BLOCKED"}: ${JSON.stringify(first.slice(0, 200))}`,
+	);
+}
+
+function leftBy(runDir: string): Checkout | undefined {
+	let found: unknown;
+	try {
+		found = JSON.parse(readFileSync(join(runDir, "checkout.json"), "utf8"));
+	} catch {
+		return undefined;
+	}
+	return isCheckout(found) ? found : undefined;
+}
+
+function evidence(dir: string, task: Task): Unstamped<ChiefEvent> | undefined {
+	const runDir = runDirOf(dir, task.id, task.run);
+	if (task.state !== "RUNNING" || !existsSync(join(runDir, "exit"))) return undefined;
+	return {
+		type: "run-ended",
+		task: task.id,
+		run: task.run,
+		...runResult(runDir, task.landing),
+		found: leftBy(runDir),
+	};
+}
+
+function consume(dir: string, runner: Runner, id: string, run: number): boolean {
+	let appended = false;
+	commit(dir, runner, UNFENCED, (tasks) => {
+		const task = tasks.get(id);
+		const event = task?.run === run ? evidence(dir, task) : undefined;
+		appended = event !== undefined;
+		return event;
+	});
+	return appended;
+}
+
+const PS_ENV = { TZ: "UTC", LC_ALL: "C" };
+
+export function identity(runner: Runner, pid: number): Identity {
+	const out = runner.exec("ps", ["-o", "lstart=", "-p", String(pid)], { env: PS_ENV });
+	return { pid, start: out.code === 0 && out.stdout.trim() ? out.stdout.trim() : null };
+}
+
+export function processes(runner: Runner): Map<number, { pgid: number; ppid: number; start: string }> | undefined {
+	const columns = ["pid=", "pgid=", "ppid=", "stat=", "lstart="].flatMap((column) => ["-o", column]);
+	const out = runner.exec("ps", ["-A", ...columns], { env: PS_ENV });
+	if (out.code !== 0) return undefined;
+	const table = new Map<number, { pgid: number; ppid: number; start: string }>();
+	for (const line of out.stdout.split("\n")) {
+		const row = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S.*?)\s*$/.exec(line);
+		if (row && !row[4].startsWith("Z"))
+			table.set(Number(row[1]), { pgid: Number(row[2]), ppid: Number(row[3]), start: row[5] });
+	}
+	return table.size > 0 ? table : undefined;
+}
+
+type ProcessTable = NonNullable<ReturnType<typeof processes>>;
+
+export function seenIn(table: ProcessTable, process: Identity): "live" | "gone" | "unclear" {
+	const row = table.get(process.pid);
+	if (!row) return "gone";
+	if (process.start === null) return "unclear";
+	return row.start === process.start ? "live" : "gone";
+}
+
+type Owner = { is: "live" | "gone" } | { is: "unexplained"; why: string };
+
+function ownerOf(runner: Runner, task: Task): Owner {
+	const unexplained = (why: string): Owner => ({ is: "unexplained", why });
+	const table = processes(runner);
+	if (!table) return unexplained("the process table could not be read");
+	const seen = (process: Identity) => seenIn(table, process);
+	const unclear = (process: Identity, role: string) =>
+		unexplained(`process ${process.pid} may be ${role}: the start time of ${role} was not recorded`);
+	const { launcher, wrapper, pi } = task;
+	if (!wrapper) {
+		if (!launcher) return unexplained("the log names no process for it");
+		const launch = seen(launcher);
+		return launch === "unclear" ? unclear(launcher, "its launch") : { is: launch };
+	}
+	const wrapping = seen(wrapper);
+	if (wrapping === "live") return { is: "live" };
+	if (wrapping === "unclear") return unclear(wrapper, "its wrapper");
+	if (pi && seen(pi) === "unclear") return unclear(pi, "its pi");
+	const { pids, group } = runProcesses(runner, table, task, new Map());
+	if (pids.length === 0) {
+		if (!group) return { is: "gone" };
+		return unexplained(`its wrapper (pid ${wrapper.pid}) is gone and its process group still has a process`);
+	}
+	const names = pids.map((pid) => `process ${pid}`).join(", ");
+	return unexplained(
+		`its wrapper (pid ${wrapper.pid}) is gone and ${names} of the run ${pids.length > 1 ? "are" : "is"} still running`,
+	);
+}
+
+function attacherOf(runner: Runner, task: Task): Owner {
+	const { holder, group } = task.attached!;
+	const table = processes(runner);
+	if (!table) return { is: "unexplained", why: "the process table could not be read" };
+	if (seenIn(table, holder) === "live") return { is: "live" };
+	const left = [...table].filter(([, row]) => row.pgid === group).map(([pid]) => `process ${pid}`);
+	if (left.length === 0 && !runner.groupExists(group)) return { is: "gone" };
+	return {
+		is: "unexplained",
+		why: `the attach that opened it (pid ${holder.pid}) is gone, and ${left.join(", ") || "a process"} of its process group ${group} is still running: Pi may still be open`,
+	};
+}
+
+function runProcesses(runner: Runner, table: ProcessTable, task: Task, known: Map<number, string>) {
+	const wrapper = task.wrapper!;
+	const holder = table.get(wrapper.pid);
+	const ours = !holder || holder.start === wrapper.start;
+	for (const process of [wrapper, task.pi, ...(task.others ?? [])])
+		if (process && process.start !== null) known.set(process.pid, process.start);
+	for (const [pid, start] of known) if (table.get(pid)?.start !== start) known.delete(pid);
+	for (let grown = true; grown; ) {
+		grown = false;
+		const groups = new Set([...known.keys()].map((pid) => table.get(pid)!.pgid));
+		if (ours) groups.add(wrapper.pid);
+		else groups.delete(wrapper.pid);
+		for (const [pid, row] of table) {
+			if (known.has(pid) || !(groups.has(row.pgid) || known.has(row.ppid))) continue;
+			known.set(pid, row.start);
+			grown = true;
+		}
+	}
+	const pids = [...known.keys()];
+	const inGroup = (pid: number) => ours && table.get(pid)!.pgid === wrapper.pid;
+	const outside = pids.filter((pid) => !inGroup(pid)).map((pid) => ({ pid, start: known.get(pid)! }));
+	return { pids, outside, group: ours && (pids.some(inGroup) || runner.groupExists(wrapper.pid)) };
+}
+
+function leftOf(runner: Runner, task: Task, known = new Map<number, string>()) {
+	const table = processes(runner);
+	const { wrapper } = task;
+	if (!table || !wrapper) return undefined;
+	if (table.has(wrapper.pid) && wrapper.start === null) return undefined;
+	return runProcesses(runner, table, task, known);
+}
+
+function stopping(task: Task, left: ReturnType<typeof leftOf>): string {
+	if (!left) return `run ${task.run} is stopping: whether a process of it is left cannot be told`;
+	const names = left.pids.map((pid) => `process ${pid}`).join(", ") || "a process of its wrapper's group";
+	return `run ${task.run} is stopping: ${names} still running; cancel signals what is left again`;
+}
+
+function stop(
+	dir: string,
+	runner: Runner,
+	by: Chief | undefined,
+	id: string,
+	known?: Map<number, string>,
+	signal?: "SIGTERM" | "SIGKILL",
+) {
+	let left: ReturnType<typeof leftOf>;
+	let signalled = false;
+	const tasks = commit(dir, runner, by, (tasks): Unstamped<ChiefEvent> | undefined => {
+		const task = tasks.get(id)!;
+		if (task.state !== "STOPPING") return undefined;
+		left = leftOf(runner, task, known);
+		if (!left) return undefined;
+		if (left.pids.length === 0 && !left.group) return { type: "stopped", task: id };
+		const named = (p: Identity) => task.others?.some((o) => o.pid === p.pid && o.start === p.start);
+		if (!left.outside.every(named)) return { type: "cancel", task: id, others: left.outside };
+		if (!signal) return undefined;
+		if (left.group) runner.kill(-task.wrapper!.pid, signal);
+		for (const process of left.outside) runner.kill(process.pid, signal);
+		signalled = true;
+		return undefined;
+	});
+	return { tasks, task: tasks.get(id)!, left, signalled };
+}
+
+export function settle(
+	dir: string,
+	runner: Runner,
+	by: Chief | undefined,
+	only?: (task: Task, tasks: Map<string, Task>) => boolean,
+) {
+	const lines: string[] = [];
+	const unexplained = new Map<string, string>();
+	const stoppingNow = new Map<string, string>();
+	const open = new Map<string, string>();
+	let tasks = commit(dir, runner, by, () => undefined);
+	const first = tasks;
+	for (const { id, state } of [...tasks.values()].filter((task) => !only || only(task, first))) {
+		if (state === "ATTACHED") {
+			tasks = commit(dir, runner, by, (tasks) => {
+				const task = tasks.get(id)!;
+				if (task.state !== "ATTACHED") return undefined;
+				const attacher = attacherOf(runner, task);
+				if (attacher.is === "unexplained") open.set(id, attacher.why);
+				if (attacher.is !== "gone") return undefined;
+				lines.push(`task ${id}: detached; the attach that opened its session is gone`);
+				return detached(runner, task);
+			});
+			continue;
+		}
+		if (state === "STOPPING") {
+			const stopped = stop(dir, runner, by, id);
+			tasks = stopped.tasks;
+			if (stopped.task.state === "STOPPING") stoppingNow.set(id, stopping(stopped.task, stopped.left));
+			else lines.push(`task ${id}: run ${stopped.task.run} stopped`);
+			continue;
+		}
+		if (state !== "LAUNCHING" && state !== "RUNNING") continue;
+		tasks = commit(dir, runner, by, (tasks): Unstamped<ChiefEvent> | undefined => {
+			const task = tasks.get(id)!;
+			if (task.state !== "LAUNCHING" && task.state !== "RUNNING") return undefined;
+			const ended = () => {
+				const event = evidence(dir, task);
+				if (event) lines.push(`task ${id}: run ${task.run} ended`);
+				return event;
+			};
+			const event = ended();
+			if (event) return event;
+			const owner = ownerOf(runner, task);
+			if (owner.is === "unexplained") unexplained.set(id, owner.why);
+			if (owner.is !== "gone") return undefined;
+			const late = ended();
+			if (late) return late;
+			if (task.state === "RUNNING") {
+				lines.push(`task ${id}: run ${task.run} lost`);
+				const detail = "the run's wrapper and pi are gone, and the run left no exit evidence";
+				return {
+					type: "run-ended",
+					task: id,
+					run: task.run,
+					exit: null,
+					outcome: "failed",
+					reason: "lost",
+					detail,
+				};
+			}
+			lines.push(`task ${id}: run ${task.run} never started`);
+			const detail = task.wrapper
+				? `the run's wrapper (pid ${task.wrapper.pid}) is gone and never confirmed that pi started`
+				: `the launch (pid ${task.launcher!.pid}) is gone and recorded no wrapper`;
+			return { type: "launch-failed", task: id, run: task.run, detail };
+		});
+	}
+	return { tasks, lines, unexplained, stopping: stoppingNow, open };
+}
+
+export const stillOpen = (why: string) =>
+	`the session cannot be told to be closed: ${why}; the task stays ATTACHED until it can`;
+
+export const blocked = (task: Task, why: string) =>
+	`run ${task.run} is unexplained: ${why}; round, attach, cleanup and signalling wait until reconcile explains it`;
+
+export function reconcile(dir: string, runner: Runner, by: Chief): string {
+	const { tasks, lines, unexplained, stopping, open } = settle(dir, runner, by);
+	for (const [id, why] of unexplained) lines.push(`task ${id}: ${blocked(tasks.get(id)!, why)}`);
+	for (const [id, what] of stopping) lines.push(`task ${id}: ${what}`);
+	for (const [id, why] of open) lines.push(`task ${id}: ${stillOpen(why)}`);
+	return lines.join("\n") || "nothing to reconcile";
+}
+
+const STOP_WAIT_MS = 5_000;
+const STOP_POLL_MS = 100;
+const SIGNAL_LOOKS = 5;
+
+export function cancelRun(dir: string, runner: Runner, by: Chief, id: string): string {
+	const { run } = request(dir, runner, by, id, "cancel");
+	const known = new Map<number, string>();
+	commit(dir, runner, by, (tasks) => {
+		const task = tasks.get(id)!;
+		if (task.run !== run) throw new Refusal(`task ${id} has gone on from run ${run} to run ${task.run}; see status`);
+		if (task.state === "RUNNING") {
+			if (evidence(dir, task)) throw new Refusal(`run ${task.run} of task ${id} has ended; see status`);
+			const owner = ownerOf(runner, task);
+			if (owner.is === "unexplained")
+				throw new Refusal(`task ${id} is RUNNING: cancel is not allowed; ${blocked(task, owner.why)}`);
+			if (owner.is === "gone") throw new Refusal(`run ${task.run} of task ${id} has no process left; see status`);
+		}
+		const left = leftOf(runner, task, known);
+		if (!left) throw new Refusal(`the processes of task ${id} cannot be told; nothing was signalled`);
+		return { type: "cancel", task: id, ...(left.outside.length > 0 ? { others: left.outside } : {}) };
+	});
+	let last = stop(dir, runner, by, id, known);
+	for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+		if (last.task.state !== "STOPPING") break;
+		for (let looks = 0; looks < SIGNAL_LOOKS; looks++) {
+			last = stop(dir, runner, by, id, known, signal);
+			if (last.signalled || last.task.state !== "STOPPING") break;
+		}
+		for (const until = runner.now().getTime() + STOP_WAIT_MS; ; runner.sleep(STOP_POLL_MS)) {
+			last = stop(dir, runner, by, id, known);
+			if (last.task.state !== "STOPPING" || runner.now().getTime() >= until) break;
+		}
+	}
+	if (last.task.state !== "STOPPING") return `task ${id}: ${label(last.task)}`;
+	throw new Error(`task ${id} is still STOPPING after SIGTERM and SIGKILL: ${stopping(last.task, last.left)}`);
+}
+
+export function request(
+	dir: string,
+	runner: Runner,
+	by: Chief | undefined,
+	id: string,
+	command: CommandEvent | "cap-lifted" | "cleanup",
+	only?: Parameters<typeof settle>[3],
+): Task {
+	const { tasks, unexplained } = settle(dir, runner, by, only);
+	const task = tasks.get(id);
+	if (!task) throw new Refusal(`there is no task ${id}; add it first`);
+	guard(task, command);
+	const why = unexplained.get(id);
+	if (why) throw new Refusal(`task ${id} is ${label(task)}: ${asked(command)} is not allowed; ${blocked(task, why)}`);
+	return task;
+}
+
+export function lockCleanup(dir: string, runner: Runner, tasks: Map<string, Task>, task: Task): () => void {
+	free(tasks, task, task.checkout);
+	const releases: (() => void)[] = [];
+	const release = () => {
+		for (const unlock of releases.reverse()) unlock();
+	};
+	try {
+		for (const occupant of tasks.values()) {
+			if (occupant.checkout !== task.checkout) continue;
+			const { id, run, wrapper } = occupant;
+			const taskDir = join(dir, "tasks", id);
+			mkdirSync(taskDir, { recursive: true, mode: 0o700 });
+			try {
+				releases.push(acquire(join(taskDir, "run.lock"), 0));
+			} catch (error) {
+				if (!(error instanceof Held)) throw error;
+				throw new Refusal(`a process holds the run lock of task ${id}, as a run of it does; ${NOTHING_REMOVED}`);
+			}
+			if (!wrapper) continue;
+			const left = leftOf(runner, occupant);
+			if (!left)
+				throw new Refusal(
+					`whether a process of run ${run} of task ${id} is left cannot be told; ${NOTHING_REMOVED}`,
+				);
+			if (left.pids.length > 0 || left.group)
+				throw new Refusal(
+					`run ${run} of task ${id} is over, and ${left.pids.map((pid) => `process ${pid}`).join(", ") || "a process of its wrapper's group"} of it is still running; ${NOTHING_REMOVED}`,
+				);
+		}
+		return release;
+	} catch (error) {
+		release();
+		throw error;
+	}
+}
+
+function runEnv(unguarded: boolean): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = { ...process.env, [ME_PI_UNATTENDED]: "1" };
+	delete env[ME_PI_CHIEF_GUARD_CHECK];
+	if (unguarded) env[ME_PI_GUARD] = GUARD_OFF;
+	else delete env[ME_PI_GUARD];
+	return env;
+}
+
+async function startPi(
+	taskDir: string,
+	runDir: string,
+	task: { session: string; model: string; checkout: string; unguarded: boolean },
+) {
+	const prompt = readFileSync(join(taskDir, "contract.md"), "utf8");
+	const files: number[] = [];
+	const env = runEnv(task.unguarded);
+	try {
+		files.push(openSync(join(runDir, "stream.jsonl"), "w", 0o600));
+		files.push(openSync(join(runDir, "stderr.log"), "w", 0o600));
+		const pi = spawn("pi", ["-p", "--mode", "json", "--session-id", task.session, "--model", task.model, prompt], {
+			cwd: task.checkout,
+			env,
+			stdio: ["ignore", files[0], files[1]],
+		});
+		const exit = new Promise<number>((resolve) => {
+			pi.once("close", (code, signal) => resolve(code ?? 128 + constants.signals[signal!]));
+		});
+		await new Promise<void>((resolve, reject) => {
+			pi.once("error", reject);
+			pi.once("spawn", resolve);
+		});
+		return { pi, exit };
+	} finally {
+		for (const file of files) closeSync(file);
+	}
+}
+
+export async function wrap(argv: string[], runner: Runner): Promise<void> {
+	const [dir, id, runArg] = argv;
+	const run = Number(runArg);
+	const taskDir = join(dir, "tasks", id);
+	const runDir = runDirOf(dir, id, run);
+	const release = acquire(join(taskDir, "run.lock"), 0);
+	try {
+		const wrapper = identity(runner, process.pid);
+		const task = commit(dir, runner, UNFENCED, (tasks) => {
+			const task = tasks.get(id);
+			if (task?.state !== "LAUNCHING" || task.run !== run || !task.session || !task.model || !task.checkout)
+				throw new Error(`task ${id} is not launching run ${run}; nothing started`);
+			const known = task.wrapper?.pid === wrapper.pid && task.wrapper.start === wrapper.start;
+			return known ? undefined : { type: "wrapper-started", task: id, run, wrapper };
+		}).get(id)!;
+		const { session, model, checkout, unguarded } = task as Required<Task>;
+		let started: Awaited<ReturnType<typeof startPi>>;
+		try {
+			for (const name of ["report.md", "exit", "checkout.json"])
+				if (lstatSync(join(runDir, name), { throwIfNoEntry: false }))
+					throw new Error(`${join(runDir, name)} exists before the run started`);
+			started = await startPi(taskDir, runDir, { session, model, checkout, unguarded });
+		} catch (error) {
+			const detail = (error as Error).message;
+			commit(dir, runner, UNFENCED, () => ({ type: "launch-failed", task: id, run, detail }));
+			throw error;
+		}
+		const { pi, exit } = started;
+		try {
+			const identities = { wrapper, pi: identity(runner, pi.pid!) };
+			commit(dir, runner, UNFENCED, () => ({ type: "run-started", task: id, run, ...identities }));
+		} catch (error) {
+			pi.kill("SIGKILL");
+			await exit;
+			throw error;
+		}
+		const status = await exit;
+		const report = ownReport(runDir);
+		if (report) chmodSync(report, 0o600);
+		const now = look(runner, checkout);
+		if (typeof now !== "string") writePrivate(join(runDir, "checkout.json"), JSON.stringify(now.at));
+		writePrivate(join(runDir, "exit.tmp"), `${status}\n`);
+		renameSync(join(runDir, "exit.tmp"), join(runDir, "exit"));
+		consume(dir, runner, id, run);
+	} finally {
+		release();
+	}
+}

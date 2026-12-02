@@ -28,6 +28,7 @@ const publishedFiles = [
 	"forge.ts",
 	"git.ts",
 	"guard-protocol.ts",
+	"process.ts",
 	"store.ts",
 	"types.ts",
 ];
@@ -125,7 +126,7 @@ test("ts and CLI imports cannot escape the pi-chief package", () => {
 			assert.ok(target !== ".." && !target.startsWith(`..${sep}`) && !isAbsolute(target), `${file}: ${specifier}`);
 });
 
-test("pi-chief internal imports are acyclic and keep Layer 0-1 boundaries", () => {
+test("pi-chief internal imports are acyclic and keep Layer 0-2 boundaries", () => {
 	const { files, edges } = packageImports();
 	const state = new Map<string, "visiting" | "done">();
 	const visit = (file: string, stack: string[]) => {
@@ -139,6 +140,7 @@ test("pi-chief internal imports are acyclic and keep Layer 0-1 boundaries", () =
 	for (const file of files) visit(file, []);
 	const layer0 = new Set(["types.ts", "forge.ts", "guard-protocol.ts"]);
 	const layer0AndStore = new Set([...layer0, "store.ts"]);
+	const layer0And1 = new Set([...layer0AndStore, "git.ts", "contract.ts"]);
 	assert.deepEqual(edges.get("forge.ts"), []);
 	assert.deepEqual(edges.get("guard-protocol.ts"), []);
 	assert.deepEqual(
@@ -149,6 +151,7 @@ test("pi-chief internal imports are acyclic and keep Layer 0-1 boundaries", () =
 	for (const { target } of edges.get("store.ts") ?? []) assert.ok(layer0.has(target), `store.ts -> ${target}`);
 	for (const file of ["git.ts", "contract.ts"])
 		for (const { target } of edges.get(file) ?? []) assert.ok(layer0AndStore.has(target), `${file} -> ${target}`);
+	for (const { target } of edges.get("process.ts") ?? []) assert.ok(layer0And1.has(target), `process.ts -> ${target}`);
 });
 
 test(

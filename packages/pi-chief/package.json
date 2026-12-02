@@ -35,6 +35,7 @@
     "forge.ts",
     "git.ts",
     "guard-protocol.ts",
+    "process.ts",
     "store.ts",
     "types.ts",
     "extensions/chief-ui.ts",
