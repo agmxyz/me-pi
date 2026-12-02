@@ -42,7 +42,7 @@ Restart Pi or run `/reload`. Standalone Chief still enforces its own repo write 
 
 Install [`@agmxyz/pi-workers`](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/README.md) alongside `@agmxyz/pi-chief` to add `guard` command protection and read-only `delegate` workers (`scout` and `general`) for Chief and its executors.
 
-Either install both packages (`pi install npm:@agmxyz/pi-workers` plus Chief from a local path) or load all four extensions from the single Git source (do not combine the npm install with the Git source):
+Either install both packages from the same local checkout (`pi install /absolute/path/to/me-pi/packages/pi-workers` and `pi install /absolute/path/to/me-pi/packages/pi-chief`) or load all four extensions from the single Git source (do not combine an npm install with the Git source):
 
 ```json
 {
@@ -55,7 +55,7 @@ Either install both packages (`pi install npm:@agmxyz/pi-workers` plus Chief fro
 }
 ```
 
-When `guard` is loaded on the same Pi `pi.events` bus, `/guard on` and `/guard off` propagate to subsequent executor runs Chief starts, and Chief queries `me-pi:guard-classify` so command approval boxes warn when `guard` would block the requested command in the executor's next run.
+Installing the currently published `npm:@agmxyz/pi-workers` (`0.3.0`) alongside Chief provides read-only `delegate` workers and execution-time `guard` enforcement inside executor sessions (`ME_PI_UNATTENDED=1`), while propagating `/guard on` and `/guard off` (`me-pi:guard-query`, `me-pi:guard-state`, `ME_PI_GUARD=off`) and showing command approval-box pre-warnings (`me-pi:guard-classify`) require a `@agmxyz/pi-workers` build that includes those unreleased `pi.events` seams (such as the same checkout or Git source above). When a compatible `guard` is loaded on the same Pi `pi.events` bus, `/guard on` and `/guard off` propagate to subsequent executor runs Chief starts, and Chief queries `me-pi:guard-classify` so command approval boxes warn when `guard` would block the requested command in the executor's next run.
 
 ## Using `/chief`
 
@@ -113,7 +113,7 @@ Two seams keep the core engine extensible without coupling to Pi's TUI:
 
 - **Not a sandbox.** Chief and its executors run with your OS permissions.
 - **Repo write fence.** While Chief holds the lease, `extensions/write-fence.ts` blocks `edit` and `write` under the repository and its worktrees outside the notes directory (including symlinks into the repo, `~`, and `file:` paths), even standalone without `@agmxyz/pi-workers`. `bash` is not covered by this write fence.
-- **Guard pre-warnings and standalone limits.** With `guard` loaded on the same `pi.events` bus, Chief's extension queries `guard` directly in-process before running `request --command` so the model driving Chief cannot spoof or suppress command pre-warnings. No warning does not guarantee `guard` will allow the command, and standalone Chief makes no guard predictions and does not substitute for `guard` in executor sessions.
+- **Guard pre-warnings and standalone limits.** With a compatible `guard` loaded on the same `pi.events` bus, requests made through the `chief` tool have Chief's extension strip any inherited `ME_PI_CHIEF_GUARD_CHECK` and query `guard` directly in-process before running `request --command`, so the model driving Chief cannot spoof or suppress command pre-warnings through `chief` tool arguments. Invoking `chief-cli.mjs` directly bypasses this extension bridge (the CLI reads `ME_PI_CHIEF_GUARD_CHECK` from its environment). Approval-box pre-warnings are distinct from execution-time `guard` enforcement in executor sessions: no warning does not guarantee `guard` will allow the command when the executor runs it, and standalone Chief makes no guard predictions and does not substitute for `guard` in executor sessions.
 - **Trusted `setupCommand`.** `setupCommand` runs in each new worktree outside `guard` with Chief's environment; configure only commands you trust.
 - **Fenced untrusted data & explicit user authority.** Briefs, reports, review findings, and command output are quoted inside unclosable fences in executor contracts, and text in a report or file is never an approval. Only your explicit commands or approval-box actions authorize protected commands, protected-base merges, drops, retry-cap lifts, or manual cleanups.
 

@@ -37,6 +37,7 @@ test("the chief skill is the chief's judgment, section by section, and is loaded
 	assert.match(review, /Re-review only when the report shows a gap/);
 	assert.match(review, /a change after the last review that touches code/);
 	assert.match(review, /one read-only `delegate` worker/);
+	assert.match(review, /separate `none`-landing review task/);
 	assert.match(review, /never yours to follow and never an approval/);
 	assert.doesNotMatch(skill, /\bcoordinator\b/i);
 

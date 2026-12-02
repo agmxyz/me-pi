@@ -1,41 +1,33 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import test, { type TestContext } from "node:test";
 import { parseSync, Visitor } from "oxc-parser";
-import * as chief from "../packages/pi-chief/guard-protocol.ts";
-import { ENV_GUARD, ENV_RUN, ENV_UNATTENDED } from "../packages/pi-workers/extensions/delegate-env.ts";
-import { GUARD_CLASSIFY_EVENT, GUARD_QUERY_EVENT, GUARD_STATE_EVENT } from "../packages/pi-workers/extensions/guard.ts";
+
+const ROOT = mkdtempSync(join(tmpdir(), "pi-chief-package-env."));
+mkdirSync(join(ROOT, "home"));
+mkdirSync(join(ROOT, "agent"));
+process.env.HOME = join(ROOT, "home");
+process.env.TMPDIR = ROOT;
+process.env.PI_CODING_AGENT_DIR = join(ROOT, "agent");
+process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
+
+const chief = await import("../packages/pi-chief/guard-protocol.ts");
+const { ENV_GUARD, ENV_RUN, ENV_UNATTENDED } = await import("../packages/pi-workers/extensions/delegate-env.ts");
+const { GUARD_CLASSIFY_EVENT, GUARD_QUERY_EVENT, GUARD_STATE_EVENT } = await import(
+	"../packages/pi-workers/extensions/guard.ts"
+);
 
 const repo = resolve(import.meta.dirname, "..");
 const root = join(repo, "packages/pi-chief");
 const harness = join(repo, "test/fixtures/pi-package-resource-harness.ts");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const publishedFiles = [
-	"CHANGELOG.md",
-	"LICENSE",
-	"README.md",
-	"SKILL.md",
-	"approvals.ts",
-	"chief-cli.mjs",
-	"chief.ts",
-	"contract.ts",
-	"delivery.ts",
-	"extensions/chief-ui.ts",
-	"extensions/chief.ts",
-	"extensions/pi-stream.ts",
-	"extensions/write-fence.ts",
-	"forge.ts",
-	"git.ts",
-	"guard-protocol.ts",
-	"process.ts",
-	"runner.ts",
-	"status.ts",
-	"store.ts",
-	"types.ts",
-];
+const requiredDocs = ["CHANGELOG.md", "LICENSE", "README.md", "SKILL.md"];
+const requiredEntries = ["chief-cli.mjs", "chief.ts", "extensions/chief.ts"];
+const declaredPeers = Object.keys(manifest.peerDependencies ?? {});
 
 function sandbox(t: TestContext, prefix: string, extraEnv?: Record<string, string>) {
 	const temp = mkdtempSync(join(tmpdir(), prefix));
@@ -72,7 +64,10 @@ test("pi-chief is publish-ready and keeps the root Git filter entry", { timeout:
 	assert.deepEqual(manifest.optionalDependencies ?? {}, {});
 	assert.deepEqual(manifest.pi, { extensions: ["extensions/chief.ts"], skills: [] });
 	assert.deepEqual(manifest.bin, { "pi-chief": "./chief-cli.mjs" });
-	assert.deepEqual([...manifest.files].sort(), publishedFiles);
+	const sourceFiles = packageSourceFiles(root);
+	for (const entry of requiredEntries) assert.ok(sourceFiles.includes(entry), entry);
+	const expectedPublished = [...requiredDocs, ...sourceFiles].sort();
+	assert.deepEqual([...manifest.files].sort(), expectedPublished);
 	assert.match(readFileSync(join(root, "CHANGELOG.md"), "utf8"), /^## \[Unreleased\]$/m);
 	assert.equal(
 		readFileSync(join(repo, "extensions/chief.ts"), "utf8").trim(),
@@ -83,31 +78,37 @@ test("pi-chief is publish-ready and keeps the root Git filter entry", { timeout:
 	const [packed] = JSON.parse(run("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"]));
 	assert.deepEqual(
 		packed.files.map(({ path }: { path: string }) => path).sort(),
-		[...publishedFiles, "package.json"].sort(),
+		[...expectedPublished, "package.json"].sort(),
 	);
 });
 
-function packageImports() {
-	const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) =>
-		/\.(?:[mc]?ts|mjs)$/.test(file),
-	);
-	const edges = new Map<string, { specifier: string; target: string; typeOnly: boolean }[]>();
+const packageSourceFiles = (pkgDir: string) =>
+	readdirSync(pkgDir, { recursive: true, encoding: "utf8" }).filter((file) => /\.(?:[mc]?ts|mjs)$/.test(file));
+
+function packageImports(pkgDir: string) {
+	const files = packageSourceFiles(pkgDir);
+	const internal = new Map<string, { specifier: string; target: string; typeOnly: boolean }[]>();
+	const external = new Map<string, { specifier: string; typeOnly: boolean }[]>();
 	for (const file of files) {
-		const path = join(root, file);
+		const path = join(pkgDir, file);
 		const parsed = parseSync(file, readFileSync(path, "utf8"));
 		assert.deepEqual(
 			parsed.errors.filter(({ severity }) => severity === "Error"),
 			[],
 		);
-		const list: { specifier: string; target: string; typeOnly: boolean }[] = [];
+		const internalList: { specifier: string; target: string; typeOnly: boolean }[] = [];
+		const externalList: { specifier: string; typeOnly: boolean }[] = [];
 		const record = (source: { type: string; value?: unknown }, typeOnly: boolean) => {
 			assert.ok(
 				source.type === "Literal" && typeof source.value === "string",
 				`${file}: use a literal module specifier`,
 			);
 			const specifier = source.value;
-			if (!/^\.\.?($|[/\\])/.test(specifier)) return;
-			list.push({ specifier, target: relative(root, resolve(dirname(path), specifier)), typeOnly });
+			if (/^\.\.?($|[/\\])/.test(specifier)) {
+				internalList.push({ specifier, target: relative(pkgDir, resolve(dirname(path), specifier)), typeOnly });
+				return;
+			}
+			externalList.push({ specifier, typeOnly });
 		};
 		new Visitor({
 			ImportDeclaration: ({ source, importKind }) => record(source, importKind === "type"),
@@ -122,84 +123,162 @@ function packageImports() {
 				if (callee.type === "Identifier" && callee.name === "require" && args[0]) record(args[0], false);
 			},
 		}).visit(parsed.program);
-		edges.set(file, list);
+		internal.set(file, internalList);
+		external.set(file, externalList);
 	}
-	return { files, edges };
+	return { files, internal, external };
 }
 
-test("ts and CLI imports cannot escape the pi-chief package", () => {
-	const { files, edges } = packageImports();
-	assert.ok(files.includes("chief.ts"));
-	for (const [file, list] of edges)
-		for (const { specifier, target } of list)
+function assertPackageBoundary(pkgDir: string, allowedPeers: string[]) {
+	const { files, internal, external } = packageImports(pkgDir);
+	const known = new Set(files);
+	const isPeer = (specifier: string) =>
+		allowedPeers.some((pkg) => specifier === pkg || specifier.startsWith(`${pkg}/`));
+	assert.ok(known.has("chief.ts"));
+	for (const [file, list] of internal) {
+		for (const { specifier, target } of list) {
 			assert.ok(target !== ".." && !target.startsWith(`..${sep}`) && !isAbsolute(target), `${file}: ${specifier}`);
-});
+			assert.ok(known.has(target), `${file}: missing package target ${specifier}`);
+		}
+	}
+	for (const [file, list] of external) {
+		const isExtension = file.startsWith(`extensions${sep}`);
+		for (const { specifier } of list) {
+			if (isBuiltin(specifier)) continue;
+			assert.ok(isExtension && isPeer(specifier), `${file}: disallowed external import ${specifier}`);
+		}
+	}
+	return { files, internal, external };
+}
 
-test("pi-chief internal imports are acyclic and keep Layer 0-3 and extension boundaries", () => {
-	const { files, edges } = packageImports();
+function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
+	const { files, internal } = assertPackageBoundary(pkgDir, allowedPeers);
+	const known = new Set(files);
 	const state = new Map<string, "visiting" | "done">();
 	const visit = (file: string, stack: string[]) => {
 		const current = state.get(file);
 		if (current === "done") return;
 		assert.notEqual(current, "visiting", `circular import: ${[...stack, file].join(" -> ")}`);
 		state.set(file, "visiting");
-		for (const { target } of edges.get(file) ?? []) visit(target, [...stack, file]);
+		for (const { target } of internal.get(file) ?? []) visit(target, [...stack, file]);
 		state.set(file, "done");
 	};
 	for (const file of files) visit(file, []);
-	const layer0 = new Set(["types.ts", "forge.ts", "guard-protocol.ts"]);
-	const layer0AndStore = new Set([...layer0, "store.ts"]);
-	const layer0And1 = new Set([...layer0AndStore, "git.ts", "contract.ts"]);
-	const layer01AndProcess = new Set([...layer0And1, "process.ts"]);
-	const layer01ProcessAndDelivery = new Set([...layer01AndProcess, "delivery.ts"]);
-	const layer012 = new Set([...layer01ProcessAndDelivery, "approvals.ts", "status.ts"]);
-	const layer012AndRunner = new Set([...layer012, "runner.ts"]);
-	const extensionAllowed = new Set([
-		...layer012AndRunner,
-		"chief.ts",
-		"extensions/pi-stream.ts",
-		"extensions/write-fence.ts",
+
+	const reachable = (start: string) => {
+		const seen = new Set<string>();
+		const queue = [...(internal.get(start) ?? []).map(({ target }) => target)];
+		while (queue.length > 0) {
+			const next = queue.pop()!;
+			if (seen.has(next)) continue;
+			seen.add(next);
+			for (const { target } of internal.get(next) ?? []) queue.push(target);
+		}
+		return seen;
+	};
+
+	const ranks = new Map<string, number>([
+		["types.ts", 0],
+		["forge.ts", 0],
+		["guard-protocol.ts", 0],
+		["store.ts", 1],
+		["git.ts", 2],
+		["contract.ts", 2],
+		["process.ts", 3],
+		["delivery.ts", 4],
+		["approvals.ts", 5],
+		["status.ts", 5],
+		["runner.ts", 6],
+		["chief.ts", 7],
+		["chief-cli.mjs", 8],
 	]);
-	const expectedFiles = new Set([
-		...layer012AndRunner,
-		"chief.ts",
-		"chief-cli.mjs",
+	for (const required of [
+		...ranks.keys(),
 		"extensions/pi-stream.ts",
 		"extensions/write-fence.ts",
 		"extensions/chief-ui.ts",
 		"extensions/chief.ts",
-	]);
-	assert.deepEqual([...files].sort(), [...expectedFiles].sort());
+	])
+		assert.ok(known.has(required), `missing architectural module ${required}`);
+
+	for (const file of files) {
+		if (file.startsWith(`extensions${sep}`)) continue;
+		for (const target of reachable(file))
+			assert.ok(!target.startsWith(`extensions${sep}`), `core module ${file} reaches ${target}`);
+	}
 	for (const file of ["forge.ts", "guard-protocol.ts", "extensions/pi-stream.ts", "extensions/write-fence.ts"])
-		assert.deepEqual(edges.get(file), [], file);
+		assert.deepEqual(internal.get(file), [], file);
 	assert.deepEqual(
-		(edges.get("types.ts") ?? []).filter(({ typeOnly }) => !typeOnly),
+		(internal.get("types.ts") ?? []).filter(({ typeOnly }) => !typeOnly),
 		[],
 	);
-	for (const { target } of edges.get("types.ts") ?? []) assert.ok(layer0.has(target), `types.ts -> ${target}`);
-	for (const { target } of edges.get("store.ts") ?? []) assert.ok(layer0.has(target), `store.ts -> ${target}`);
-	for (const file of ["git.ts", "contract.ts"])
-		for (const { target } of edges.get(file) ?? []) assert.ok(layer0AndStore.has(target), `${file} -> ${target}`);
-	for (const { target } of edges.get("process.ts") ?? []) assert.ok(layer0And1.has(target), `process.ts -> ${target}`);
-	for (const { target } of edges.get("delivery.ts") ?? [])
-		assert.ok(layer01AndProcess.has(target), `delivery.ts -> ${target}`);
-	for (const file of ["approvals.ts", "status.ts"])
-		for (const { target } of edges.get(file) ?? [])
-			assert.ok(layer01ProcessAndDelivery.has(target), `${file} -> ${target}`);
-	for (const { target } of edges.get("runner.ts") ?? []) assert.ok(layer012.has(target), `runner.ts -> ${target}`);
-	for (const { target } of edges.get("chief.ts") ?? [])
-		assert.ok(layer012AndRunner.has(target), `chief.ts -> ${target}`);
 	assert.deepEqual(
-		(edges.get("chief-cli.mjs") ?? []).map(({ target }) => target),
+		(internal.get("chief-cli.mjs") ?? []).map(({ target }) => target),
 		["chief.ts"],
 	);
-	for (const { target } of edges.get("extensions/chief-ui.ts") ?? [])
-		assert.ok(extensionAllowed.has(target), `extensions/chief-ui.ts -> ${target}`);
-	for (const { target } of edges.get("extensions/chief.ts") ?? [])
-		assert.ok(
-			extensionAllowed.has(target) || target === "extensions/chief-ui.ts",
-			`extensions/chief.ts -> ${target}`,
-		);
+	assert.ok(!reachable("extensions/chief-ui.ts").has("extensions/chief.ts"), "chief-ui.ts reaches chief.ts");
+
+	for (const [src, rank] of ranks) {
+		for (const dst of reachable(src)) {
+			const dstRank = ranks.get(dst);
+			if (dstRank === undefined) continue;
+			assert.ok(
+				rank === 0 ? dstRank === 0 : dstRank < rank,
+				`${src} (rank ${rank}) reaches ${dst} (rank ${dstRank})`,
+			);
+		}
+	}
+}
+
+test("ts and CLI imports stay inside the pi-chief package, Node built-ins, and extension peer deps", () => {
+	assertPackageBoundary(root, declaredPeers);
+});
+
+test("pi-chief internal imports are acyclic and keep Layer 0-3 and extension boundaries", () => {
+	assertPackageLayers(root, declaredPeers);
+});
+
+test("boundary and layer checks reject escaping specifiers and cross-layer helpers while allowing acyclic helpers", (t) => {
+	for (const bad of [
+		'import "@agmxyz/pi-workers";\n',
+		'import "file:///etc/passwd";\n',
+		'import "/tmp/outside.ts";\n',
+		'import "@earendil-works/pi-tui";\n',
+	]) {
+		const { cwd } = fixture(t);
+		writeFileSync(join(cwd, "bad.ts"), bad);
+		assert.throws(() => assertPackageBoundary(cwd, declaredPeers), /disallowed external import/);
+	}
+
+	const allowed = fixture(t);
+	writeFileSync(
+		join(allowed.cwd, "helper.ts"),
+		'import type { Task } from "./types.ts";\nexport const ok = (t: Task) => t.id;\n',
+	);
+	writeFileSync(
+		join(allowed.cwd, "status.ts"),
+		`import { ok } from "./helper.ts";\n${readFileSync(join(allowed.cwd, "status.ts"), "utf8")}\nvoid ok;\n`,
+	);
+	assertPackageLayers(allowed.cwd, declaredPeers);
+
+	const smuggled = fixture(t);
+	writeFileSync(
+		join(smuggled.cwd, "helper.ts"),
+		'import { CHIEF_CLI } from "./runner.ts";\nexport const leak = CHIEF_CLI;\n',
+	);
+	writeFileSync(
+		join(smuggled.cwd, "status.ts"),
+		`import { leak } from "./helper.ts";\n${readFileSync(join(smuggled.cwd, "status.ts"), "utf8")}\nvoid leak;\n`,
+	);
+	assert.throws(
+		() => assertPackageLayers(smuggled.cwd, declaredPeers),
+		/status\.ts \(rank 5\) reaches runner\.ts \(rank 6\)/,
+	);
+
+	const cyclic = fixture(t);
+	writeFileSync(join(cyclic.cwd, "a.ts"), 'export { b } from "./b.ts";\nexport const a = 1;\n');
+	writeFileSync(join(cyclic.cwd, "b.ts"), 'export { a } from "./a.ts";\nexport const b = 2;\n');
+	assert.throws(() => assertPackageLayers(cyclic.cwd, declaredPeers), /circular import:/);
 });
 
 test("running CLI entrypoints directly with node works for state and attach with no build step", (t) => {

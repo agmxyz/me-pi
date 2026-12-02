@@ -11,40 +11,35 @@ import {
 	validateCommandRequest,
 	withdrawApproval,
 } from "./approvals.ts";
-import {
-	closingBody,
-	contract,
-	fallbackDelivery,
-	mergeApproved,
-	prDelivery,
-	type Round,
-	reportBefore,
-	usableBrief,
-} from "./contract.ts";
 import { automaticCleanup, cleanupTask, gateTask, mergeTask } from "./delivery.ts";
 import { type Forge, ForgeUnavailable, githubForge, readBranchRules } from "./forge.ts";
 import {
-	alreadyAsked,
 	branchName,
 	changed,
 	checkoutChanged,
-	commitEvent as commit,
+	commitEvent,
 	detached,
 	fetchCut,
-	holdsMerges,
 	look,
 	onRemote,
 	places,
-	prepareWorktree,
 	remoteDefault,
 	remoteGit,
 	stateDir,
 	topOf,
 	withRemote,
-	worktreePrepared,
 } from "./git.ts";
 import { GUARD_OFF } from "./guard-protocol.ts";
-import { cancelRun, identity, processes, reconcile as reconcileTasks, request, seenIn, wrap } from "./process.ts";
+import {
+	cancelRun,
+	identity,
+	processes,
+	reconcile as reconcileTasks,
+	request,
+	seenIn,
+	startRun,
+	wrap,
+} from "./process.ts";
 import { systemRunner } from "./runner.ts";
 import { readCi, renderStatus, type StatusView, stateView } from "./status.ts";
 import {
@@ -60,26 +55,20 @@ import {
 	label,
 	leaseLabel,
 	needsCommit,
-	nextSession,
 	noSession,
 	ordered,
 	replay,
-	room,
 	runDirOf,
 	SOURCE_LIST,
-	unmade,
 	writePrivate,
 } from "./store.ts";
 import {
 	type AnswerSource,
 	type Caller,
-	type Checkout,
 	type Chief,
-	type ChiefEvent,
 	type CiRead,
 	FINISHED,
 	Held,
-	type Identity,
 	LANDINGS,
 	type Lease,
 	type Looked,
@@ -94,7 +83,6 @@ import {
 	type Task,
 	UNBORN,
 	UNFENCED,
-	type Unstamped,
 } from "./types.ts";
 
 export { runDirOf, systemRunner, wrap };
@@ -133,7 +121,7 @@ function claim(argv: string[], runner: Runner, cwd: string, caller: Caller, sess
 		);
 	let generation = 0;
 	let over: Lease | undefined;
-	commit(at.dir, runner, UNFENCED, (_tasks, lease) => {
+	commitEvent(at.dir, runner, UNFENCED, (_tasks, lease) => {
 		if (given.takeover !== undefined && !(lease?.held && lease.generation === Number(given.takeover)))
 			throw new Refusal(
 				`the takeover was confirmed for generation ${given.takeover} of the chief lease, which is no longer held: ${leaseLabel(lease)}`,
@@ -159,7 +147,7 @@ function claim(argv: string[], runner: Runner, cwd: string, caller: Caller, sess
 function release(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	if (argv.length > 0)
 		throw new Refusal("release takes nothing; usage: chief.ts --session <id> --generation <n> release");
-	commit(stateDir(runner, cwd), runner, by, () => ({ type: "lease-released", ...by }));
+	commitEvent(stateDir(runner, cwd), runner, by, () => ({ type: "lease-released", ...by }));
 	return "chief lease: free";
 }
 
@@ -171,7 +159,7 @@ function guardState(argv: string[], runner: Runner, cwd: string, caller: Caller,
 		"the guard state of the chief's session",
 		"it is read from guard in that session: the user types `/guard on` or `/guard off` there",
 	);
-	commit(stateDir(runner, cwd), runner, by, (_tasks, lease) =>
+	commitEvent(stateDir(runner, cwd), runner, by, (_tasks, lease) =>
 		lease!.unguarded === (want === GUARD_OFF) ? undefined : { type: "lease-guard", ...by, guard: want },
 	);
 	return want === GUARD_OFF
@@ -252,7 +240,7 @@ function base(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	if (argv.length !== 1 || argv[0].startsWith("-")) throw new Refusal("usage: chief.ts base <name>");
 	const [name] = argv;
 	const { repo, dir } = places(runner, cwd);
-	commit(dir, runner, by, () => undefined);
+	commitEvent(dir, runner, by, () => undefined);
 	branchName(runner, repo, name, "");
 	withRemote(runner, repo);
 	const from = remoteDefault(runner, repo);
@@ -295,7 +283,7 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 	if (!existsSync(values.brief)) throw new Refusal(`there is no brief at ${values.brief}`);
 	const brief = readFileSync(values.brief, "utf8");
 	const dir = stateDir(runner, cwd);
-	commit(dir, runner, by, (tasks) => {
+	commitEvent(dir, runner, by, (tasks) => {
 		if (!tasks.has(task)) {
 			comesAfter(tasks, task, after);
 			mkdirSync(join(dir, "tasks", task), { recursive: true, mode: 0o700 });
@@ -315,96 +303,6 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 
 const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.exec.bind(runner), REMOTE);
 
-function start(
-	{ repo, dir }: Pick<Places, "repo" | "dir">,
-	runner: Runner,
-	by: Chief,
-	id: string,
-	type: "launch" | "round" | "answer",
-	reserve: (run: {
-		task: Task;
-		tasks: Map<string, Task>;
-		session: string;
-		launcher: Identity;
-		brief: string;
-		found?: Checkout;
-	}) => Unstamped<ChiefEvent>,
-): string {
-	const launcher = identity(runner, process.pid);
-	let brief = "";
-	let afterReport = false;
-	let lost: Round["lost"];
-	let moved: string | undefined;
-	const task = commit(dir, runner, by, (tasks, lease) => {
-		brief = usableBrief(dir, id);
-		const before = tasks.get(id)!;
-		guard(before, type);
-		if (type === "launch") ordered(tasks, before);
-		room(tasks, before, before.checkout, config(dir).liveCap);
-		let now: Looked | undefined;
-		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
-			free(tasks, before, before.checkout);
-			now = look(runner, before.checkout!);
-			moved = changed(before, now);
-		}
-		if (before.broken) lost = { ended: before.broken };
-		afterReport = type === "round" && before.state === "REPORTED";
-		const found = now === undefined || typeof now === "string" ? undefined : now.at;
-		const event = reserve({ task: before, tasks, session: nextSession(before), launcher, brief, found });
-		if (event.type === "launch") holdsMerges(runner, repo, tasks, before, event.as.commit);
-		if (moved === undefined) return lease?.unguarded ? { ...event, guard: GUARD_OFF } : event;
-		if (alreadyAsked(before.finding, before.detail, moved, found)) return undefined;
-		return checkoutChanged(id, moved, now!);
-	}).get(id)!;
-	if (moved !== undefined) throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}`);
-	let pid: number | undefined;
-	try {
-		const { ciFixCap: cap, contractNotes } = config(dir);
-		const defaultBranch = () => remoteDefault(runner, repo);
-		const delivery =
-			task.pr && !task.noAdapter
-				? prDelivery(
-						task,
-						forgeOf(runner).deliveryCommands(repo, REMOTE, task.pr.base, task.pr.head),
-						cap,
-						defaultBranch,
-					)
-				: undefined;
-		const closing = task.noAdapter ? closingBody(task.pr!, defaultBranch) : [];
-		if (unmade(task)) prepareWorktree(dir, runner, repo, by, task);
-		commit(dir, runner, by, (tasks) => {
-			const now = tasks.get(id)!;
-			if (now.state !== "LAUNCHING" || now.run !== task.run)
-				throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
-			const taskDir = join(dir, "tasks", id);
-			const runDir = runDirOf(dir, id, task.run);
-			mkdirSync(runDir, { recursive: true, mode: 0o700 });
-			const scratch = join(taskDir, "scratch");
-			mkdirSync(scratch, { recursive: true, mode: 0o700 });
-			if (lost) lost.report = reportBefore(dir, id, task.run);
-			const round = task.run > 1 ? { brought: task.brought, lost } : undefined;
-			const prepared = worktreePrepared(dir, id);
-			const merging = now.noAdapter && afterReport ? mergeApproved(now) : undefined;
-			const lines = now.noAdapter ? fallbackDelivery(now, closing, cap, merging) : delivery;
-			writePrivate(
-				join(taskDir, "contract.md"),
-				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, contractNotes, round, merging),
-			);
-			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
-			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };
-		});
-	} catch (error) {
-		const detail = (error as Error).message;
-		commit(dir, runner, UNFENCED, (tasks) => {
-			const now = tasks.get(id)!;
-			if (now.state !== "LAUNCHING" || now.run !== task.run || pid !== undefined) return undefined;
-			return { type: "launch-failed", task: id, run: task.run, detail };
-		});
-		throw error;
-	}
-	return `task ${id}: LAUNCHING run ${task.run}${task.unguarded ? ", unguarded" : ""} (wrapper pid ${pid})`;
-}
-
 function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id, values } = parse(argv, { model: "string" }, "launch <task> --model <provider/id>");
 	const at = places(runner, cwd);
@@ -421,7 +319,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		checkInPlace(runner, here, checkedBranch);
 	}
 	const cut = requested.pr && fetchCut(runner, at.repo, requested.pr);
-	return start(at, runner, by, id, "launch", ({ task, tasks, session, launcher }) => {
+	return startRun(at, runner, forgeOf(runner), by, id, "launch", ({ task, tasks, session, launcher }) => {
 		const now = look(runner, here);
 		if (typeof now === "string") throw new Refusal(`checkout ${here} cannot be read: ${now}`);
 		if (task.landing === "in-place" && now.at.branch !== checkedBranch)
@@ -469,7 +367,7 @@ function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 		if (!message.trim()) throw new Refusal(`the message at ${given.message} says nothing`);
 		carriable(message, `the message at ${given.message}`);
 	}
-	return start(at, runner, by, id, "round", ({ task, session, launcher }) => {
+	return startRun(at, runner, forgeOf(runner), by, id, "round", ({ task, session, launcher }) => {
 		if ((task.state === "REPORTED" || task.state === "GATED") && message === undefined)
 			throw new Refusal(
 				`task ${id} is ${task.state}: a round on it needs --message <file> saying what the run is to do`,
@@ -497,7 +395,7 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 		);
 		const text = words.trim();
 		carriable(text, "the user's answer");
-		return start(at, runner, by, id, "answer", ({ session, launcher, found }) => ({
+		return startRun(at, runner, forgeOf(runner), by, id, "answer", ({ session, launcher, found }) => ({
 			type: "answer",
 			task: id,
 			session,
@@ -521,7 +419,7 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 			? `${process.env.PI_PROVIDER}/${process.env.PI_MODEL}`
 			: "unknown";
 	const cap = config(at.dir).answerCap;
-	return start(at, runner, by, id, "answer", ({ task, session, launcher }) => {
+	return startRun(at, runner, forgeOf(runner), by, id, "answer", ({ task, session, launcher }) => {
 		const count = task.answers.length;
 		if (task.state === "ASKED(chief)" && count >= cap)
 			throw new Refusal(
@@ -565,7 +463,7 @@ function escalate(argv: string[], runner: Runner, cwd: string, _caller: Caller, 
 	const { task: id } = parse(argv, {}, "escalate <task>");
 	const dir = stateDir(runner, cwd);
 	request(dir, runner, by, id, "escalate");
-	commit(dir, runner, by, () => ({ type: "escalate", task: id }));
+	commitEvent(dir, runner, by, () => ({ type: "escalate", task: id }));
 	return `task ${id}: ASKED(user)`;
 }
 
@@ -670,7 +568,7 @@ function drop(argv: string[], runner: Runner, cwd: string, caller: Caller, by: C
 	const { dir, repo } = places(runner, cwd);
 	request(dir, runner, by, id, "drop");
 	userOnly(caller, "a drop", "the user types `/chief drop <task>`");
-	const task = commit(dir, runner, by, () => ({ type: "drop", task: id })).get(id)!;
+	const task = commitEvent(dir, runner, by, () => ({ type: "drop", task: id })).get(id)!;
 	automaticCleanup(dir, runner, repo, by, task);
 	return `task ${id}: DROPPED`;
 }
@@ -680,7 +578,7 @@ function lift(argv: string[], runner: Runner, cwd: string, caller: Caller, by: C
 	const dir = stateDir(runner, cwd);
 	request(dir, runner, by, id, "cap-lifted");
 	userOnly(caller, "lifting the retry cap", "the user types `/chief lift <task>`");
-	commit(dir, runner, by, () => ({ type: "cap-lifted", task: id }));
+	commitEvent(dir, runner, by, () => ({ type: "cap-lifted", task: id }));
 	return `task ${id}: the retry cap is lifted; a round may start`;
 }
 
@@ -709,7 +607,7 @@ function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	const dir = stateDir(runner, cwd);
 	request(dir, runner, by, id, "accept");
 	let moved: string | undefined;
-	const task = commit(dir, runner, by, (tasks) => {
+	const task = commitEvent(dir, runner, by, (tasks) => {
 		const task = tasks.get(id)!;
 		guard(task, "accept");
 		free(tasks, task, task.checkout);
@@ -793,7 +691,7 @@ function attach(argv: string[], runner: Runner, cwd: string): string {
 		throw new Refusal(`a process holds the run lock of task ${id}, as a run of it or another attach does`);
 	}
 	try {
-		const task = commit(dir, runner, UNFENCED, (tasks) => {
+		const task = commitEvent(dir, runner, UNFENCED, (tasks) => {
 			const task = tasks.get(id)!;
 			guard(task, "attach");
 			if (task.opened === undefined) throw new Refusal(noSession(task));
@@ -814,7 +712,7 @@ function attach(argv: string[], runner: Runner, cwd: string): string {
 			failure = error;
 		}
 		let recorded = false;
-		const after = commit(dir, runner, UNFENCED, (tasks) => {
+		const after = commitEvent(dir, runner, UNFENCED, (tasks) => {
 			const current = tasks.get(id)!;
 			const mine = current.attached?.holder.pid === holder.pid && current.attached.holder.start === holder.start;
 			recorded = current.state === "ATTACHED" && mine;

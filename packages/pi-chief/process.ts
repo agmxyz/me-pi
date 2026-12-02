@@ -2,18 +2,46 @@ import { spawn } from "node:child_process";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
-import { commitEvent, detached, look, NOTHING_REMOVED } from "./git.ts";
+import {
+	closingBody,
+	contract,
+	fallbackDelivery,
+	mergeApproved,
+	prDelivery,
+	type Round,
+	reportBefore,
+	usableBrief,
+} from "./contract.ts";
+import type { Forge } from "./forge.ts";
+import {
+	alreadyAsked,
+	changed,
+	checkoutChanged,
+	commitEvent,
+	detached,
+	holdsMerges,
+	look,
+	NOTHING_REMOVED,
+	prepareWorktree,
+	remoteDefault,
+	worktreePrepared,
+} from "./git.ts";
 import { GUARD_OFF, ME_PI_CHIEF_GUARD_CHECK, ME_PI_GUARD, ME_PI_UNATTENDED } from "./guard-protocol.ts";
 import {
 	acquire,
 	asked,
 	type CommandEvent,
+	config,
 	free,
 	guard,
 	isCheckout,
 	label,
+	nextSession,
+	ordered,
 	ownReport,
+	room,
 	runDirOf,
+	unmade,
 	writePrivate,
 } from "./store.ts";
 import {
@@ -24,6 +52,9 @@ import {
 	Held,
 	type Identity,
 	type Landing,
+	type Looked,
+	type Places,
+	REMOTE,
 	Refusal,
 	type Runner,
 	type RunResult,
@@ -468,6 +499,92 @@ async function startPi(
 	} finally {
 		for (const file of files) closeSync(file);
 	}
+}
+
+export function startRun(
+	{ repo, dir }: Pick<Places, "repo" | "dir">,
+	runner: Runner,
+	forge: Forge,
+	by: Chief,
+	id: string,
+	type: "launch" | "round" | "answer",
+	reserve: (run: {
+		task: Task;
+		tasks: Map<string, Task>;
+		session: string;
+		launcher: Identity;
+		brief: string;
+		found?: Checkout;
+	}) => Unstamped<ChiefEvent>,
+): string {
+	const launcher = identity(runner, process.pid);
+	let brief = "";
+	let afterReport = false;
+	let lost: Round["lost"];
+	let moved: string | undefined;
+	const task = commitEvent(dir, runner, by, (tasks, lease) => {
+		brief = usableBrief(dir, id);
+		const before = tasks.get(id)!;
+		guard(before, type);
+		if (type === "launch") ordered(tasks, before);
+		room(tasks, before, before.checkout, config(dir).liveCap);
+		let now: Looked | undefined;
+		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
+			free(tasks, before, before.checkout);
+			now = look(runner, before.checkout!);
+			moved = changed(before, now);
+		}
+		if (before.broken) lost = { ended: before.broken };
+		afterReport = type === "round" && before.state === "REPORTED";
+		const found = now === undefined || typeof now === "string" ? undefined : now.at;
+		const event = reserve({ task: before, tasks, session: nextSession(before), launcher, brief, found });
+		if (event.type === "launch") holdsMerges(runner, repo, tasks, before, event.as.commit);
+		if (moved === undefined) return lease?.unguarded ? { ...event, guard: GUARD_OFF } : event;
+		if (alreadyAsked(before.finding, before.detail, moved, found)) return undefined;
+		return checkoutChanged(id, moved, now!);
+	}).get(id)!;
+	if (moved !== undefined) throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}`);
+	let pid: number | undefined;
+	try {
+		const { ciFixCap: cap, contractNotes } = config(dir);
+		const defaultBranch = () => remoteDefault(runner, repo);
+		const delivery =
+			task.pr && !task.noAdapter
+				? prDelivery(task, forge.deliveryCommands(repo, REMOTE, task.pr.base, task.pr.head), cap, defaultBranch)
+				: undefined;
+		const closing = task.noAdapter ? closingBody(task.pr!, defaultBranch) : [];
+		if (unmade(task)) prepareWorktree(dir, runner, repo, by, task);
+		commitEvent(dir, runner, by, (tasks) => {
+			const now = tasks.get(id)!;
+			if (now.state !== "LAUNCHING" || now.run !== task.run)
+				throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
+			const taskDir = join(dir, "tasks", id);
+			const runDir = runDirOf(dir, id, task.run);
+			mkdirSync(runDir, { recursive: true, mode: 0o700 });
+			const scratch = join(taskDir, "scratch");
+			mkdirSync(scratch, { recursive: true, mode: 0o700 });
+			if (lost) lost.report = reportBefore(dir, id, task.run);
+			const round = task.run > 1 ? { brought: task.brought, lost } : undefined;
+			const prepared = worktreePrepared(dir, id);
+			const merging = now.noAdapter && afterReport ? mergeApproved(now) : undefined;
+			const lines = now.noAdapter ? fallbackDelivery(now, closing, cap, merging) : delivery;
+			writePrivate(
+				join(taskDir, "contract.md"),
+				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, contractNotes, round, merging),
+			);
+			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
+			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };
+		});
+	} catch (error) {
+		const detail = (error as Error).message;
+		commitEvent(dir, runner, UNFENCED, (tasks) => {
+			const now = tasks.get(id)!;
+			if (now.state !== "LAUNCHING" || now.run !== task.run || pid !== undefined) return undefined;
+			return { type: "launch-failed", task: id, run: task.run, detail };
+		});
+		throw error;
+	}
+	return `task ${id}: LAUNCHING run ${task.run}${task.unguarded ? ", unguarded" : ""} (wrapper pid ${pid})`;
 }
 
 export async function wrap(argv: string[], runner: Runner): Promise<void> {
