@@ -26,7 +26,7 @@ Chief runs plain headless `pi` executors with zero runtime dependencies and no `
 pi install /absolute/path/to/me-pi/packages/pi-chief
 ```
 
-Or load only Chief from the repository's Git source in `~/.pi/agent/settings.json` (the root `extensions/chief.ts` re-export keeps existing Git package filters working):
+Or load only Chief from the repository's Git source in `~/.pi/agent/settings.json` (root `extensions/chief.ts` remains as a compatibility re-export until existing Git-install filters naming it migrate to `@agmxyz/pi-chief`):
 
 ```json
 {
@@ -96,39 +96,24 @@ To inspect or continue an idle executor's session interactively, run the `node �
 
 `@agmxyz/pi-chief` has zero external runtime dependencies, zero imports escaping the package root, and no build step (`chief-cli.mjs` strips erasable TypeScript natively on Node ≥22.19). Modules form a strict acyclic dependency graph with one owning module per invariant:
 
-- **Layer 0 (foundations, zero internal runtime imports)**:
-  - `types.ts` — domain types, state labels, constants, and refusal errors.
-  - `guard-protocol.ts` — `pi.events` and environment wire-protocol constants shared by contract with `@agmxyz/pi-workers`.
-  - `forge.ts` — `Forge` seam interface and `githubForge` adapter (`gh` / GitHub).
-  - `extensions/pi-stream.ts` — package-local headless Pi JSON-stream tail reader and sanitizer.
-  - `extensions/write-fence.ts` — package-local repo/worktree write-target path fence.
-- **Layer 1 (core domain owners)**:
-  - `store.ts` — SQLite OS locking, event log mending, strict replay, state folding, and `config.json` loading.
-  - `git.ts` — porcelain v2 + content-hash checkout inspection, worktree creation/removal, and remote/branch queries.
-  - `contract.ts` — brief validation and fenced executor contract builder.
-- **Layer 2 (workflow engines)**:
-  - `process.ts` — `ps` process-table inspection, wrapper/attacher ownership, stop/reconcile, detached wrapper, and headless `pi` launcher.
-  - `delivery.ts` — PR gate verification, per-base merge-turn serialization, PR merge/update, and lossless automatic cleanup.
-  - `approvals.ts` — approval request lifecycle, push-target validation, and merge-when-green batches.
-  - `status.ts` — human status output, `--short` summary, `StateView`, `CiRead`, and `answerLines`.
-- **Layer 3 (composition & CLI)**:
-  - `runner.ts` — concrete `Runner` seam implementation (`exec` with supervised timeouts, wrapper launch, interactive `attach`, env-backed `classifyCommand`).
-  - `chief.ts` — CLI dispatch and stable programmatic API (`main`, `wrap`, `runDirOf`, `systemRunner`, `answerLines`, `StateView`, `CiRead`, `Runner`, `Result`, `Caller`).
-  - `chief-cli.mjs` — executable CLI entrypoint (`bin.pi-chief`).
-- **Extension layer**:
-  - `extensions/chief-ui.ts` — pure TUI rendering (activity rows, tally, editor badge, approval dialog).
-  - `extensions/chief.ts` — Pi extension lifecycle (`/chief` command, `chief` tool, periodic wake/CI loop, write-fence `tool_call` hook, `pi.events` guard bridge).
+- **Core engine (Layers 0–3, zero Pi TUI or extension imports)**:
+  - **Layer 0 (foundations)**: domain types and refusal errors (`types.ts`), `pi.events`/env wire constants (`guard-protocol.ts`), and the `Forge` seam with its GitHub adapter (`forge.ts`).
+  - **Layer 1 (domain owners)**: SQLite OS locking, strict event-log replay/folding, and `config.json` (`store.ts`); checkout inspection and worktrees (`git.ts`); brief validation and fenced executor contracts (`contract.ts`).
+  - **Layer 2 (workflow engines)**: process ownership, stop/reconcile, and headless `pi` launch (`process.ts`); PR gate checks, per-base merge turns, and lossless cleanup (`delivery.ts`); approval requests and merge-when-green batches (`approvals.ts`); status rendering and read-only views (`status.ts`).
+  - **Layer 3 (composition & CLI)**: concrete `Runner` implementation (`runner.ts`), CLI dispatch and programmatic entrypoints (`chief.ts`), and the zero-build executable (`chief-cli.mjs`).
+- **Extension layer (`extensions/`)**:
+  - Pi extension lifecycle (`/chief`, `chief` tool, periodic wake/CI loop, write-fence `tool_call` hook, `pi.events` guard bridge in `extensions/chief.ts`), pure TUI rendering (`extensions/chief-ui.ts`), and extension-local helpers (`extensions/pi-stream.ts`, `extensions/write-fence.ts`).
 
-Two seams keep the core engine extensible without touching TUI internals:
+Two seams keep the core engine extensible without coupling to Pi's TUI:
 
-- **`Forge` (`forge.ts`)** isolates forge-specific branch rules, PR lookup, CI checks, branch updates, and merges, so adding another forge means implementing one adapter.
-- **`Runner` (`types.ts`, `runner.ts`)** isolates process execution, clock, terminal I/O, and optional `classifyCommand`, and core Layers 0–3 import nothing from Pi's extension or TUI packages so headless or CI drivers can invoke the engine directly.
+- **`Forge` (`forge.ts`)** isolates forge-specific branch rules, PR lookup, CI checks, branch updates, and merges, so adding another forge requires one adapter.
+- **`Runner` (`types.ts`, `runner.ts`)** isolates process execution, clock, terminal I/O, and optional `classifyCommand`, so headless or CI drivers can invoke the delivery engine directly.
 
 ## Safety
 
 - **Not a sandbox.** Chief and its executors run with your OS permissions.
 - **Repo write fence.** While Chief holds the lease, `extensions/write-fence.ts` blocks `edit` and `write` under the repository and its worktrees outside the notes directory (including symlinks into the repo, `~`, and `file:` paths), even standalone without `@agmxyz/pi-workers`. `bash` is not covered by this write fence.
-- **Guard pre-warnings and standalone limits.** With `guard` loaded on the same `pi.events` bus, Chief's extension strips any inherited `ME_PI_CHIEF_GUARD_CHECK`, queries `me-pi:guard-classify`, and forwards `{ branch, risk }` to the CLI subprocess only when `guard` reports a risk; `Runner.classifyCommand` verifies the branch still matches before displaying the warning, so the model driving Chief cannot spoof or suppress it. No warning does not guarantee `guard` will allow the command. Standalone Chief does not make guard predictions or substitute for `guard` in executor sessions.
+- **Guard pre-warnings and standalone limits.** With `guard` loaded on the same `pi.events` bus, Chief's extension queries `guard` directly in-process before running `request --command` so the model driving Chief cannot spoof or suppress command pre-warnings. No warning does not guarantee `guard` will allow the command, and standalone Chief makes no guard predictions and does not substitute for `guard` in executor sessions.
 - **Trusted `setupCommand`.** `setupCommand` runs in each new worktree outside `guard` with Chief's environment; configure only commands you trust.
 - **Fenced untrusted data & explicit user authority.** Briefs, reports, review findings, and command output are quoted inside unclosable fences in executor contracts, and text in a report or file is never an approval. Only your explicit commands or approval-box actions authorize protected commands, protected-base merges, drops, retry-cap lifts, or manual cleanups.
 
