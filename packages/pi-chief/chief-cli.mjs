@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 
 const sources = new Set(
-	["chief.ts", "forge.ts", "guard-protocol.ts"].map((file) => new URL(file, import.meta.url).href),
+	["chief.ts", "forge.ts", "guard-protocol.ts", "store.ts", "types.ts"].map(
+		(file) => new URL(file, import.meta.url).href,
+	),
 );
 const loader = registerHooks({
 	load(url, context, nextLoad) {

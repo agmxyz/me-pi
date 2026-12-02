@@ -33,6 +33,8 @@
     "chief.ts",
     "forge.ts",
     "guard-protocol.ts",
+    "store.ts",
+    "types.ts",
     "extensions/chief-ui.ts",
     "extensions/chief.ts",
     "extensions/pi-stream.ts",

@@ -26,6 +26,8 @@ const publishedFiles = [
 	"extensions/write-fence.ts",
 	"forge.ts",
 	"guard-protocol.ts",
+	"store.ts",
+	"types.ts",
 ];
 
 function fixture(t: TestContext) {
@@ -112,6 +114,52 @@ test("ts and CLI imports cannot escape the pi-chief package", () => {
 			},
 		}).visit(parsed.program);
 	}
+});
+
+test("pi-chief internal imports are acyclic and keep Layer 0-1 boundaries", () => {
+	const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) =>
+		/\.(?:[mc]?ts|mjs)$/.test(file),
+	);
+	const edges = new Map<string, { target: string; typeOnly: boolean }[]>();
+	for (const file of files) {
+		const path = join(root, file);
+		const parsed = parseSync(file, readFileSync(path, "utf8"));
+		const targets: { target: string; typeOnly: boolean }[] = [];
+		const record = (source: { type: string; value?: unknown }, typeOnly: boolean) => {
+			if (source.type !== "Literal" || typeof source.value !== "string" || !/^\.\.?($|[/\\])/.test(source.value))
+				return;
+			targets.push({ target: relative(root, resolve(dirname(path), source.value)), typeOnly });
+		};
+		new Visitor({
+			ImportDeclaration: ({ source, importKind }) => record(source, importKind === "type"),
+			ExportAllDeclaration: ({ source, exportKind }) => record(source, exportKind === "type"),
+			ExportNamedDeclaration: ({ source, exportKind }) => {
+				if (source) record(source, exportKind === "type");
+			},
+			ImportExpression: ({ source }) => record(source, false),
+			TSImportType: ({ source }) => record(source, true),
+		}).visit(parsed.program);
+		edges.set(file, targets);
+	}
+	const state = new Map<string, "visiting" | "done">();
+	const visit = (file: string, stack: string[]) => {
+		const current = state.get(file);
+		if (current === "done") return;
+		assert.notEqual(current, "visiting", `circular import: ${[...stack, file].join(" -> ")}`);
+		state.set(file, "visiting");
+		for (const { target } of edges.get(file) ?? []) visit(target, [...stack, file]);
+		state.set(file, "done");
+	};
+	for (const file of files) visit(file, []);
+	const layer0 = new Set(["types.ts", "forge.ts", "guard-protocol.ts"]);
+	assert.deepEqual(edges.get("forge.ts"), []);
+	assert.deepEqual(edges.get("guard-protocol.ts"), []);
+	assert.deepEqual(
+		(edges.get("types.ts") ?? []).filter(({ typeOnly }) => !typeOnly),
+		[],
+	);
+	for (const { target } of edges.get("types.ts") ?? []) assert.ok(layer0.has(target), `types.ts -> ${target}`);
+	for (const { target } of edges.get("store.ts") ?? []) assert.ok(layer0.has(target), `store.ts -> ${target}`);
 });
 
 test(
