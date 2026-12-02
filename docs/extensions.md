@@ -80,9 +80,3 @@ One-line rows for tool calls while tool output is collapsed, with no background 
 Source: [`extensions/hide-thinking-label.ts`](../extensions/hide-thinking-label.ts) · filter entry: `"extensions/hide-thinking-label.ts"`
 
 Removes the `Thinking...` label, and the blank lines around it, that Pi shows for a hidden thinking block.
-
-## `chief`
-
-Source: [`extensions/chief.ts`](../extensions/chief.ts) · filter entry: `"extensions/chief.ts"`
-
-`/chief` makes an interactive session the repo's chief and tracks its headless Pi task runs. [The Chief package](../packages/pi-chief/README.md) can load standalone or alongside pi-workers for guard and delegate. Configuration and use: [setup](setup.md#using-chief).

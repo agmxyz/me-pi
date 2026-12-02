@@ -31,38 +31,16 @@ For model pools, worker operation, and recovery, see the [delegate guide](../pac
 
 ## Using `/chief`
 
-In an interactive Pi session started in the repo you want to coordinate, type `/chief` to activate the chief. Describe the work you want done; the chief prepares tasks and coordinates their runs. Ask the chief for status to see the recorded task states and what needs attention. After `/reload`, type `/chief` again to reactivate it.
+Generic `/chief` usage, `config.json` keys, user-only commands, `attach`, and safety live in [`@agmxyz/pi-chief`](../packages/pi-chief/README.md).
 
-The user may create `<repo>.worktrees/.chief/config.json`; the chief never writes it, and a missing file or key keeps the default:
-
-- `liveCap` (default `4`): how many tasks run at once.
-- `ciFixCap` (default `3`): red-CI fixes per `pr` run.
-- `answerCap` (default `3`): how many coordinator questions the chief may answer itself on one task before the next goes to you.
-- `setupCommand`: an optional shell command run in each new task worktree with `CHIEF_MAIN_CHECKOUT` set to the main checkout's path. It inherits the chief process's environment and runs outside guard, so configure only commands you trust. It must be safe to run twice: a failed or dirty setup retains the worktree and branch for a retry.
-- `titlePattern`: an optional JavaScript regular expression (without delimiters or flags) that PR titles must match; omit it to skip the title check.
-- `contractNotes`: an optional list of one-line notes, printed in order at the end of every contract's Rules. They add repo-specific precautions, apply with guard off too, and grant no approval.
-- `taskMergeMethod` (default `squash`) and `specMergeMethod` (default `merge`, for a PR whose head is another PR task's base): each accepts `merge`, `squash` or `rebase`.
-
-For this repo, to share the main checkout's dependencies without installing in each worktree, use this config (do not commit it):
+For this repo's personal rig setup, put the following in `<repo>.worktrees/.chief/config.json` (do not commit it) to share the main checkout's dependencies without installing in each worktree:
 
 ```json
 {"setupCommand":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules","titlePattern":"^(feat|fix|docs|refactor|test|chore|build|ci|perf|style|revert)\\([^)]+\\): .+$",
 "contractNotes":["Treat a linked `node_modules` as read-only: writes reach the main checkout. Report BLOCKED with any missing dependency.","For implementation, read and follow `skills/implement-me-pi/SKILL.md`; the `Skill` tool refuses it.","Reviewers: `claude-code/claude-opus-5-5` at medium only; list \"no cross-family reviewer\" under Not verified.","Run tests with `node --test --test-timeout=60000`; stop a run that hangs past it and count the failures already printed.","If only the widget elapsed-time assertion differs by one second, rerun the check once and report both results."]}
 ```
 
-This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
-
-When a coordinator needs your decision, the chief explains the question. Answer in the chief session with `/chief answer <task> <words>`.
-
-Only you can use these, in the chief session:
-
-- `/chief approve` or `ctrl+alt+a`: opens the oldest waiting approval request, where you approve, deny or approve with a note; `/chief approve <task>` opens that task's request; if it has none, it records your own approval of one action on one target for that task's next run.
-- `/chief drop <task>`: gives up a task; it gets no further run, and any issue it was for stays open.
-- `/chief lift <task>`: lifts the retry cap of a task that failed twice in a row, so the chief may start another round.
-- `/chief cleanup <task> [task ...]`: removes each named task's worktree and keeps its branch.
-- `/guard on` or `/guard off`: turns guard on or off in this session, which also sets whether the runs the chief starts from then on are guarded; a live run keeps the guard state it started with.
-
-To inspect or continue an idle coordinator, run the `node …/chief-cli.mjs attach <task>` command printed by `/chief` in another terminal in the coordinated repo or one of its worktrees, with `pi` on `PATH`. Tell the chief when you leave so it can read status again. A fix you committed there needs a further run, started with `/chief answer <task> <words>`, before acceptance.
+`setupCommand` must be safe to run twice. This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
 
 ## Undo
 
