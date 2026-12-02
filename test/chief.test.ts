@@ -9127,13 +9127,14 @@ function behindGated(base = "main") {
 	const baseTip = r.advance(base, "a sibling merged");
 	const other = join(r.dir, "other");
 	const writes: unknown[][] = [];
-	const mergeBaseIn = () => {
+	const mergeBaseIn = (task = "t") => {
 		r.gitIn(other, "fetch", "-q", "origin");
-		r.gitIn(other, "checkout", "-q", "-B", "t", "origin/t");
+		r.gitIn(other, "checkout", "-q", "-B", task, `origin/${task}`);
 		r.gitIn(other, "merge", "-q", "--no-edit", `origin/${base}`);
-		r.gitIn(other, "push", "-q", "origin", "t");
-		r.pr.head = r.gitIn(other, "rev-parse", "HEAD");
-		return r.pr.head;
+		r.gitIn(other, "push", "-q", "origin", task);
+		const head = r.gitIn(other, "rev-parse", "HEAD");
+		if (task === "t") r.pr.head = head;
+		return head;
 	};
 	r.forge.updateBranch = (...args: unknown[]) => {
 		writes.push(args);
@@ -9145,6 +9146,191 @@ function behindGated(base = "main") {
 }
 
 const taskState = (r: ReturnType<typeof reportedForGate>) => JSON.parse(main(["state"], r.runner, r.repo).out).tasks[0];
+
+function siblingForUpdate(r: ReturnType<typeof behindGated>, task: string, base = "main") {
+	assert.equal(r.run("add", task, "--landing", "pr", "--base", base, "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", task, "--model", "m").code, 0);
+	const checkout = join(`${r.repo}.worktrees`, task);
+	r.gitIn(checkout, "commit", "-q", "--allow-empty", "-m", `${task} change`);
+	const head = r.gitIn(checkout, "rev-parse", "HEAD");
+	const runDir = join(r.state, `tasks/${task}/runs/1`);
+	appendFileSync(
+		join(r.state, "events.jsonl"),
+		`${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", task, type: "run-started", run: 1, wrapper: { pid: 1, start: "x" }, pi: { pid: 2, start: "y" } })}\n`,
+	);
+	writeFileSync(join(runDir, "stream.jsonl"), SETTLED.map((event) => JSON.stringify(event)).join("\n"));
+	writeFileSync(join(runDir, "stderr.log"), "");
+	writeFileSync(join(runDir, "checkout.json"), JSON.stringify({ branch: task, commit: head, tree: "" }));
+	writeFileSync(join(runDir, "report.md"), "DONE\nCI attempts\n");
+	writeFileSync(join(runDir, "exit"), "0\n");
+	assert.equal(r.run("reconcile").code, 0);
+	r.gitIn(checkout, "push", "-q", "origin", task);
+	const pr: PullRequest = { ...r.pr, head, headBranch: task, base, body: "", checks: [...r.pr.checks] };
+	return pr;
+}
+
+test("same-base updates serialize across calls, concurrent contenders and a stopped holder", { timeout: 15000 }, () => {
+	const r = behindGated();
+	let now = Date.now();
+	r.runner.now = () => new Date(now);
+	const sibling = siblingForUpdate(r, "u");
+	r.forge.findPullRequest = (_repo, head) => (head === "u" ? 43 : 42);
+	r.forge.pullRequest = (_repo, number) => (number === 43 ? sibling : r.pr);
+	assert.equal(r.run("gate", "u", "--review", "No open findings.").code, 0);
+	const update = r.forge.updateBranch!;
+	let concurrent = "";
+	r.forge.updateBranch = (...args) => {
+		concurrent = r.run("merge", "u").out;
+		return update(...args);
+	};
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.match(concurrent, /another merge or update in progress/);
+	assert.match(r.run("merge", "u").out, /base main is reserved by task t/);
+	assert.equal(r.gate().code, 0);
+	assert.match(r.run("merge", "u").out, /base main is reserved by task t/);
+	assert.equal(r.writes.length, 1);
+	now += 60 * 60_000 + 1;
+	r.forge.updateBranch = () => assert.fail("an up-to-date sibling does not update");
+	assert.match(r.run("merge", "u").out, /use the user approval route/);
+});
+
+test("a holder keeps its reservation through regating and releases it after merging", { timeout: 15000 }, () => {
+	const r = behindGated();
+	const sibling = siblingForUpdate(r, "u");
+	r.forge.findPullRequest = (_repo, head) => (head === "u" ? 43 : 42);
+	r.forge.pullRequest = (_repo, number) => (number === 43 ? sibling : r.pr);
+	assert.equal(r.run("gate", "u", "--review", "No open findings.").code, 0);
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.equal(r.gate().code, 0);
+	assert.match(r.run("merge", "u").out, /reserved by task t/);
+	assert.equal(requestMerge(r).code, 0);
+	assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+	r.forge.mergePullRequest = () => {
+		r.pr.state = "MERGED";
+		r.pr.mergeCommit = mergeSha;
+	};
+	assert.match(r.run("merge", "t").out, /MERGED PR #42/);
+	assert.match(r.run("merge", "u").out, /use the user approval route/);
+});
+
+test("an unknown update keeps its deadline across a retry, then a sibling takes over", { timeout: 15000 }, () => {
+	const r = behindGated();
+	let now = Date.now();
+	r.runner.now = () => new Date(now);
+	const sibling = siblingForUpdate(r, "u");
+	r.forge.findPullRequest = (_repo, head) => (head === "u" ? 43 : 42);
+	r.forge.pullRequest = (_repo, number) => (number === 43 ? sibling : r.pr);
+	assert.equal(r.run("gate", "u", "--review", "No open findings.").code, 0);
+	const writes: unknown[][] = [];
+	r.forge.updateBranch = (...args) => {
+		writes.push(args);
+		throw new ForgeUnavailable("timed out");
+	};
+	assert.match(r.run("merge", "t").out, /update outcome unknown/);
+	assert.match(r.run("merge", "u").out, /reserved by task t/);
+	now += 30 * 60_000;
+	assert.match(r.run("merge", "t").out, /update outcome unknown/);
+	assert.deepEqual(writes, [
+		[r.repo, 42, r.gatedHead],
+		[r.repo, 42, r.gatedHead],
+	]);
+	now += 30 * 60_000 + 1;
+	r.advance("main", "another base change");
+	r.forge.updateBranch = (...args) => {
+		writes.push(args);
+		sibling.head = r.mergeBaseIn("u");
+		return undefined;
+	};
+	const siblingHead = sibling.head;
+	const takeover = r.run("merge", "u");
+	assert.equal(takeover.code, 0, takeover.out);
+	const expectedWrites = [
+		[r.repo, 42, r.gatedHead],
+		[r.repo, 42, r.gatedHead],
+		[r.repo, 43, siblingHead],
+	];
+	assert.deepEqual(writes, expectedWrites);
+	assert.notEqual(sibling.head, siblingHead);
+	now += 30 * 60_000;
+	assert.match(r.run("merge", "t").out, /base main is reserved by task u/);
+	assert.deepEqual(writes, expectedWrites);
+});
+
+for (const outcome of ["rejected", "user wait"] as const) {
+	test(`an update ${outcome} releases its reservation`, { timeout: 15000 }, () => {
+		const r = behindGated();
+		const sibling = siblingForUpdate(r, "u");
+		r.forge.findPullRequest = (_repo, head) => (head === "u" ? 43 : 42);
+		r.forge.pullRequest = (_repo, number) => (number === 43 ? sibling : r.pr);
+		assert.equal(r.run("gate", "u", "--review", "No open findings.").code, 0);
+		if (outcome === "rejected") r.forge.updateBranch = () => "rejected";
+		else writeFileSync(join(r.checkout, "untracked"), "keep this");
+		const result = r.run("merge", "t");
+		assert.match(result.out, outcome === "rejected" ? /forge refused/ : /ASKED\(user\)/);
+		if (outcome === "user wait") {
+			const answer = main(
+				["--session", "s", "--generation", "1", "answer", "t", "--words", "continue"],
+				r.runner,
+				r.repo,
+				"user",
+			);
+			assert.equal(answer.code, 0, answer.out);
+		}
+		assert.match(r.run("merge", "u").out, /use the user approval route/);
+	});
+}
+
+test("an unknown merge holds the reservation until status records it", { timeout: 15000 }, () => {
+	const r = behindGated();
+	const sibling = siblingForUpdate(r, "u");
+	r.forge.findPullRequest = (_repo, head) => (head === "u" ? 43 : 42);
+	r.forge.pullRequest = (_repo, number) => (number === 43 ? sibling : r.pr);
+	assert.equal(r.run("gate", "u", "--review", "No open findings.").code, 0);
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.equal(r.gate().code, 0);
+	assert.equal(requestMerge(r).code, 0);
+	assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+	r.forge.mergePullRequest = () => {
+		throw new ForgeUnavailable("timed out");
+	};
+	assert.match(r.run("merge", "t").out, /merge outcome unknown/);
+	assert.match(r.run("merge", "u").out, /reserved by task t/);
+	r.pr.state = "MERGED";
+	r.pr.mergeCommit = mergeSha;
+	assert.match(r.run("status", "t").out, /MERGED/);
+	assert.match(r.run("merge", "u").out, /use the user approval route/);
+});
+
+test("an invalid base reservation is refused without a forge write", { timeout: 15000 }, () => {
+	const r = behindGated();
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.equal(r.gate().code, 0);
+	const turns = join(r.state, "base-turns");
+	const file = readdirSync(turns).find((name) => name.endsWith(".json"));
+	assert.ok(file);
+	writeFileSync(join(turns, file), "{}");
+	assert.match(r.run("merge", "t").out, /base turn for main is invalid/);
+	assert.equal(r.writes.length, 1);
+});
+
+test("base turns are independent and a failed holder releases its base", { timeout: 15000 }, () => {
+	const r = behindGated();
+	const sibling = siblingForUpdate(r, "u");
+	assert.equal(r.run("base", "spec").code, 0);
+	const different = siblingForUpdate(r, "v", "spec");
+	r.forge.findPullRequest = (_repo, head) => (head === "u" ? 43 : head === "v" ? 44 : 42);
+	r.forge.pullRequest = (_repo, number) => (number === 43 ? sibling : number === 44 ? different : r.pr);
+	assert.equal(r.run("gate", "u", "--review", "No open findings.").code, 0);
+	assert.equal(r.run("gate", "v", "--review", "No open findings.").code, 0);
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.match(r.run("merge", "u").out, /reserved by task t/);
+	assert.match(r.run("merge", "v").out, /use the user approval route/);
+	r.pr.checks = [{ name: "ci", status: "COMPLETED", conclusion: "FAILURE", attempt: 2 }];
+	assert.match(r.run("gate", "t", "--review", "No open findings.").out, /failed/i);
+	const round = r.run("round", "t", "--message", r.brief);
+	assert.equal(round.code, 0, round.out);
+	assert.match(r.run("merge", "u").out, /use the user approval route/);
+});
 
 test(
 	"update: merge brings a behind PR up to date, pinned, records the moved head and fast-forwards the worktree",
