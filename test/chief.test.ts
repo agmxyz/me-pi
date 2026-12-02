@@ -5637,7 +5637,7 @@ test("attach is refused without a terminal, with a caller, on a task with no ses
 	assert.equal(f.log(), before, "a refused attach records nothing");
 	assert.deepEqual(f.opened, []);
 
-	const none = "refused: no run of task t has started pi, so there is no session of its coordinator's to open";
+	const none = "refused: no run of task t has started pi, so there is no session of its executor's to open";
 	for (const reach of [[], failedLaunch]) {
 		const q = seeded(...reach);
 		const log = q.log();
@@ -6048,11 +6048,12 @@ test("a remote URL lookup timeout refuses in-place add", () => {
 	assert.equal(existsSync(join(f.state, "tasks/t")), false);
 });
 
-test("the contract tells the coordinator to run the repo's check alone, with no pipe, and quote its exit code and result line", () => {
+test("the contract tells the executor to run the repo's check alone, with no pipe, and quote its exit code and result line", () => {
 	const f = fixture();
 	f.add("t");
 	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
 	const contract = readFileSync(join(f.state, "tasks/t/contract.md"), "utf8");
+	assert.match(contract, /^You are the executor of this task\./m);
 	const rules = contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
 	assert.ok(
 		rules.includes(

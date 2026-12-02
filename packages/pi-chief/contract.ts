@@ -171,7 +171,7 @@ export function contract(
 	return [
 		`# Contract for task ${task.id}, run ${task.run}`,
 		"",
-		"You are the coordinator of this task. The chief's script generated this contract from the task's brief and the approvals recorded for it.",
+		"You are the executor of this task. The chief's script generated this contract from the task's brief and the approvals recorded for it.",
 		"",
 		"## Landing",
 		"",

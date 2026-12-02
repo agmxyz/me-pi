@@ -344,7 +344,7 @@ test("/chief claims the lease for the session, by Pi's process, and tells it how
 	const launch = (said: string) => said.split("\n").find((line) => line.startsWith("`launch <task> --model"));
 	assert.equal(
 		launch(a.sent[0].message.content),
-		"`launch <task> --model <provider/id>` names the coordinator's model: this session's is `some-provider/model-x`, which a coordinator uses unless the brief or the user names another.",
+		"`launch <task> --model <provider/id>` names the executor's model: this session's is `some-provider/model-x`, which an executor uses unless the brief or the user names another.",
 	);
 	a.model = { provider: "other", id: "model-y" };
 	await a.chief();
@@ -353,7 +353,7 @@ test("/chief claims the lease for the session, by Pi's process, and tells it how
 	await a.chief();
 	assert.equal(
 		launch(a.sent[3].message.content),
-		"`launch <task> --model <provider/id>` names the coordinator's model, and this session has none to give: ask the user which model to pass.",
+		"`launch <task> --model <provider/id>` names the executor's model, and this session has none to give: ask the user which model to pass.",
 	);
 	await a.shutdown();
 });
@@ -2413,7 +2413,7 @@ test("a chief session that loads no guard records no guard state, and is told so
 	assert.equal(leaseOf(r.repo).unguarded, undefined);
 	assert.match(
 		a.sent[0].message.content,
-		/^No guard is loaded in this session, so none is recorded for a run: a coordinator has guard when its own settings load it\.$/m,
+		/^No guard is loaded in this session, so none is recorded for a run: an executor has guard when its own settings load it\.$/m,
 	);
 	await a.shutdown();
 

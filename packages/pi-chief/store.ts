@@ -136,7 +136,7 @@ const notAccepted = (task: Task) =>
 	`task ${task.id} has landing pr, which accept does not end, so the task stays ${label(task)}`;
 
 export const noSession = (task: Task) =>
-	`no run of task ${task.id} has started pi, so there is no session of its coordinator's to open`;
+	`no run of task ${task.id} has started pi, so there is no session of its executor's to open`;
 
 export const noWorktree = (task: Task) =>
 	`task ${task.id} has no worktree that its launch made${task.worktree === "removed" ? " and that is still there: cleanup removed it" : ""}; there is nothing to remove`;
