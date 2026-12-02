@@ -32,6 +32,7 @@
     "chief-cli.mjs",
     "chief.ts",
     "contract.ts",
+    "delivery.ts",
     "forge.ts",
     "git.ts",
     "guard-protocol.ts",
