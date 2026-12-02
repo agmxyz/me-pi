@@ -16,10 +16,8 @@ process.env.PI_CODING_AGENT_DIR = join(ROOT, "agent");
 process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 
 const chief = await import("../packages/pi-chief/guard-protocol.ts");
-const { ENV_GUARD, ENV_RUN, ENV_UNATTENDED } = await import("../packages/pi-workers/extensions/delegate-env.ts");
-const { GUARD_CLASSIFY_EVENT, GUARD_QUERY_EVENT, GUARD_STATE_EVENT } = await import(
-	"../packages/pi-workers/extensions/guard.ts"
-);
+const workerEnv = await import("../packages/pi-workers/extensions/delegate-env.ts");
+const guard = await import("../extensions/guard.ts");
 
 const repo = resolve(import.meta.dirname, "..");
 const root = join(repo, "packages/pi-chief");
@@ -353,8 +351,7 @@ test(
 			);
 			assert.equal(result.agentDir, agent);
 			const expected = [join(installed, "extensions/chief.ts")];
-			if (combined)
-				expected.push(...["delegate", "guard", "skill"].map((name) => join(workers, `extensions/${name}.ts`)));
+			if (combined) expected.push(...["delegate", "skill"].map((name) => join(workers, `extensions/${name}.ts`)));
 			assert.deepEqual(result.extensions.map(({ path }: { path: string }) => path).sort(), expected.sort());
 			for (const field of ["errors", "warnings", "skills", "skillDiagnostics"])
 				assert.deepEqual(result[field], [], field);
@@ -362,7 +359,7 @@ test(
 	},
 );
 
-test("Chief and pi-workers agree exactly on the guard protocol strings", () => {
+test("Chief, guard, and pi-workers agree exactly on the guard protocol strings", () => {
 	assert.deepEqual(
 		[
 			chief.GUARD_QUERY_EVENT,
@@ -371,7 +368,20 @@ test("Chief and pi-workers agree exactly on the guard protocol strings", () => {
 			chief.ME_PI_GUARD,
 			chief.ME_PI_UNATTENDED,
 			chief.ME_PI_RUN,
+			chief.GUARD_OFF,
 		],
-		[GUARD_QUERY_EVENT, GUARD_STATE_EVENT, GUARD_CLASSIFY_EVENT, ENV_GUARD, ENV_UNATTENDED, ENV_RUN],
+		[
+			guard.GUARD_QUERY_EVENT,
+			guard.GUARD_STATE_EVENT,
+			guard.GUARD_CLASSIFY_EVENT,
+			guard.ENV_GUARD,
+			guard.ENV_UNATTENDED,
+			guard.ENV_RUN,
+			guard.GUARD_OFF,
+		],
+	);
+	assert.deepEqual(
+		[guard.GUARD_STOP_EVENT, guard.ENV_RUN, guard.ENV_JOB_ID, guard.ENV_ATTEMPT],
+		[workerEnv.GUARD_STOP_EVENT, workerEnv.ENV_RUN, workerEnv.ENV_JOB_ID, workerEnv.ENV_ATTEMPT],
 	);
 });

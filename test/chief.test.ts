@@ -19,9 +19,9 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
+import { classify } from "../extensions/guard.ts";
 import { CHIEF_CLI, main, type Result, type Runner, systemRunner, wrap } from "../packages/pi-chief/chief.ts";
 import { ForgeUnavailable, githubForge, type PullRequest } from "../packages/pi-chief/forge.ts";
-import { classify } from "../packages/pi-workers/extensions/guard.ts";
 
 test("a chief files a pending request without creating an approval", () => {
 	const f = fixture();
@@ -124,7 +124,7 @@ delete process.env.ME_PI_RUN;
 delete process.env.ME_PI_GUARD;
 delete process.env.PI_PROVIDER;
 delete process.env.PI_MODEL;
-process.env.FAKE_PI_GUARD = join(import.meta.dirname, "../packages/pi-workers/extensions/guard.ts");
+process.env.FAKE_PI_GUARD = join(import.meta.dirname, "../extensions/guard.ts");
 
 const SCRIPT = CHIEF_CLI;
 const SETTLED = [

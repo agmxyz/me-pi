@@ -34,7 +34,7 @@ const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
 	"../packages/pi-chief/extensions/chief-ui.ts"
 );
 const { CHIEF_CLI, main, systemRunner } = await import("../packages/pi-chief/chief.ts");
-const { default: registerGuard } = await import("../packages/pi-workers/extensions/guard.ts");
+const { default: registerGuard } = await import("../extensions/guard.ts");
 
 const INTERVAL = 1000;
 const git = (cwd: string, ...args: string[]) =>

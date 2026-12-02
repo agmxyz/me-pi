@@ -10,7 +10,7 @@ const {
 	classify,
 	GUARD_CLASSIFY_EVENT,
 	PROTECTED_BRANCHES,
-} = await import("../packages/pi-workers/extensions/guard.ts");
+} = await import("../extensions/guard.ts");
 
 delete process.env.ME_PI_GUARD;
 delete process.env.ME_PI_UNATTENDED;

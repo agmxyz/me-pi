@@ -35,7 +35,7 @@ const {
 	resolveRun,
 } = await import("../../packages/pi-workers/extensions/delegate-config.ts");
 
-const { default: registerGuard } = await import("../../packages/pi-workers/extensions/guard.ts");
+const { default: registerGuard } = await import("../../extensions/guard.ts");
 
 const { TOOL_PROVENANCE_DETAIL_KEY } = await import("../../packages/pi-workers/extensions/delegate-provenance.ts");
 

@@ -33,8 +33,9 @@ Switching from a Git install? Run `pi remove git:github.com/agmxyz/me-pi` (or `g
 ## What's in the package
 
 - **`delegate`** runs read-only workers: `scout` for a short search with `path:line` evidence, and `general`, which you brief as a reviewer, researcher, plan critic or investigator. Workers load your own `AGENTS.md` and skills. `/delegate status` shows jobs and model resolution; `/delegate cancel <id>` requests cancellation.
-- **`guard`** asks before risky bash. `/guard on` and `/guard off` toggle it for the session. Extensions can emit `me-pi:guard-classify` with `{ command, branch, reply }` on `pi.events`. Guard calls `reply` synchronously with a risk reason or `undefined`, regardless of whether enforcement is on. This checks command text and branch, not filesystem state, and uses the main session’s history-rewrite policy. Without guard loaded, no reply is sent.
 - **`Skill`** loads an already-discovered skill by name.
+
+For risky-bash protection (`guard`), install the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension from `me-pi` (`"extensions/guard.ts"`).
 
 Roles, limits, environment variables and recovery are in the [delegation guide](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md).
 
@@ -72,20 +73,9 @@ Model pools live in `~/.pi/agent/delegate.json` (set `ME_PI_DELEGATE_CONFIG` to 
 
 Calls with `web: true` need web tools: `pi install npm:pi-web-access`.
 
-To skip `guard`, replace the package entry in `~/.pi/agent/settings.json` with a filter (keep `skill.ts`: workers use it to load skills). The paths are the same for the Git source:
-
-```json
-{
-  "packages": [
-    { "source": "npm:@agmxyz/pi-workers", "extensions": ["extensions/delegate.ts", "extensions/skill.ts"] }
-  ]
-}
-```
-
 ## Safety
 
-- Not a sandbox. Extensions and workers run with your OS permissions; `guard` and the secret-path fence are guardrails, not security boundaries.
-- `guard` matches each command's text; it can't see what earlier commands left on disk. For example, it allows `rm -rf /tmp/x/old` even if `/tmp/x` is a symlink to `/`. It also allows a recursive `rm` of a plain relative path (`rm -rf src`) wherever the session's directory is, so uncommitted, untracked, and ignored files under it go without a prompt.
+- Not a sandbox. Extensions and workers run with your OS permissions; the secret-path fence (and optional standalone `guard`) are guardrails, not security boundaries.
 - Worker file-read tools refuse common secret paths (`.env*`, keys, `~/.ssh`, `~/.pi/agent/auth.json`).
 - The [recovery rules](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md#coordinator-recovery) are guidance for the main session, not runtime enforcement.
 - pi-workers itself sends nothing anywhere; workers talk only to your configured model providers, plus fetched pages when web tools are on.

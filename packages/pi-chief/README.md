@@ -38,11 +38,11 @@ Or load only Chief from the repository's Git source in `~/.pi/agent/settings.jso
 
 Restart Pi or run `/reload`. Standalone Chief still enforces its own repo write fence and displays live executor tool activity above the editor.
 
-### Combined (`+ @agmxyz/pi-workers`)
+### Combined (`+ guard` and/or `@agmxyz/pi-workers`)
 
-Install [`@agmxyz/pi-workers`](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/README.md) alongside `@agmxyz/pi-chief` to add `guard` command protection and read-only `delegate` workers (`scout` and `general`) for Chief and its executors.
+Add the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension (`extensions/guard.ts`) for risky-bash command protection, [`@agmxyz/pi-workers`](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/README.md) (`delegate` and `skill`) for read-only workers (`scout` and `general`), or both.
 
-Either install both packages from the same local checkout (`pi install /absolute/path/to/me-pi/packages/pi-workers` and `pi install /absolute/path/to/me-pi/packages/pi-chief`) or load all four extensions from the single Git source (do not combine an npm install with the Git source):
+Load all four extensions from the single Git source (do not combine an npm install of `@agmxyz/pi-workers` with the Git source):
 
 ```json
 {
@@ -55,7 +55,7 @@ Either install both packages from the same local checkout (`pi install /absolute
 }
 ```
 
-Installing the currently published `npm:@agmxyz/pi-workers` (`0.3.0`) alongside Chief provides read-only `delegate` workers and execution-time `guard` enforcement inside executor sessions (`ME_PI_UNATTENDED=1`), while propagating `/guard on` and `/guard off` (`me-pi:guard-query`, `me-pi:guard-state`, `ME_PI_GUARD=off`) and showing command approval-box pre-warnings (`me-pi:guard-classify`) require a `@agmxyz/pi-workers` build that includes those unreleased `pi.events` seams (such as the same checkout or Git source above). When a compatible `guard` is loaded on the same Pi `pi.events` bus, `/guard on` and `/guard off` propagate to subsequent executor runs Chief starts, and Chief queries `me-pi:guard-classify` so command approval boxes warn when `guard` would block the requested command in the executor's next run.
+When `extensions/guard.ts` is loaded on the same Pi `pi.events` bus, `/guard on` and `/guard off` propagate to subsequent executor runs Chief starts (`me-pi:guard-query`, `me-pi:guard-state`, `ME_PI_GUARD=off`), and Chief queries `me-pi:guard-classify` so command approval boxes warn when `guard` would block the requested command in the executor's next run. (The older published `npm:@agmxyz/pi-workers@0.3.0` still bundled an earlier `guard` without those `pi.events` seams; prefer `extensions/guard.ts` from `me-pi`.)
 
 ## Using `/chief`
 

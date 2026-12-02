@@ -1,6 +1,6 @@
 # Guard pattern-matches bash the way bash runs it, fails toward asking when it cannot tell, and pins every reported bypass as a regression row
 
-Guard is the only rule for local git and rm safety. It is a pattern match, not a parser: `classify` in `packages/pi-workers/extensions/guard.ts` reads bash with regular expressions that follow bash's own word, redirect, heredoc and assignment rules. Where a form is ambiguous it judges every plausible reading and asks if any is risky: a false prompt is accepted, a miss is not. The patterns are in the code and the tables in `test/guard.test.ts` pin them; this records the reasons and limits they cannot show.
+Guard is the only rule for local git and rm safety. It is a pattern match, not a parser: `classify` in `extensions/guard.ts` reads bash with regular expressions that follow bash's own word, redirect, heredoc and assignment rules. Where a form is ambiguous it judges every plausible reading and asks if any is risky: a false prompt is accepted, a miss is not. The patterns are in the code and the tables in `test/guard.test.ts` pin them; this records the reasons and limits they cannot show.
 
 ## Rules
 
