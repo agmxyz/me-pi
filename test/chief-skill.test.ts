@@ -32,8 +32,8 @@ test("the chief skill is the chief's judgment, section by section, and is loaded
 		assert.match(section("Choosing a landing"), new RegExp(`^\\| \`${landing}\` \\|`, "m"));
 
 	const review = section("Reviewing a result");
-	assert.match(review, /coordinator's own review is the review/);
-	assert.match(review, /Medium and above need a fix and re-check/);
+	assert.match(review, /coordinator's own Standards and Spec review is the review/);
+	assert.match(review, /coordinator fixes findings of Medium and above and has the fix re-checked/);
 	assert.match(review, /Re-review only when the report shows a gap/);
 	assert.match(review, /a change after the last review that touches code/);
 	assert.match(review, /one read-only `delegate` worker/);
@@ -61,7 +61,7 @@ test("the chief skill names only commands the script has, and leaves their mecha
 const reviewing = skill.slice(skill.indexOf("## Reviewing a result")).split(/^## /m)[1];
 
 test("the chief skill accepts a run only on its check's quoted exit code", () => {
-	assert.match(reviewing, /report quotes the repo's check/);
+	assert.match(reviewing, /Accept only when the report quotes the repo's check/);
 	assert.match(reviewing, /instructions or a config note names/);
 	assert.match(reviewing, /run alone with no pipe/);
 	assert.match(reviewing, /exit code and result line/);
@@ -72,6 +72,7 @@ test("the chief uses the tool and short status on each wake", () => {
 	assert.match(skill, /`chief` tool/);
 	assert.match(skill, /`status --short` first on every wake/);
 	assert.match(skill, /`status <task>` for each task you act on/);
+	assert.match(skill, /Act only on what status lists, including what waits on the user first/);
 	assert.match(skill, /`refused:`/);
 });
 
@@ -81,10 +82,8 @@ test("same-base updates and merges serialize through a bounded turn", () => {
 	assert.match(merging, /write is in progress, retry when it finishes/);
 	assert.match(merging, /finish its gate and merge first or retry after the deadline/);
 	assert.match(merging, /updated holder keeps its turn while it regates/);
-	assert.match(merging, /unknown outcome keeps it until resolved/);
-	assert.match(merging, /finished, failed or user-waiting holder releases it/);
-	assert.match(merging, /expires after one hour/);
-	assert.match(merging, /retries by its holder do not extend that deadline/);
+	assert.match(merging, /unknown outcome can hold it until resolved/);
+	assert.match(merging, /expires after one hour, even if the holder retries/);
 });
 
 test("the chief skill leaves the repo's check and implementation skill out of what a brief must name", () => {
@@ -304,8 +303,9 @@ test("the chief skill names no batch-chief: the retired skill gives no delivery 
 
 test("the chief skill carries the user's standing defaults: launch the frontier up to the cap, the coordinator's review is the review, briefs state mechanisms, coordinators rule and go on", () => {
 	assert.match(part("Launching"), /Launch every task that waits for nothing at once, up to the cap/);
+	assert.match(part("Launching"), /`liveCap`, default four; `launch` refuses past it/);
 	assert.match(part("Launching"), /write the next briefs while those runs are live/);
-	assert.match(part("Reviewing a result"), /the coordinator's own review is the review/);
+	assert.match(part("Reviewing a result"), /the coordinator's own Standards and Spec review is the review/);
 	const brief = part("Writing a brief");
 	assert.match(brief, /State a limit as its mechanism and the risk accepted, with the source you took it from/);
 	assert.match(
