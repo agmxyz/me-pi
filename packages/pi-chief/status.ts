@@ -175,16 +175,12 @@ export function answerLines(
 	}));
 }
 
-export function renderStatus(
-	runner: Runner,
-	cwd: string,
-	forge: Forge,
-	by: Chief,
-	options: { taskId?: string; all?: boolean; short?: boolean } = {},
-): string {
-	const { taskId } = options;
-	const all = Boolean(options.all) || taskId !== undefined;
-	const short = Boolean(options.short);
+export type StatusView = { mode: "default" } | { mode: "all" } | { mode: "short" } | { mode: "task"; taskId: string };
+
+export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chief, view: StatusView): string {
+	const taskId = view.mode === "task" ? view.taskId : undefined;
+	const all = view.mode === "all" || view.mode === "task";
+	const short = view.mode === "short";
 	const { repo, dir } = places(runner, cwd);
 	const settings = config(dir);
 	const { tasks, unexplained, stopping, open } = settle(dir, runner, by);

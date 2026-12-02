@@ -37,16 +37,21 @@ const publishedFiles = [
 	"types.ts",
 ];
 
-function fixture(t: TestContext) {
-	const temp = mkdtempSync(join(tmpdir(), "pi-chief-package."));
+function sandbox(t: TestContext, prefix: string, extraEnv?: Record<string, string>) {
+	const temp = mkdtempSync(join(tmpdir(), prefix));
 	t.after(() => rmSync(temp, { recursive: true, force: true }));
-	const cwd = join(temp, "source");
 	const home = join(temp, "home");
 	const agent = join(temp, "agent");
 	mkdirSync(home);
 	mkdirSync(agent);
+	const env = { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: temp, PI_CODING_AGENT_DIR: agent, ...extraEnv };
+	return { temp, env };
+}
+
+function fixture(t: TestContext) {
+	const { temp, env } = sandbox(t, "pi-chief-package.");
+	const cwd = join(temp, "source");
 	cpSync(root, cwd, { recursive: true });
-	const env = { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: temp, PI_CODING_AGENT_DIR: agent };
 	const run = (cmd: string, args: string[]) =>
 		execFileSync(cmd, args, { cwd, env, encoding: "utf8", timeout: 15_000 });
 	return { temp, cwd, env, run };
@@ -198,22 +203,12 @@ test("pi-chief internal imports are acyclic and keep Layer 0-3 and extension bou
 });
 
 test("running CLI entrypoints directly with node works for state and attach with no build step", (t) => {
-	const temp = mkdtempSync(join(tmpdir(), "pi-chief-cli."));
-	t.after(() => rmSync(temp, { recursive: true, force: true }));
-	const work = join(temp, "repo");
-	const home = join(temp, "home");
-	const agent = join(temp, "agent");
-	mkdirSync(work);
-	mkdirSync(home);
-	mkdirSync(agent);
-	const env = {
-		PATH: process.env.PATH ?? "",
-		HOME: home,
-		TMPDIR: temp,
-		PI_CODING_AGENT_DIR: agent,
+	const { temp, env } = sandbox(t, "pi-chief-cli.", {
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_CONFIG_NOSYSTEM: "1",
-	};
+	});
+	const work = join(temp, "repo");
+	mkdirSync(work);
 	execFileSync("git", ["init", "-q"], { cwd: work, env, encoding: "utf8" });
 	for (const entry of [join(root, "chief-cli.mjs"), join(root, "chief.ts")]) {
 		const state = spawnSync(process.execPath, [entry, "state"], {

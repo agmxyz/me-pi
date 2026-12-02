@@ -45,8 +45,8 @@ import {
 } from "./git.ts";
 import { GUARD_OFF } from "./guard-protocol.ts";
 import { cancelRun, identity, processes, reconcile as reconcileTasks, request, seenIn, wrap } from "./process.ts";
-import { CHIEF_CLI, systemRunner } from "./runner.ts";
-import { answerLines, readCi, renderStatus, stateView } from "./status.ts";
+import { systemRunner } from "./runner.ts";
+import { readCi, renderStatus, type StatusView, stateView } from "./status.ts";
 import {
 	acquire,
 	carriable,
@@ -97,7 +97,9 @@ import {
 	type Unstamped,
 } from "./types.ts";
 
-export { answerLines, CHIEF_CLI, runDirOf, systemRunner, wrap };
+export { runDirOf, systemRunner, wrap };
+export { CHIEF_CLI } from "./runner.ts";
+export { answerLines } from "./status.ts";
 export type { Caller, CiRead, Result, Runner, StateView };
 
 const CALLER = "--session <id> --generation <n>";
@@ -734,12 +736,15 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		throw new Refusal(
 			"status takes nothing, --all, --short or a task; usage: chief.ts status [--all | --short | <task>]",
 		);
-	const taskId = argv.length === 1 && !argv[0].startsWith("-") ? argv[0] : undefined;
-	return renderStatus(runner, cwd, forgeOf(runner), by, {
-		taskId,
-		all: argv[0] === "--all",
-		short: argv[0] === "--short",
-	});
+	const view: StatusView =
+		argv[0] === "--all"
+			? { mode: "all" }
+			: argv[0] === "--short"
+				? { mode: "short" }
+				: argv.length === 1
+					? { mode: "task", taskId: argv[0] }
+					: { mode: "default" };
+	return renderStatus(runner, cwd, forgeOf(runner), by, view);
 }
 
 function state(argv: string[], runner: Runner, cwd: string): string {
