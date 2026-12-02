@@ -709,6 +709,9 @@ test("guard answers command classification queries before emit returns", () => {
 	const events = createEventBus();
 	registerGuard({ events, on() {}, registerCommand() {} });
 	assert.equal(GUARD_CLASSIFY_EVENT, "me-pi:guard-classify");
+	const withoutBranch = [];
+	events.emit(GUARD_CLASSIFY_EVENT, { command: "git push", reply: (reason) => withoutBranch.push(reason) });
+	assert.deepEqual(withoutBranch, []);
 	for (const [command, branch, expected] of [
 		["git push", "main", "push to main/master"],
 		["git push", "feature/x", undefined],

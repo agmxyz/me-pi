@@ -26,7 +26,7 @@ export type GuardQuery = (state: GuardState) => void;
 export const GUARD_CLASSIFY_EVENT = "me-pi:guard-classify";
 export interface GuardClassifyQuery {
 	command: string;
-	branch?: string;
+	branch: string;
 	reply: (reason: string | undefined) => void;
 }
 
@@ -477,7 +477,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.events.on(GUARD_CLASSIFY_EVENT, (payload) => {
 		const query = payload as Partial<GuardClassifyQuery> | null;
-		if (typeof query?.command !== "string" || typeof query.reply !== "function") return;
+		if (typeof query?.command !== "string" || typeof query.branch !== "string" || typeof query.reply !== "function")
+			return;
 		const { command, branch, reply } = query;
 		reply(classify(command, () => branch, { historyRewrites: false }));
 	});
