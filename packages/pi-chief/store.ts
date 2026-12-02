@@ -2,6 +2,7 @@ import {
 	appendFileSync,
 	closeSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readFileSync,
@@ -992,6 +993,11 @@ export function config(dir: string): ChiefConfig {
 }
 
 export const runDirOf = (dir: string, task: string, run: number) => join(dir, "tasks", task, "runs", String(run));
+
+export function ownReport(runDir: string): string | undefined {
+	const path = join(runDir, "report.md");
+	return lstatSync(path, { throwIfNoEntry: false })?.isFile() ? path : undefined;
+}
 
 export function acquire(path: string, waitMs: number): () => void {
 	try {

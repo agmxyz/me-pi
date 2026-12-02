@@ -20,11 +20,13 @@ const publishedFiles = [
 	"SKILL.md",
 	"chief-cli.mjs",
 	"chief.ts",
+	"contract.ts",
 	"extensions/chief-ui.ts",
 	"extensions/chief.ts",
 	"extensions/pi-stream.ts",
 	"extensions/write-fence.ts",
 	"forge.ts",
+	"git.ts",
 	"guard-protocol.ts",
 	"store.ts",
 	"types.ts",
@@ -136,6 +138,7 @@ test("pi-chief internal imports are acyclic and keep Layer 0-1 boundaries", () =
 	};
 	for (const file of files) visit(file, []);
 	const layer0 = new Set(["types.ts", "forge.ts", "guard-protocol.ts"]);
+	const layer0AndStore = new Set([...layer0, "store.ts"]);
 	assert.deepEqual(edges.get("forge.ts"), []);
 	assert.deepEqual(edges.get("guard-protocol.ts"), []);
 	assert.deepEqual(
@@ -144,6 +147,8 @@ test("pi-chief internal imports are acyclic and keep Layer 0-1 boundaries", () =
 	);
 	for (const { target } of edges.get("types.ts") ?? []) assert.ok(layer0.has(target), `types.ts -> ${target}`);
 	for (const { target } of edges.get("store.ts") ?? []) assert.ok(layer0.has(target), `store.ts -> ${target}`);
+	for (const file of ["git.ts", "contract.ts"])
+		for (const { target } of edges.get(file) ?? []) assert.ok(layer0AndStore.has(target), `${file} -> ${target}`);
 });
 
 test(
