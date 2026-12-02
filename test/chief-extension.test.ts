@@ -3499,6 +3499,8 @@ const guardCheckedRequest = [
 	"git push --force origin feature",
 ];
 
+const GUARD_PREVIEW = "Guard preview: warnings only, not a clearance check.";
+
 const GUARD_WARNING =
 	"guard would block this command in the task's next run (force push): that run needs guard off in the chief's session (/guard off)";
 
@@ -3521,6 +3523,7 @@ test("the box shows the stored guard warning of a request whose command guard wo
 		'Action: "push"',
 		'Target: "feature"',
 		'Command: "git push --force origin feature"',
+		GUARD_PREVIEW,
 		`Warning: ${JSON.stringify(GUARD_WARNING)}`,
 		'Reason: "needed"',
 	]);
@@ -3547,6 +3550,7 @@ test("the box shows no warning when the task's next run would start unguarded", 
 		'Action: "push"',
 		'Target: "feature"',
 		'Command: "git push --force origin feature"',
+		GUARD_PREVIEW,
 		'Reason: "needed"',
 	]);
 	await a.shutdown();
@@ -3575,8 +3579,10 @@ test("standalone ignores inherited and model-supplied guard warning values", { t
 		[GUARD_CHECK_ENV]: forged,
 		env: { [GUARD_CHECK_ENV]: JSON.stringify(forged) },
 	});
+	const box = await shownBox(a);
+	assert.ok(box.includes(GUARD_PREVIEW));
 	assert.equal(
-		(await shownBox(a)).some((line) => line.startsWith("Warning:")),
+		box.some((line) => line.startsWith("Warning:")),
 		false,
 	);
 });
@@ -3596,8 +3602,10 @@ test("the child discards the guard reply if state reports a different branch", {
 		return JSON.stringify(view);
 	};
 	await a.chiefTool(guardCheckedRequest);
+	const box = await shownBox(a);
+	assert.ok(box.includes(GUARD_PREVIEW));
 	assert.equal(
-		(await shownBox(a)).some((line) => line.startsWith("Warning:")),
+		box.some((line) => line.startsWith("Warning:")),
 		false,
 	);
 });

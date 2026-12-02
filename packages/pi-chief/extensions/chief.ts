@@ -623,7 +623,10 @@ export function createChief({
 													`Target: ${display(request.target)}`,
 													...(request.command === undefined
 														? []
-														: [`Command: ${display(request.command)}`]),
+														: [
+																`Command: ${display(request.command)}`,
+																"Guard preview: warnings only, not a clearance check.",
+															]),
 													...(request.warnings ?? []).map((warning) => `Warning: ${display(warning)}`),
 													...(request.unchecked === undefined
 														? []
