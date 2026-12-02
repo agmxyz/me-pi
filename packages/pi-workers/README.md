@@ -33,7 +33,7 @@ Switching from a Git install? Run `pi remove git:github.com/agmxyz/me-pi` (or `g
 ## What's in the package
 
 - **`delegate`** runs read-only workers: `scout` for a short search with `path:line` evidence, and `general`, which you brief as a reviewer, researcher, plan critic or investigator. Workers load your own `AGENTS.md` and skills. `/delegate status` shows jobs and model resolution; `/delegate cancel <id>` requests cancellation.
-- **`guard`** asks before risky bash. `/guard on` and `/guard off` toggle it for the session.
+- **`guard`** asks before risky bash. `/guard on` and `/guard off` toggle it for the session. Extensions can emit `me-pi:guard-classify` with `{ command, branch, reply }` on `pi.events`. Guard calls `reply` synchronously with a risk reason or `undefined`, regardless of whether enforcement is on. This checks command text and branch, not filesystem state, and uses the main session’s history-rewrite policy. Without guard loaded, no reply is sent.
 - **`Skill`** loads an already-discovered skill by name.
 
 Roles, limits, environment variables and recovery are in the [delegation guide](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md).

@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 
 const {
 	default: registerGuard,
 	classify,
+	GUARD_CLASSIFY_EVENT,
 	PROTECTED_BRANCHES,
 } = await import("../packages/pi-workers/extensions/guard.ts");
 
@@ -701,6 +703,22 @@ test("allows feature pushes, PRs, and routine commands", () => {
 
 test("PROTECTED_BRANCHES is main and master", () => {
 	assert.deepEqual([...PROTECTED_BRANCHES].sort(), ["main", "master"]);
+});
+
+test("guard answers command classification queries before emit returns", () => {
+	const events = createEventBus();
+	registerGuard({ events, on() {}, registerCommand() {} });
+	assert.equal(GUARD_CLASSIFY_EVENT, "me-pi:guard-classify");
+	for (const [command, branch, expected] of [
+		["git push", "main", "push to main/master"],
+		["git push", "feature/x", undefined],
+		["git status", "main", undefined],
+		["git commit --amend", "feature/x", undefined],
+	]) {
+		const replies = [];
+		events.emit(GUARD_CLASSIFY_EVENT, { command, branch, reply: (reason) => replies.push(reason) });
+		assert.deepEqual(replies, [expected]);
+	}
 });
 
 function setup() {
