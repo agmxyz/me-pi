@@ -37,7 +37,7 @@ import {
 	checkoutMerged,
 	cleanupTip,
 	cleanupWorktrees,
-	commit,
+	commitEvent as commit,
 	detached,
 	fastForwardMain,
 	fastForwardTask,

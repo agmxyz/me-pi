@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
-import { commit, detached, look, NOTHING_REMOVED } from "./git.ts";
+import { commitEvent, detached, look, NOTHING_REMOVED } from "./git.ts";
 import { GUARD_OFF, ME_PI_CHIEF_GUARD_CHECK, ME_PI_GUARD, ME_PI_UNATTENDED } from "./guard-protocol.ts";
 import {
 	acquire,
@@ -112,7 +112,7 @@ function evidence(dir: string, task: Task): Unstamped<ChiefEvent> | undefined {
 
 function consume(dir: string, runner: Runner, id: string, run: number): boolean {
 	let appended = false;
-	commit(dir, runner, UNFENCED, (tasks) => {
+	commitEvent(dir, runner, UNFENCED, (tasks) => {
 		const task = tasks.get(id);
 		const event = task?.run === run ? evidence(dir, task) : undefined;
 		appended = event !== undefined;
@@ -241,7 +241,7 @@ function stop(
 ) {
 	let left: ReturnType<typeof leftOf>;
 	let signalled = false;
-	const tasks = commit(dir, runner, by, (tasks): Unstamped<ChiefEvent> | undefined => {
+	const tasks = commitEvent(dir, runner, by, (tasks): Unstamped<ChiefEvent> | undefined => {
 		const task = tasks.get(id)!;
 		if (task.state !== "STOPPING") return undefined;
 		left = leftOf(runner, task, known);
@@ -268,11 +268,11 @@ export function settle(
 	const unexplained = new Map<string, string>();
 	const stoppingNow = new Map<string, string>();
 	const open = new Map<string, string>();
-	let tasks = commit(dir, runner, by, () => undefined);
+	let tasks = commitEvent(dir, runner, by, () => undefined);
 	const first = tasks;
 	for (const { id, state } of [...tasks.values()].filter((task) => !only || only(task, first))) {
 		if (state === "ATTACHED") {
-			tasks = commit(dir, runner, by, (tasks) => {
+			tasks = commitEvent(dir, runner, by, (tasks) => {
 				const task = tasks.get(id)!;
 				if (task.state !== "ATTACHED") return undefined;
 				const attacher = attacherOf(runner, task);
@@ -291,7 +291,7 @@ export function settle(
 			continue;
 		}
 		if (state !== "LAUNCHING" && state !== "RUNNING") continue;
-		tasks = commit(dir, runner, by, (tasks): Unstamped<ChiefEvent> | undefined => {
+		tasks = commitEvent(dir, runner, by, (tasks): Unstamped<ChiefEvent> | undefined => {
 			const task = tasks.get(id)!;
 			if (task.state !== "LAUNCHING" && task.state !== "RUNNING") return undefined;
 			const ended = () => {
@@ -350,7 +350,7 @@ const SIGNAL_LOOKS = 5;
 export function cancelRun(dir: string, runner: Runner, by: Chief, id: string): string {
 	const { run } = request(dir, runner, by, id, "cancel");
 	const known = new Map<number, string>();
-	commit(dir, runner, by, (tasks) => {
+	commitEvent(dir, runner, by, (tasks) => {
 		const task = tasks.get(id)!;
 		if (task.run !== run) throw new Refusal(`task ${id} has gone on from run ${run} to run ${task.run}; see status`);
 		if (task.state === "RUNNING") {
@@ -478,7 +478,7 @@ export async function wrap(argv: string[], runner: Runner): Promise<void> {
 	const release = acquire(join(taskDir, "run.lock"), 0);
 	try {
 		const wrapper = identity(runner, process.pid);
-		const task = commit(dir, runner, UNFENCED, (tasks) => {
+		const task = commitEvent(dir, runner, UNFENCED, (tasks) => {
 			const task = tasks.get(id);
 			if (task?.state !== "LAUNCHING" || task.run !== run || !task.session || !task.model || !task.checkout)
 				throw new Error(`task ${id} is not launching run ${run}; nothing started`);
@@ -494,13 +494,13 @@ export async function wrap(argv: string[], runner: Runner): Promise<void> {
 			started = await startPi(taskDir, runDir, { session, model, checkout, unguarded });
 		} catch (error) {
 			const detail = (error as Error).message;
-			commit(dir, runner, UNFENCED, () => ({ type: "launch-failed", task: id, run, detail }));
+			commitEvent(dir, runner, UNFENCED, () => ({ type: "launch-failed", task: id, run, detail }));
 			throw error;
 		}
 		const { pi, exit } = started;
 		try {
 			const identities = { wrapper, pi: identity(runner, pi.pid!) };
-			commit(dir, runner, UNFENCED, () => ({ type: "run-started", task: id, run, ...identities }));
+			commitEvent(dir, runner, UNFENCED, () => ({ type: "run-started", task: id, run, ...identities }));
 		} catch (error) {
 			pi.kill("SIGKILL");
 			await exit;

@@ -31,7 +31,7 @@ import {
 	WRITING,
 } from "./types.ts";
 
-export const sameCheckout = (a: Checkout | undefined, b: Checkout | undefined) =>
+const sameCheckout = (a: Checkout | undefined, b: Checkout | undefined) =>
 	a === b || (!!a && !!b && a.branch === b.branch && a.commit === b.commit && a.tree === b.tree);
 
 export function places(runner: Runner, cwd: string): Places {
@@ -90,7 +90,12 @@ export function look(runner: Runner, checkout: string): Looked {
 	return { at: { branch, commit, tree: changes.length > 0 ? seen.digest("hex") : "" }, changes };
 }
 
-export const commit = (dir: string, runner: Runner, by: Chief | undefined, make: Parameters<typeof commitStore>[3]) =>
+export const commitEvent = (
+	dir: string,
+	runner: Runner,
+	by: Chief | undefined,
+	make: Parameters<typeof commitStore>[3],
+) =>
 	commitStore(dir, runner, by, make, (checkout) => {
 		const now = look(runner, checkout);
 		return typeof now === "string" ? undefined : now.at;
@@ -150,13 +155,13 @@ export function detached(runner: Runner, task: Task): Unstamped<ChiefEvent> {
 	return { type: "detach", task: task.id, detail: moved, ...(found ? { found } : {}) };
 }
 
-export function holdsMerges(runner: Runner, repo: string, tasks: Map<string, Task>, task: Task, tip: string): void {
+export function holdsMerges(runner: Runner, repo: string, tasks: Map<string, Task>, task: Task, commit: string): void {
 	for (const dependency of (task.after ?? []).map((id) => tasks.get(id)!)) {
 		const { mergeCommit } = dependency;
 		if (mergeCommit === undefined) continue;
-		if (runner.exec("git", ["merge-base", "--is-ancestor", mergeCommit, tip], { cwd: repo }).code !== 0)
+		if (runner.exec("git", ["merge-base", "--is-ancestor", mergeCommit, commit], { cwd: repo }).code !== 0)
 			throw new Refusal(
-				`task ${task.id} would start from ${tip}, which does not hold merge commit ${mergeCommit} of ${dependency.id} on ${dependency.pr!.base}; nothing was launched`,
+				`task ${task.id} would start from ${commit}, which does not hold merge commit ${mergeCommit} of ${dependency.id} on ${dependency.pr!.base}; nothing was launched`,
 			);
 	}
 }
@@ -244,7 +249,7 @@ export function worktreePrepared(dir: string, id: string): boolean {
 export function prepareWorktree(dir: string, runner: Runner, repo: string, by: Chief, task: Task): void {
 	const { id } = task;
 	const marker = join(dir, "tasks", id, "setup-pending");
-	commit(dir, runner, by, (tasks) => {
+	commitEvent(dir, runner, by, (tasks) => {
 		const now = tasks.get(id)!;
 		if (now.state !== "LAUNCHING" || now.run !== task.run)
 			throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
@@ -273,7 +278,7 @@ export function prepareWorktree(dir: string, runner: Runner, repo: string, by: C
 			output,
 		);
 	if (after.changes.length) throw setupFailure(`setup left the worktree dirty: ${after.changes.join(", ")}`, output);
-	commit(dir, runner, by, (tasks) => {
+	commitEvent(dir, runner, by, (tasks) => {
 		const now = tasks.get(id)!;
 		if (now.state !== "LAUNCHING" || now.run !== task.run)
 			throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
@@ -381,7 +386,7 @@ export function fastForwardMain(dir: string, runner: Runner, repo: string, by: C
 		{ cwd: repo, timeout: 30_000 },
 	);
 	if (fetched.code !== 0) return;
-	commit(dir, runner, by, (tasks) => {
+	commitEvent(dir, runner, by, (tasks) => {
 		const found = look(runner, repo);
 		if (
 			typeof found !== "string" &&
@@ -420,7 +425,7 @@ export function fastForwardTask(dir: string, runner: Runner, repo: string, by: C
 		["fetch", "--no-tags", "--quiet", REMOTE, `+refs/heads/${branch}:refs/remotes/${REMOTE}/${branch}`],
 		{ cwd: repo, timeout: 30_000 },
 	);
-	return commit(dir, runner, by, (tasks) => {
+	return commitEvent(dir, runner, by, (tasks) => {
 		const current = tasks.get(task.id)!;
 		if (current.state !== "REPORTED" || current.forward?.to !== to || current.forward.from !== from) return undefined;
 		const found = look(runner, current.checkout!);
@@ -463,9 +468,10 @@ export function checkoutMerged(runner: Runner, task: Task, head: string): boolea
 	if (task.checkout === undefined) return true;
 	const found = look(runner, task.checkout);
 	if (typeof found === "string" || found.at.tree !== "" || found.at.branch !== task.branch) return false;
-	const { commit: tip } = found.at;
+	const { commit } = found.at;
 	return (
-		tip === head || runner.exec("git", ["merge-base", "--is-ancestor", tip, head], { cwd: task.checkout }).code === 0
+		commit === head ||
+		runner.exec("git", ["merge-base", "--is-ancestor", commit, head], { cwd: task.checkout }).code === 0
 	);
 }
 
