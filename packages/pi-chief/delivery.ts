@@ -27,6 +27,7 @@ import {
 	greenInForce,
 	guard,
 	label,
+	noWorktree,
 	releasesBaseTurn,
 	replay,
 	reviewLine,
@@ -35,6 +36,7 @@ import {
 } from "./store.ts";
 import {
 	type Chief,
+	type CiRead,
 	DEFER_HAND_MERGE,
 	FINISHED,
 	GREEN_ACTION_NAME,
@@ -49,25 +51,12 @@ import {
 	UncertainRemoval,
 } from "./types.ts";
 
-export function readForge<T>(read: () => T): T | undefined {
+function readForge<T>(read: () => T): T | undefined {
 	try {
 		return read();
 	} catch (error) {
 		if (!(error instanceof ForgeUnavailable)) throw error;
 		return undefined;
-	}
-}
-
-export function readBranchRules(
-	forge: Forge,
-	cwd: string,
-	branch: string,
-): ReturnType<Forge["branchRules"]> | ForgeUnavailable {
-	try {
-		return forge.branchRules(cwd, branch);
-	} catch (error) {
-		if (error instanceof ForgeUnavailable) return error;
-		throw error;
 	}
 }
 
@@ -94,7 +83,7 @@ function checkResult(check: Check): "passed" | "failed" | "pending" | "not passe
 	return "failed";
 }
 
-export function assessCi(checks: Check[], rules: BranchRules | null | undefined) {
+function assessCi(checks: Check[], rules: BranchRules | null | undefined) {
 	const requirements = (rules?.checks ?? []).flatMap<{ name: string; appId?: number }>((name) => {
 		const pinned = rules?.checkSources?.filter((source) => source.name === name);
 		return pinned?.length ? pinned : [{ name }];
@@ -126,6 +115,17 @@ export function assessCi(checks: Check[], rules: BranchRules | null | undefined)
 		requiredRed: !!rules && requirements.length > 0 && red,
 		hasRequirements: requirements.length > 0,
 	};
+}
+
+export function readTaskCi(forge: Forge, repo: string, task: Task): CiRead {
+	const rules = readForge(() => forge.branchRules(repo, task.pr!.base));
+	const pr = readForge(() =>
+		forge.pullRequest(repo, task.updated!.pr, { sources: !!rules?.checkSources?.length, attempts: false }),
+	);
+	if (!rules || !pr) return { task: task.id, ci: "unavailable", finished: false };
+	const { status } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
+	const finished = pr.head !== task.updated!.from && (status === "passed" || status === "failed");
+	return { task: task.id, head: pr.head, ci: status, finished };
 }
 
 function closingLines(body: string): Set<number> {
@@ -500,7 +500,7 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 			if (released) throw new Refusal(`task ${id} is now REPORTED: ${reserved.detail}`);
 			if (updating) {
 				turn.reserve("update", reserved.updateIntent!.id);
-				return updateBranch(dir, runner, repo, by, reserved, forge);
+				return updateBranch(dir, runner, repo, forge, by, reserved);
 			}
 			if (mismatch)
 				throw new Refusal(
@@ -537,7 +537,7 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 	}
 }
 
-function updateBranch(dir: string, runner: Runner, repo: string, by: Chief, task: Task, forge: Forge): string {
+function updateBranch(dir: string, runner: Runner, repo: string, forge: Forge, by: Chief, task: Task): string {
 	const { id: intentId, pr, head } = task.updateIntent!;
 	let write: "rejected" | undefined;
 	try {
@@ -617,7 +617,7 @@ function handMergeLine(hand: HandMerge, outcome = "merged"): string {
 	return `PR #${hand.pr}: ${outcome} into ${hand.base}${hand.onTaskBase ? "" : " (not the task's base)"}`;
 }
 
-export const PR_UNKNOWN = "PR unknown: CI unknown; mergeability unknown";
+const PR_UNKNOWN = "PR unknown: CI unknown; mergeability unknown";
 
 export function prStatus(
 	dir: string,
@@ -626,8 +626,16 @@ export function prStatus(
 	forge: Forge,
 	by: Chief,
 	task: Task,
-	rulesOf: (base: string) => BranchRules | null | undefined,
-) {
+	rulesCache = new Map<string, BranchRules | null | undefined>(),
+): { task: Task; line: string; pr?: PullRequest | null; unknown?: true } {
+	const rulesOf = (base: string) => {
+		if (!rulesCache.has(base))
+			rulesCache.set(
+				base,
+				readForge(() => forge.branchRules(repo, base)),
+			);
+		return rulesCache.get(base);
+	};
 	if (task.noAdapter)
 		return { task, line: `PR not read: remote ${REMOTE} has no forge adapter; the task is accepted on its report` };
 	if (task.handMerge) return { task, line: handMergeLine(task.handMerge) };
@@ -719,10 +727,37 @@ export function prStatus(
 		task = updated.get(task.id)!;
 	}
 	const display = remote ?? (pinned === undefined ? taskPullRequest(forge, repo, head, reads) : undefined);
-	if (!display || (!remote && display.pr.state !== "OPEN")) return { task, line: PR_UNKNOWN };
+	if (!display || (!remote && display.pr.state !== "OPEN")) return { task, line: PR_UNKNOWN, unknown: true };
 	const { number, pr } = display;
 	const { status: ci } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
 	return { task, line: `PR #${number}: CI ${ci}; mergeability ${pr.mergeable}` };
+}
+
+const cleanupMissing = (task: Task, checkout: string) =>
+	task.autoCleanup === "started" && !lstatSync(checkout, { throwIfNoEntry: false });
+
+export function cleanupTask(dir: string, runner: Runner, repo: string, by: Chief, id: string): string {
+	const task = commitEvent(dir, runner, by, (tasks, _lease, attachedCheckouts) => {
+		const task = tasks.get(id)!;
+		guard(task, "cleanup");
+		if (task.worktree !== "made") throw new Refusal(noWorktree(task));
+		const { checkout, branch } = task as Required<Task>;
+		const release = lockCleanup(dir, runner, tasks, task);
+		try {
+			const gone =
+				cleanupMissing(task, checkout) &&
+				!cleanupWorktrees(runner, repo).some((entry) => entry[0] === `worktree ${checkout}`);
+			if (!gone) {
+				const now = removableCheckout(runner, checkout, branch, attachedCheckouts);
+				removeWorktree(runner, repo, checkout, now.at);
+			}
+		} finally {
+			release();
+		}
+		return { type: "cleanup", task: id };
+	}).get(id)!;
+	const moved = task.state === "ASKED(user)" ? "; the task is now ASKED(user)" : "";
+	return `task ${id}: worktree ${task.checkout} is removed, and branch ${task.branch} is kept${moved}`;
 }
 
 export function automaticCleanup(
@@ -783,7 +818,7 @@ export function automaticCleanup(
 				const [main, ...linked] = cleanupWorktrees(runner, repo);
 				if (main[0] === `worktree ${checkout}`) throw new Refusal("the task checkout is the main checkout");
 				const registered = linked.find((entry) => entry[0] === `worktree ${checkout}`);
-				const missing = task.autoCleanup === "started" && !lstatSync(checkout, { throwIfNoEntry: false });
+				const missing = cleanupMissing(task, checkout);
 				worktreeGone = missing && !registered;
 				if (!worktreeGone && !registered?.includes(`branch ${ref}`))
 					throw new Refusal("the task worktree is not registered on its branch");

@@ -24,24 +24,14 @@ import {
 	reportBefore,
 	usableBrief,
 } from "./contract.ts";
-import {
-	assessCi,
-	automaticCleanup,
-	gateTask,
-	mergeTask,
-	PR_UNKNOWN,
-	prStatus,
-	readBranchRules,
-	readForge,
-} from "./delivery.ts";
-import { type BranchRules, type Forge, ForgeUnavailable, githubForge } from "./forge.ts";
+import { automaticCleanup, cleanupTask, gateTask, mergeTask, prStatus, readTaskCi } from "./delivery.ts";
+import { type Forge, ForgeUnavailable, githubForge, readBranchRules } from "./forge.ts";
 import {
 	alreadyAsked,
 	behindCount,
 	branchName,
 	changed,
 	checkoutChanged,
-	cleanupWorktrees,
 	commitEvent as commit,
 	detached,
 	fetchCut,
@@ -53,8 +43,6 @@ import {
 	prepareWorktree,
 	remoteDefault,
 	remoteGit,
-	removableCheckout,
-	removeWorktree,
 	stateDir,
 	topOf,
 	withRemote,
@@ -65,7 +53,6 @@ import {
 	blocked,
 	cancelRun,
 	identity,
-	lockCleanup,
 	processes,
 	reconcile as reconcileTasks,
 	request,
@@ -95,7 +82,6 @@ import {
 	needsCommit,
 	nextSession,
 	noSession,
-	noWorktree,
 	ordered,
 	replay,
 	room,
@@ -752,28 +738,7 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 	const { repo, dir } = places(runner, cwd);
 	request(dir, runner, by, id, "cleanup");
 	userOnly(caller, "removing a worktree", "the user types `/chief cleanup <task>`");
-	const task = commit(dir, runner, by, (tasks, _lease, attachedCheckouts) => {
-		const task = tasks.get(id)!;
-		guard(task, "cleanup");
-		if (task.worktree !== "made") throw new Refusal(noWorktree(task));
-		const { checkout, branch } = task as Required<Task>;
-		const release = lockCleanup(dir, runner, tasks, task);
-		try {
-			const gone =
-				task.autoCleanup === "started" &&
-				!lstatSync(checkout, { throwIfNoEntry: false }) &&
-				!cleanupWorktrees(runner, repo).some((entry) => entry[0] === `worktree ${checkout}`);
-			if (!gone) {
-				const now = removableCheckout(runner, checkout, branch, attachedCheckouts);
-				removeWorktree(runner, repo, checkout, now.at);
-			}
-		} finally {
-			release();
-		}
-		return { type: "cleanup", task: id };
-	}).get(id)!;
-	const moved = task.state === "ASKED(user)" ? "; the task is now ASKED(user)" : "";
-	return `task ${id}: worktree ${task.checkout} is removed, and branch ${task.branch} is kept${moved}`;
+	return cleanupTask(dir, runner, repo, by, id);
 }
 
 function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -856,15 +821,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	if (tasks.size === 0) return [...(short ? [] : settingsLines), "no tasks"].join("\n");
 	const now = runner.now();
 	const forge = forgeOf(runner);
-	const rules = new Map<string, BranchRules | null | undefined>();
-	const rulesOf = (base: string) => {
-		if (!rules.has(base))
-			rules.set(
-				base,
-				readForge(() => forge.branchRules(repo, base)),
-			);
-		return rules.get(base);
-	};
+	const rulesCache = new Map<string, ReturnType<Forge["branchRules"]> | undefined>();
 	const behindMain = (task: Task) =>
 		!!task.mergeCommit &&
 		task.handMerge?.onTaskBase !== false &&
@@ -875,9 +832,11 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 				all || !finished(task) || task.worktree === "made" || task.boxlessWords !== undefined || behindMain(task),
 		)
 		.map((task) =>
-			task.pr ? prStatus(dir, runner, repo, forge, by, task, rulesOf) : { task, line: undefined, pr: undefined },
+			task.pr
+				? prStatus(dir, runner, repo, forge, by, task, rulesCache)
+				: { task, line: undefined, pr: undefined, unknown: undefined },
 		)
-		.map(({ task, line, pr }) => ({ line, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
+		.map(({ task, line, pr, unknown }) => ({ line, unknown, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
 	if (short) return shortStatus(current, listed, unexplained, now, behindMain);
 	if (listed.length === 0)
@@ -954,18 +913,18 @@ const stateLabel = (task: Task, now: Date) => `${label(task)}${overdue(task, now
 
 function shortStatus(
 	tasks: Map<string, Task>,
-	listed: { task: Task; line?: string; worktreeGone?: boolean }[],
+	listed: { task: Task; line?: string; unknown?: true; worktreeGone?: boolean }[],
 	unexplained: Map<string, string>,
 	now: Date,
 	behindMain: (task: Task) => boolean,
 ): string {
-	const rows = listed.flatMap(({ task, line, worktreeGone }) => {
+	const rows = listed.flatMap(({ task, line, unknown, worktreeGone }) => {
 		const step = nextStep(tasks, task, unexplained.has(task.id), now, behindMain, worktreeGone);
 		if (!step) return [];
 		const facts = [
 			stateLabel(task, now),
 			...(task.run ? [`run ${task.run}`] : []),
-			...(line === undefined || line === PR_UNKNOWN || task.noAdapter ? [] : [shortPrFact(line)]),
+			...(line === undefined || unknown || task.noAdapter ? [] : [shortPrFact(line)]),
 		].join(", ");
 		const tail = ` | next: ${step.next}`;
 		const room = SHORT_COLUMNS - `  ${task.id}: `.length - tail.length;
@@ -1114,17 +1073,7 @@ function ciRead(argv: string[], runner: Runner, cwd: string): string {
 	const waiting = [...replay(dir).tasks.values()].filter(waitsForCi);
 	if (waiting.length === 0) return "[]";
 	const forge = forgeOf(runner);
-	const reads = waiting.map((task): CiRead => {
-		const rules = readForge(() => forge.branchRules(repo, task.pr!.base));
-		const pr = readForge(() =>
-			forge.pullRequest(repo, task.updated!.pr, { sources: !!rules?.checkSources?.length, attempts: false }),
-		);
-		if (!rules || !pr) return { task: task.id, ci: "unavailable", finished: false };
-		const { status } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
-		const finished = pr.head !== task.updated!.from && (status === "passed" || status === "failed");
-		return { task: task.id, head: pr.head, ci: status, finished };
-	});
-	return JSON.stringify(reads);
+	return JSON.stringify(waiting.map((task) => readTaskCi(forge, repo, task)));
 }
 
 const attachedLine = (task: Task) =>

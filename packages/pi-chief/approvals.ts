@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { DIALOG_WORDS } from "./contract.ts";
-import { boxLine, matchingMergePr, readBranchRules, taskPullRequest } from "./delivery.ts";
-import { type Forge, ForgeUnavailable } from "./forge.ts";
+import { boxLine, matchingMergePr, taskPullRequest } from "./delivery.ts";
+import { type Forge, ForgeUnavailable, readBranchRules } from "./forge.ts";
 import { commitEvent, look, originMoved, places, stateDir } from "./git.ts";
 import { settle } from "./process.ts";
 import { carriable, gatedOn, greenInForce, namesTasks, refuseOverBatch, replay, UNCHECKED } from "./store.ts";
