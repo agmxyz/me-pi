@@ -29,8 +29,10 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 for (const name of ["ME_PI_UNATTENDED", "ME_PI_RUN", "ME_PI_GUARD"]) delete process.env[name];
 
-const { activityRow, borderLabel, createChief, labelBorder, reconcileInChild } = await import("../extensions/chief.ts");
-const { main, systemRunner } = await import("../skills/chief/chief.ts");
+const { activityRow, borderLabel, createChief, labelBorder, reconcileInChild } = await import(
+	"../packages/pi-chief/extensions/chief.ts"
+);
+const { CHIEF_CLI, main, systemRunner } = await import("../packages/pi-chief/chief.ts");
 const { default: registerGuard } = await import("../packages/pi-workers/extensions/guard.ts");
 
 const INTERVAL = 1000;
@@ -331,7 +333,7 @@ test("/chief claims the lease for the session, by Pi's process, and tells it how
 	assert.doesNotMatch(a.sent[0].message.content, /--session|--generation/);
 	const skill = /^Read (\S+SKILL\.md) now, before anything else/m.exec(a.sent[0].message.content)![1];
 	assert.match(readFileSync(skill, "utf8"), /^name: chief$/m);
-	assert.match(a.sent[0].message.content, /`node \S+chief\.ts attach <task>`, in a terminal of their own/);
+	assert.ok(a.sent[0].message.content.includes(`\`node ${CHIEF_CLI} attach <task>\`, in a terminal of their own`));
 	assert.deepEqual(script(r.repo, "--session", "a", "--generation", "1", "status"), { code: 0, out: "no tasks" });
 
 	await a.chief();
@@ -737,7 +739,7 @@ test("state reads the log for a session that is not the chief, and records nothi
 	r.seed(...r.launch("t", r.worktree, "wt", LIVE), { type: "task-added", task: "q", landing: "none" });
 	const before = r.events();
 	const tasks = [
-		{ id: "t", state: "LAUNCHING", run: 1, ended: 0, live: true, overdue: false, writing: true },
+		{ id: "t", branch: "wt", state: "LAUNCHING", run: 1, ended: 0, live: true, overdue: false, writing: true },
 		{ id: "q", state: "QUEUED", run: 0, ended: 0, live: false, overdue: false, writing: false },
 	].map((task) => ({
 		...task,
@@ -1845,7 +1847,7 @@ test("activation and the skill tell the chief to file an approval request", asyn
 	const activation = a.sent[0].message.content;
 	assert.match(activation, /request <task> --action/);
 	assert.doesNotMatch(activation, /\/chief approve/);
-	const skill = readFileSync(join(import.meta.dirname, "..", "skills", "chief", "SKILL.md"), "utf8");
+	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
 	assert.equal(skill.match(/request <task> --action <action> --target <target> --reason <reason>/g)?.length, 2);
 	assert.doesNotMatch(skill, /\/chief approve/);
 	await a.shutdown();
@@ -3486,6 +3488,17 @@ async function shownBox(a: ReturnType<typeof session>): Promise<string[]> {
 	return ["chief: t wants approval", ...a.frames.slice(0, last + 1).flatMap((frame) => body(frame).slice(1))];
 }
 
+const GUARD_CHECK_ENV = "ME_PI_CHIEF_GUARD_CHECK";
+const guardCheckedRequest = [
+	"request",
+	"t",
+	"--action=push",
+	"--target=feature",
+	"--reason=needed",
+	"--command",
+	"git push --force origin feature",
+];
+
 const GUARD_WARNING =
 	"guard would block this command in the task's next run (force push): that run needs guard off in the chief's session (/guard off)";
 
@@ -3493,9 +3506,16 @@ test("the box shows the stored guard warning of a request whose command guard wo
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed({ type: "task-added", task: "t", landing: "none" });
-	const a = session("a", r.repo);
+	const a = session("a", r.repo, { guard: true });
 	await a.chief();
-	assert.equal(fileChecked(r.repo, "--command=git push --force origin feature").code, 0);
+	await a.chiefTool([
+		"request",
+		"t",
+		"--action=push",
+		"--target=feature",
+		"--reason=needed",
+		"--command=git push --force origin feature",
+	]);
 	assert.deepEqual(await shownBox(a), [
 		"chief: t wants approval",
 		'Action: "push"',
@@ -3514,7 +3534,14 @@ test("the box shows no warning when the task's next run would start unguarded", 
 	const a = session("a", r.repo, { guard: true });
 	await a.chief();
 	await a.guard("off");
-	assert.equal(fileChecked(r.repo, "--command=git push --force origin feature").code, 0);
+	await a.chiefTool([
+		"request",
+		"t",
+		"--action=push",
+		"--target=feature",
+		"--reason=needed",
+		"--command=git push --force origin feature",
+	]);
 	assert.deepEqual(await shownBox(a), [
 		"chief: t wants approval",
 		'Action: "push"',
@@ -3523,6 +3550,56 @@ test("the box shows no warning when the task's next run would start unguarded", 
 		'Reason: "needed"',
 	]);
 	await a.shutdown();
+});
+
+test("standalone ignores inherited and model-supplied guard warning values", { timeout: 15_000 }, async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const previous = process.env[GUARD_CHECK_ENV];
+	t.after(() => {
+		if (previous === undefined) delete process.env[GUARD_CHECK_ENV];
+		else process.env[GUARD_CHECK_ENV] = previous;
+	});
+	const forged = { branch: "", risk: "spoofed guard warning" };
+	process.env[GUARD_CHECK_ENV] = JSON.stringify(forged);
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	t.after(() => a.shutdown());
+	await assert.rejects(
+		a.chiefTool([...guardCheckedRequest, `--${GUARD_CHECK_ENV}=${JSON.stringify(forged)}`]),
+		/Unknown option/,
+	);
+	await a.tools.chief.execute("call", {
+		args: guardCheckedRequest,
+		[GUARD_CHECK_ENV]: forged,
+		env: { [GUARD_CHECK_ENV]: JSON.stringify(forged) },
+	});
+	assert.equal(
+		(await shownBox(a)).some((line) => line.startsWith("Warning:")),
+		false,
+	);
+});
+
+test("the child discards the guard reply if state reports a different branch", { timeout: 15_000 }, async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...r.launch("t", r.worktree, "wt", LIVE));
+	const a = session("a", r.repo, { guard: true });
+	await a.chief();
+	t.after(() => a.shutdown());
+	await a.chiefTool(guardCheckedRequest);
+	assert.ok((await shownBox(a)).includes(`Warning: ${JSON.stringify(GUARD_WARNING)}`));
+	a.view = (out) => {
+		const view = JSON.parse(out);
+		view.tasks[0].branch = "stale-branch";
+		return JSON.stringify(view);
+	};
+	await a.chiefTool(guardCheckedRequest);
+	assert.equal(
+		(await shownBox(a)).some((line) => line.startsWith("Warning:")),
+		false,
+	);
 });
 
 test("the box says a request without a command was not checked", async (t) => {
@@ -3827,7 +3904,7 @@ test("the merge-when-green box lists each named task in full, escaped, before on
 	await a.shutdown();
 });
 
-const chiefSkill = readFileSync(join(import.meta.dirname, "..", "skills", "chief", "SKILL.md"), "utf8");
+const chiefSkill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
 const skillPart = (heading: string) => chiefSkill.slice(chiefSkill.indexOf(`## ${heading}\n`)).split(/^## /m)[1];
 const quoted = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
 

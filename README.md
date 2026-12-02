@@ -9,7 +9,7 @@ My [Pi](https://github.com/earendil-works/pi) setup, shared as a reference rathe
 | Extension | What it does | Install |
 |---|---|---|
 | [`pi-workers`](packages/pi-workers/README.md) [![npm](https://img.shields.io/npm/v/@agmxyz/pi-workers)](https://www.npmjs.com/package/@agmxyz/pi-workers) | Hands searches, research and reviews to read-only workers. [Delegation guide](packages/pi-workers/docs/delegate.md) · [Changelog](packages/pi-workers/CHANGELOG.md) | `pi install npm:@agmxyz/pi-workers` |
-| [`/chief`](docs/extensions.md#chief) | Coordinates repository tasks through headless Pi sessions, tracking runs and their results. Uses pi-workers' `guard` and `delegate`. | `"extensions/chief.ts"` plus the pi-workers entries below |
+| [`/chief`](docs/extensions.md#chief) | Coordinates repository tasks through headless Pi sessions, tracking runs and their results. Can load standalone; pi-workers adds `guard` and `delegate`. | `"extensions/chief.ts"` |
 | [`steps`](docs/extensions.md#steps) | Live checklist of the model's plan below the editor. | `"extensions/steps.ts"` |
 | [`watch`](docs/extensions.md#watch) | Shows background commands in the footer and wakes the model once when they end. | `"extensions/watch.ts"` |
 | [`minimal-footer`](docs/extensions.md#minimal-footer) | One-line footer: folder, branch, context use, model. | `"extensions/minimal-footer.ts"` |

@@ -19,9 +19,9 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
+import { CHIEF_CLI, main, type Result, type Runner, systemRunner, wrap } from "../packages/pi-chief/chief.ts";
+import { ForgeUnavailable, githubForge, type PullRequest } from "../packages/pi-chief/forge.ts";
 import { classify } from "../packages/pi-workers/extensions/guard.ts";
-import { main, type Result, type Runner, systemRunner, wrap } from "../skills/chief/chief.ts";
-import { ForgeUnavailable, githubForge, type PullRequest } from "../skills/chief/forge.ts";
 
 test("a chief files a pending request without creating an approval", () => {
 	const f = fixture();
@@ -126,7 +126,7 @@ delete process.env.PI_PROVIDER;
 delete process.env.PI_MODEL;
 process.env.FAKE_PI_GUARD = join(import.meta.dirname, "../packages/pi-workers/extensions/guard.ts");
 
-const SCRIPT = join(import.meta.dirname, "../skills/chief/chief.ts");
+const SCRIPT = CHIEF_CLI;
 const SETTLED = [
 	{ type: "agent_start" },
 	{ type: "message_end", message: { role: "assistant", stopReason: "stop" } },
@@ -550,7 +550,7 @@ test("the setup guide documents this repo's setup command and that it must be sa
 });
 
 test("the chief skill leaves its config to the user", () => {
-	const skill = readFileSync(join(import.meta.dirname, "../skills/chief/SKILL.md"), "utf8");
+	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
 	assert.match(skill, /The config is the user's; never write it\./);
 });
 
@@ -6993,6 +6993,7 @@ const storedRequest = (f: ReturnType<typeof fixture>) => JSON.parse(f.raw("state
 
 test("a request whose command guard would block in the next run is stored with a warning naming guard off", () => {
 	const f = fixture();
+	f.runner.classifyCommand = () => "force push";
 	f.add("t");
 	assert.equal(checkedRequest(f, "--command=git push --force origin feature").code, 0);
 	const request = storedRequest(f);
@@ -7006,6 +7007,7 @@ test("a request whose command guard would block in the next run is stored with a
 test("a request whose next run would start unguarded is stored with no guard warning", () => {
 	const f = fixture();
 	f.add("t");
+	f.runner.classifyCommand = () => assert.fail("guard is off");
 	assert.equal(f.runAsUser("guard", "off").code, 0);
 	assert.equal(checkedRequest(f, "--command=git push --force origin feature").code, 0);
 	const request = storedRequest(f);

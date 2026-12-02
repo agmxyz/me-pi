@@ -147,7 +147,7 @@ Ask the user, with one recommended action beside each decision, when:
 
 Give each command for the user alone in its own code block, on one short line, never inside a sentence. Prefer doing it yourself, or the approval box, to a command for the user.
 
-When the user wants to look at or continue a coordinator's session themselves, give them `node <this directory>/chief.ts attach <task>` to run in a terminal of their own. While they are attached no round starts on that task; read `status` once they say they left, since what they changed in the checkout comes back as `ASKED(user)`. A fix they committed there themselves is accepted only after a further run, which their `/chief answer <task> <words>` starts: say so before they attach to fix something by hand.
+When the user wants to look at or continue a coordinator's session themselves, give them the `node …/chief-cli.mjs attach <task>` command printed by `/chief` activation to run in a terminal of their own. While they are attached no round starts on that task; read `status` once they say they left, since what they changed in the checkout comes back as `ASKED(user)`. A fix they committed there themselves is accepted only after a further run, which their `/chief answer <task> <words>` starts: say so before they attach to fix something by hand.
 
 Keep what must outlive this session (decisions, the user's standing preferences, why a task was split) in the notes area: the lease moves to another session without your context.
 

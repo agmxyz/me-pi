@@ -13,7 +13,8 @@ const SCOPE = [
 	":(glob)test/helpers/*.ts",
 	":(glob)evals/*.ts",
 	":(glob)scripts/*.ts",
-	":(glob)skills/chief/chief.ts",
+	":(glob)packages/pi-chief/**/*.ts",
+	":(glob)packages/pi-chief/*.mjs",
 ];
 
 type Comment = { file: string; line: number; endLine: number; start: number; end: number; text: string };
@@ -35,14 +36,16 @@ export function commentsIn(file: string, source: string): Comment[] {
 		}
 		return low + 1;
 	};
-	return result.comments.map((comment) => ({
-		file,
-		line: lineOf(comment.start),
-		endLine: lineOf(comment.end - 1),
-		start: comment.start,
-		end: comment.end,
-		text: source.slice(comment.start, comment.end),
-	}));
+	return result.comments
+		.filter((comment) => !(comment.start === 0 && source.startsWith("#!")))
+		.map((comment) => ({
+			file,
+			line: lineOf(comment.start),
+			endLine: lineOf(comment.end - 1),
+			start: comment.start,
+			end: comment.end,
+			text: source.slice(comment.start, comment.end),
+		}));
 }
 
 function scopedFiles(root: string): string[] {

@@ -62,7 +62,7 @@ Only you can use these, in the chief session:
 - `/chief cleanup <task> [task ...]`: removes each named task's worktree and keeps its branch.
 - `/guard on` or `/guard off`: turns guard on or off in this session, which also sets whether the runs the chief starts from then on are guarded; a live run keeps the guard state it started with.
 
-To inspect or continue an idle coordinator, run `node /path/to/me-pi/skills/chief/chief.ts attach <task>` in another terminal in the coordinated repo or one of its worktrees, with `pi` on `PATH`; the activation message gives the exact script path. Tell the chief when you leave so it can read status again. A fix you committed there needs a further run, started with `/chief answer <task> <words>`, before acceptance.
+To inspect or continue an idle coordinator, run the `node …/chief-cli.mjs attach <task>` command printed by `/chief` in another terminal in the coordinated repo or one of its worktrees, with `pi` on `PATH`. Tell the chief when you leave so it can read status again. A fix you committed there needs a further run, started with `/chief answer <task> <words>`, before acceptance.
 
 ## Undo
 

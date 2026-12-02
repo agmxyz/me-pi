@@ -1,0 +1,40 @@
+{
+  "name": "@agmxyz/pi-chief",
+  "version": "0.1.0",
+  "description": "Coordinate repository tasks and track their delivery in Pi",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/agmxyz/me-pi.git",
+    "directory": "packages/pi-chief"
+  },
+  "publishConfig": { "access": "public" },
+  "keywords": ["pi-package", "chief"],
+  "engines": { "node": ">=22.19.0" },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": { "optional": true },
+    "@earendil-works/pi-tui": { "optional": true },
+    "typebox": { "optional": true }
+  },
+  "bin": { "pi-chief": "./chief-cli.mjs" },
+  "pi": { "extensions": ["extensions/chief.ts"], "skills": [] },
+  "files": [
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "SKILL.md",
+    "chief-cli.mjs",
+    "chief.ts",
+    "forge.ts",
+    "guard-protocol.ts",
+    "extensions/chief.ts",
+    "extensions/pi-stream.ts",
+    "extensions/write-fence.ts"
+  ]
+}

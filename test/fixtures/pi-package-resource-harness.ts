@@ -6,7 +6,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 
-const [source, filter, assertion] = process.argv.slice(2);
+const [source, filter, assertion, ...additionalSources] = process.argv.slice(2);
 const agentDir = getAgentDir();
 if (!source || !agentDir) throw new Error("Pass a local package source and PI_CODING_AGENT_DIR");
 await mkdir(agentDir, { recursive: true });
@@ -15,6 +15,7 @@ const cwd = agentDir;
 const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
 const packageManager = new DefaultPackageManager({ cwd, agentDir, settingsManager });
 await packageManager.installAndPersist(source);
+for (const additional of additionalSources) await packageManager.installAndPersist(additional);
 if (filter === "guard-only") {
 	settingsManager.setPackages([{ source, extensions: ["extensions/guard.ts"] }]);
 } else if (filter === "delegate-only") {

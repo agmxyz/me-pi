@@ -23,13 +23,6 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import {
-	ENV_GUARD,
-	ENV_UNATTENDED,
-	GUARD_OFF,
-	isWorkerProcess,
-} from "../../packages/pi-workers/extensions/delegate-env.ts";
-import { classify } from "../../packages/pi-workers/extensions/guard.ts";
-import {
 	type BranchRules,
 	type Forge,
 	ForgeUnavailable,
@@ -39,6 +32,9 @@ import {
 	type PullRequest,
 	shellWord,
 } from "./forge.ts";
+import { GUARD_OFF, ME_PI_CHIEF_GUARD_CHECK, ME_PI_GUARD, ME_PI_UNATTENDED } from "./guard-protocol.ts";
+
+export const CHIEF_CLI = join(import.meta.dirname, "chief-cli.mjs");
 
 export interface Result {
 	code: number;
@@ -48,6 +44,7 @@ export interface Result {
 
 export interface Runner {
 	forge?: Forge;
+	classifyCommand?(command: string, branch: string): string | undefined;
 	exec(
 		cmd: string,
 		args: string[],
@@ -2881,11 +2878,7 @@ function hold(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	return `task ${id}: merge when green is voided; a merge into a protected base needs the user's box again`;
 }
 
-function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
-	const merge = argv.indexOf("--merge");
-	if (merge !== -1) return fileMergeRequest(argv.toSpliced(merge, 1), runner, cwd, by);
-	const green = argv.indexOf("--merge-when-green");
-	if (green !== -1) return fileGreenRequest(argv.toSpliced(green, 1), runner, cwd, by);
+function commandRequest(argv: string[]) {
 	const parts = { action: "string", target: "string", reason: "string" } as const;
 	const { task, values, given } = parse(
 		argv,
@@ -2899,6 +2892,26 @@ function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Calle
 	const command = given.command?.trim();
 	if (given.command !== undefined && !command) throw new Refusal("the request's command cannot be empty");
 	if (command !== undefined) carriable(command, "the request's command");
+	return { task, values, command };
+}
+
+export function guardRequest(argv: string[]): { task: string; command: string } | undefined {
+	const [verb, ...args] = argv;
+	if (verb !== "request" || args.includes("--merge") || args.includes("--merge-when-green")) return;
+	try {
+		const { task, command } = commandRequest(args);
+		if (command !== undefined) return { task, command };
+	} catch (error) {
+		if (!(error instanceof Refusal)) throw error;
+	}
+}
+
+function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
+	const merge = argv.indexOf("--merge");
+	if (merge !== -1) return fileMergeRequest(argv.toSpliced(merge, 1), runner, cwd, by);
+	const green = argv.indexOf("--merge-when-green");
+	if (green !== -1) return fileGreenRequest(argv.toSpliced(green, 1), runner, cwd, by);
+	const { task, values, command } = commandRequest(argv);
 	const { repo, dir } = places(runner, cwd);
 	settle(dir, runner, by);
 	const known = replay(dir).tasks.get(task);
@@ -2920,9 +2933,7 @@ function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Calle
 		if (command === undefined) return { ...base, unchecked: UNCHECKED };
 		if (tasks.get(task)?.branch !== branch)
 			throw new Refusal(`task ${task} changed branch while its request was checked; file it again`);
-		const risk = lease?.unguarded
-			? undefined
-			: classify(command, () => branch, { historyRewrites: isWorkerProcess(runEnv(false)) });
+		const risk = lease?.unguarded ? undefined : runner.classifyCommand?.(command, branch ?? "");
 		const warnings = [
 			...(risk
 				? [
@@ -4395,6 +4406,7 @@ export interface StateView {
 		finishedThisGeneration: boolean;
 		waitsForCi: string | false;
 		landing: Landing;
+		branch?: string;
 		after?: { id: string; holds: boolean }[];
 		pr?: { base: string; head: string; number?: number };
 		request?: ApprovalRequest;
@@ -4442,6 +4454,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 				finishedThisGeneration: finished(task) && !!held && task.finishedInGeneration === held.generation,
 				waitsForCi: waitsForCi(task) && task.updated!.to,
 				landing: task.landing,
+				...(task.branch !== undefined && { branch: task.branch }),
 				...(task.after && {
 					after: task.after.map((id) => ({ id, holds: holding.some((other) => other.id === id) })),
 				}),
@@ -4726,9 +4739,10 @@ export function main(
 }
 
 function runEnv(unguarded: boolean): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = { ...process.env, [ENV_UNATTENDED]: "1" };
-	if (unguarded) env[ENV_GUARD] = GUARD_OFF;
-	else delete env[ENV_GUARD];
+	const env: NodeJS.ProcessEnv = { ...process.env, [ME_PI_UNATTENDED]: "1" };
+	delete env[ME_PI_CHIEF_GUARD_CHECK];
+	if (unguarded) env[ME_PI_GUARD] = GUARD_OFF;
+	else delete env[ME_PI_GUARD];
 	return env;
 }
 
@@ -4811,10 +4825,29 @@ export async function wrap(argv: string[], runner: Runner): Promise<void> {
 }
 
 export const systemRunner: Runner = {
+	classifyCommand(_command, branch) {
+		const raw = process.env[ME_PI_CHIEF_GUARD_CHECK];
+		if (!raw) return;
+		try {
+			const check: unknown = JSON.parse(raw);
+			if (
+				check &&
+				typeof check === "object" &&
+				"branch" in check &&
+				check.branch === branch &&
+				"risk" in check &&
+				typeof check.risk === "string" &&
+				check.risk
+			)
+				return check.risk;
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+		}
+	},
 	startWrapper(dir, task, run, checkout) {
 		const log = openSync(join(runDirOf(dir, task, run), "wrapper.log"), "a", 0o600);
 		try {
-			const child = spawn(process.execPath, [import.meta.filename, "wrap", dir, task, String(run)], {
+			const child = spawn(process.execPath, [CHIEF_CLI, "wrap", dir, task, String(run)], {
 				cwd: checkout,
 				detached: true,
 				stdio: ["ignore", log, log],
@@ -4917,7 +4950,7 @@ child.on('close', code => { ended = true; status = code ?? 1; });`;
 	},
 };
 
-if (import.meta.main) {
+export async function cli() {
 	if (process.argv[2] === "wrap") await wrap(process.argv.slice(3), systemRunner);
 	else {
 		const result = main(process.argv.slice(2), systemRunner, process.cwd());
@@ -4925,3 +4958,5 @@ if (import.meta.main) {
 		process.exitCode = result.code;
 	}
 }
+
+if (import.meta.main) await cli();

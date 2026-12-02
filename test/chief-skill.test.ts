@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-const skill = readFileSync(join(import.meta.dirname, "../skills/chief/SKILL.md"), "utf8");
+const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
 
 test("the chief skill is the chief's judgment, section by section, and is loaded only on request", () => {
 	assert.match(skill, /^name: chief$/m);
@@ -42,14 +42,14 @@ test("the chief skill is the chief's judgment, section by section, and is loaded
 	const alone = section("Without the user, and when to ask");
 	assert.match(alone, /Inside assigned work you act without asking/);
 	assert.match(alone, /Ask the user, with one recommended action beside each decision, when:/);
-	assert.match(alone, /chief\.ts attach <task>/);
+	assert.match(alone, /chief-cli\.mjs attach <task>/);
 
 	assert.match(skill, /You run no builds, tests, installs or merges, and you edit nothing in the repo/);
 	assert.match(skill, /Nothing is merged by you or by `accept`/);
 });
 
 test("the chief skill names only commands the script has, and leaves their mechanics to it", () => {
-	const script = readFileSync(join(import.meta.dirname, "../skills/chief/chief.ts"), "utf8");
+	const script = readFileSync(join(import.meta.dirname, "../packages/pi-chief/chief.ts"), "utf8");
 	const commands = /const COMMANDS: Record<string, Command> = \{([^}]+)\}/.exec(script)![1].match(/\w+/g)!;
 	for (const command of ["add", "status", "round", "accept", "escalate", "cancel", "withdraw", "reconcile"]) {
 		assert.ok(commands.includes(command), command);
@@ -162,7 +162,7 @@ const part = (heading: string) => {
 };
 
 const usage = (() => {
-	const script = readFileSync(join(import.meta.dirname, "../skills/chief/chief.ts"), "utf8");
+	const script = readFileSync(join(import.meta.dirname, "../packages/pi-chief/chief.ts"), "utf8");
 	return [
 		...script.matchAll(
 			/"(?:usage: chief\.ts )?((?:add|launch|round|gate|merge|request|hold|base|answer|accept) [^"\n]*<[^"\n]*)"/g,
