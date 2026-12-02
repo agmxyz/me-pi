@@ -26,7 +26,7 @@ import {
 	type CommandEvent,
 	carriable,
 	comesAfter,
-	commit,
+	commit as commitStore,
 	config,
 	finished,
 	free,
@@ -114,7 +114,7 @@ import {
 } from "./types.ts";
 
 export { runDirOf };
-export type { Caller, Chief, CiRead, Result, Runner, StateView };
+export type { Caller, CiRead, Result, Runner, StateView };
 
 export const CHIEF_CLI = join(import.meta.dirname, "chief-cli.mjs");
 
@@ -305,12 +305,11 @@ function leftBy(runDir: string): Checkout | undefined {
 	return isCheckout(found) ? found : undefined;
 }
 
-const checkoutAt =
-	(runner: Runner) =>
-	(checkout: string): Checkout | undefined => {
+const commit = (dir: string, runner: Runner, by: Chief | undefined, make: Parameters<typeof commitStore>[3]) =>
+	commitStore(dir, runner, by, make, (checkout) => {
 		const now = look(runner, checkout);
 		return typeof now === "string" ? undefined : now.at;
-	};
+	});
 
 const LISTED = 20;
 
@@ -509,26 +508,20 @@ function stop(
 ) {
 	let left: ReturnType<typeof leftOf>;
 	let signalled = false;
-	const tasks = commit(
-		dir,
-		runner,
-		by,
-		(tasks): Unstamped<ChiefEvent> | undefined => {
-			const task = tasks.get(id)!;
-			if (task.state !== "STOPPING") return undefined;
-			left = leftOf(runner, task, known);
-			if (!left) return undefined;
-			if (left.pids.length === 0 && !left.group) return { type: "stopped", task: id };
-			const named = (p: Identity) => task.others?.some((o) => o.pid === p.pid && o.start === p.start);
-			if (!left.outside.every(named)) return { type: "cancel", task: id, others: left.outside };
-			if (!signal) return undefined;
-			if (left.group) runner.kill(-task.wrapper!.pid, signal);
-			for (const process of left.outside) runner.kill(process.pid, signal);
-			signalled = true;
-			return undefined;
-		},
-		checkoutAt(runner),
-	);
+	const tasks = commit(dir, runner, by, (tasks): Unstamped<ChiefEvent> | undefined => {
+		const task = tasks.get(id)!;
+		if (task.state !== "STOPPING") return undefined;
+		left = leftOf(runner, task, known);
+		if (!left) return undefined;
+		if (left.pids.length === 0 && !left.group) return { type: "stopped", task: id };
+		const named = (p: Identity) => task.others?.some((o) => o.pid === p.pid && o.start === p.start);
+		if (!left.outside.every(named)) return { type: "cancel", task: id, others: left.outside };
+		if (!signal) return undefined;
+		if (left.group) runner.kill(-task.wrapper!.pid, signal);
+		for (const process of left.outside) runner.kill(process.pid, signal);
+		signalled = true;
+		return undefined;
+	});
 	return { tasks, task: tasks.get(id)!, left, signalled };
 }
 
@@ -565,46 +558,40 @@ function settle(
 			continue;
 		}
 		if (state !== "LAUNCHING" && state !== "RUNNING") continue;
-		tasks = commit(
-			dir,
-			runner,
-			by,
-			(tasks): Unstamped<ChiefEvent> | undefined => {
-				const task = tasks.get(id)!;
-				if (task.state !== "LAUNCHING" && task.state !== "RUNNING") return undefined;
-				const ended = () => {
-					const event = evidence(dir, task);
-					if (event) lines.push(`task ${id}: run ${task.run} ended`);
-					return event;
+		tasks = commit(dir, runner, by, (tasks): Unstamped<ChiefEvent> | undefined => {
+			const task = tasks.get(id)!;
+			if (task.state !== "LAUNCHING" && task.state !== "RUNNING") return undefined;
+			const ended = () => {
+				const event = evidence(dir, task);
+				if (event) lines.push(`task ${id}: run ${task.run} ended`);
+				return event;
+			};
+			const event = ended();
+			if (event) return event;
+			const owner = ownerOf(runner, task);
+			if (owner.is === "unexplained") unexplained.set(id, owner.why);
+			if (owner.is !== "gone") return undefined;
+			const late = ended();
+			if (late) return late;
+			if (task.state === "RUNNING") {
+				lines.push(`task ${id}: run ${task.run} lost`);
+				const detail = "the run's wrapper and pi are gone, and the run left no exit evidence";
+				return {
+					type: "run-ended",
+					task: id,
+					run: task.run,
+					exit: null,
+					outcome: "failed",
+					reason: "lost",
+					detail,
 				};
-				const event = ended();
-				if (event) return event;
-				const owner = ownerOf(runner, task);
-				if (owner.is === "unexplained") unexplained.set(id, owner.why);
-				if (owner.is !== "gone") return undefined;
-				const late = ended();
-				if (late) return late;
-				if (task.state === "RUNNING") {
-					lines.push(`task ${id}: run ${task.run} lost`);
-					const detail = "the run's wrapper and pi are gone, and the run left no exit evidence";
-					return {
-						type: "run-ended",
-						task: id,
-						run: task.run,
-						exit: null,
-						outcome: "failed",
-						reason: "lost",
-						detail,
-					};
-				}
-				lines.push(`task ${id}: run ${task.run} never started`);
-				const detail = task.wrapper
-					? `the run's wrapper (pid ${task.wrapper.pid}) is gone and never confirmed that pi started`
-					: `the launch (pid ${task.launcher!.pid}) is gone and recorded no wrapper`;
-				return { type: "launch-failed", task: id, run: task.run, detail };
-			},
-			checkoutAt(runner),
-		);
+			}
+			lines.push(`task ${id}: run ${task.run} never started`);
+			const detail = task.wrapper
+				? `the run's wrapper (pid ${task.wrapper.pid}) is gone and never confirmed that pi started`
+				: `the launch (pid ${task.launcher!.pid}) is gone and recorded no wrapper`;
+			return { type: "launch-failed", task: id, run: task.run, detail };
+		});
 	}
 	return { tasks, lines, unexplained, stopping: stoppingNow, open };
 }
@@ -1201,17 +1188,11 @@ function start(
 		});
 	} catch (error) {
 		const detail = (error as Error).message;
-		commit(
-			dir,
-			runner,
-			UNFENCED,
-			(tasks) => {
-				const now = tasks.get(id)!;
-				if (now.state !== "LAUNCHING" || now.run !== task.run || pid !== undefined) return undefined;
-				return { type: "launch-failed", task: id, run: task.run, detail };
-			},
-			checkoutAt(runner),
-		);
+		commit(dir, runner, UNFENCED, (tasks) => {
+			const now = tasks.get(id)!;
+			if (now.state !== "LAUNCHING" || now.run !== task.run || pid !== undefined) return undefined;
+			return { type: "launch-failed", task: id, run: task.run, detail };
+		});
 		throw error;
 	}
 	return `task ${id}: LAUNCHING run ${task.run}${task.unguarded ? ", unguarded" : ""} (wrapper pid ${pid})`;
@@ -3452,7 +3433,7 @@ export async function wrap(argv: string[], runner: Runner): Promise<void> {
 			started = await startPi(taskDir, runDir, { session, model, checkout, unguarded });
 		} catch (error) {
 			const detail = (error as Error).message;
-			commit(dir, runner, UNFENCED, () => ({ type: "launch-failed", task: id, run, detail }), checkoutAt(runner));
+			commit(dir, runner, UNFENCED, () => ({ type: "launch-failed", task: id, run, detail }));
 			throw error;
 		}
 		const { pi, exit } = started;

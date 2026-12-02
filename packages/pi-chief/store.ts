@@ -1059,12 +1059,11 @@ const ENDS_RUN = ["run-ended", "launch-failed", "stopped"];
 function withCheckout(
 	tasks: Map<string, Task>,
 	body: Unstamped<ChiefEvent>,
-	inspectCheckout?: (checkout: string) => Checkout | undefined,
+	inspectCheckout: (checkout: string) => Checkout | undefined,
 ): Unstamped<ChiefEvent> {
 	if (!("task" in body)) return body;
 	const checkout = tasks.get(body.task)?.checkout;
 	if (!ENDS_RUN.includes(body.type) || Object.hasOwn(body, "found") || checkout === undefined) return body;
-	if (!inspectCheckout) throw new Error(`commit of ${body.type} for task ${body.task} requires inspectCheckout`);
 	const found = inspectCheckout(checkout);
 	return found === undefined ? body : ({ ...body, found } as Unstamped<ChiefEvent>);
 }
@@ -1078,7 +1077,7 @@ export function commit(
 		lease: Lease | undefined,
 		attachedCheckouts: Set<string>,
 	) => Unstamped<ChiefEvent> | undefined,
-	inspectCheckout?: (checkout: string) => Checkout | undefined,
+	inspectCheckout: (checkout: string) => Checkout | undefined,
 ): Map<string, Task> {
 	if (by && !existsSync(dir)) fence(undefined, by);
 	mkdirSync(dirname(dir), { recursive: true });

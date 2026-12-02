@@ -75,11 +75,11 @@ test("pi-chief is publish-ready and keeps the root Git filter entry", { timeout:
 	);
 });
 
-test("ts and CLI imports cannot escape the pi-chief package", () => {
+function packageImports() {
 	const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) =>
 		/\.(?:[mc]?ts|mjs)$/.test(file),
 	);
-	assert.ok(files.includes("chief.ts"));
+	const edges = new Map<string, { specifier: string; target: string; typeOnly: boolean }[]>();
 	for (const file of files) {
 		const path = join(root, file);
 		const parsed = parseSync(file, readFileSync(path, "utf8"));
@@ -87,48 +87,15 @@ test("ts and CLI imports cannot escape the pi-chief package", () => {
 			parsed.errors.filter(({ severity }) => severity === "Error"),
 			[],
 		);
-		const check = (source: { type: string; value?: unknown }) => {
+		const list: { specifier: string; target: string; typeOnly: boolean }[] = [];
+		const record = (source: { type: string; value?: unknown }, typeOnly: boolean) => {
 			assert.ok(
 				source.type === "Literal" && typeof source.value === "string",
 				`${file}: use a literal module specifier`,
 			);
 			const specifier = source.value;
 			if (!/^\.\.?($|[/\\])/.test(specifier)) return;
-			const fromRoot = relative(root, resolve(dirname(path), specifier));
-			assert.ok(
-				fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot),
-				`${file}: ${specifier}`,
-			);
-		};
-		new Visitor({
-			ImportDeclaration: ({ source }) => check(source),
-			ExportAllDeclaration: ({ source }) => check(source),
-			ExportNamedDeclaration: ({ source }) => {
-				if (source) check(source);
-			},
-			ImportExpression: ({ source }) => check(source),
-			TSImportType: ({ source }) => check(source),
-			TSExternalModuleReference: ({ expression }) => check(expression),
-			CallExpression: ({ callee, arguments: args }) => {
-				if (callee.type === "Identifier" && callee.name === "require" && args[0]) check(args[0]);
-			},
-		}).visit(parsed.program);
-	}
-});
-
-test("pi-chief internal imports are acyclic and keep Layer 0-1 boundaries", () => {
-	const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) =>
-		/\.(?:[mc]?ts|mjs)$/.test(file),
-	);
-	const edges = new Map<string, { target: string; typeOnly: boolean }[]>();
-	for (const file of files) {
-		const path = join(root, file);
-		const parsed = parseSync(file, readFileSync(path, "utf8"));
-		const targets: { target: string; typeOnly: boolean }[] = [];
-		const record = (source: { type: string; value?: unknown }, typeOnly: boolean) => {
-			if (source.type !== "Literal" || typeof source.value !== "string" || !/^\.\.?($|[/\\])/.test(source.value))
-				return;
-			targets.push({ target: relative(root, resolve(dirname(path), source.value)), typeOnly });
+			list.push({ specifier, target: relative(root, resolve(dirname(path), specifier)), typeOnly });
 		};
 		new Visitor({
 			ImportDeclaration: ({ source, importKind }) => record(source, importKind === "type"),
@@ -138,9 +105,26 @@ test("pi-chief internal imports are acyclic and keep Layer 0-1 boundaries", () =
 			},
 			ImportExpression: ({ source }) => record(source, false),
 			TSImportType: ({ source }) => record(source, true),
+			TSExternalModuleReference: ({ expression }) => record(expression, false),
+			CallExpression: ({ callee, arguments: args }) => {
+				if (callee.type === "Identifier" && callee.name === "require" && args[0]) record(args[0], false);
+			},
 		}).visit(parsed.program);
-		edges.set(file, targets);
+		edges.set(file, list);
 	}
+	return { files, edges };
+}
+
+test("ts and CLI imports cannot escape the pi-chief package", () => {
+	const { files, edges } = packageImports();
+	assert.ok(files.includes("chief.ts"));
+	for (const [file, list] of edges)
+		for (const { specifier, target } of list)
+			assert.ok(target !== ".." && !target.startsWith(`..${sep}`) && !isAbsolute(target), `${file}: ${specifier}`);
+});
+
+test("pi-chief internal imports are acyclic and keep Layer 0-1 boundaries", () => {
+	const { files, edges } = packageImports();
 	const state = new Map<string, "visiting" | "done">();
 	const visit = (file: string, stack: string[]) => {
 		const current = state.get(file);
