@@ -27,6 +27,7 @@ export const APPROVE_KEY = "ctrl+alt+a";
 export const REDRAW_MS = 120;
 
 const MAX_ROWS = 8;
+const MAX_NAME = 40;
 const BOX_ROWS = 9;
 const MERGE_BOX_ROWS = 18;
 const FRAME_ROWS = 4;
@@ -97,12 +98,14 @@ export function activityRow(task: Pick<ChiefTask, "id" | "run">, seen: Activity,
 	const quiet = seen.written !== undefined && now - seen.written >= QUIET_MS && `quiet ${age(now - seen.written)}`;
 	const since = seen.since !== undefined && age(now - seen.since);
 	const glyph = quiet || seen.error || seen.unknown ? "⏵" : SPINNER[Math.floor(now / REDRAW_MS) % SPINNER.length];
-	return [`${glyph} ${sanitize(task.id, 40).padEnd(pad)}  run ${task.run}`, since, tool, quiet]
+	return [`${glyph} ${sanitize(task.id, MAX_NAME).padEnd(pad)}  run ${task.run}`, since, tool, quiet]
 		.filter(Boolean)
 		.join(" · ");
 }
 
 const stateOf = (task: ChiefTask) => task.state.replace(/^FAILED\(.*$/, "FAILED");
+
+const stateLabel = (state: string) => LABELS[state] ?? sanitize(state.toLowerCase(), 20);
 
 const waitText = (task: ChiefTask) => WAITS[stateOf(task)] ?? "waits on you";
 
@@ -111,15 +114,15 @@ const approvalsWaiting = (count: number) =>
 
 function stageRow(task: ChiefTask, pad: number): string {
 	const glyph = task.waitsOnUser || task.request ? "●" : "·";
-	const holding = (task.after ?? []).filter((other) => other.holds).map((other) => sanitize(other.id, 40));
+	const holding = (task.after ?? []).filter((other) => other.holds).map((other) => sanitize(other.id, MAX_NAME));
 	const state = stateOf(task);
 	const stage = holding.length
 		? `waits for ${holding.join(", ")}`
 		: task.waitsOnUser
 			? waitText(task)
-			: `${LABELS[state] ?? sanitize(state.toLowerCase(), 20)}${task.pr?.number === undefined ? "" : ` #${task.pr.number}`}`;
+			: `${stateLabel(state)}${task.pr?.number === undefined ? "" : ` #${task.pr.number}`}`;
 	const detail = [stage, task.request && `approval waiting (${APPROVE_KEY})`];
-	return `  ${glyph} ${sanitize(task.id, 40).padEnd(pad)}  ${detail.filter(Boolean).join(" · ")}`;
+	return `  ${glyph} ${sanitize(task.id, MAX_NAME).padEnd(pad)}  ${detail.filter(Boolean).join(" · ")}`;
 }
 
 export function pendingApprovals(tasks: StateView["tasks"]): ChiefTask[] {
@@ -129,8 +132,10 @@ export function pendingApprovals(tasks: StateView["tasks"]): ChiefTask[] {
 function youLine(tasks: StateView["tasks"]): string {
 	const [next, ...more] = pendingApprovals(tasks);
 	if (next)
-		return `you: approve ${sanitize(next.id, 40)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
-	const waiting = tasks.filter((task) => task.waitsOnUser).map((task) => `${sanitize(task.id, 40)} ${waitText(task)}`);
+		return `you: approve ${sanitize(next.id, MAX_NAME)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
+	const waiting = tasks
+		.filter((task) => task.waitsOnUser)
+		.map((task) => `${sanitize(task.id, MAX_NAME)} ${waitText(task)}`);
 	return `you: ${waiting.join(" · ") || "nothing now"}`;
 }
 
@@ -142,7 +147,7 @@ function tally(tasks: StateView["tasks"]): string {
 	for (const task of tasks) {
 		if (task.finished) continue;
 		const state = stateOf(task);
-		const label = task.waitsOnUser ? WAITING_ON_USER : (LABELS[state] ?? sanitize(state.toLowerCase(), 20));
+		const label = task.waitsOnUser ? WAITING_ON_USER : stateLabel(state);
 		counts.set(label, (counts.get(label) ?? 0) + 1);
 	}
 	const rank = (label: string) => (ORDER.includes(label) ? ORDER.indexOf(label) : ORDER.length);
@@ -170,7 +175,7 @@ function pipelineLines(
 	const room = Math.max(0, MAX_ROWS - (open.length - queued.length));
 	const cut = queued.length > room ? queued.length - Math.max(0, room - 1) : 0;
 	const kept = open.slice(0, open.length - cut);
-	const pad = Math.max(0, ...kept.map((task) => sanitize(task.id, 40).length));
+	const pad = Math.max(0, ...kept.map((task) => sanitize(task.id, MAX_NAME).length));
 	const row = (task: ChiefTask) => {
 		const seen = task.live && activity.get(task.id);
 		return seen ? `  ${activityRow(task, seen, now, pad)}` : stageRow(task, pad);
@@ -184,7 +189,7 @@ function pipelineLines(
 	const merged = done.every((task) => task.state === "MERGED");
 	return [
 		...groups.flatMap(({ base, rows }) => [
-			base === undefined ? "chief" : `chief · ${sanitize(base, 40)}`,
+			base === undefined ? "chief" : `chief · ${sanitize(base, MAX_NAME)}`,
 			...rows.map(row),
 		]),
 		...(cut ? [dim(`  · ${cut} more queued`)] : []),
@@ -262,7 +267,7 @@ export function createBadgedEditorFactory(
 	isActive: () => boolean,
 	previous?: EditorFactory,
 ): EditorFactory {
-	const safeBadge: Badge = { name: sanitize(badge.name, 40), generation: badge.generation };
+	const safeBadge: Badge = { name: sanitize(badge.name, MAX_NAME), generation: badge.generation };
 	const label: Relabel = (line, border) =>
 		isActive() ? labelBorder(line, safeBadge, { border, label: neonGreen }) : line;
 	return (tui, editorTheme, keybindings) => {
@@ -286,7 +291,7 @@ export interface Activation {
 
 const activationLine = ({ repo, generation, guard }: Activation, expandKey: string) =>
 	[
-		`chief of ${repo} (generation ${generation})`,
+		`chief of ${sanitize(repo, MAX_NAME)} (generation ${generation})`,
 		guard ? `guard ${guard}` : "no guard loaded",
 		expandKey && `${expandKey} for the rules`,
 	]
@@ -350,134 +355,146 @@ export function renderToolResult(
 
 export type ApprovalChoice = "approve" | "deny" | "note";
 
-const approvalBoxMaxRows = (request: ChiefRequest) => (request.merge ? MERGE_BOX_ROWS : BOX_ROWS);
-
-export function approvalOverlayOptions(request: ChiefRequest) {
-	return {
-		overlay: true as const,
-		overlayOptions: {
-			anchor: "bottom-center" as const,
-			width: "100%" as const,
-			maxHeight: approvalBoxMaxRows(request),
-		},
-	};
-}
-
 const display = (value: string) =>
 	JSON.stringify(value).replace(
 		/[\u007f-\uffff]/g,
 		(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
 	);
 
+const displayRaw = (value: string) => display(value).slice(1, -1);
+
 const wrap = (line: string, columns: number) =>
 	Array.from({ length: Math.ceil(line.length / columns) }, (_, i) => line.slice(i * columns, (i + 1) * columns));
 
-function approvalTitle(taskId: string, request: ChiefRequest): string {
-	if (request.merge)
-		return `chief: ${taskId} wants to merge PR #${request.merge.pr} into ${display(request.merge.base).slice(1, -1)}`;
-	if (request.green) return `chief: ${display(request.target).slice(1, -1)} want to merge when green`;
-	return `chief: ${taskId} wants approval`;
-}
-
-function approvalBodyLines(task: Pick<ChiefTask, "answers">, request: ChiefRequest): string[] {
-	if (request.green) {
-		return [
-			`Action: ${display(request.action)}`,
-			"Each task below merges into its base at its gate without a box, pinned to the gated commit, until voided.",
-			...request.green.tasks.map(
-				({ id, base, head }) => `Task ${display(id)}: PR from ${display(head)} into ${display(base)}`,
-			),
-			`The user's words, as the chief filed them: ${display(request.green.words)}`,
-		];
-	}
-	if (request.merge) {
-		return [
-			"Fetched by the script:",
-			`Head: ${display(request.merge.head)}`,
-			...request.merge.facts.map((fact) => display(fact)),
-			"What the chief decided on this task:",
-			...(task.answers?.length
-				? answerLines(task.answers, display).flatMap(({ head, asked, answered }, i) => [
-						`Answer ${i + 1} (${head})`,
-						...(asked === undefined ? [] : [`Asked: ${asked}`]),
-						`Answered: ${answered}`,
-					])
-				: ["No answer by the chief on this task."]),
-			"The chief's own words:",
-			`Review: ${display(request.merge.review)}`,
-			`Reason: ${display(request.reason)}`,
-		];
-	}
-	return [
-		`Action: ${display(request.action)}`,
-		`Target: ${display(request.target)}`,
-		...(request.command === undefined
-			? []
-			: [`Command: ${display(request.command)}`, "Guard preview: warnings only, not a clearance check."]),
-		...(request.warnings ?? []).map((warning) => `Warning: ${display(warning)}`),
-		...(request.unchecked === undefined ? [] : [`Not checked: ${display(request.unchecked)}`]),
-		`Reason: ${display(request.reason)}`,
-	];
-}
-
-export function createApprovalBox(
+function describeApproval(
 	task: Pick<ChiefTask, "id" | "answers">,
 	request: ChiefRequest,
-	tui: Pick<TUI, "terminal" | "requestRender">,
-	theme: Pick<Theme, "fg" | "bold">,
-	keys: Pick<KeybindingsManager, "matches">,
-	done: (choice: ApprovalChoice | undefined) => void,
-): Component & { handleInput(data: string): void } {
-	const maxRows = approvalBoxMaxRows(request);
-	let offset = 0;
-	let total = 0;
-	let page = 1;
-	let previousWidth = 0;
-	let previousRows = 0;
-	let previousColumns = 0;
-	let rendered = false;
-	const rule = new DynamicBorder((text) => theme.fg("borderAccent", text));
-	const key = (name: string) => theme.fg("accent", theme.bold(`[${name}]`));
+): { maxRows: number; title: string; lines: string[] } {
+	const taskId = displayRaw(task.id);
+	if (request.merge) {
+		return {
+			maxRows: MERGE_BOX_ROWS,
+			title: `chief: ${taskId} wants to merge PR #${request.merge.pr} into ${displayRaw(request.merge.base)}`,
+			lines: [
+				"Fetched by the script:",
+				`Head: ${display(request.merge.head)}`,
+				...request.merge.facts.map((fact) => display(fact)),
+				"What the chief decided on this task:",
+				...(task.answers?.length
+					? answerLines(task.answers, display).flatMap(({ head, asked, answered }, i) => [
+							`Answer ${i + 1} (${head})`,
+							...(asked === undefined ? [] : [`Asked: ${asked}`]),
+							`Answered: ${answered}`,
+						])
+					: ["No answer by the chief on this task."]),
+				"The chief's own words:",
+				`Review: ${display(request.merge.review)}`,
+				`Reason: ${display(request.reason)}`,
+			],
+		};
+	}
+	if (request.green) {
+		return {
+			maxRows: BOX_ROWS,
+			title: `chief: ${displayRaw(request.target)} want to merge when green`,
+			lines: [
+				`Action: ${display(request.action)}`,
+				"Each task below merges into its base at its gate without a box, pinned to the gated commit, until voided.",
+				...request.green.tasks.map(
+					({ id, base, head }) => `Task ${display(id)}: PR from ${display(head)} into ${display(base)}`,
+				),
+				`The user's words, as the chief filed them: ${display(request.green.words)}`,
+			],
+		};
+	}
 	return {
-		render: (width) => {
-			if (width !== previousWidth || tui.terminal.rows !== previousRows) offset = 0;
-			previousWidth = width;
-			previousRows = tui.terminal.rows;
-			previousColumns = tui.terminal.columns;
-			rendered = true;
-			if (width <= 0) return [];
-			const title = wrap(approvalTitle(task.id, request), width).map((line) => theme.fg("accent", theme.bold(line)));
-			const lines = approvalBodyLines(task, request).flatMap((line) => wrap(line, width));
-			const rows = Math.min(maxRows, tui.terminal.rows);
-			const framed = rows - title.length - FRAME_ROWS >= 1;
-			const heading = framed ? title : [];
-			const paged = framed ? lines : [...title, ...lines];
-			page = rows - heading.length - (framed ? FRAME_ROWS : 1);
-			total = paged.length;
-			if (page < 1) return [truncateToWidth(`${key("Esc")} Later`, width, "…")];
-			const hint =
-				offset + page < total
-					? `${key("space")} More  ${key("Esc")} Later`
-					: `${key("a")} Approve  ${key("d")} Deny  ${key("n")} Note  ${key("Esc")} Later`;
-			const visible = paged.slice(offset, offset + page);
-			const keyRow = truncateToWidth(hint, width, "…");
-			if (!framed) return [...visible, keyRow];
-			const [border] = rule.render(width);
-			return [border, ...heading, ...visible, "", keyRow, border];
+		maxRows: BOX_ROWS,
+		title: `chief: ${taskId} wants approval`,
+		lines: [
+			`Action: ${display(request.action)}`,
+			`Target: ${display(request.target)}`,
+			...(request.command === undefined
+				? []
+				: [`Command: ${display(request.command)}`, "Guard preview: warnings only, not a clearance check."]),
+			...(request.warnings ?? []).map((warning) => `Warning: ${display(warning)}`),
+			...(request.unchecked === undefined ? [] : [`Not checked: ${display(request.unchecked)}`]),
+			`Reason: ${display(request.reason)}`,
+		],
+	};
+}
+
+export function approvalOverlay(task: Pick<ChiefTask, "id" | "answers">, request: ChiefRequest) {
+	const { maxRows, title: titleText, lines: bodyLines } = describeApproval(task, request);
+	return {
+		options: {
+			overlay: true as const,
+			overlayOptions: {
+				anchor: "bottom-center" as const,
+				width: "100%" as const,
+				maxHeight: maxRows,
+			},
 		},
-		handleInput: (data) => {
-			if (keys.matches(data, "tui.select.cancel")) done(undefined);
-			else if (!rendered || tui.terminal.rows !== previousRows || tui.terminal.columns !== previousColumns) return;
-			else if (offset + page < total) {
-				if (data === " ") {
-					offset += page;
-					rendered = false;
-					tui.requestRender();
-				}
-			} else if (data === "a") done("approve");
-			else if (data === "d") done("deny");
-			else if (data === "n") done("note");
+		create: (
+			tui: Pick<TUI, "terminal" | "requestRender">,
+			theme: Pick<Theme, "fg" | "bold">,
+			keys: Pick<KeybindingsManager, "matches">,
+			done: (choice: ApprovalChoice | undefined) => void,
+		): Component & { handleInput(data: string): void } => {
+			let offset = 0;
+			let total = 0;
+			let page = 1;
+			let previousWidth = 0;
+			let previousRows = 0;
+			let previousColumns = 0;
+			let rendered = false;
+			const rule = new DynamicBorder((text) => theme.fg("borderAccent", text));
+			const key = (name: string) => theme.fg("accent", theme.bold(`[${name}]`));
+			return {
+				render: (width) => {
+					if (width !== previousWidth || tui.terminal.rows !== previousRows) offset = 0;
+					previousWidth = width;
+					previousRows = tui.terminal.rows;
+					previousColumns = tui.terminal.columns;
+					if (width <= 0) {
+						rendered = false;
+						return [];
+					}
+					rendered = true;
+					const title = wrap(titleText, width).map((line) => theme.fg("accent", theme.bold(line)));
+					const lines = bodyLines.flatMap((line) => wrap(line, width));
+					const rows = Math.min(maxRows, tui.terminal.rows);
+					const framed = rows - title.length - FRAME_ROWS >= 1;
+					const heading = framed ? title : [];
+					const paged = framed ? lines : [...title, ...lines];
+					page = rows - heading.length - (framed ? FRAME_ROWS : 1);
+					total = paged.length;
+					if (page < 1) return [truncateToWidth(`${key("Esc")} Later`, width, "…")];
+					const hint =
+						offset + page < total
+							? `${key("space")} More  ${key("Esc")} Later`
+							: `${key("a")} Approve  ${key("d")} Deny  ${key("n")} Note  ${key("Esc")} Later`;
+					const visible = paged.slice(offset, offset + page);
+					const keyRow = truncateToWidth(hint, width, "…");
+					if (!framed) return [...visible, keyRow];
+					const [border] = rule.render(width);
+					return [border, ...heading, ...visible, "", keyRow, border];
+				},
+				handleInput: (data) => {
+					if (keys.matches(data, "tui.select.cancel")) done(undefined);
+					else if (!rendered || tui.terminal.rows !== previousRows || tui.terminal.columns !== previousColumns)
+						return;
+					else if (offset + page < total) {
+						if (data === " ") {
+							offset += page;
+							rendered = false;
+							tui.requestRender();
+						}
+					} else if (data === "a") done("approve");
+					else if (data === "d") done("deny");
+					else if (data === "n") done("note");
+				},
+				invalidate() {},
+			};
 		},
-		invalidate() {},
 	};
 }

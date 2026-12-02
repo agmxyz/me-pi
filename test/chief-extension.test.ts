@@ -30,7 +30,9 @@ process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 for (const name of ["ME_PI_UNATTENDED", "ME_PI_RUN", "ME_PI_GUARD"]) delete process.env[name];
 
 const { createChief, reconcileInChild } = await import("../packages/pi-chief/extensions/chief.ts");
-const { activityRow, borderLabel, labelBorder } = await import("../packages/pi-chief/extensions/chief-ui.ts");
+const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
+	"../packages/pi-chief/extensions/chief-ui.ts"
+);
 const { CHIEF_CLI, main, systemRunner } = await import("../packages/pi-chief/chief.ts");
 const { default: registerGuard } = await import("../packages/pi-workers/extensions/guard.ts");
 
@@ -1388,6 +1390,32 @@ test("unrendered pages and a resize cannot accept queued approval keys", async (
 		false,
 	);
 	await a.shutdown();
+});
+
+test("a zero-width approval box renders nothing and rejects blind approval keys", () => {
+	const results: unknown[] = [];
+	const box = approvalOverlay(
+		{ id: "t" },
+		{ id: "r1", action: "publish", target: "artifact", reason: "needed", at: "2026-01-01T00:00:00.000Z" },
+	);
+	const terminal = { rows: 40, columns: 0 };
+	const component = box.create(
+		{ terminal, requestRender() {} },
+		{ fg: (_color: string, text: string) => text, bold: (text: string) => text },
+		{ matches: (data: string, key: string) => data === "\x1b" && key === "tui.select.cancel" },
+		(choice) => results.push(choice),
+	);
+	assert.deepEqual(component.render(0), []);
+	for (const key of ["a", "d", "n"]) component.handleInput(key);
+	assert.deepEqual(results, []);
+	terminal.columns = 120;
+	assert.ok(component.render(120).length > 0);
+	terminal.columns = 0;
+	assert.deepEqual(component.render(0), []);
+	for (const key of ["a", "d", "n"]) component.handleInput(key);
+	assert.deepEqual(results, []);
+	component.handleInput("\x1b");
+	assert.deepEqual(results, [undefined]);
 });
 
 test("resizing a paged request resets review before approval", async (t) => {

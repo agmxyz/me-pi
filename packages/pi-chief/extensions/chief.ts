@@ -30,8 +30,7 @@ import {
 	type Activity,
 	APPROVE_KEY,
 	type ApprovalChoice,
-	approvalOverlayOptions,
-	createApprovalBox,
+	approvalOverlay,
 	createBadgedEditorFactory,
 	type EditorFactory,
 	pendingApprovals,
@@ -294,11 +293,8 @@ export function createChief({
 				let current: StateView["tasks"][number] | undefined = task;
 				while (current?.request && held === chief) {
 					const request = current.request;
-					const target = current;
-					const choice = await dialogs.custom<ApprovalChoice | undefined>(
-						(tui, theme, keys, done) => createApprovalBox(target, request, tui, theme, keys, done),
-						approvalOverlayOptions(request),
-					);
+					const box = approvalOverlay(current, request);
+					const choice = await dialogs.custom<ApprovalChoice | undefined>(box.create, box.options);
 					if (!choice || held !== chief) return;
 					const note = choice === "note" ? (await dialogs.input("Approval note"))?.trim() : "";
 					if (note === undefined || held !== chief) return;
@@ -481,7 +477,7 @@ export function createChief({
 				`The user opens a coordinator's session themselves with \`node ${shellWord(CHIEF_CLI)} attach <task>\`, in a terminal of their own: no round starts on that task until they leave it.`,
 			].join("\n");
 			const activation: Activation = {
-				repo: sanitize(basename(repo), 40),
+				repo: basename(repo),
 				generation: chief.generation,
 				guard: guard && onOff(guard),
 			};
