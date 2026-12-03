@@ -20,7 +20,7 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
-import { answerLines, type StateView } from "../chief.ts";
+import { answerLines, type StateView } from "../cli.ts";
 import { sanitize, type ToolCall } from "./pi-stream.ts";
 
 export const APPROVE_KEY = "ctrl+alt+a";

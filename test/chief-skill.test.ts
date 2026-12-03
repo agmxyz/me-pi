@@ -51,7 +51,7 @@ test("the chief skill is the chief's judgment, section by section, and is loaded
 });
 
 test("the chief skill names only commands the script has, and leaves their mechanics to it", () => {
-	const script = readFileSync(join(import.meta.dirname, "../packages/pi-chief/chief.ts"), "utf8");
+	const script = readFileSync(join(import.meta.dirname, "../packages/pi-chief/cli.ts"), "utf8");
 	const commands = /const COMMANDS: Record<string, Command> = \{([^}]+)\}/.exec(script)![1].match(/\w+/g)!;
 	for (const command of ["add", "status", "round", "accept", "escalate", "cancel", "withdraw", "reconcile"]) {
 		assert.ok(commands.includes(command), command);
@@ -164,10 +164,10 @@ const part = (heading: string) => {
 };
 
 const usage = (() => {
-	const script = readFileSync(join(import.meta.dirname, "../packages/pi-chief/chief.ts"), "utf8");
+	const script = readFileSync(join(import.meta.dirname, "../packages/pi-chief/cli.ts"), "utf8");
 	return [
 		...script.matchAll(
-			/"(?:usage: chief\.ts )?((?:add|launch|round|gate|merge|request|hold|base|answer|accept) [^"\n]*<[^"\n]*)"/g,
+			/"(?:usage: cli\.ts )?((?:add|launch|round|gate|merge|request|hold|base|answer|accept) [^"\n]*<[^"\n]*)"/g,
 		),
 	].map((m) => m[1]);
 })();

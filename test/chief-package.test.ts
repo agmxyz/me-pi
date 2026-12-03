@@ -24,7 +24,7 @@ const root = join(repo, "packages/pi-chief");
 const harness = join(repo, "test/fixtures/pi-package-resource-harness.ts");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const requiredDocs = ["CHANGELOG.md", "LICENSE", "README.md", "SKILL.md"];
-const requiredEntries = ["chief-cli.mjs", "chief.ts", "extensions/chief.ts"];
+const requiredEntries = ["chief-cli.mjs", "cli.ts", "extensions/chief.ts"];
 const declaredPeers = Object.keys(manifest.peerDependencies ?? {});
 
 function sandbox(t: TestContext, prefix: string, extraEnv?: Record<string, string>) {
@@ -132,7 +132,7 @@ function assertPackageBoundary(pkgDir: string, allowedPeers: string[]) {
 	const known = new Set(files);
 	const isPeer = (specifier: string) =>
 		allowedPeers.some((pkg) => specifier === pkg || specifier.startsWith(`${pkg}/`));
-	assert.ok(known.has("chief.ts"));
+	assert.ok(known.has("cli.ts"));
 	for (const [file, list] of internal) {
 		for (const { specifier, target } of list) {
 			assert.ok(target !== ".." && !target.startsWith(`..${sep}`) && !isAbsolute(target), `${file}: ${specifier}`);
@@ -187,7 +187,7 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		["approvals.ts", 5],
 		["status.ts", 5],
 		["runner.ts", 6],
-		["chief.ts", 7],
+		["cli.ts", 7],
 		["chief-cli.mjs", 8],
 	]);
 	for (const required of [
@@ -212,7 +212,7 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 	);
 	assert.deepEqual(
 		(internal.get("chief-cli.mjs") ?? []).map(({ target }) => target),
-		["chief.ts"],
+		["cli.ts"],
 	);
 	assert.ok(!reachable("extensions/chief-ui.ts").has("extensions/chief.ts"), "chief-ui.ts reaches chief.ts");
 
@@ -287,7 +287,7 @@ test("running CLI entrypoints directly with node works for state and attach with
 	const work = join(temp, "repo");
 	mkdirSync(work);
 	execFileSync("git", ["init", "-q"], { cwd: work, env, encoding: "utf8" });
-	for (const entry of [join(root, "chief-cli.mjs"), join(root, "chief.ts")]) {
+	for (const entry of [join(root, "chief-cli.mjs"), join(root, "cli.ts")]) {
 		const state = spawnSync(process.execPath, [entry, "state"], {
 			cwd: work,
 			env,

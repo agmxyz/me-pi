@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { classify } from "../extensions/guard.ts";
-import { CHIEF_CLI, main, type Result, type Runner, systemRunner, wrap } from "../packages/pi-chief/chief.ts";
+import { CHIEF_CLI, main, type Result, type Runner, systemRunner, wrap } from "../packages/pi-chief/cli.ts";
 import { ForgeUnavailable, githubForge, type PullRequest } from "../packages/pi-chief/forge.ts";
 
 test("a chief files a pending request without creating an approval", () => {
@@ -1095,7 +1095,7 @@ test("commands on a missing task, a second task of the same name, and a landing 
 	assert.equal(f.run("launch", "one").code, 1, "launch without a model is refused");
 	assert.match(f.run("launch", "one").out, /--model is required/);
 	assert.equal(f.events().length, 1);
-	assert.match(f.run("nonsense").out, /^usage: chief\.ts --session <id> --generation <n> <claim\|add\|/);
+	assert.match(f.run("nonsense").out, /^usage: cli\.ts --session <id> --generation <n> <claim\|add\|/);
 	assert.deepEqual([f.run("toString").code, f.run().code], [1, 1]);
 });
 
@@ -3983,7 +3983,7 @@ test("a command that names no session is refused, and what a caller says of itse
 		[["claim"], /claim takes --session and no --generation/],
 		[["--session", "a", "--generation", "1", "claim"], /claim takes --session and no --generation/],
 		[["--session", "a", "claim", "--pid", "0"], /--pid must be a process id/],
-		[["--session", "a", "claim", "extra"], /usage: chief\.ts --session <id> claim/],
+		[["--session", "a", "claim", "extra"], /usage: cli\.ts --session <id> claim/],
 	] as const) {
 		const result = f.raw(...argv);
 		assert.equal(result.code, 1, argv.join(" "));
@@ -4416,7 +4416,7 @@ test("the guard state of the chief's session is recorded on the lease, only as t
 	for (const argv of [["guard"], ["guard", "maybe"], ["guard", "off", "on"], ["guard", "OFF"]])
 		assert.deepEqual(f.runAsUser(...argv), {
 			code: 1,
-			out: "refused: usage: chief.ts --session <id> --generation <n> guard <on|off>",
+			out: "refused: usage: cli.ts --session <id> --generation <n> guard <on|off>",
 		});
 	assert.match(f.raw("guard", "off").out, /^refused: guard is the chief's: give the session and generation/);
 
@@ -4548,7 +4548,7 @@ test("an approval is taken only from the user, names one action, one target and 
 	for (const part of ["action", "target", "words"]) {
 		const at = APPROVE.indexOf(`--${part}`);
 		const without = APPROVE.filter((_, i) => i !== at && i !== at + 1);
-		assert.match(f.runAsUser(...without).out, new RegExp(`^refused: --${part} is required; usage: chief.ts approve`));
+		assert.match(f.runAsUser(...without).out, new RegExp(`^refused: --${part} is required; usage: cli.ts approve`));
 		const blank = APPROVE.map((arg, i) => (i === at + 1 ? "  " : arg));
 		assert.match(f.runAsUser(...blank).out, /^refused: an approval for task t must name an action, a target and/);
 	}
@@ -4608,7 +4608,7 @@ test("a withdrawn approval is not copied into a contract, and one given again is
 	});
 	assert.match(
 		f.run("withdraw", "t", "--action", "git clean").out,
-		/^refused: --target is required; usage: chief.ts withdraw/,
+		/^refused: --target is required; usage: cli.ts withdraw/,
 	);
 	assert.equal(f.log(), before);
 	assert.deepEqual(f.run(...withdraw), {
@@ -5618,14 +5618,14 @@ test("attach is refused without a terminal, with a caller, on a task with no ses
 	f.terminal.has = false;
 	assert.deepEqual(f.run("attach", "t"), {
 		code: 1,
-		out: "refused: attach opens the session of task t interactively, and this process has no terminal: the user runs `chief.ts attach t` in a terminal of their own",
+		out: "refused: attach opens the session of task t interactively, and this process has no terminal: the user runs `cli.ts attach t` in a terminal of their own",
 	});
 	f.terminal.has = true;
 	assert.deepEqual(f.raw("--session", "s", "--generation", "1", "attach", "t"), {
 		code: 1,
 		out: "refused: attach takes no --session and no --generation: it is the user's, typed at a terminal of their own, whoever is the chief",
 	});
-	assert.match(f.run("attach").out, /^refused: .*usage: chief\.ts attach <task>$/);
+	assert.match(f.run("attach").out, /^refused: .*usage: cli\.ts attach <task>$/);
 	assert.deepEqual(f.run("attach", "nope"), { code: 1, out: "refused: there is no task nope; add it first" });
 	f.checkouts.set("/repo", { ...CLEAN, gone: true });
 	assert.deepEqual(f.run("attach", "t"), {
@@ -6134,7 +6134,7 @@ test("status: by default accepted and dropped tasks with no worktree are hidden,
 	);
 	assert.deepEqual(await g.chief("status", "--later"), {
 		code: 1,
-		out: "refused: status takes nothing, --all, --short or a task; usage: chief.ts status [--all | --short | <task>]",
+		out: "refused: status takes nothing, --all, --short or a task; usage: cli.ts status [--all | --short | <task>]",
 	});
 });
 
@@ -10581,7 +10581,7 @@ test("status <task>: one task's block is the block `status --all` prints for it,
 	assert.deepEqual(await g.chief("status", "nope"), { code: 1, out: "refused: there is no task nope; add it first" });
 	assert.deepEqual(await g.chief("status", "--later"), {
 		code: 1,
-		out: "refused: status takes nothing, --all, --short or a task; usage: chief.ts status [--all | --short | <task>]",
+		out: "refused: status takes nothing, --all, --short or a task; usage: cli.ts status [--all | --short | <task>]",
 	});
 	assert.equal((await g.chief("status", "done", "--all")).code, 1);
 });

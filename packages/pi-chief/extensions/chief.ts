@@ -13,7 +13,7 @@ import {
 	runDirOf,
 	type StateView,
 	systemRunner,
-} from "../chief.ts";
+} from "../cli.ts";
 import { shellWord } from "../forge.ts";
 import {
 	GUARD_CLASSIFY_EVENT,

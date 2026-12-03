@@ -383,7 +383,7 @@ test("chief names GitHub only through the githubForge adapter", () => {
 	const files = readdirSync(pkg, { recursive: true, encoding: "utf8" }).filter(
 		(file) => /\.(?:[mc]?ts|mjs)$/.test(file) && file !== "forge.ts",
 	);
-	assert.ok(files.includes("delivery.ts") && files.includes("chief.ts"));
+	assert.ok(files.includes("delivery.ts") && files.includes("cli.ts"));
 	const lines = files.flatMap((file) =>
 		readFileSync(join(pkg, file), "utf8")
 			.split("\n")

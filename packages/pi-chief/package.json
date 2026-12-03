@@ -31,7 +31,7 @@
     "SKILL.md",
     "approvals.ts",
     "chief-cli.mjs",
-    "chief.ts",
+    "cli.ts",
     "contract.ts",
     "delivery.ts",
     "forge.ts",

@@ -109,7 +109,7 @@ function claim(argv: string[], runner: Runner, cwd: string, caller: Caller, sess
 		if (given.takeover !== undefined && !isCount(given.takeover))
 			throw new Error("--takeover names the generation of the holder the user confirmed");
 	} catch (error) {
-		throw new Refusal(`${(error as Error).message}; usage: chief.ts ${usage}`);
+		throw new Refusal(`${(error as Error).message}; usage: cli.ts ${usage}`);
 	}
 	if (given.takeover !== undefined)
 		userOnly(caller, "a takeover of the chief lease", "the user types `/chief` and confirms it");
@@ -146,14 +146,14 @@ function claim(argv: string[], runner: Runner, cwd: string, caller: Caller, sess
 
 function release(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	if (argv.length > 0)
-		throw new Refusal("release takes nothing; usage: chief.ts --session <id> --generation <n> release");
+		throw new Refusal("release takes nothing; usage: cli.ts --session <id> --generation <n> release");
 	commitEvent(stateDir(runner, cwd), runner, by, () => ({ type: "lease-released", ...by }));
 	return "chief lease: free";
 }
 
 function guardState(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
 	const want = GUARD_STATES.find((known) => known === argv[0]);
-	if (!want || argv.length !== 1) throw new Refusal(`usage: chief.ts ${CALLER} guard <${GUARD_STATES.join("|")}>`);
+	if (!want || argv.length !== 1) throw new Refusal(`usage: cli.ts ${CALLER} guard <${GUARD_STATES.join("|")}>`);
 	userOnly(
 		caller,
 		"the guard state of the chief's session",
@@ -195,7 +195,7 @@ function parse(
 			lists: parsed.values as Record<string, string[] | undefined>,
 		};
 	} catch (error) {
-		throw new Refusal(`${(error as Error).message}; usage: chief.ts ${usage}`);
+		throw new Refusal(`${(error as Error).message}; usage: cli.ts ${usage}`);
 	}
 }
 
@@ -237,7 +237,7 @@ function prTask(
 }
 
 function base(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
-	if (argv.length !== 1 || argv[0].startsWith("-")) throw new Refusal("usage: chief.ts base <name>");
+	if (argv.length !== 1 || argv[0].startsWith("-")) throw new Refusal("usage: cli.ts base <name>");
 	const [name] = argv;
 	const { repo, dir } = places(runner, cwd);
 	commitEvent(dir, runner, by, () => undefined);
@@ -385,7 +385,7 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 	const chiefParts = [given.question, given.answer, given.source, given.ref];
 	if (words !== undefined && chiefParts.some((part) => part !== undefined))
 		throw new Refusal(
-			`give either the chief's --answer with its --question, --source and --ref, or the user's --words; usage: chief.ts ${usage}`,
+			`give either the chief's --answer with its --question, --source and --ref, or the user's --words; usage: cli.ts ${usage}`,
 		);
 	if (words !== undefined) {
 		userOnly(
@@ -409,7 +409,7 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 	const text = given.answer?.trim();
 	if (!question || !text)
 		throw new Refusal(
-			`the chief's answer needs --question <the question> and --answer <the answer>; usage: chief.ts ${usage}`,
+			`the chief's answer needs --question <the question> and --answer <the answer>; usage: cli.ts ${usage}`,
 		);
 	carriable(question, "the chief's question");
 	carriable(text, "the chief's answer");
@@ -632,7 +632,7 @@ function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	if (argv.length > 1 || (argv.length === 1 && argv[0].startsWith("-") && !["--all", "--short"].includes(argv[0])))
 		throw new Refusal(
-			"status takes nothing, --all, --short or a task; usage: chief.ts status [--all | --short | <task>]",
+			"status takes nothing, --all, --short or a task; usage: cli.ts status [--all | --short | <task>]",
 		);
 	const view: StatusView =
 		argv[0] === "--all"
@@ -646,12 +646,12 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 }
 
 function state(argv: string[], runner: Runner, cwd: string): string {
-	if (argv.length > 0) throw new Refusal("state takes nothing; usage: chief.ts state");
+	if (argv.length > 0) throw new Refusal("state takes nothing; usage: cli.ts state");
 	return JSON.stringify(stateView(runner, cwd));
 }
 
 function ciRead(argv: string[], runner: Runner, cwd: string): string {
-	if (argv.length > 0) throw new Refusal("ci takes nothing; usage: chief.ts ci");
+	if (argv.length > 0) throw new Refusal("ci takes nothing; usage: cli.ts ci");
 	return JSON.stringify(readCi(runner, cwd, forgeOf(runner)));
 }
 
@@ -668,7 +668,7 @@ function attach(argv: string[], runner: Runner, cwd: string): string {
 	const { task: id } = parse(argv, {}, "attach <task>");
 	if (!runner.hasTerminal())
 		throw new Refusal(
-			`attach opens the session of task ${id} interactively, and this process has no terminal: the user runs \`chief.ts attach ${id}\` in a terminal of their own`,
+			`attach opens the session of task ${id} interactively, and this process has no terminal: the user runs \`cli.ts attach ${id}\` in a terminal of their own`,
 		);
 	const dir = stateDir(runner, cwd);
 	if (!existsSync(dir)) throw new Refusal(`there is no task ${id}; add it first`);
@@ -801,11 +801,11 @@ export function main(
 		if (!handler)
 			return {
 				code: 1,
-				out: `usage: chief.ts ${CALLER} <claim|${Object.keys(COMMANDS).join("|")}> [options], or chief.ts state, or chief.ts ci, or chief.ts attach <task>`,
+				out: `usage: cli.ts ${CALLER} <claim|${Object.keys(COMMANDS).join("|")}> [options], or cli.ts state, or cli.ts ci, or cli.ts attach <task>`,
 			};
 		if (session === undefined || generation === undefined)
 			throw new Refusal(
-				`${command} is the chief's: give the session and generation that hold the chief lease, as chief.ts ${CALLER} ${command}`,
+				`${command} is the chief's: give the session and generation that hold the chief lease, as cli.ts ${CALLER} ${command}`,
 			);
 		if (command === "cleanup" && rest.length > 1) {
 			userOnly(caller, "removing a worktree", "the user types `/chief cleanup <task>`");
