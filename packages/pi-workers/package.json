@@ -23,7 +23,6 @@
   "pi": {
     "extensions": [
       "extensions/delegate.ts",
-      "extensions/guard.ts",
       "extensions/skill.ts"
     ]
   },

@@ -2,6 +2,23 @@
 
 What each small extension in this repo shows and how to use it. The [README](../README.md#extensions) has one line for each and how to install them.
 
+## `guard`
+
+Source: [`extensions/guard.ts`](../extensions/guard.ts) · filter entry: `"extensions/guard.ts"`
+
+Asks before risky `bash` commands: force pushes, pushes to `main`/`master`, git history rewrites (in delegate workers), git discards (`reset --hard`/`--merge`, `clean -f`, `checkout --`/`.`/`-f`/`-p`, `restore`, `switch -f`, `stash drop`/`clear`, `rm -f`, `worktree remove -f`, `submodule deinit -f`, `read-tree --reset`/`-u`, `checkout-index -f`), git options or env vars that run arbitrary commands, non-disposable recursive `rm`, and `npm ci`/`install`/`add` through a symlinked `node_modules` (or after a directory change).
+
+- **Toggle:** `/guard on` and `/guard off` toggle enforcement for the current session (default on).
+- **Environment:**
+  - `ME_PI_UNATTENDED=1`: refuses risky commands without prompting and refuses `/guard off` (for supervised or headless panes where another process may send input).
+  - `ME_PI_GUARD=off`: starts the session with guard off until `/guard on`. Delegate workers (`ME_PI_RUN=1`) always start with guard on.
+- **Extension hooks (`pi.events`):**
+  - `me-pi:guard-query`: pass `(state: { enabled: boolean }) => void` to read the current guard state synchronously.
+  - `me-pi:guard-state`: emitted with `{ enabled: boolean }` after every `/guard on` or `/guard off`.
+  - `me-pi:guard-classify`: pass `{ command, branch, reply }` to call `reply(reason | undefined)` synchronously using the main session's policy (text and branch only, regardless of whether enforcement is on).
+  - `me-pi:guard-stop`: emitted when a delegate worker's command is blocked so worker provenance records the denial.
+- **Limits:** `guard` is a pattern matcher, not a parser or sandbox. It allows recursive `rm` of plain relative paths (`rm -rf src`) and cannot see symlinks created by earlier commands.
+
 ## `steps`
 
 Source: [`extensions/steps.ts`](../extensions/steps.ts) · filter entry: `"extensions/steps.ts"`
@@ -80,9 +97,3 @@ One-line rows for tool calls while tool output is collapsed, with no background 
 Source: [`extensions/hide-thinking-label.ts`](../extensions/hide-thinking-label.ts) · filter entry: `"extensions/hide-thinking-label.ts"`
 
 Removes the `Thinking...` label, and the blank lines around it, that Pi shows for a hidden thinking block.
-
-## `chief`
-
-Source: [`extensions/chief.ts`](../extensions/chief.ts) · filter entry: `"extensions/chief.ts"`
-
-`/chief` makes an interactive session the repo's chief, which coordinates tasks through headless Pi coordinator sessions and tracks their runs and results. It needs a Git install of this repo, because it imports the script in `skills/chief/` and files of `packages/pi-workers`. Load `extensions/guard.ts` and `extensions/delegate.ts` with it; the chief uses delegate to re-review a result. Guard in the chief's session decides what the chief records: `/guard off` there starts runs unguarded, and without guard there it records no guard state. A coordinator itself is guarded only when its own Pi settings load guard. The chief also needs `git`, `gh`, `ps` and `pi` on `PATH`, and Node ≥22.19. Configuration and use: [setup](setup.md#using-chief).

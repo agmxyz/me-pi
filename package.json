@@ -2,7 +2,7 @@
   "name": "me-pi",
   "version": "0.3.0",
   "private": true,
-  "description": "My Pi setup: global policy, skills, the pi-workers extensions, and the steps, watch, minimal-footer, autocompact, compact-tools, hide-thinking-label, and chief extensions",
+  "description": "My Pi setup: global policy, skills, the pi-workers extensions, and the guard, steps, watch, minimal-footer, autocompact, compact-tools, hide-thinking-label, and chief extensions",
   "license": "MIT",
   "repository": "https://github.com/agmxyz/me-pi",
   "keywords": [
@@ -21,8 +21,8 @@
   "pi": {
     "extensions": [
       "extensions/delegate.ts",
-      "extensions/guard.ts",
       "extensions/skill.ts",
+      "extensions/guard.ts",
       "extensions/steps.ts",
       "extensions/watch.ts",
       "extensions/minimal-footer.ts",

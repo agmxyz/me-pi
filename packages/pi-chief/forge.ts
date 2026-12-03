@@ -57,6 +57,15 @@ export interface Forge {
 
 export class ForgeUnavailable extends Error {}
 
+export function readBranchRules(forge: Forge, cwd: string, branch: string): BranchRules | null | ForgeUnavailable {
+	try {
+		return forge.branchRules(cwd, branch);
+	} catch (error) {
+		if (error instanceof ForgeUnavailable) return error;
+		throw error;
+	}
+}
+
 export const githubRepo = (url: string): string | null =>
 	/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
 		url,

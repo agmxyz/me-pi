@@ -1,0 +1,487 @@
+import { createHash } from "node:crypto";
+import {
+	closeSync,
+	existsSync,
+	fstatSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	readlinkSync,
+	readSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { commit as commitStore, config, writePrivate } from "./store.ts";
+import {
+	type Checkout,
+	type Chief,
+	type ChiefEvent,
+	LIVE,
+	type Looked,
+	type Places,
+	type PrFields,
+	REMOTE,
+	Refusal,
+	type Result,
+	type Runner,
+	type Task,
+	UNTOUCHED,
+	UncertainRemoval,
+	type Unstamped,
+	WRITING,
+} from "./types.ts";
+
+const sameCheckout = (a: Checkout | undefined, b: Checkout | undefined) =>
+	a === b || (!!a && !!b && a.branch === b.branch && a.commit === b.commit && a.tree === b.tree);
+
+export function places(runner: Runner, cwd: string): Places {
+	const out = runner.exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
+	if (out.code !== 0) throw new Refusal(`${cwd} is not in a git checkout: ${out.stderr.trim()}`);
+	const repo = dirname(out.stdout.trim());
+	const worktrees = `${repo}.worktrees`;
+	return { repo, worktrees, dir: join(worktrees, ".chief") };
+}
+
+export const stateDir = (runner: Runner, cwd: string) => places(runner, cwd).dir;
+
+const STATUS = ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"];
+
+const BEFORE_PATH: Record<string, number> = { "1": 8, "2": 9, u: 10, "?": 1 };
+
+export const topOf = (out: Result) => out.stdout.replace(/\n$/, "");
+
+const HASHED_BYTES = 8 * 1024 * 1024;
+
+function holds(path: string): string {
+	const file = lstatSync(path, { throwIfNoEntry: false });
+	if (!file) return "gone";
+	if (file.isSymbolicLink()) return `link ${readlinkSync(path)}`;
+	if (!file.isFile() || file.size > HASHED_BYTES) return `${file.mode} ${file.size} ${file.mtimeMs}`;
+	return `${file.mode} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
+}
+
+export function look(runner: Runner, checkout: string): Looked {
+	const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd: checkout });
+	if (top.code !== 0)
+		return existsSync(checkout) ? `git finds no working tree there: ${top.stderr.trim()}` : "the directory is gone";
+	if (topOf(top) !== checkout) return `it is no longer the top of a working tree, which is ${topOf(top)}`;
+	const out = runner.exec("git", STATUS, { cwd: checkout });
+	if (out.code !== 0) return `git status failed there: ${out.stderr.trim()}`;
+	const entries = out.stdout.split("\0").filter(Boolean);
+	const header = (name: string) => entries.find((line) => line.startsWith(`# branch.${name} `))?.split(" ")[2];
+	const [branch, commit] = [header("head"), header("oid")];
+	if (!branch || !commit) return "git status named no branch or commit there";
+	const changes: string[] = [];
+	const seen = createHash("sha256");
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i];
+		const fields = entry.split(" ");
+		const before = BEFORE_PATH[fields[0]];
+		if (before === undefined) continue;
+		const path = fields.slice(before).join(" ");
+		const from = fields[0] === "2" ? entries[++i] : undefined;
+		try {
+			seen.update(`${entry}\0${from ?? ""}\0${holds(join(checkout, path))}\0`);
+		} catch (error) {
+			return `${path}, which git status lists there, could not be read: ${(error as Error).message}`;
+		}
+		changes.push(`${fields[0] === "?" ? "??" : fields[1]} ${path}${from === undefined ? "" : ` (was ${from})`}`);
+	}
+	return { at: { branch, commit, tree: changes.length > 0 ? seen.digest("hex") : "" }, changes };
+}
+
+export const commitEvent = (
+	dir: string,
+	runner: Runner,
+	by: Chief | undefined,
+	make: Parameters<typeof commitStore>[3],
+) =>
+	commitStore(dir, runner, by, make, (checkout) => {
+		const now = look(runner, checkout);
+		return typeof now === "string" ? undefined : now.at;
+	});
+
+const LISTED = 20;
+
+export function changed(task: Task, now: Looked): string | undefined {
+	const where = `checkout ${task.checkout}`;
+	if (typeof now === "string") return `${where} cannot be read: ${now}; ${UNTOUCHED}`;
+	const { at } = now;
+	const { finding } = task;
+	if (!finding) return mismatch(task, now, where);
+	if (sameCheckout(at, finding.shown)) return undefined;
+	return (
+		mismatch(task, now, where) ??
+		`${where} is no longer as the user was last shown it: it is as recorded again, on branch ${at.branch} at commit ${at.commit}; ${UNTOUCHED}`
+	);
+}
+
+function mismatch(task: Task, { at, changes }: Exclude<Looked, string>, where: string): string | undefined {
+	const { left } = task;
+	const run = `run ${task.endedRun}`;
+	if (at.branch !== task.branch)
+		return `${where} is on branch ${at.branch}, not on ${task.branch}, the branch recorded for the task; ${UNTOUCHED}`;
+	if (!left)
+		return `what ${run} left in ${where} is not known: the checkout could not be read when the run's end was recorded. It is on branch ${at.branch} at commit ${at.commit}, with ${changes.length === 0 ? "a clean tree" : "changes in its tree"}; ${UNTOUCHED}`;
+	const unexplained = `a change no run of the task explains; ${UNTOUCHED}`;
+	if (at.commit !== left.commit)
+		return `${where} is at commit ${at.commit}, and ${run} left it at ${left.commit}: ${unexplained}`;
+	if (at.tree === left.tree) return undefined;
+	if (changes.length === 0) return `${where} has a clean tree, and ${run} left changes in it: ${unexplained}`;
+	const more = changes.length > LISTED ? [`and ${changes.length - LISTED} more`] : [];
+	return [
+		`the tree of ${where} is not as ${run} left it: ${unexplained}. \`git status\` lists:`,
+		...changes.slice(0, LISTED).map((line) => line.slice(0, 300)),
+		...more,
+	].join("\n");
+}
+
+export const checkoutChanged = (id: string, detail: string, now: Looked): Unstamped<ChiefEvent> => ({
+	type: "checkout-changed",
+	task: id,
+	detail,
+	...(typeof now === "string" ? {} : { found: now.at }),
+});
+
+export const alreadyAsked = (finding: Task["finding"], detail: string | undefined, moved: string, found?: Checkout) =>
+	!!finding && detail === moved && sameCheckout(finding.shown, found);
+
+export function detached(runner: Runner, task: Task): Unstamped<ChiefEvent> {
+	const now = look(runner, task.checkout!);
+	const moved = changed(task, now);
+	const found = typeof now === "string" ? undefined : now.at;
+	if (moved === undefined || alreadyAsked(task.finding, task.prior?.detail, moved, found))
+		return { type: "detach", task: task.id };
+	return { type: "detach", task: task.id, detail: moved, ...(found ? { found } : {}) };
+}
+
+export function holdsMerges(runner: Runner, repo: string, tasks: Map<string, Task>, task: Task, commit: string): void {
+	for (const dependency of (task.after ?? []).map((id) => tasks.get(id)!)) {
+		const { mergeCommit } = dependency;
+		if (mergeCommit === undefined) continue;
+		if (runner.exec("git", ["merge-base", "--is-ancestor", mergeCommit, commit], { cwd: repo }).code !== 0)
+			throw new Refusal(
+				`task ${task.id} would start from ${commit}, which does not hold merge commit ${mergeCommit} of ${dependency.id} on ${dependency.pr!.base}; nothing was launched`,
+			);
+	}
+}
+
+export function remoteGit(runner: Runner, cwd: string, args: string[]): string {
+	const out = runner.exec("git", args, { cwd });
+	if (out.code !== 0) throw new Refusal(`git ${args[0]} on remote ${REMOTE} failed: ${out.stderr.trim()}`);
+	return out.stdout;
+}
+
+export function withRemote(runner: Runner, cwd: string): void {
+	const names = remoteGit(runner, cwd, ["remote"]).split("\n");
+	if (!names.includes(REMOTE))
+		throw new Refusal(
+			`landing pr needs remote ${REMOTE}, and this repo has none: add the remote, or use the branch landing`,
+		);
+}
+
+export function remoteDefault(runner: Runner, cwd: string): string {
+	const head = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(
+		remoteGit(runner, cwd, ["ls-remote", "--symref", REMOTE, "HEAD"]),
+	)?.[1];
+	if (!head) throw new Refusal(`remote ${REMOTE} names no default branch`);
+	return head;
+}
+
+export function onRemote(runner: Runner, cwd: string, branch: string): boolean {
+	const args = ["ls-remote", "--exit-code", "--heads", REMOTE, `refs/heads/${branch}`];
+	const out = runner.exec("git", args, { cwd });
+	if (out.code === 2) return false;
+	if (out.code !== 0) throw new Refusal(`git ls-remote on remote ${REMOTE} failed: ${out.stderr.trim()}`);
+	return true;
+}
+
+export function branchName(runner: Runner, cwd: string, name: string, what: string): void {
+	const refused = name.startsWith("-") || name === "HEAD";
+	if (refused || runner.exec("git", ["check-ref-format", `refs/heads/${name}`], { cwd }).code !== 0)
+		throw new Refusal(`${what}${name} is not a valid branch name`);
+}
+
+export function fetchCut(runner: Runner, repo: string, pr: PrFields): string {
+	const from = onRemote(runner, repo, pr.head) ? pr.head : pr.base;
+	const ref = `refs/remotes/${REMOTE}/${from}`;
+	remoteGit(runner, repo, ["fetch", "--quiet", REMOTE, `+refs/heads/${from}:${ref}`]);
+	return remoteGit(runner, repo, ["rev-parse", "--verify", `${ref}^{commit}`]).trim();
+}
+
+function setupFailure(message: string, output: string | undefined, fallback = ""): Error {
+	if (output === undefined) return new Error(message);
+	const fd = openSync(output, "r");
+	let tail: string;
+	try {
+		const size = fstatSync(fd).size;
+		const bytes = Buffer.alloc(Math.min(size, 2000));
+		readSync(fd, bytes, 0, bytes.length, size - bytes.length);
+		tail = bytes.toString("utf8").trim();
+	} finally {
+		closeSync(fd);
+	}
+	return new Error(`${message}; output ${output}: ${tail || fallback.trim().slice(-2000)}`);
+}
+
+function makeWorktree(runner: Runner, repo: string, task: Task, setupPending: boolean): void {
+	const { checkout, branch, base } = task as Required<Task>;
+	const now = look(runner, checkout);
+	if (typeof now !== "string" && now.at.branch === branch && now.at.commit === base && (setupPending || !now.at.tree))
+		return;
+	const other = (what: string) =>
+		new Error(
+			`${what}, which is not what the launch of task ${task.id} makes (a worktree ${checkout} on branch ${branch} at ${base}, clean); nothing was touched`,
+		);
+	if (lstatSync(checkout, { throwIfNoEntry: false })) throw other(`${checkout} exists`);
+	const tip = runner.exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repo });
+	if (tip.code === 0 && tip.stdout.trim() !== base) throw other(`branch ${branch} exists at ${tip.stdout.trim()}`);
+	const args = tip.code === 0 ? [checkout, branch] : ["-b", branch, checkout, base];
+	const out = runner.exec("git", ["worktree", "add", ...args], { cwd: repo });
+	if (out.code !== 0) throw new Error(`git made no worktree ${checkout} on branch ${branch}: ${out.stderr.trim()}`);
+}
+
+export function worktreePrepared(dir: string, id: string): boolean {
+	const marker = join(dir, "tasks", id, "setup-pending");
+	return existsSync(marker) && readFileSync(marker, "utf8") === "prepared\n";
+}
+
+export function prepareWorktree(dir: string, runner: Runner, repo: string, by: Chief, task: Task): void {
+	const { id } = task;
+	const marker = join(dir, "tasks", id, "setup-pending");
+	commitEvent(dir, runner, by, (tasks) => {
+		const now = tasks.get(id)!;
+		if (now.state !== "LAUNCHING" || now.run !== task.run)
+			throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
+		makeWorktree(runner, repo, now, existsSync(marker));
+		mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
+		writePrivate(marker, "pending\n");
+		return undefined;
+	});
+	const setup = config(dir).setupCommand;
+	const output = setup === undefined ? undefined : join(dir, "tasks", id, `setup-${task.run}.log`);
+	if (setup !== undefined && output !== undefined) {
+		writePrivate(output, "");
+		const result = runner.exec("sh", ["-c", setup], {
+			cwd: task.checkout,
+			env: { CHIEF_MAIN_CHECKOUT: repo },
+			timeout: 900_000,
+			output,
+		});
+		if (result.code !== 0) throw setupFailure(`setup command failed (exit ${result.code})`, output, result.stderr);
+	}
+	const after = look(runner, task.checkout!);
+	if (typeof after === "string") throw setupFailure(`setup checkout cannot be read: ${after}`, output);
+	if (after.at.branch !== task.branch || after.at.commit !== task.base)
+		throw setupFailure(
+			`setup changed the worktree branch or commit: ${after.at.branch} at ${after.at.commit}`,
+			output,
+		);
+	if (after.changes.length) throw setupFailure(`setup left the worktree dirty: ${after.changes.join(", ")}`, output);
+	commitEvent(dir, runner, by, (tasks) => {
+		const now = tasks.get(id)!;
+		if (now.state !== "LAUNCHING" || now.run !== task.run)
+			throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
+		if (setup !== undefined) writePrivate(marker, "prepared\n");
+		return { type: "worktree-created", task: id, run: task.run };
+	});
+}
+
+const IGNORED = [
+	"--no-optional-locks",
+	"status",
+	"--porcelain=v2",
+	"--ignored=traditional",
+	"--untracked-files=normal",
+	"-z",
+];
+
+export const NOTHING_REMOVED = "nothing was removed";
+
+export function removableCheckout(runner: Runner, checkout: string, branch: string, attachedCheckouts: Set<string>) {
+	const kept = NOTHING_REMOVED;
+	const now = look(runner, checkout);
+	if (typeof now === "string") throw new Refusal(`worktree ${checkout} cannot be read: ${now}; ${kept}`);
+	if (now.at.branch !== branch)
+		throw new Refusal(
+			`worktree ${checkout} is on branch ${now.at.branch}, not on ${branch}, the task's branch: commits made there may be on no branch that is kept; ${kept}`,
+		);
+	const lost = [...now.changes];
+	if (attachedCheckouts.has(checkout)) {
+		const ignored = runner.exec("git", IGNORED, { cwd: checkout });
+		if (ignored.code !== 0)
+			throw new Refusal(
+				`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
+			);
+		lost.push(
+			...ignored.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
+		);
+	}
+	if (lost.length > 0)
+		throw new Refusal(
+			[
+				`worktree ${checkout} holds changes or files that are in no commit, which a removal would lose; ${kept}. \`git status --ignored\` lists:`,
+				...lost.slice(0, LISTED).map((line) => line.slice(0, 300)),
+				...(lost.length > LISTED ? [`and ${lost.length - LISTED} more`] : []),
+			].join("\n"),
+		);
+	return now;
+}
+
+export function removeWorktree(runner: Runner, repo: string, checkout: string, before?: Checkout): void {
+	const removed = runner.exec("git", ["worktree", "remove", checkout], { cwd: repo });
+	if (removed.code === 0) return;
+	const said = `git did not remove worktree ${checkout}, and a removal is never forced: ${removed.stderr.trim()}`;
+	const after = look(runner, checkout);
+	if (before && typeof after !== "string" && sameCheckout(after.at, before))
+		throw new Refusal(`${said}; ${NOTHING_REMOVED}`);
+	throw new UncertainRemoval(`${said}; what is left of it is not known, and nothing was recorded`);
+}
+
+export function cleanupWorktrees(runner: Runner, repo: string): string[][] {
+	const listed = runner.exec("git", ["worktree", "list", "--porcelain", "-z"], { cwd: repo });
+	if (listed.code !== 0 || !listed.stdout.startsWith("worktree ") || !listed.stdout.endsWith("\0\0"))
+		throw new Refusal("git worktrees cannot be listed");
+	return listed.stdout
+		.slice(0, -2)
+		.split("\0\0")
+		.map((entry) => entry.split("\0"));
+}
+
+export function cleanupTip(runner: Runner, repo: string, ref: string): string | undefined {
+	const found = runner.exec("git", ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", ref], {
+		cwd: repo,
+	});
+	if (found.code !== 0 || found.stderr.trim()) throw new Refusal("local branch tip cannot be read");
+	const line = found.stdout.split("\n").find((entry) => entry.startsWith(`${ref}\0`));
+	if (!line) return undefined;
+	const [, tip, symref] = line.split("\0");
+	if (!tip || symref !== "") throw new Refusal("local branch tip is not a direct ref");
+	return tip;
+}
+
+export function originUrl(runner: Runner, repo: string): string | undefined {
+	const origin = runner.exec("git", ["config", "--get", "remote.origin.url"], { cwd: repo });
+	return origin.code === 0 ? origin.stdout.trim() : undefined;
+}
+
+export const originPin = (url: string | undefined) =>
+	url === undefined ? undefined : createHash("sha256").update(url).digest("hex");
+
+export const originMoved = (task: Task, runner: Runner, repo: string) =>
+	task.gated?.originPin !== originPin(originUrl(runner, repo));
+
+export function fastForwardMain(dir: string, runner: Runner, repo: string, by: Chief, base: string, tip: string): void {
+	if (!/^[a-f0-9]{40}$/.test(tip)) return;
+	const fetched = runner.exec(
+		"git",
+		[
+			"fetch",
+			"--no-tags",
+			"--refmap=",
+			"--no-write-fetch-head",
+			REMOTE,
+			`+refs/heads/${base}:refs/remotes/${REMOTE}/${base}`,
+		],
+		{ cwd: repo, timeout: 30_000 },
+	);
+	if (fetched.code !== 0) return;
+	commitEvent(dir, runner, by, (tasks) => {
+		const found = look(runner, repo);
+		if (
+			typeof found !== "string" &&
+			found.at.branch === base &&
+			found.at.tree === "" &&
+			![...tasks.values()].some(
+				(task) => task.checkout === repo && (LIVE.includes(task.state) || WRITING.includes(task.state)),
+			)
+		)
+			runner.exec("git", ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", tip], { cwd: repo });
+		return undefined;
+	});
+}
+
+export function behindCount(runner: Runner, repo: string, base: string, tip: string): number | undefined {
+	const count = runner.exec("git", ["rev-list", "--count", `refs/heads/${base}..${tip}`, "--"], { cwd: repo });
+	return count.code === 0 ? Number(count.stdout.trim()) : undefined;
+}
+
+export function behindBase(runner: Runner, repo: string, base: string, head: string): boolean | undefined {
+	const ref = `refs/remotes/${REMOTE}/${base}`;
+	const fetched = runner.exec("git", ["fetch", "--no-tags", "--quiet", REMOTE, `+refs/heads/${base}:${ref}`], {
+		cwd: repo,
+		timeout: 30_000,
+	});
+	if (fetched.code !== 0) return undefined;
+	const contained = runner.exec("git", ["merge-base", "--is-ancestor", ref, head], { cwd: repo });
+	return contained.code === 0 ? false : contained.code === 1 ? true : undefined;
+}
+
+export function fastForwardTask(dir: string, runner: Runner, repo: string, by: Chief, task: Task): Task {
+	const { pr, from, to } = task.forward!;
+	const branch = task.pr!.head;
+	const fetched = runner.exec(
+		"git",
+		["fetch", "--no-tags", "--quiet", REMOTE, `+refs/heads/${branch}:refs/remotes/${REMOTE}/${branch}`],
+		{ cwd: repo, timeout: 30_000 },
+	);
+	return commitEvent(dir, runner, by, (tasks) => {
+		const current = tasks.get(task.id)!;
+		if (current.state !== "REPORTED" || current.forward?.to !== to || current.forward.from !== from) return undefined;
+		const found = look(runner, current.checkout!);
+		let why =
+			typeof found === "string"
+				? `it cannot be read: ${found}`
+				: found.at.branch !== branch
+					? `it is on branch ${found.at.branch}, not ${branch}`
+					: found.at.tree !== ""
+						? "it has changes in its tree"
+						: found.at.commit !== from
+							? `its tip is ${found.at.commit}, not ${from}, the gated commit`
+							: fetched.code !== 0
+								? `fetching ${branch} failed: ${fetched.stderr.trim()}`
+								: undefined;
+		if (why === undefined) {
+			const out = runner.exec("git", ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", to], {
+				cwd: current.checkout,
+			});
+			const after = look(runner, current.checkout!);
+			if (
+				out.code === 0 &&
+				typeof after !== "string" &&
+				after.at.commit === to &&
+				after.at.branch === branch &&
+				after.at.tree === ""
+			)
+				return { type: "worktree-fast-forwarded", task: task.id, found: after.at };
+			why = `git merge --ff-only did not reach ${to}: ${out.stderr.trim() || `exit ${out.code}`}`;
+		}
+		return checkoutChanged(
+			task.id,
+			`PR #${pr} was updated from ${from} to ${to}; worktree ${current.checkout} was left as it is: ${why}; ${UNTOUCHED}`,
+			found,
+		);
+	}).get(task.id)!;
+}
+
+export function checkoutMerged(runner: Runner, task: Task, head: string): boolean {
+	if (task.checkout === undefined) return true;
+	const found = look(runner, task.checkout);
+	if (typeof found === "string" || found.at.tree !== "" || found.at.branch !== task.branch) return false;
+	const { commit } = found.at;
+	return (
+		commit === head ||
+		runner.exec("git", ["merge-base", "--is-ancestor", commit, head], { cwd: task.checkout }).code === 0
+	);
+}
+
+export function landedLine(runner: Runner, repo: string, task: Task): string {
+	const head = runner.exec("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd: repo });
+	if (head.code !== 0) return `landed: unknown, the main checkout ${repo} is on no branch git can name`;
+	const branch = head.stdout.trim();
+	const cherry = runner.exec("git", ["cherry", branch, task.accepted!, task.base!], { cwd: repo });
+	if (cherry.code !== 0)
+		return `landed: unknown, git cannot tell: ${cherry.stderr.trim().split("\n")[0] || `git cherry exited ${cherry.code}`}`;
+	const missing = cherry.stdout.split("\n").some((line) => line.startsWith("+"));
+	return `${missing ? "not landed" : "landed"} on branch ${branch}`;
+}

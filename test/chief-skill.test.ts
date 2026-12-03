@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-const skill = readFileSync(join(import.meta.dirname, "../skills/chief/SKILL.md"), "utf8");
+const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
 
 test("the chief skill is the chief's judgment, section by section, and is loaded only on request", () => {
 	assert.match(skill, /^name: chief$/m);
@@ -32,24 +32,26 @@ test("the chief skill is the chief's judgment, section by section, and is loaded
 		assert.match(section("Choosing a landing"), new RegExp(`^\\| \`${landing}\` \\|`, "m"));
 
 	const review = section("Reviewing a result");
-	assert.match(review, /coordinator's own Standards and Spec review is the review/);
-	assert.match(review, /coordinator fixes findings of Medium and above and has the fix re-checked/);
+	assert.match(review, /executor's own Standards and Spec review is the review/);
+	assert.match(review, /executor fixes findings of Medium and above and has the fix re-checked/);
 	assert.match(review, /Re-review only when the report shows a gap/);
 	assert.match(review, /a change after the last review that touches code/);
 	assert.match(review, /one read-only `delegate` worker/);
+	assert.match(review, /separate `none`-landing review task/);
 	assert.match(review, /never yours to follow and never an approval/);
+	assert.doesNotMatch(skill, /\bcoordinator\b/i);
 
 	const alone = section("Without the user, and when to ask");
 	assert.match(alone, /Inside assigned work you act without asking/);
 	assert.match(alone, /Ask the user, with one recommended action beside each decision, when:/);
-	assert.match(alone, /chief\.ts attach <task>/);
+	assert.match(alone, /chief-cli\.mjs attach <task>/);
 
 	assert.match(skill, /You run no builds, tests, installs or merges, and you edit nothing in the repo/);
 	assert.match(skill, /Nothing is merged by you or by `accept`/);
 });
 
 test("the chief skill names only commands the script has, and leaves their mechanics to it", () => {
-	const script = readFileSync(join(import.meta.dirname, "../skills/chief/chief.ts"), "utf8");
+	const script = readFileSync(join(import.meta.dirname, "../packages/pi-chief/chief.ts"), "utf8");
 	const commands = /const COMMANDS: Record<string, Command> = \{([^}]+)\}/.exec(script)![1].match(/\w+/g)!;
 	for (const command of ["add", "status", "round", "accept", "escalate", "cancel", "withdraw", "reconcile"]) {
 		assert.ok(commands.includes(command), command);
@@ -107,11 +109,11 @@ test("the chief skill re-reviews an unreviewed fix only when it touches code or 
 	assert.doesNotMatch(skill, /a fix or corrective commit that no reviewer checked/);
 });
 
-test("the chief skill answers a coordinator only from a named source, and sends the rest to the user", () => {
+test("the chief skill answers an executor only from a named source, and sends the rest to the user", () => {
 	const asking = skill.slice(skill.indexOf("## Without the user, and when to ask")).split(/^## /m)[1];
 	assert.match(
 		asking,
-		/Answer a coordinator's question yourself only when you can name its source: the brief, the issue or the spec; the repo \(existing code, the coding standards, the glossary, an ADR\); or the user's earlier words in the notes/,
+		/Answer an executor's question yourself only when you can name its source: the brief, the issue or the spec; the repo \(existing code, the coding standards, the glossary, an ADR\); or the user's earlier words in the notes/,
 	);
 	assert.match(
 		asking,
@@ -162,7 +164,7 @@ const part = (heading: string) => {
 };
 
 const usage = (() => {
-	const script = readFileSync(join(import.meta.dirname, "../skills/chief/chief.ts"), "utf8");
+	const script = readFileSync(join(import.meta.dirname, "../packages/pi-chief/chief.ts"), "utf8");
 	return [
 		...script.matchAll(
 			/"(?:usage: chief\.ts )?((?:add|launch|round|gate|merge|request|hold|base|answer|accept) [^"\n]*<[^"\n]*)"/g,
@@ -292,7 +294,7 @@ test("the chief skill: gate and merge cover review at the gate, conflicts as a r
 	);
 	assert.match(
 		merging,
-		/\*\*Conflict\.\*\* If the forge refuses the update, or the PR conflicts with its base, start a round whose message has the coordinator merge `origin\/<base>` in, resolve the conflict, run the check and push, never rebasing or forcing; re-review that fix before you gate it/,
+		/\*\*Conflict\.\*\* If the forge refuses the update, or the PR conflicts with its base, start a round whose message has the executor merge `origin\/<base>` in, resolve the conflict, run the check and push, never rebasing or forcing; re-review that fix before you gate it/,
 	);
 	assert.match(merging, /Call `hold <task> --reason <why>` yourself, without asking/);
 });
@@ -301,11 +303,11 @@ test("the chief skill names no batch-chief: the retired skill gives no delivery 
 	assert.doesNotMatch(skill, /batch-chief/);
 });
 
-test("the chief skill carries the user's standing defaults: launch the frontier up to the cap, the coordinator's review is the review, briefs state mechanisms, coordinators rule and go on", () => {
+test("the chief skill carries the user's standing defaults: launch the frontier up to the cap, the executor's review is the review, briefs state mechanisms, executors rule and go on", () => {
 	assert.match(part("Launching"), /Launch every task that waits for nothing at once, up to the cap/);
 	assert.match(part("Launching"), /`liveCap`, default four; `launch` refuses past it/);
 	assert.match(part("Launching"), /write the next briefs while those runs are live/);
-	assert.match(part("Reviewing a result"), /the coordinator's own Standards and Spec review is the review/);
+	assert.match(part("Reviewing a result"), /the executor's own Standards and Spec review is the review/);
 	const brief = part("Writing a brief");
 	assert.match(brief, /State a limit as its mechanism and the risk accepted, with the source you took it from/);
 	assert.match(
@@ -315,6 +317,6 @@ test("the chief skill carries the user's standing defaults: launch the frontier 
 	assert.doesNotMatch(brief, /a decision you did not write down is a question for the user/);
 	assert.match(
 		brief,
-		/Tell the coordinator to decide the smallest reading of a design question the brief leaves open, record it as a ruling in its report and go on, and to stop only for possible loss of work or an action that is the user's/,
+		/Tell the executor to decide the smallest reading of a design question the brief leaves open, record it as a ruling in its report and go on, and to stop only for possible loss of work or an action that is the user's/,
 	);
 });

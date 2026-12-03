@@ -29,6 +29,14 @@ test("commentsIn finds line, block and inline comments and skips strings, regexe
 	);
 });
 
+test("the executable interpreter directive is not a comment", () => {
+	const source = "#!/usr/bin/env node\n// removable\nprocess.exitCode = 0;\n";
+	assert.equal(
+		deleteComments(source, commentsIn("launcher.mjs", source)),
+		"#!/usr/bin/env node\nprocess.exitCode = 0;\n",
+	);
+});
+
 test("commentsIn throws on a file it cannot parse", () => {
 	assert.throws(() => commentsIn("a.ts", "const = ;"), /a\.ts/);
 });

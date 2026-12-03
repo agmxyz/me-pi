@@ -1,6 +1,6 @@
 # Use and recover delegate workers
 
-The `delegate` tool starts child Pi workers, each with its role's tools and a deadline. A worker sees only the brief it is given, not the main conversation or the skills the coordinator loaded, so the brief must carry the paths, context, and acceptance criteria. Workers are read-only and have no shell: the coordinator (the session that calls `delegate`) passes any command output or diff as a file path, and makes every change itself. Installation, package filtering, and the `guard` and `Skill` extensions are in the [README](../README.md).
+The `delegate` tool starts child Pi workers, each with its role's tools and a deadline. A worker sees only the brief it is given, not the main conversation or the skills the coordinator loaded, so the brief must carry the paths, context, and acceptance criteria. Workers are read-only and have no shell: the coordinator (the session that calls `delegate`) passes any command output or diff as a file path, and makes every change itself. Installation and the `Skill` extension are in the [README](../README.md). Risky-bash protection is provided by the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension (`extensions/guard.ts` in `me-pi`).
 
 ## Roles and tools
 
@@ -66,16 +66,11 @@ These variables are read from the environment Pi starts in:
 
 - `ME_PI_STATUS_LOG=<path>`, for a supervisor that watches a file: when a coordinator turn ends on a provider error after Pi's own retries, the extension appends one `<ISO time> STOPPED: <infra|account|model/task>: <error>` line (account limits add `(BLOCKER: needs the user)`). A coordinator that stalls without an error, or a session killed outright, leaves no line.
 - `ME_PI_SPEND_BUDGET_USD=<n>` adds `WARNING:` and then `BUDGET:` lines to that log, and UI warnings, once the session's estimated spend (coordinator turns plus workers) passes 80% and 100% of the budget. Pi's cost is an estimate and the extension cannot see a provider's account limit, so set the budget below it.
-- `ME_PI_UNATTENDED=1`, for a session whose pane something other than the user may type into (a supervising session or a script): a `guard` confirm would be answered by the next Enter that arrives, so `guard` refuses every command it would ask about, and `/guard off` is refused. It does not turn on a `guard` that was started off.
-- `ME_PI_GUARD=off` starts the session with `guard` off, until `/guard on`. Only the value `off` does this. It is the launcher's decision: a supervisor's recorded approvals do not reach `guard`, so a destructive command the user approved needs a session started this way.
-
-Workers inherit `ME_PI_UNATTENDED` but neither the log nor the budget, and a worker always starts with `guard` on.
-
-Other extensions can read the guard state on `pi.events`: emit `me-pi:guard-query` with a function, and `guard` calls it with `{ enabled }` before `emit` returns (a session that does not load `guard` never calls it). `guard` emits `me-pi:guard-state` with `{ enabled }` after every `/guard on` or `/guard off`.
+- `ME_PI_UNATTENDED=1` and `ME_PI_GUARD=off` configure the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension when loaded. Workers inherit `ME_PI_UNATTENDED` (not `ME_PI_STATUS_LOG` or `ME_PI_SPEND_BUDGET_USD`), and a worker always starts with `guard` on.
 
 ## Safety and recovery
 
-This is not a sandbox: Pi extensions and the coordinator's Bash run with Pi's operating-system permissions. Workers can read project files; web-enabled ones combine local reads with network access, so treat fetched content as untrusted data. `guard` asks before matching risky Bash commands, or blocks them when there is no UI or `ME_PI_UNATTENDED=1` is set, but it is a pattern matcher, not a parser. Use a clean feature branch and review the result.
+This is not a sandbox: Pi extensions and the coordinator's Bash run with Pi's operating-system permissions. Workers can read project files; web-enabled ones combine local reads with network access, so treat fetched content as untrusted data. When the standalone `guard` extension is loaded, it asks before matching risky Bash commands (or blocks them when there is no UI or `ME_PI_UNATTENDED=1` is set), and emits `me-pi:guard-stop` on `pi.events` so worker provenance records denials. Use a clean feature branch and review the result.
 
 ### Limits
 

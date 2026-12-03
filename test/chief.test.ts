@@ -19,9 +19,9 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { classify } from "../packages/pi-workers/extensions/guard.ts";
-import { main, type Result, type Runner, systemRunner, wrap } from "../skills/chief/chief.ts";
-import { ForgeUnavailable, githubForge, type PullRequest } from "../skills/chief/forge.ts";
+import { classify } from "../extensions/guard.ts";
+import { CHIEF_CLI, main, type Result, type Runner, systemRunner, wrap } from "../packages/pi-chief/chief.ts";
+import { ForgeUnavailable, githubForge, type PullRequest } from "../packages/pi-chief/forge.ts";
 
 test("a chief files a pending request without creating an approval", () => {
 	const f = fixture();
@@ -124,9 +124,9 @@ delete process.env.ME_PI_RUN;
 delete process.env.ME_PI_GUARD;
 delete process.env.PI_PROVIDER;
 delete process.env.PI_MODEL;
-process.env.FAKE_PI_GUARD = join(import.meta.dirname, "../packages/pi-workers/extensions/guard.ts");
+process.env.FAKE_PI_GUARD = join(import.meta.dirname, "../extensions/guard.ts");
 
-const SCRIPT = join(import.meta.dirname, "../skills/chief/chief.ts");
+const SCRIPT = CHIEF_CLI;
 const SETTLED = [
 	{ type: "agent_start" },
 	{ type: "message_end", message: { role: "assistant", stopReason: "stop" } },
@@ -550,7 +550,7 @@ test("the setup guide documents this repo's setup command and that it must be sa
 });
 
 test("the chief skill leaves its config to the user", () => {
-	const skill = readFileSync(join(import.meta.dirname, "../skills/chief/SKILL.md"), "utf8");
+	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
 	assert.match(skill, /The config is the user's; never write it\./);
 });
 
@@ -5637,7 +5637,7 @@ test("attach is refused without a terminal, with a caller, on a task with no ses
 	assert.equal(f.log(), before, "a refused attach records nothing");
 	assert.deepEqual(f.opened, []);
 
-	const none = "refused: no run of task t has started pi, so there is no session of its coordinator's to open";
+	const none = "refused: no run of task t has started pi, so there is no session of its executor's to open";
 	for (const reach of [[], failedLaunch]) {
 		const q = seeded(...reach);
 		const log = q.log();
@@ -6048,11 +6048,12 @@ test("a remote URL lookup timeout refuses in-place add", () => {
 	assert.equal(existsSync(join(f.state, "tasks/t")), false);
 });
 
-test("the contract tells the coordinator to run the repo's check alone, with no pipe, and quote its exit code and result line", () => {
+test("the contract tells the executor to run the repo's check alone, with no pipe, and quote its exit code and result line", () => {
 	const f = fixture();
 	f.add("t");
 	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
 	const contract = readFileSync(join(f.state, "tasks/t/contract.md"), "utf8");
+	assert.match(contract, /^You are the executor of this task\./m);
 	const rules = contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
 	assert.ok(
 		rules.includes(
@@ -6993,6 +6994,7 @@ const storedRequest = (f: ReturnType<typeof fixture>) => JSON.parse(f.raw("state
 
 test("a request whose command guard would block in the next run is stored with a warning naming guard off", () => {
 	const f = fixture();
+	f.runner.classifyCommand = () => "force push";
 	f.add("t");
 	assert.equal(checkedRequest(f, "--command=git push --force origin feature").code, 0);
 	const request = storedRequest(f);
@@ -7006,6 +7008,7 @@ test("a request whose command guard would block in the next run is stored with a
 test("a request whose next run would start unguarded is stored with no guard warning", () => {
 	const f = fixture();
 	f.add("t");
+	f.runner.classifyCommand = () => assert.fail("guard is off");
 	assert.equal(f.runAsUser("guard", "off").code, 0);
 	assert.equal(checkedRequest(f, "--command=git push --force origin feature").code, 0);
 	const request = storedRequest(f);

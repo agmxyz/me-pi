@@ -33,12 +33,12 @@
 			"extensions/*.ts",
 			"extensions/lib/*.ts",
 			"packages/pi-workers/extensions/*.ts",
+			"packages/pi-chief/**/*.ts",
+			"packages/pi-chief/*.mjs",
 			"test/*.ts",
 			"test/fixtures/*.ts",
 			"evals/*.ts",
 			"scripts/*.ts",
-			"skills/chief/chief.ts",
-			"skills/chief/forge.ts",
 			"!!evals/synth"
 		]
 	}

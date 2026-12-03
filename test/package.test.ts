@@ -8,8 +8,9 @@ import { fileURLToPath } from "node:url";
 
 const root = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const workers = JSON.parse(readFileSync(new URL("../packages/pi-workers/package.json", import.meta.url), "utf8"));
-const workerExtensions = ["extensions/delegate.ts", "extensions/guard.ts", "extensions/skill.ts"];
+const workerExtensions = ["extensions/delegate.ts", "extensions/skill.ts"];
 const rigExtensions = [
+	"extensions/guard.ts",
 	"extensions/steps.ts",
 	"extensions/watch.ts",
 	"extensions/minimal-footer.ts",
@@ -45,9 +46,13 @@ test("the root manifest is the private setup and loads the pi-workers and rig ex
 			`export { default } from "../packages/pi-workers/${entrypoint}";`,
 		);
 	}
+	assert.doesNotMatch(
+		readFileSync(new URL("../extensions/guard.ts", import.meta.url), "utf8"),
+		/packages\/pi-workers/,
+	);
 });
 
-test("the pi-workers manifest declares only the three public Pi extensions", () => {
+test("the pi-workers manifest declares only the two public Pi extensions", () => {
 	assert.equal(workers.name, "@agmxyz/pi-workers");
 	assert.notEqual(workers.private, true);
 	assert.match(workers.version, /^\d+\.\d+\.\d+$/);
@@ -79,6 +84,7 @@ test("the pi-workers tarball holds the package, not the author's setup", () => {
 	const files: string[] = JSON.parse(result.stdout)[0].files.map((file: { path: string }) => file.path);
 	const docs = ["package.json", "README.md", "LICENSE", "CHANGELOG.md", "docs/delegate.md"];
 	for (const file of [...workers.pi.extensions, ...docs]) assert.ok(files.includes(file), `${file} is published`);
+	assert.equal(files.includes("extensions/guard.ts"), false);
 	assert.deepEqual(
 		files.filter((file) => !docs.includes(file) && !/^extensions\/[\w-]+\.ts$/.test(file)),
 		[],

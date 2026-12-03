@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { githubForge } from "../skills/chief/forge.ts";
+import { githubForge } from "../packages/pi-chief/forge.ts";
 
 const ok = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
 const rules = [
@@ -379,10 +379,19 @@ test("GitHub brings a branch up to date by merging its base in, pinned to the ex
 });
 
 test("chief names GitHub only through the githubForge adapter", () => {
-	const source = readFileSync(join(import.meta.dirname, "../skills/chief/chief.ts"), "utf8");
-	const lines = source.split("\n").filter((line) => /github/i.test(line));
+	const pkg = join(import.meta.dirname, "../packages/pi-chief");
+	const files = readdirSync(pkg, { recursive: true, encoding: "utf8" }).filter(
+		(file) => /\.(?:[mc]?ts|mjs)$/.test(file) && file !== "forge.ts",
+	);
+	assert.ok(files.includes("delivery.ts") && files.includes("chief.ts"));
+	const lines = files.flatMap((file) =>
+		readFileSync(join(pkg, file), "utf8")
+			.split("\n")
+			.filter((line) => /github/i.test(line))
+			.map((line) => ({ file, line })),
+	);
 	assert.ok(lines.length > 0);
-	for (const line of lines) assert.doesNotMatch(line.replaceAll("githubForge", ""), /github/i);
+	for (const { file, line } of lines) assert.doesNotMatch(line.replaceAll("githubForge", ""), /github/i, file);
 });
 
 test("GitHub links a pull request on the forge's remote and none for another host", () => {

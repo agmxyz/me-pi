@@ -9,7 +9,7 @@ A worker reads, answers and stops: it gets no `delegate` tool, so delegation can
 - `parseBudget` throws on a malformed `ME_PI_BUDGET`, so the worker fails at start: no worker runs unbounded.
 - The prompt goes to the worker on stdin: no argv size limit applies, and a leading `-` or `@` is not parsed as an option.
 - `RECOVERY_POINTER` is an absolute path, because the failure handback that carries it reaches coordinators working in other repos, where a relative path would not resolve.
-- `delegate-env` has no dependencies, so `guard` can import it without an import cycle.
+- `delegate-env` has no dependencies, and the standalone `extensions/guard.ts` shares its wire-protocol strings via a contract test rather than importing `packages/pi-workers/` ([ADR 0050](0050-standalone-guard-extension.md)).
 - A worker's guard is always on: the worker inherits its coordinator's environment, and `ME_PI_GUARD=off` there was decided for the coordinator.
 
 ## Consequences

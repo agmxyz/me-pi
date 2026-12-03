@@ -12,8 +12,8 @@ const root = resolve(testDir, "..");
 const harness = join(root, "test/fixtures/pi-package-resource-harness.ts");
 const expectedFull = [
 	join(root, "extensions/delegate.ts"),
-	join(root, "extensions/guard.ts"),
 	join(root, "extensions/skill.ts"),
+	join(root, "extensions/guard.ts"),
 	join(root, "extensions/steps.ts"),
 	join(root, "extensions/watch.ts"),
 	join(root, "extensions/minimal-footer.ts"),
@@ -43,7 +43,7 @@ test("Pi discovers only the root package extensions and honors package filtering
 			name: "full local source",
 			mode: "full",
 			expected: expectedFull,
-			tools: [["delegate"], [], ["Skill"], [], [], [], [], [], [], []],
+			tools: [["delegate"], ["Skill"], [], [], [], [], [], [], [], []],
 			assertion: "assert-delegate",
 		},
 		{
@@ -124,8 +124,8 @@ test(
 					mode: "full",
 					expected: [
 						join(packageRoot, "extensions/delegate.ts"),
-						join(packageRoot, "extensions/guard.ts"),
 						join(packageRoot, "extensions/skill.ts"),
+						join(packageRoot, "extensions/guard.ts"),
 						join(packageRoot, "extensions/steps.ts"),
 						join(packageRoot, "extensions/watch.ts"),
 						join(packageRoot, "extensions/minimal-footer.ts"),
@@ -134,7 +134,7 @@ test(
 						join(packageRoot, "extensions/hide-thinking-label.ts"),
 						join(packageRoot, "extensions/chief.ts"),
 					],
-					tools: [["delegate"], [], ["Skill"], [], [], [], [], [], [], []],
+					tools: [["delegate"], ["Skill"], [], [], [], [], [], [], [], []],
 					assertion: "assert-delegate",
 				},
 				{

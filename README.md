@@ -9,7 +9,8 @@ My [Pi](https://github.com/earendil-works/pi) setup, shared as a reference rathe
 | Extension | What it does | Install |
 |---|---|---|
 | [`pi-workers`](packages/pi-workers/README.md) [![npm](https://img.shields.io/npm/v/@agmxyz/pi-workers)](https://www.npmjs.com/package/@agmxyz/pi-workers) | Hands searches, research and reviews to read-only workers. [Delegation guide](packages/pi-workers/docs/delegate.md) · [Changelog](packages/pi-workers/CHANGELOG.md) | `pi install npm:@agmxyz/pi-workers` |
-| [`/chief`](docs/extensions.md#chief) | Coordinates repository tasks through headless Pi sessions, tracking runs and their results. Uses pi-workers' `guard` and `delegate`. | `"extensions/chief.ts"` plus the pi-workers entries below |
+| [`@agmxyz/pi-chief`](packages/pi-chief/README.md) | Deterministic task and PR delivery state machine (`/chief`) that drives headless Pi executors. Works standalone; optionally add [`guard`](docs/extensions.md#guard) and `@agmxyz/pi-workers`. [Changelog](packages/pi-chief/CHANGELOG.md) | Local path or `"extensions/chief.ts"` (not yet on npm) |
+| [`guard`](docs/extensions.md#guard) | Asks before risky bash commands (force pushes, pushes to `main`/`master`, git discards, non-disposable recursive `rm`, symlinked `node_modules` npm installs). | `"extensions/guard.ts"` |
 | [`steps`](docs/extensions.md#steps) | Live checklist of the model's plan below the editor. | `"extensions/steps.ts"` |
 | [`watch`](docs/extensions.md#watch) | Shows background commands in the footer and wakes the model once when they end. | `"extensions/watch.ts"` |
 | [`minimal-footer`](docs/extensions.md#minimal-footer) | One-line footer: folder, branch, context use, model. | `"extensions/minimal-footer.ts"` |
@@ -31,7 +32,7 @@ For the chief, the recommended setup loads guard and delegate from this same Git
 { "packages": [{ "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/chief.ts", "extensions/guard.ts", "extensions/delegate.ts", "extensions/skill.ts"] }] }
 ```
 
-Without a filter, `pi install git:github.com/agmxyz/me-pi` loads all seven plus the pi-workers extensions, so don't combine it with the npm install.
+Without a filter, `pi install git:github.com/agmxyz/me-pi` loads all eight plus the pi-workers extensions, so don't combine it with the npm install.
 
 ## Setup
 
@@ -54,7 +55,7 @@ node --test test/guard.test.ts   # one test file
 ```
 
 - Follow [docs/coding-standards.md](docs/coding-standards.md) and [GLOSSARY.md](GLOSSARY.md).
-- A user-visible change to `packages/pi-workers/` adds a line under `## [Unreleased]` in [its changelog](packages/pi-workers/CHANGELOG.md) (create the heading if missing).
+- A user-visible change to `packages/pi-workers/` or `packages/pi-chief/` adds a line under `## [Unreleased]` in that package's `CHANGELOG.md` (create the heading if missing).
 - Before changing `GLOBAL_AGENTS.md` or the delegate tool's prompt, description or schema, run the [routing evals](evals/README.md). They cost real money and don't run in CI.
 
 ## License

@@ -7,6 +7,7 @@ import {
 	ENV_OUTPUT_DIR,
 	ENV_RUN,
 	ENV_SKILLS,
+	GUARD_STOP_EVENT,
 	workerIdentity,
 } from "./delegate-env.ts";
 import { secretPathIn, withholdSecretResults, writeBlockedIn } from "./delegate-fence.ts";
@@ -17,7 +18,6 @@ import {
 	type StopResource,
 	TOOL_PROVENANCE_DETAIL_KEY,
 } from "./delegate-provenance.ts";
-import { GUARD_STOP_EVENT } from "./guard.ts";
 
 export interface Budget {
 	tools: number | null;
