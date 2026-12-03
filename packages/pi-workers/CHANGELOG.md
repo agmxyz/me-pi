@@ -5,7 +5,6 @@ Pi shows new entries here after an update. Versions follow [semver](https://semv
 ## [Unreleased]
 
 - **Breaking:** `guard` is no longer bundled in `@agmxyz/pi-workers`; it now lives as a standalone root extension at `extensions/guard.ts` in `me-pi`. To keep `guard` loaded alongside `@agmxyz/pi-workers`, add `{ "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/guard.ts"] }` to `packages` in `~/.pi/agent/settings.json` (or load all desired extensions from `git:github.com/agmxyz/me-pi` instead of npm).
-- Extensions can emit `me-pi:guard-classify` to get guard's command classification synchronously for a supplied branch.
 
 - Guard asks before more git discards: `git checkout -p`/`--patch`, `git rm -f`, `git worktree remove -f`, `git submodule deinit -f`, `git read-tree --reset` or `-u`, `git checkout-index -f` and `git reset --merge`. It also reads the abbreviations git accepts as the full option (`git reset --h`, `git clean --fo`, `git checkout --fo`, `git push --mir`). A push to `@` is read as a push to `HEAD`, and `heads/main` or `heads/master` as a push to main/master. `git rm --cached`, `git worktree remove` without force and `git checkout <branch>` are still allowed.
 - Non-scout workers always show the farmer persona (🧑‍🌾, "doing honest work"), with a random skin tone; the chef (🧑‍🍳, "time to cook") is gone, including for a live run with no persona. Scouts are still elves.

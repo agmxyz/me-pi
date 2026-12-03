@@ -1,6 +1,6 @@
 # Use and recover delegate workers
 
-The `delegate` tool starts child Pi workers, each with its role's tools and a deadline. A worker sees only the brief it is given, not the main conversation or the skills the coordinator loaded, so the brief must carry the paths, context, and acceptance criteria. Workers are read-only and have no shell: the coordinator (the session that calls `delegate`) passes any command output or diff as a file path, and makes every change itself. Installation, package filtering, and the `Skill` extension are in the [README](../README.md). Risky-bash protection is provided by the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension (`extensions/guard.ts` in `me-pi`).
+The `delegate` tool starts child Pi workers, each with its role's tools and a deadline. A worker sees only the brief it is given, not the main conversation or the skills the coordinator loaded, so the brief must carry the paths, context, and acceptance criteria. Workers are read-only and have no shell: the coordinator (the session that calls `delegate`) passes any command output or diff as a file path, and makes every change itself. Installation and the `Skill` extension are in the [README](../README.md). Risky-bash protection is provided by the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension (`extensions/guard.ts` in `me-pi`).
 
 ## Roles and tools
 
