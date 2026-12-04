@@ -1,15 +1,19 @@
 name: release
 
-# To release @agmxyz/pi-workers, open a release PR that:
-#   - bumps "version" in package.json, packages/pi-workers/package.json, and package-lock.json;
-#   - renames "## [Unreleased]" in packages/pi-workers/CHANGELOG.md to "## [x.y.z] - YYYY-MM-DD".
-# Merging it runs this workflow: check, publish to npm with provenance, then tag
-# pi-workers@x.y.z and create a GitHub release from that CHANGELOG section.
-# Re-running is safe: each step skips what npm or GitHub already has.
+# To release any public package under packages/<pkg> (for example @agmxyz/pi-workers or @agmxyz/pi-chief),
+# open a release PR that:
+#   - bumps "version" in packages/<pkg>/package.json;
+#   - renames "## [Unreleased]" in packages/<pkg>/CHANGELOG.md to "## [x.y.z] - YYYY-MM-DD".
+# Merging it runs this workflow: for every non-private package under packages/* whose version
+# has a "## [x.y.z]" section in its CHANGELOG.md, it checks npm and GitHub, runs the repo
+# check gate once if any package needs publishing, publishes missing versions to npm with
+# provenance, then tags <pkg>@x.y.z and creates a GitHub release from that CHANGELOG section.
+# Re-running is safe: each step skips what npm or GitHub already has, and packages without a
+# matching "## [x.y.z]" changelog section are skipped until cut for release.
 on:
   push:
     branches: [main]
-    paths: [packages/pi-workers/package.json]
+    paths: [packages/*/package.json]
   workflow_dispatch:
 
 concurrency:
@@ -27,9 +31,6 @@ jobs:
     permissions:
       contents: write
       id-token: write
-    defaults:
-      run:
-        working-directory: packages/pi-workers
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,54 +39,77 @@ jobs:
         with:
           node-version: "22.19"
           registry-url: https://registry.npmjs.org
-      - id: state
+      - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          name=$(node -p 'require("./package.json").name')
-          version=$(node -p 'require("./package.json").version')
-          tag="pi-workers@$version"
-          if out=$(npm view "$name@$version" version 2>&1); then
-            published=true
-          elif grep -q E404 <<<"$out"; then
-            published=false
-          else
-            echo "$out" >&2
-            exit 1
-          fi
-          if gh release view "$tag" >/dev/null 2>&1; then released=true; else released=false; fi
-          echo "$name@$version published=$published released=$released"
+          shopt -s nullglob
+          : >"$RUNNER_TEMP/to-publish.txt"
+          : >"$RUNNER_TEMP/to-release.txt"
+          for manifest in packages/*/package.json; do
+            dir=$(dirname "$manifest")
+            is_private=$(node -p 'Boolean(require("./" + process.argv[1]).private)' "$manifest")
+            if [[ "$is_private" == "true" ]]; then
+              continue
+            fi
+            name=$(node -p 'require("./" + process.argv[1]).name' "$manifest")
+            version=$(node -p 'require("./" + process.argv[1]).version' "$manifest")
+            short_name=${name##*/}
+            tag="${short_name}@${version}"
+            if out=$(npm view "$name@$version" version 2>&1); then
+              published=true
+            elif grep -q E404 <<<"$out"; then
+              published=false
+            else
+              echo "$out" >&2
+              exit 1
+            fi
+            if gh release view "$tag" >/dev/null 2>&1; then released=true; else released=false; fi
+            echo "$name@$version published=$published released=$released"
+            if [[ "$published" == "true" && "$released" == "true" ]]; then
+              continue
+            fi
+            notes_file="$RUNNER_TEMP/notes-${short_name}.md"
+            if [[ ! -f "$dir/CHANGELOG.md" ]]; then
+              echo "::warning::Skipping $name@$version: $dir/CHANGELOG.md not found"
+              continue
+            fi
+            awk -v head="## [$version]" '
+              index($0, head) == 1 { on = 1; next }
+              on && /^## \[/ { exit }
+              on { print }
+            ' "$dir/CHANGELOG.md" >"$notes_file"
+            if ! grep -q '[^[:space:]]' "$notes_file"; then
+              echo "::warning::Skipping $name@$version: $dir/CHANGELOG.md has no '## [$version]' section"
+              continue
+            fi
+            if [[ "$published" == "false" ]]; then
+              echo "$dir" >>"$RUNNER_TEMP/to-publish.txt"
+            fi
+            if [[ "$released" == "false" ]]; then
+              echo "${tag}|${notes_file}" >>"$RUNNER_TEMP/to-release.txt"
+            fi
+          done
+          if [[ -s "$RUNNER_TEMP/to-publish.txt" ]]; then needs_publish=true; else needs_publish=false; fi
+          if [[ -s "$RUNNER_TEMP/to-release.txt" ]]; then needs_release=true; else needs_release=false; fi
           {
-            echo "version=$version"
-            echo "tag=$tag"
-            echo "published=$published"
-            echo "released=$released"
+            echo "needs_publish=$needs_publish"
+            echo "needs_release=$needs_release"
           } >>"$GITHUB_OUTPUT"
-      - if: steps.state.outputs.published == 'false' || steps.state.outputs.released == 'false'
-        env:
-          VERSION: ${{ steps.state.outputs.version }}
-        run: |
-          awk -v head="## [$VERSION]" '
-            index($0, head) == 1 { on = 1; next }
-            on && /^## \[/ { exit }
-            on { print }
-          ' CHANGELOG.md >"$RUNNER_TEMP/notes.md"
-          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
-            echo "CHANGELOG.md has no '## [$VERSION]' section" >&2
-            exit 1
-          fi
-      - if: steps.state.outputs.published == 'false'
+      - if: steps.plan.outputs.needs_publish == 'true'
         run: npm ci
-        working-directory: .
-      - if: steps.state.outputs.published == 'false'
+      - if: steps.plan.outputs.needs_publish == 'true'
         run: npm run check --prefix extensions
-        working-directory: .
-      - if: steps.state.outputs.published == 'false'
+      - if: steps.plan.outputs.needs_publish == 'true'
         run: |
           npm install --global npm@11.21.1
-          npm publish
-      - if: steps.state.outputs.released == 'false'
+          while IFS= read -r dir; do
+            (cd "$dir" && npm publish)
+          done <"$RUNNER_TEMP/to-publish.txt"
+      - if: steps.plan.outputs.needs_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.state.outputs.tag }}
-        run: gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+        run: |
+          while IFS='|' read -r tag notes_file; do
+            gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes-file "$notes_file"
+          done <"$RUNNER_TEMP/to-release.txt"

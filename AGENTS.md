@@ -2,7 +2,7 @@
 - Run `./install.sh` only from the live checkout's main session, never from a worktree, temp clone, or worker: it registers the checkout it runs in. A pointer to a new installed path needs its link in `install.sh` and an `./install.sh` run first.
 - Keep root `extensions/{delegate,skill}.ts` as re-exports of `packages/pi-workers/extensions/` and root `extensions/chief.ts` as a re-export of `packages/pi-chief/extensions/chief.ts`: existing Git installs and filters load them.
 - Changelog: a user-visible change to `packages/pi-workers/` or `packages/pi-chief/` adds its line under `## [Unreleased]` in that package's `CHANGELOG.md` (create the heading if missing).
-- Release `@agmxyz/pi-workers` by the header comment of [`.github/workflows/release.yml`](.github/workflows/release.yml).
+- Release public packages under `packages/` by the header comment of [`.github/workflows/release.yml`](.github/workflows/release.yml).
 - Check: a code change is done when `npm run check --prefix extensions` passes.
 - Standards: when changing or reviewing code, follow [`docs/coding-standards.md`](docs/coding-standards.md).
 - Docs: put a detail in the guide that owns it: pi-workers behavior → [`packages/pi-workers/README.md`](packages/pi-workers/README.md), delegation → [`packages/pi-workers/docs/delegate.md`](packages/pi-workers/docs/delegate.md), pi-chief behavior → [`packages/pi-chief/README.md`](packages/pi-chief/README.md), rig setup → [`docs/setup.md`](docs/setup.md), using a small extension → [`docs/extensions.md`](docs/extensions.md). `README.md` keeps one short entry per installable extension under `## Extensions`.

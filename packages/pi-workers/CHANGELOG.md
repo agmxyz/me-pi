@@ -2,7 +2,7 @@
 
 Pi shows new entries here after an update. Versions follow [semver](https://semver.org); before 1.0.0, a minor bump may change behavior.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-04
 
 - **Breaking:** `guard` is no longer bundled in `@agmxyz/pi-workers`; it now lives as a standalone root extension at `extensions/guard.ts` in `me-pi`. To keep `guard` loaded alongside `@agmxyz/pi-workers`, add `{ "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/guard.ts"] }` to `packages` in `~/.pi/agent/settings.json` (or load all desired extensions from `git:github.com/agmxyz/me-pi` instead of npm).
 
