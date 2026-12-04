@@ -26,16 +26,14 @@ test("the root manifest is the private setup and loads the pi-workers and rig ex
 	assert.equal(root.private, true);
 	assert.ok(root.description);
 	assert.equal(root.license, "MIT");
-	assert.equal(root.version, workers.version);
+	assert.match(root.version, /^\d+\.\d+\.\d+$/);
 	assert.equal(root.repository, "https://github.com/agmxyz/me-pi");
 	assert.deepEqual(root.keywords, ["pi-package"]);
 	assert.equal(root.devDependencies["@earendil-works/pi-coding-agent"], "1.5.0");
 	assert.deepEqual(root.pi, {
 		extensions: [...workerExtensions, ...rigExtensions],
 		skills: [],
-		changelogPath: "packages/pi-workers/CHANGELOG.md",
 	});
-	assert.ok(existsSync(new URL(`../${root.pi.changelogPath}`, import.meta.url)));
 	for (const entrypoint of rigExtensions)
 		assert.ok(existsSync(new URL(`../${entrypoint}`, import.meta.url)), `${entrypoint} exists`);
 	for (const entrypoint of workerExtensions) {

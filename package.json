@@ -31,8 +31,7 @@
       "extensions/hide-thinking-label.ts",
       "extensions/chief.ts"
     ],
-    "skills": [],
-    "changelogPath": "packages/pi-workers/CHANGELOG.md"
+    "skills": []
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
