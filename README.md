@@ -2,7 +2,7 @@
 
 [![check](https://github.com/agmxyz/me-pi/actions/workflows/check.yml/badge.svg)](https://github.com/agmxyz/me-pi/actions/workflows/check.yml)
 
-The `@agmxyz/pi` extension suite for [Pi](https://github.com/earendil-works/pi): orchestration, UX and context control, and optional guardrails. Install any extension on its own without adopting the author's reference rig.
+[Pi](https://github.com/earendil-works/pi) extensions for orchestration, UX and context control, and optional guardrails. Install any extension on its own without adopting the author's reference rig.
 
 ## Extensions
 
