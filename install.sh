@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd -P)"
-PI_AGENT="$HOME/.pi/agent"
+PI_AGENT="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 
 if ! command -v pi >/dev/null 2>&1; then
   echo "✗ pi is required to register this rig and its packages, but it is not on PATH." >&2
@@ -50,6 +50,72 @@ for skill in implement-me-pi ticket-readiness; do
     exit 1
   fi
 done
+
+configured_packages="$(pi list)"
+package_conflicts_output="$(node - "$configured_packages" <<'NODE'
+const raw = process.argv[2] ?? "";
+const stripAnsi = value => value.replace(/\x1b\[[0-9;]*m/g, "");
+const isConflictingPackage = source =>
+  /^npm:@agmxyz\/pi-(?:workers|chief)(?:@.*)?$/.test(source) ||
+  /^(?:(?:git:)?(?:https?:\/\/|ssh:\/\/(?:git@)?|git@)|git:)github\.com[:\/](?:agmxyz|0bmario)\/me-pi(?:\.git)?\/?(?:@.*)?$/i.test(source);
+
+const conflicts = new Set();
+for (const line of raw.split(/\r?\n/)) {
+  const match = stripAnsi(line).match(/^  (\S.*)$/);
+  if (!match) continue;
+  const source = match[1].replace(/ \(filtered\)$/, "");
+  if (isConflictingPackage(source)) conflicts.add(source);
+}
+for (const source of conflicts) console.log(source);
+NODE
+)"
+
+package_conflicts=()
+while IFS= read -r source; do
+  [ -n "$source" ] && package_conflicts+=("$source")
+done <<< "$package_conflicts_output"
+
+rig_extensions="$(node - "$REPO/package.json" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+const pkg = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+for (const entry of pkg.pi?.extensions ?? []) {
+  console.log(path.basename(entry));
+}
+NODE
+)"
+
+extension_conflicts=()
+while IFS= read -r extension_name; do
+  [ -n "$extension_name" ] || continue
+  candidate="$PI_AGENT/extensions/$extension_name"
+  if [ -e "$candidate" ] || [ -L "$candidate" ]; then
+    extension_conflicts+=("$candidate")
+  fi
+done <<< "$rig_extensions"
+
+preflight_failed=0
+if [ "${#package_conflicts[@]}" -gt 0 ]; then
+  echo "✗ conflicting Pi packages are already registered; installing this checkout would load extensions twice." >&2
+  echo "  Remove them first, then re-run ./install.sh:" >&2
+  for source in "${package_conflicts[@]}"; do
+    printf '  pi remove %q\n' "$source" >&2
+  done
+  preflight_failed=1
+fi
+
+if [ "${#extension_conflicts[@]}" -gt 0 ]; then
+  echo "✗ duplicate rig extensions already exist in $PI_AGENT/extensions; installing this checkout would load them twice." >&2
+  echo "  Remove them first, then re-run ./install.sh:" >&2
+  for conflict in "${extension_conflicts[@]}"; do
+    printf '  rm %q\n' "$conflict" >&2
+  done
+  preflight_failed=1
+fi
+
+if [ "$preflight_failed" -ne 0 ]; then
+  exit 1
+fi
 
 link_policy() {
   if [ -L "$POLICY_DESTINATION" ] && [ "$(readlink "$POLICY_DESTINATION")" = "$POLICY_SOURCE" ]; then
@@ -114,7 +180,6 @@ install_skill_pointer ticket-readiness
 remove_stale_skill_link batch-chief
 
 pi install "$REPO"
-configured_packages="$(pi list)"
 if printf '%s\n' "$configured_packages" | grep -Fq -- "$REPO/extensions"; then
   pi remove "$REPO/extensions"
 fi
