@@ -2,7 +2,9 @@
 
 [![check](https://github.com/agmxyz/me-pi/actions/workflows/check.yml/badge.svg)](https://github.com/agmxyz/me-pi/actions/workflows/check.yml)
 
-[Pi](https://github.com/earendil-works/pi) extensions for orchestration, UX and context control, and optional guardrails. Install any extension on its own without adopting the author's reference rig.
+My [Pi](https://github.com/earendil-works/pi) setup, shared as a reference rather than a product. It changes as my workflow does.
+
+It contains extensions you can install on their own for orchestration, UX and context control, and optional guardrails.
 
 ## Extensions
 
