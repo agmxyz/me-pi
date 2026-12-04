@@ -2,61 +2,111 @@
 
 [![check](https://github.com/agmxyz/me-pi/actions/workflows/check.yml/badge.svg)](https://github.com/agmxyz/me-pi/actions/workflows/check.yml)
 
-My [Pi](https://github.com/earendil-works/pi) setup, shared as a reference rather than a product. It changes as my workflow does. It contains extensions you can install on their own.
+My [Pi](https://github.com/earendil-works/pi) setup, shared as a reference rather than a product. It changes as my workflow does.
+
+It contains extensions you can install on their own for orchestration, UX and context control, and optional guardrails.
 
 ## Extensions
 
-| Extension | What it does | Install |
+This repository contains **10** installable Pi extensions (`pi.extensions` in [`package.json`](package.json)) in three tiers.
+
+### Orchestration
+
+| Package / Extensions | Function | Install |
 |---|---|---|
-| [`pi-workers`](packages/pi-workers/README.md) [![npm](https://img.shields.io/npm/v/@agmxyz/pi-workers)](https://www.npmjs.com/package/@agmxyz/pi-workers) | Hands searches, research and reviews to read-only workers. [Delegation guide](packages/pi-workers/docs/delegate.md) · [Changelog](packages/pi-workers/CHANGELOG.md) | `pi install npm:@agmxyz/pi-workers` |
-| [`@agmxyz/pi-chief`](packages/pi-chief/README.md) | Deterministic task and PR delivery state machine (`/chief`) that drives headless Pi executors. Works standalone; optionally add [`guard`](docs/extensions.md#guard) and `@agmxyz/pi-workers`. [Changelog](packages/pi-chief/CHANGELOG.md) | Local path or `"extensions/chief.ts"` (not yet on npm) |
-| [`guard`](docs/extensions.md#guard) | Asks before risky bash commands (force pushes, pushes to `main`/`master`, git discards, non-disposable recursive `rm`, symlinked `node_modules` npm installs). | `"extensions/guard.ts"` |
-| [`steps`](docs/extensions.md#steps) | Live checklist of the model's plan below the editor. | `"extensions/steps.ts"` |
-| [`watch`](docs/extensions.md#watch) | Shows background commands in the footer and wakes the model once when they end. | `"extensions/watch.ts"` |
-| [`minimal-footer`](docs/extensions.md#minimal-footer) | One-line footer: folder, branch, context use, model. | `"extensions/minimal-footer.ts"` |
-| [`autocompact`](docs/extensions.md#autocompact) | `/autocompact 50` makes Pi auto-compact the current model at 50% of its context window. | `"extensions/autocompact.ts"` |
-| [`compact-tools`](docs/extensions.md#compact-tools) | One-line rows for tool calls; output shows only on failure. | `"extensions/compact-tools.ts"` |
-| [`hide-thinking-label`](docs/extensions.md#hide-thinking-label) | Removes Pi's `Thinking...` label for hidden thinking. | `"extensions/hide-thinking-label.ts"` |
+| [`@agmxyz/pi-chief`](packages/pi-chief/README.md) [![npm](https://img.shields.io/npm/v/@agmxyz/pi-chief)](https://www.npmjs.com/package/@agmxyz/pi-chief) (`chief`) | Runs a task and PR delivery state machine (`/chief`) that drives headless Pi executors in isolated worktrees. [Changelog](packages/pi-chief/CHANGELOG.md) | `pi install npm:@agmxyz/pi-chief` |
+| [`@agmxyz/pi-workers`](packages/pi-workers/README.md) [![npm](https://img.shields.io/npm/v/@agmxyz/pi-workers)](https://www.npmjs.com/package/@agmxyz/pi-workers) (`delegate`, `skill`) | Sends searches, research, and reviews to read-only workers, and loads skills on demand. [Guide](packages/pi-workers/docs/delegate.md) · [Changelog](packages/pi-workers/CHANGELOG.md) | `pi install npm:@agmxyz/pi-workers` |
 
-pi-workers' workers are **not sandboxed**: they run with your OS permissions and can read your project. They never edit it: your session makes every change.
+Workers in `@agmxyz/pi-workers` are **not sandboxed**. They run with your OS permissions and can read your project, but they never edit files.
 
-Install pi-workers with its command, then restart Pi or run `/reload`. For the others, add this repo to `packages` in `~/.pi/agent/settings.json` with the filter entries you want, then run `/reload`:
+### UX & Context Control
 
-```json
-{ "packages": [{ "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/steps.ts", "extensions/minimal-footer.ts"] }] }
+| Extension | Function | Git filter entry |
+|---|---|---|
+| [`autocompact`](docs/extensions.md#autocompact) | Sets the current model's auto-compaction threshold to a `%` of max context (`35–80%`) or `auto` for Pi's default (`/autocompact <pct\|auto>`). | `"extensions/autocompact.ts"` |
+| [`steps`](docs/extensions.md#steps) | Shows the model's live plan checklist below the editor with elapsed time and transcript headings. | `"extensions/steps.ts"` |
+| [`compact-tools`](docs/extensions.md#compact-tools) | Collapses tool calls into one-line rows and shows output only on failure. | `"extensions/compact-tools.ts"` |
+| [`minimal-footer`](docs/extensions.md#minimal-footer) | Replaces the footer with one line: folder, branch, context use, and model. | `"extensions/minimal-footer.ts"` |
+| [`watch`](docs/extensions.md#watch) | Tracks background commands in the footer and wakes the model once when they end. | `"extensions/watch.ts"` |
+| [`hide-thinking-label`](docs/extensions.md#hide-thinking-label) | Removes Pi's `Thinking...` label for hidden thinking blocks. | `"extensions/hide-thinking-label.ts"` |
+
+<img src="docs/img/steps.png" width="520" alt="The steps checklist below the editor: two steps done, &quot;Fix LRU bug · 2s&quot; running, one pending, above the footer.">
+
+<img src="docs/img/compact-tools.png" width="520" alt="Compact tool rows in the transcript under step headings: &quot;2 calls, nothing changed&quot;, &quot;$ npm test · 26 lines&quot;, &quot;edit src/cache.js · +6 −1&quot;.">
+
+### Optional Guardrails
+
+| Extension | Function | Git filter entry |
+|---|---|---|
+| [`guard`](docs/extensions.md#guard) | **Off by default.** Enable per session or task (`ME_PI_GUARD=on` or `/guard on`; read-only delegate workers stay guarded by default). Prompts before risky bash commands: force pushes, pushes to `main`/`master`, git discards, non-disposable recursive `rm`, and symlinked `node_modules` npm installs. | `"extensions/guard.ts"` |
+
+## Install
+
+Choose one path:
+
+### 1. npm packages (Orchestration)
+
+Run one or both commands, then restart Pi or run `/reload`:
+
+```sh
+pi install npm:@agmxyz/pi-chief
+pi install npm:@agmxyz/pi-workers
 ```
 
-For the chief, the recommended setup loads guard and delegate from this same Git source, so one source provides every extension; use it instead of the npm install:
+### 2. Git-filtered standalone extensions (zero overlap)
+
+Add `git:github.com/agmxyz/me-pi` to `packages` in `~/.pi/agent/settings.json` with an `extensions` filter, then run `/reload`:
 
 ```json
-{ "packages": [{ "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/chief.ts", "extensions/guard.ts", "extensions/delegate.ts", "extensions/skill.ts"] }] }
+{
+  "packages": [
+    {
+      "source": "git:github.com/agmxyz/me-pi",
+      "extensions": [
+        "extensions/autocompact.ts",
+        "extensions/steps.ts",
+        "extensions/compact-tools.ts",
+        "extensions/minimal-footer.ts",
+        "extensions/guard.ts"
+      ]
+    }
+  ]
+}
 ```
 
-Without a filter, `pi install git:github.com/agmxyz/me-pi` loads all eight plus the pi-workers extensions, so don't combine it with the npm install.
+This filter excludes `extensions/chief.ts`, `extensions/delegate.ts`, and `extensions/skill.ts`, so it does not collide with the npm packages.
 
-## Setup
+An unfiltered `pi install git:github.com/agmxyz/me-pi` loads all **10** extensions. Do not combine it with the npm packages.
 
-My personal setup; it runs this checkout's working tree. You don't need it to use an extension.
+### 3. Full reference rig (optional)
 
-- [`GLOBAL_AGENTS.md`](GLOBAL_AGENTS.md): my global policy for Pi sessions
+To install all 10 extensions together with the author's global policy and skills, read [`docs/setup.md`](docs/setup.md) or use the copy-paste [Install with Pi prompt](docs/setup.md#install-with-pi) before you run `./install.sh`.
+
+## Author's Reference Rig
+
+These files are the author's personal Pi setup and run from a local checkout. You do not need them to use the extensions above.
+
+- [`GLOBAL_AGENTS.md`](GLOBAL_AGENTS.md): global policy for Pi sessions
 - [`skills/`](skills): user-level skills
-- [`.agents/skills/`](.agents/skills): skills only for this repo
-- [`install.sh`](install.sh): installs the setup machine-wide; read [docs/setup.md](docs/setup.md) first
+- [`.agents/skills/`](.agents/skills): skills scoped to this repository
+- [`install.sh`](install.sh): links the rig machine-wide (read [`docs/setup.md`](docs/setup.md) first)
+
+**Maintenance note:** `@agmxyz/pi-chief` and `@agmxyz/pi-workers` follow semver with changelogs. Standalone extensions under `extensions/` and rig files track `main`.
 
 ## Contributing
 
-Node ≥22.19.
+Requires Node ≥22.19.
 
 ```sh
 npm ci
 npm run check                    # lint, comment ratchet, typecheck, tests, installer test
 npm run fix                      # apply Biome fixes
-node --test test/guard.test.ts   # one test file
+node --test test/guard.test.ts   # run one test file
 ```
 
 - Follow [docs/coding-standards.md](docs/coding-standards.md) and [GLOSSARY.md](GLOSSARY.md).
-- A user-visible change to `packages/pi-workers/` or `packages/pi-chief/` adds a line under `## [Unreleased]` in that package's `CHANGELOG.md` (create the heading if missing).
-- Before changing `GLOBAL_AGENTS.md` or the delegate tool's prompt, description or schema, run the [routing evals](evals/README.md). They cost real money and don't run in CI.
+- Add a line under `## [Unreleased]` in the package's `CHANGELOG.md` for user-visible changes to `packages/pi-workers/` or `packages/pi-chief/`.
+- Run the [routing evals](evals/README.md) before you change `GLOBAL_AGENTS.md` or the delegate tool's prompt, description, or schema. They use paid API calls and do not run in CI.
 
 ## License
 
