@@ -250,7 +250,7 @@ export function requestApproval(
 		if (command === undefined) return { ...base, unchecked: UNCHECKED };
 		if (tasks.get(task)?.branch !== branch)
 			throw new Refusal(`task ${task} changed branch while its request was checked; file it again`);
-		const risk = lease?.unguarded ? undefined : runner.classifyCommand?.(command, branch ?? "");
+		const risk = lease?.guarded ? runner.classifyCommand?.(command, branch ?? "") : undefined;
 		const warnings = [
 			...(risk
 				? [

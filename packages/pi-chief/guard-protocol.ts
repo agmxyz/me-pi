@@ -5,6 +5,7 @@ export const ME_PI_GUARD = "ME_PI_GUARD";
 export const ME_PI_UNATTENDED = "ME_PI_UNATTENDED";
 export const ME_PI_RUN = "ME_PI_RUN";
 export const ME_PI_CHIEF_GUARD_CHECK = "ME_PI_CHIEF_GUARD_CHECK";
+export const GUARD_ON = "on";
 export const GUARD_OFF = "off";
 
 export interface GuardState {

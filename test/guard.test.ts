@@ -753,6 +753,7 @@ function setup() {
 
 test("confirms with UI, blocks without UI or on refusal", async (t) => {
 	setUnattended(t, undefined);
+	process.env.ME_PI_GUARD = "on";
 	const { handler } = setup();
 	const event = { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command: "git push origin main" } };
 	const cwd = process.cwd();
@@ -785,6 +786,7 @@ const pendingConfirm = () => {
 
 test("confirm gets the turn's abort signal and an abort while it is open blocks (#133)", async (t) => {
 	setUnattended(t, undefined);
+	process.env.ME_PI_GUARD = "on";
 	const { handler } = setup();
 	const event = { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command: "git push origin main" } };
 	const ac = new AbortController();
@@ -800,6 +802,7 @@ test("confirm gets the turn's abort signal and an abort while it is open blocks 
 
 test("a confirm that answers yes after the turn aborted still blocks (#133)", async (t) => {
 	setUnattended(t, undefined);
+	process.env.ME_PI_GUARD = "on";
 	const { handler } = setup();
 	const event = { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command: "git push origin main" } };
 	const ac = new AbortController();
@@ -840,11 +843,8 @@ test("history rewrites: classify skips them with historyRewrites: false, and onl
 });
 
 test("the main session runs history rewrites without asking; a worker still blocks them", async (t) => {
-	const run = process.env.ME_PI_RUN;
-	t.after(() => {
-		if (run === undefined) delete process.env.ME_PI_RUN;
-		else process.env.ME_PI_RUN = run;
-	});
+	setUnattended(t, undefined);
+	process.env.ME_PI_GUARD = "on";
 	const { handler } = setup();
 	const cwd = process.cwd();
 	const event = (command) => ({ type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command } });
@@ -855,32 +855,38 @@ test("the main session runs history rewrites without asking; a worker still bloc
 	const exec = await handler(event("git rebase -x 'rm -rf ~' HEAD~1"), { cwd, hasUI: false });
 	assert.equal(exec?.block, true);
 	assert.match(exec.reason, /history rewrite \(rebase --exec\)/);
+	delete process.env.ME_PI_GUARD;
 	process.env.ME_PI_RUN = "1";
-	const worker = await handler(event("git commit --amend --no-edit"), { cwd, hasUI: false });
+	const workerSession = setup();
+	const worker = await workerSession.handler(event("git commit --amend --no-edit"), { cwd, hasUI: false });
 	assert.equal(worker?.block, true);
 	assert.match(worker.reason, /history rewrite \(commit --amend\)/);
-	assert.equal((await handler(event("git rebase -i HEAD~3"), { cwd, hasUI: false }))?.block, true);
-	const resumed = await handler(event("GIT_EDITOR='rm -rf ~;:' git rebase --continue"), { cwd, hasUI: false });
+	assert.equal((await workerSession.handler(event("git rebase -i HEAD~3"), { cwd, hasUI: false }))?.block, true);
+	const resumed = await workerSession.handler(event("GIT_EDITOR='rm -rf ~;:' git rebase --continue"), {
+		cwd,
+		hasUI: false,
+	});
 	assert.equal(resumed?.block, true);
 });
 
-test("/guard toggles enforcement for the session", async (t) => {
+test("/guard toggles enforcement for the session (default off)", async (t) => {
 	setUnattended(t, undefined);
 	const { handler, command } = setup();
 	const notes = [];
 	const ctx = { cwd: process.cwd(), hasUI: false, ui: { notify: (message) => notes.push(message) } };
 	const push = { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command: "git push origin main" } };
 
-	await command.handler("off", ctx);
-	assert.equal(notes.pop(), "guard off");
 	assert.equal(await handler(push, ctx), undefined);
-
 	await command.handler("", ctx);
 	assert.equal(notes.pop(), "guard off");
 
 	await command.handler("on", ctx);
 	assert.equal(notes.pop(), "guard on");
 	assert.equal((await handler(push, ctx))?.block, true);
+
+	await command.handler("off", ctx);
+	assert.equal(notes.pop(), "guard off");
+	assert.equal(await handler(push, ctx), undefined);
 
 	await command.handler("maybe", ctx);
 	assert.equal(notes.pop(), "usage: /guard [on|off]");
@@ -909,8 +915,9 @@ const setUnattended = (t, value) => unattendedEnv(t)(value);
 
 const bashCall = (command) => ({ type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command } });
 
-test("unattended: a risky command blocks without ever opening the confirm (#134)", async (t) => {
+test("unattended: with ME_PI_GUARD=on a risky command blocks without ever opening the confirm (#134, #369)", async (t) => {
 	setUnattended(t, "1");
+	process.env.ME_PI_GUARD = "on";
 	const { handler } = setup();
 	for (const [command, risk] of [
 		["git reset --hard", "git reset --hard"],
@@ -938,6 +945,7 @@ test("unattended: a risky command blocks without ever opening the confirm (#134)
 
 test("unattended: the denial tells the model to take another route or report it (#134)", async (t) => {
 	setUnattended(t, "1");
+	process.env.ME_PI_GUARD = "on";
 	const { handler } = setup();
 	const outcome = await handler(bashCall("git reset --hard"), {
 		cwd: process.cwd(),
@@ -951,8 +959,9 @@ test("unattended: the denial tells the model to take another route or report it 
 	});
 });
 
-test("unattended: /guard off leaves the guard on and says why (#134)", async (t) => {
+test("unattended: /guard off leaves the guard on once enabled and says why (#134, #369)", async (t) => {
 	setUnattended(t, "1");
+	process.env.ME_PI_GUARD = "on";
 	const { handler, command } = setup();
 	const notes = [];
 	const ctx = {
@@ -970,10 +979,11 @@ test("unattended: /guard off leaves the guard on and says why (#134)", async (t)
 	assert.equal((await handler(bashCall("git push origin main"), ctx))?.block, true);
 });
 
-test("kept: without ME_PI_UNATTENDED=1 the guard confirms, denies headless, toggles, as before (#134)", async (t) => {
+test("kept: without ME_PI_UNATTENDED=1 the guard confirms, denies headless, toggles when enabled (#134, #369)", async (t) => {
 	const setFlag = unattendedEnv(t);
 	for (const value of [undefined, "0", "", "true"]) {
 		setFlag(value);
+		process.env.ME_PI_GUARD = "on";
 		const label = `ME_PI_UNATTENDED=${value}`;
 		const { handler, command } = setup();
 		const cwd = process.cwd();
@@ -1027,17 +1037,12 @@ const RISKY = [
 	"GIT_SSH_COMMAND='sh -c x' git fetch",
 ];
 
-test("started off: with ME_PI_GUARD=off a session blocks nothing, with or without a UI, unattended or not (#197)", async (t) => {
+test("opt-in default: without ME_PI_GUARD=on a session blocks nothing, with or without a UI, unattended or not (#369)", async (t) => {
 	const setFlag = unattendedEnv(t);
 	const cwd = process.cwd();
 	for (const unattended of [undefined, "1"]) {
 		setFlag(unattended);
 		delete process.env.ME_PI_GUARD;
-		const on = setup();
-		for (const command of RISKY)
-			assert.equal((await on.handler(bashCall(command), { cwd, hasUI: false }))?.block, true, command);
-
-		process.env.ME_PI_GUARD = "off";
 		const off = setup();
 		let confirms = 0;
 		const confirm = async () => {
@@ -1055,34 +1060,45 @@ test("started off: with ME_PI_GUARD=off a session blocks nothing, with or withou
 		const notes = [];
 		await off.command.handler("", { ui: { notify: (message) => notes.push(message) } });
 		assert.deepEqual(notes, ["guard off"]);
+
+		process.env.ME_PI_GUARD = "on";
+		const on = setup();
+		for (const command of RISKY)
+			assert.equal((await on.handler(bashCall(command), { cwd, hasUI: false }))?.block, true, command);
 	}
 });
 
-test("started off: only the value `off` starts a session off, and the session it was read in keeps its state (#197)", async (t) => {
+test("opt-in default: only the value `on` starts a session on, and the session it was read in keeps its state (#369)", async (t) => {
 	setUnattended(t, undefined);
 	const cwd = process.cwd();
-	for (const value of ["", "0", "false", "OFF", "on", "1", " off"]) {
+	for (const value of ["", "0", "false", "ON", "off", "1", " on", "true"]) {
 		process.env.ME_PI_GUARD = value;
 		const { handler } = setup();
-		assert.equal((await handler(bashCall("git reset --hard"), { cwd, hasUI: false }))?.block, true, `"${value}"`);
+		assert.equal(await handler(bashCall("git reset --hard"), { cwd, hasUI: false }), undefined, `"${value}"`);
 	}
 	delete process.env.ME_PI_GUARD;
-	const { handler } = setup();
-	process.env.ME_PI_GUARD = "off";
-	assert.equal((await handler(bashCall("git reset --hard"), { cwd, hasUI: false }))?.block, true);
+	const offSession = setup();
+	process.env.ME_PI_GUARD = "on";
+	assert.equal(await offSession.handler(bashCall("git reset --hard"), { cwd, hasUI: false }), undefined);
+	const onSession = setup();
+	delete process.env.ME_PI_GUARD;
+	assert.equal((await onSession.handler(bashCall("git reset --hard"), { cwd, hasUI: false }))?.block, true);
 });
 
-test("started off: a delegate worker keeps guard, whatever its coordinator was started with (#197)", async (t) => {
+test("opt-in default: a delegate worker keeps guard on by default, whatever its coordinator was started with (#197, #369)", async (t) => {
 	setUnattended(t, undefined);
-	process.env.ME_PI_GUARD = "off";
 	process.env.ME_PI_RUN = "1";
-	const { handler } = setup();
 	const cwd = process.cwd();
-	for (const command of [...RISKY, "git commit --amend --no-edit", "git branch -D old"])
-		assert.equal((await handler(bashCall(command), { cwd, hasUI: false }))?.block, true, command);
+	for (const value of [undefined, "off", "on"]) {
+		if (value === undefined) delete process.env.ME_PI_GUARD;
+		else process.env.ME_PI_GUARD = value;
+		const { handler } = setup();
+		for (const command of [...RISKY, "git commit --amend --no-edit", "git branch -D old"])
+			assert.equal((await handler(bashCall(command), { cwd, hasUI: false }))?.block, true, `${value}: ${command}`);
+	}
 });
 
-test("started off: /guard on turns it on; /guard off in an unattended session is refused, off or on (#197)", async (t) => {
+test("opt-in default: /guard on turns it on; /guard off in an unattended session is refused, off or on (#197, #369)", async (t) => {
 	const setFlag = unattendedEnv(t);
 	const cwd = process.cwd();
 	const push = bashCall("git push origin main");
@@ -1090,8 +1106,8 @@ test("started off: /guard on turns it on; /guard off in an unattended session is
 	const ctx = { cwd, hasUI: false, ui: { notify: (message) => notes.push(message) } };
 
 	setFlag(undefined);
-	process.env.ME_PI_GUARD = "off";
 	const attended = setup();
+	assert.equal(await attended.handler(push, ctx), undefined);
 	await attended.command.handler("on", ctx);
 	assert.deepEqual(notes.splice(0), ["guard on"]);
 	assert.equal((await attended.handler(push, ctx))?.block, true);
@@ -1103,7 +1119,7 @@ test("started off: /guard on turns it on; /guard off in an unattended session is
 	const unattended = setup();
 	await unattended.command.handler("off", ctx);
 	assert.deepEqual(notes.splice(0), [
-		"/guard off is refused in an unattended session (ME_PI_UNATTENDED=1); guard is off because the session was started with ME_PI_GUARD=off",
+		"/guard off is refused in an unattended session (ME_PI_UNATTENDED=1); guard is off because the session was not started with ME_PI_GUARD=on",
 		"guard off",
 	]);
 	assert.equal(await unattended.handler(push, ctx), undefined);
@@ -1117,7 +1133,7 @@ test("started off: /guard on turns it on; /guard off in an unattended session is
 	assert.equal((await unattended.handler(push, ctx))?.block, true);
 });
 
-test("another extension reads the session's guard state: asked for, and said after every /guard on|off (#197)", async (t) => {
+test("another extension reads the session's guard state: asked for, and said after every /guard on|off (#197, #369)", async (t) => {
 	const setFlag = unattendedEnv(t);
 	const ctx = { ui: { notify: () => {} } };
 	const asked = (session) => {
@@ -1129,22 +1145,23 @@ test("another extension reads the session's guard state: asked for, and said aft
 
 	setFlag(undefined);
 	const session = setup();
-	assert.deepEqual(asked(session), [{ enabled: true }]);
+	assert.deepEqual(asked(session), [{ enabled: false }]);
 	await session.command.handler("", ctx);
 	await session.command.handler("maybe", ctx);
 	assert.deepEqual(said(session), [], "a question and a mistake change nothing, and say nothing");
-	await session.command.handler("off", ctx);
-	assert.deepEqual(asked(session), [{ enabled: false }]);
 	await session.command.handler("on", ctx);
-	assert.deepEqual(said(session), [{ enabled: false }, { enabled: true }]);
+	assert.deepEqual(asked(session), [{ enabled: true }]);
+	await session.command.handler("off", ctx);
+	assert.deepEqual(said(session), [{ enabled: true }, { enabled: false }]);
 
 	setFlag("1");
+	process.env.ME_PI_GUARD = "on";
 	const unattended = setup();
 	await unattended.command.handler("off", ctx);
 	assert.deepEqual(said(unattended), [{ enabled: true }]);
 	assert.deepEqual(asked(unattended), [{ enabled: true }]);
 
-	process.env.ME_PI_GUARD = "off";
+	delete process.env.ME_PI_GUARD;
 	assert.deepEqual(asked(setup()), [{ enabled: false }]);
 });
 
@@ -1188,6 +1205,7 @@ const npmFixture = (t) => {
 
 test("npm ci and npm install block when node_modules in the command's directory is a symbolic link (#297)", async (t) => {
 	setUnattended(t, "1");
+	process.env.ME_PI_GUARD = "on";
 	const { root, target, linked, real, bare } = npmFixture(t);
 	const { handler } = setup();
 	const link = join(linked, "node_modules");
@@ -1251,6 +1269,7 @@ test("npm ci and npm install block when node_modules in the command's directory 
 
 test("npm ci through a linked node_modules asks with a UI and blocks a worker (#297)", async (t) => {
 	setUnattended(t, undefined);
+	process.env.ME_PI_GUARD = "on";
 	const { linked } = npmFixture(t);
 	const { handler } = setup();
 	const asked = [];
@@ -1267,6 +1286,8 @@ test("npm ci through a linked node_modules asks with a UI and blocks a worker (#
 	assert.equal(outcome?.block, true);
 	assert.equal(asked.length, 1);
 	assert.match(asked[0], /npm ci or install through a linked node_modules/);
+	delete process.env.ME_PI_GUARD;
 	process.env.ME_PI_RUN = "1";
-	assert.equal((await handler(bashCall("npm install"), { cwd: linked, hasUI: false }))?.block, true);
+	const worker = setup();
+	assert.equal((await worker.handler(bashCall("npm install"), { cwd: linked, hasUI: false }))?.block, true);
 });

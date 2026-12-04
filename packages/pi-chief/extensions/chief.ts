@@ -455,9 +455,8 @@ export function createChief({
 		});
 
 		const guardLine = (now: GuardState | undefined) => {
-			if (!now)
-				return "No guard is loaded in this session, so none is recorded for a run: an executor has guard when its own settings load it.";
-			return `Guard is ${now.enabled ? "on" : "off"} in this session, and a run starts with the guard state this session has then: ${now.enabled ? "guard blocks an executor's destructive command, and the run reports it `BLOCKED`" : "the runs you start now are unguarded, which `status` shows"}. Only the user changes it, with \`/guard on\` or \`/guard off\` here; an approval does not reach guard, and a run that is live keeps the state it started with.`;
+			if (!now) return "No guard is loaded in this session, so none is recorded for a run: runs start unguarded.";
+			return `Guard is ${now.enabled ? "on" : "off"} in this session, and a run starts with the guard state this session has then: ${now.enabled ? "the runs you start now are guarded (which `status` shows); guard blocks an executor's destructive command, and the run reports it `BLOCKED`" : "the runs you start now are unguarded (the default)"}. Only the user changes it, with \`/guard on\` or \`/guard off\` here; an approval does not reach guard, and a run that is live keeps the state it started with.`;
 		};
 
 		const tell = (chief: Held) => {
