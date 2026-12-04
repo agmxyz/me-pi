@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.0] - 2026-12-04
 
 - Chief can load independently of pi-workers. When guard is loaded alongside
   Chief, approval requests can still show guard's command pre-warnings.

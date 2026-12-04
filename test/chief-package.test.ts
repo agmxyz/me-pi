@@ -66,7 +66,10 @@ test("pi-chief is publish-ready and keeps the root Git filter entry", { timeout:
 	for (const entry of requiredEntries) assert.ok(sourceFiles.includes(entry), entry);
 	const expectedPublished = [...requiredDocs, ...sourceFiles].sort();
 	assert.deepEqual([...manifest.files].sort(), expectedPublished);
-	assert.match(readFileSync(join(root, "CHANGELOG.md"), "utf8"), /^## \[Unreleased\]$/m);
+	assert.match(
+		readFileSync(join(root, "CHANGELOG.md"), "utf8"),
+		/^## (?:\[Unreleased\]|\[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2})$/m,
+	);
 	assert.equal(
 		readFileSync(join(repo, "extensions/chief.ts"), "utf8").trim(),
 		'export { default } from "../packages/pi-chief/extensions/chief.ts";',
