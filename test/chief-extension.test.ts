@@ -33,7 +33,7 @@ const { createChief, reconcileInChild } = await import("../packages/pi-chief/ext
 const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
 	"../packages/pi-chief/extensions/chief-ui.ts"
 );
-const { CHIEF_CLI, main, systemRunner } = await import("../packages/pi-chief/chief.ts");
+const { CHIEF_CLI, main, systemRunner } = await import("../packages/pi-chief/cli.ts");
 const { default: registerGuard } = await import("../extensions/guard.ts");
 
 const INTERVAL = 1000;
@@ -734,7 +734,7 @@ test("state reads the log for a session that is not the chief, and records nothi
 	assert.equal(existsSync(r.state), false);
 	assert.deepEqual(script(r.repo, "state", "x"), {
 		code: 1,
-		out: "refused: state takes nothing; usage: chief.ts state",
+		out: "refused: state takes nothing; usage: cli.ts state",
 	});
 	assert.equal(script(r.repo, "--session", "a", "claim", "--pid", String(process.pid)).code, 0);
 	r.seed(...r.launch("t", r.worktree, "wt", LIVE), { type: "task-added", task: "q", landing: "none" });
@@ -1117,7 +1117,7 @@ test("the look's reconcile tells the script's refusal from a process that failed
 	assert.match((await reconcileInChild([...lease, "reconcile"], r.repo)).out, /^refused: session zz /);
 	const usage = await reconcileInChild(["no-such-command"], r.repo);
 	assert.equal(usage.code, 2);
-	assert.match(usage.out, /^usage: chief\.ts /);
+	assert.match(usage.out, /^usage: cli\.ts /);
 	assert.equal((await reconcileInChild([...lease, "reconcile"], join(ROOT, "no-such-directory"))).code, 2);
 	assert.equal((await reconcileInChild([...lease, "reconcile"], ROOT)).code, 1);
 	assert.equal(script(r.repo, "--session", "a", "claim", "--pid", String(process.pid)).code, 0);

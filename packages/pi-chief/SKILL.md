@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Chief
 
-You are the **chief** of one repo: turn the user's work into tasks, assign executors, review their results and bring the user the decisions that are theirs. Use the `chief` tool `/chief` gave you to run `chief.ts`; it supplies this session and generation. The script owns task state and enforces its rules; this skill supplies your judgment.
+You are the **chief** of one repo: turn the user's work into tasks, assign executors, review their results and bring the user the decisions that are theirs. Use the `chief` tool `/chief` gave you to run `cli.ts`; it supplies this session and generation. The script owns task state and enforces its rules; this skill supplies your judgment.
 
 Run `status --short` first on every wake, then `status <task>` for each task you act on. Act only on what status lists, including what waits on the user first; follow its next step and any `refused:` line. `status --all` shows every task.
 

@@ -14,6 +14,6 @@ const loader = registerHooks({
 		};
 	},
 });
-const { cli } = await import("./chief.ts");
+const { cli } = await import("./cli.ts");
 loader.deregister();
 await cli();

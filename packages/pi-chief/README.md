@@ -100,7 +100,7 @@ To inspect or continue an idle executor's session interactively, run the `node â
   - **Layer 0 (foundations)**: domain types and refusal errors (`types.ts`), `pi.events`/env wire constants (`guard-protocol.ts`), and the `Forge` seam with its GitHub adapter (`forge.ts`).
   - **Layer 1 (domain owners)**: SQLite OS locking, strict event-log replay/folding, and `config.json` (`store.ts`); checkout inspection and worktrees (`git.ts`); brief validation and fenced executor contracts (`contract.ts`).
   - **Layer 2 (workflow engines)**: process ownership, stop/reconcile, and headless `pi` launch (`process.ts`); PR gate checks, per-base merge turns, and lossless cleanup (`delivery.ts`); approval requests and merge-when-green batches (`approvals.ts`); status rendering and read-only views (`status.ts`).
-  - **Layer 3 (composition & CLI)**: concrete `Runner` implementation (`runner.ts`), CLI dispatch and programmatic entrypoints (`chief.ts`), and the zero-build executable (`chief-cli.mjs`).
+  - **Layer 3 (composition & CLI)**: concrete `Runner` implementation (`runner.ts`), CLI dispatch and programmatic entrypoints (`cli.ts`), and the zero-build executable (`chief-cli.mjs`).
 - **Extension layer (`extensions/`)**:
   - Pi extension lifecycle (`/chief`, `chief` tool, periodic wake/CI loop, write-fence `tool_call` hook, `pi.events` guard bridge in `extensions/chief.ts`), pure TUI rendering (`extensions/chief-ui.ts`), and extension-local helpers (`extensions/pi-stream.ts`, `extensions/write-fence.ts`).
 
