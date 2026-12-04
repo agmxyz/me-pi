@@ -8,10 +8,10 @@ Source: [`extensions/guard.ts`](../extensions/guard.ts) · filter entry: `"exten
 
 Asks before risky `bash` commands: force pushes, pushes to `main`/`master`, git history rewrites (in delegate workers), git discards (`reset --hard`/`--merge`, `clean -f`, `checkout --`/`.`/`-f`/`-p`, `restore`, `switch -f`, `stash drop`/`clear`, `rm -f`, `worktree remove -f`, `submodule deinit -f`, `read-tree --reset`/`-u`, `checkout-index -f`), git options or env vars that run arbitrary commands, non-disposable recursive `rm`, and `npm ci`/`install`/`add` through a symlinked `node_modules` (or after a directory change).
 
-- **Toggle:** `/guard on` and `/guard off` toggle enforcement for the current session (default on).
+- **Toggle:** `/guard on` and `/guard off` toggle enforcement for the current session (default off).
 - **Environment:**
-  - `ME_PI_UNATTENDED=1`: refuses risky commands without prompting and refuses `/guard off` (for supervised or headless panes where another process may send input).
-  - `ME_PI_GUARD=off`: starts the session with guard off until `/guard on`. Delegate workers (`ME_PI_RUN=1`) always start with guard on.
+  - `ME_PI_GUARD=on`: starts the session with guard on (default off). Delegate workers (`ME_PI_RUN=1`) always start with guard on.
+  - `ME_PI_UNATTENDED=1`: starts with guard off unless `ME_PI_GUARD=on` is set; once guard is on (at start or via `/guard on`), refuses risky commands without prompting and refuses `/guard off` (for supervised or headless panes where another process may send input).
 - **Extension hooks (`pi.events`):**
   - `me-pi:guard-query`: pass `(state: { enabled: boolean }) => void` to read the current guard state synchronously.
   - `me-pi:guard-state`: emitted with `{ enabled: boolean }` after every `/guard on` or `/guard off`.

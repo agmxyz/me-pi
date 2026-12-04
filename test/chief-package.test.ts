@@ -368,7 +368,7 @@ test("Chief, guard, and pi-workers agree exactly on the guard protocol strings",
 			chief.ME_PI_GUARD,
 			chief.ME_PI_UNATTENDED,
 			chief.ME_PI_RUN,
-			chief.GUARD_OFF,
+			chief.GUARD_ON,
 		],
 		[
 			guard.GUARD_QUERY_EVENT,
@@ -377,7 +377,7 @@ test("Chief, guard, and pi-workers agree exactly on the guard protocol strings",
 			guard.ENV_GUARD,
 			guard.ENV_UNATTENDED,
 			guard.ENV_RUN,
-			guard.GUARD_OFF,
+			guard.GUARD_ON,
 		],
 	);
 	assert.deepEqual(

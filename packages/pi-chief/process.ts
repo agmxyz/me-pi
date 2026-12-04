@@ -26,7 +26,7 @@ import {
 	remoteDefault,
 	worktreePrepared,
 } from "./git.ts";
-import { GUARD_OFF, ME_PI_CHIEF_GUARD_CHECK, ME_PI_GUARD, ME_PI_UNATTENDED } from "./guard-protocol.ts";
+import { GUARD_ON, ME_PI_CHIEF_GUARD_CHECK, ME_PI_GUARD, ME_PI_UNATTENDED } from "./guard-protocol.ts";
 import {
 	acquire,
 	asked,
@@ -464,10 +464,10 @@ export function lockCleanup(dir: string, runner: Runner, tasks: Map<string, Task
 	}
 }
 
-function runEnv(unguarded: boolean): NodeJS.ProcessEnv {
+function runEnv(guarded: boolean): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = { ...process.env, [ME_PI_UNATTENDED]: "1" };
 	delete env[ME_PI_CHIEF_GUARD_CHECK];
-	if (unguarded) env[ME_PI_GUARD] = GUARD_OFF;
+	if (guarded) env[ME_PI_GUARD] = GUARD_ON;
 	else delete env[ME_PI_GUARD];
 	return env;
 }
@@ -475,11 +475,11 @@ function runEnv(unguarded: boolean): NodeJS.ProcessEnv {
 async function startPi(
 	taskDir: string,
 	runDir: string,
-	task: { session: string; model: string; checkout: string; unguarded: boolean },
+	task: { session: string; model: string; checkout: string; guarded: boolean },
 ) {
 	const prompt = readFileSync(join(taskDir, "contract.md"), "utf8");
 	const files: number[] = [];
-	const env = runEnv(task.unguarded);
+	const env = runEnv(task.guarded);
 	try {
 		files.push(openSync(join(runDir, "stream.jsonl"), "w", 0o600));
 		files.push(openSync(join(runDir, "stderr.log"), "w", 0o600));
@@ -539,7 +539,7 @@ export function startRun(
 		const found = now === undefined || typeof now === "string" ? undefined : now.at;
 		const event = reserve({ task: before, tasks, session: nextSession(before), launcher, brief, found });
 		if (event.type === "launch") holdsMerges(runner, repo, tasks, before, event.as.commit);
-		if (moved === undefined) return lease?.unguarded ? { ...event, guard: GUARD_OFF } : event;
+		if (moved === undefined) return lease?.guarded ? { ...event, guard: GUARD_ON } : event;
 		if (alreadyAsked(before.finding, before.detail, moved, found)) return undefined;
 		return checkoutChanged(id, moved, now!);
 	}).get(id)!;
@@ -584,7 +584,7 @@ export function startRun(
 		});
 		throw error;
 	}
-	return `task ${id}: LAUNCHING run ${task.run}${task.unguarded ? ", unguarded" : ""} (wrapper pid ${pid})`;
+	return `task ${id}: LAUNCHING run ${task.run}${task.guarded ? ", guarded" : ""} (wrapper pid ${pid})`;
 }
 
 export async function wrap(argv: string[], runner: Runner): Promise<void> {
@@ -602,13 +602,13 @@ export async function wrap(argv: string[], runner: Runner): Promise<void> {
 			const known = task.wrapper?.pid === wrapper.pid && task.wrapper.start === wrapper.start;
 			return known ? undefined : { type: "wrapper-started", task: id, run, wrapper };
 		}).get(id)!;
-		const { session, model, checkout, unguarded } = task as Required<Task>;
+		const { session, model, checkout, guarded } = task as Required<Task>;
 		let started: Awaited<ReturnType<typeof startPi>>;
 		try {
 			for (const name of ["report.md", "exit", "checkout.json"])
 				if (lstatSync(join(runDir, name), { throwIfNoEntry: false }))
 					throw new Error(`${join(runDir, name)} exists before the run started`);
-			started = await startPi(taskDir, runDir, { session, model, checkout, unguarded });
+			started = await startPi(taskDir, runDir, { session, model, checkout, guarded });
 		} catch (error) {
 			const detail = (error as Error).message;
 			commitEvent(dir, runner, UNFENCED, () => ({ type: "launch-failed", task: id, run, detail }));

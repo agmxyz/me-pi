@@ -55,7 +55,7 @@ Load all four extensions from the single Git source (do not combine an npm insta
 }
 ```
 
-When `extensions/guard.ts` is loaded on the same Pi `pi.events` bus, `/guard on` and `/guard off` propagate to subsequent executor runs Chief starts (`me-pi:guard-query`, `me-pi:guard-state`, `ME_PI_GUARD=off`), and Chief queries `me-pi:guard-classify` so command approval boxes warn when `guard` would block the requested command in the executor's next run. (The older published `npm:@agmxyz/pi-workers@0.3.0` still bundled an earlier `guard` without those `pi.events` seams; prefer `extensions/guard.ts` from `me-pi`.)
+When `extensions/guard.ts` is loaded on the same Pi `pi.events` bus, new Chief leases start unguarded (matching `guard`'s opt-in default), `/guard on` and `/guard off` propagate to subsequent executor runs Chief starts (`me-pi:guard-query`, `me-pi:guard-state`, `ME_PI_GUARD=on`), and while guard is on Chief queries `me-pi:guard-classify` so command approval boxes warn when `guard` would block the requested command in the executor's next run. (The older published `npm:@agmxyz/pi-workers@0.3.0` still bundled an earlier `guard` without those `pi.events` seams; prefer `extensions/guard.ts` from `me-pi`.)
 
 ## Using `/chief`
 

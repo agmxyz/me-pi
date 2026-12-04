@@ -2351,55 +2351,56 @@ test("the chief's lease records the guard state of its session: as it is at /chi
 	const a = session("a", r.repo, { guard: true });
 	await a.chief();
 	const as = ["--session", "a", "--generation", "1"];
-	assert.deepEqual(a.asUser, [[...as, "guard", "on"]]);
+	assert.deepEqual(a.asUser, [[...as, "guard", "off"]]);
 	assert.deepEqual(guards(), []);
-	assert.equal(leaseOf(r.repo).unguarded, undefined);
-	assert.match(told(a), /^Guard is on in this session, and a run starts with the guard state this session has then: /);
+	assert.equal(leaseOf(r.repo).guarded, undefined);
+	assert.match(
+		told(a),
+		/^Guard is off in this session, and a run starts with the guard state this session has then: /,
+	);
 	assert.match(told(a), /an approval does not reach guard, and a run that is live keeps the state it started with\.$/);
+	assert.deepEqual(a.notes, [{ text: "chief lease: session a holds generation 1", type: "info" }]);
 
-	assert.match(script(r.repo, ...as, "guard", "off").out, /^refused: the guard state of the chief's session is taken/);
+	assert.match(script(r.repo, ...as, "guard", "on").out, /^refused: the guard state of the chief's session is taken/);
 
-	await a.guard("off");
-	assert.deepEqual(a.asUser.at(-1), [...as, "guard", "off"]);
-	assert.deepEqual(guards(), [{ session: "a", generation: 1, guard: "off" }]);
-	assert.equal(leaseOf(r.repo).unguarded, true);
+	await a.guard("on");
+	assert.deepEqual(a.asUser.at(-1), [...as, "guard", "on"]);
+	assert.deepEqual(guards(), [{ session: "a", generation: 1, guard: "on" }]);
+	assert.equal(leaseOf(r.repo).guarded, true);
 	assert.equal(
 		a.sent.at(-1)!.message.content,
-		"The user typed `/guard off`: chief lease: guard off; a run started from now is unguarded, and a run that is live stays guarded if it started so",
+		"The user typed `/guard on`: chief lease: guard on; a run started from now is guarded, and a run that is live stays unguarded if it started so",
 	);
 	assert.equal(a.sent.at(-1)!.options, undefined);
 	await a.chief();
-	assert.match(
-		a.sent.at(-1)!.message.content,
-		/^Guard is off in this session, .*the runs you start now are unguarded/m,
-	);
+	assert.match(a.sent.at(-1)!.message.content, /^Guard is on in this session, .*the runs you start now are guarded/m);
 	const calls = a.asUser.length;
 	await a.guard("");
 	await a.guard("maybe");
 	assert.equal(a.asUser.length, calls);
-	await a.guard("on");
-	assert.deepEqual(guards().at(-1), { session: "a", generation: 1, guard: "on" });
-	assert.equal(leaseOf(r.repo).unguarded, undefined);
+	await a.guard("off");
+	assert.deepEqual(guards().at(-1), { session: "a", generation: 1, guard: "off" });
+	assert.equal(leaseOf(r.repo).guarded, undefined);
 
 	const other = session("other", r.worktree, { guard: true });
-	await other.guard("off");
+	await other.guard("on");
 	assert.deepEqual(other.calls, []);
 	assert.equal(guards().length, 2);
 	await a.shutdown();
 
 	await other.chief();
-	assert.deepEqual(other.asUser, [["--session", "other", "--generation", "2", "guard", "off"]]);
-	assert.deepEqual(guards().at(-1), { session: "other", generation: 2, guard: "off" });
-	assert.equal(leaseOf(r.repo).unguarded, true);
-	assert.match(told(other), /^Guard is off in this session, /);
+	assert.deepEqual(other.asUser, [["--session", "other", "--generation", "2", "guard", "on"]]);
+	assert.deepEqual(guards().at(-1), { session: "other", generation: 2, guard: "on" });
+	assert.equal(leaseOf(r.repo).guarded, true);
+	assert.match(told(other), /^Guard is on in this session, /);
 	await other.shutdown();
 
-	process.env.ME_PI_GUARD = "off";
+	process.env.ME_PI_GUARD = "on";
 	t.after(() => delete process.env.ME_PI_GUARD);
 	const started = session("started", r.repo, { guard: true });
 	delete process.env.ME_PI_GUARD;
 	await started.chief();
-	assert.deepEqual(guards().at(-1), { session: "started", generation: 3, guard: "off" });
+	assert.deepEqual(guards().at(-1), { session: "started", generation: 3, guard: "on" });
 	await started.shutdown();
 });
 
@@ -2410,10 +2411,10 @@ test("a chief session that loads no guard records no guard state, and is told so
 	await a.chief();
 	assert.deepEqual(a.asUser, []);
 	assert.equal(r.events().length, 1, "only the claim");
-	assert.equal(leaseOf(r.repo).unguarded, undefined);
+	assert.equal(leaseOf(r.repo).guarded, undefined);
 	assert.match(
 		a.sent[0].message.content,
-		/^No guard is loaded in this session, so none is recorded for a run: an executor has guard when its own settings load it\.$/m,
+		/^No guard is loaded in this session, so none is recorded for a run: runs start unguarded\.$/m,
 	);
 	await a.shutdown();
 
@@ -2433,7 +2434,7 @@ test("a chief session that loads no guard records no guard state, and is told so
 			`${process.pid})`,
 		type: "error",
 	});
-	assert.equal(leaseOf(r.repo).unguarded, undefined);
+	assert.equal(leaseOf(r.repo).guarded, undefined);
 	await c.shutdown();
 	await b.shutdown();
 });
@@ -2443,14 +2444,13 @@ test("a /guard on the lease could not record is tried again at every look, and u
 	const r = repository();
 	const a = session("a", r.repo, { guard: true });
 	await a.chief();
-	await a.guard("off");
-	assert.equal(leaseOf(r.repo).unguarded, true);
+	assert.equal(leaseOf(r.repo).guarded, undefined);
 	assert.equal(await a.tool("bash", undefined), undefined, "with the lease as the session is, bash runs");
 
 	a.fail = "guard";
 	const sent = a.sent.length;
 	await a.guard("on");
-	assert.equal(leaseOf(r.repo).unguarded, true);
+	assert.equal(leaseOf(r.repo).guarded, undefined);
 	assert.equal(a.sent.length, sent, "the session is not told of a state that was not recorded");
 	assert.deepEqual(a.notes.at(-2), {
 		text: "chief: guard on was not recorded for the runs this session starts, and is tried again; until it is, this session runs no bash and no chief tool and takes no /chief answer, so it starts no run unguarded: error: boom",
@@ -2479,7 +2479,7 @@ test("a /guard on the lease could not record is tried again at every look, and u
 	const notes = a.notes.length;
 	await tick(t);
 	assert.equal(tries(), first + 2, "the look asked the script again");
-	assert.equal(leaseOf(r.repo).unguarded, true);
+	assert.equal(leaseOf(r.repo).guarded, undefined);
 	assert.equal((await a.tool("bash", undefined)).block, true);
 	assert.equal(a.notes.length, notes);
 	assert.equal(r.events().at(-1).type, "launch-failed", "the look still recorded what became of the run");
@@ -2487,7 +2487,7 @@ test("a /guard on the lease could not record is tried again at every look, and u
 
 	a.fail = undefined;
 	await tick(t);
-	assert.equal(leaseOf(r.repo).unguarded, undefined);
+	assert.equal(leaseOf(r.repo).guarded, true);
 	assert.equal(r.events().at(-1).guard, "on");
 	assert.equal(await a.tool("bash", undefined), undefined);
 	assert.equal(a.wakes().length, 1);
@@ -2497,11 +2497,11 @@ test("a /guard on the lease could not record is tried again at every look, and u
 
 	a.fail = "guard";
 	await a.guard("off");
-	assert.equal(leaseOf(r.repo).unguarded, undefined);
+	assert.equal(leaseOf(r.repo).guarded, true);
 	assert.equal(await a.tool("bash", undefined), undefined);
 	a.fail = undefined;
 	await tick(t);
-	assert.equal(leaseOf(r.repo).unguarded, true);
+	assert.equal(leaseOf(r.repo).guarded, undefined);
 	await a.shutdown();
 });
 
@@ -3389,10 +3389,10 @@ test("the message that makes a session the chief is drawn as one line, expands t
 	const told = a.sent.find(({ message }) => message.details?.activation)!;
 	assert.equal(a.sent.indexOf(told), 0);
 	const index = a.sent.indexOf(told);
-	assert.deepEqual(a.drawMessage(index), ["chief of repo (generation 1) · guard on · ctrl+o for the rules"]);
+	assert.deepEqual(a.drawMessage(index), ["chief of repo (generation 1) · guard off · ctrl+o for the rules"]);
 	const content: string = told.message.content;
 	assert.deepEqual(a.drawMessage(index, true, 2000), [
-		"chief of repo (generation 1) · guard on · ctrl+o for the rules",
+		"chief of repo (generation 1) · guard off · ctrl+o for the rules",
 		...content.split("\n"),
 	]);
 	assert.match(content, /^This session is the chief of \S+repo \(generation 1\)\.\nRead \S+SKILL\.md now/);
@@ -3400,12 +3400,12 @@ test("the message that makes a session the chief is drawn as one line, expands t
 	assert.equal(a.drawMessage(index, false, 20)!.length, 1);
 	assert.ok(visibleWidth(a.drawMessage(index, false, 20)![0]) <= 20);
 
-	await a.guard("off");
+	await a.guard("on");
 	await a.chief();
 	const again = a.sent.findLastIndex(({ message }) => message.details?.activation);
-	assert.deepEqual(a.drawMessage(again), ["chief of repo (generation 1) · guard off · ctrl+o for the rules"]);
+	assert.deepEqual(a.drawMessage(again), ["chief of repo (generation 1) · guard on · ctrl+o for the rules"]);
 	const other = a.sent.findIndex(({ message }) => !message.details);
-	assert.match(a.sent[other].message.content, /^The user typed `\/guard off`/);
+	assert.match(a.sent[other].message.content, /^The user typed `\/guard on`/);
 	assert.equal(a.drawMessage(other, true), undefined, "expanded, a relayed command is drawn as Pi draws it");
 
 	const b = session("b", repository().repo);
@@ -3537,6 +3537,7 @@ test("the box shows the stored guard warning of a request whose command guard wo
 	r.seed({ type: "task-added", task: "t", landing: "none" });
 	const a = session("a", r.repo, { guard: true });
 	await a.chief();
+	await a.guard("on");
 	await a.chiefTool([
 		"request",
 		"t",
@@ -3557,13 +3558,12 @@ test("the box shows the stored guard warning of a request whose command guard wo
 	await a.shutdown();
 });
 
-test("the box shows no warning when the task's next run would start unguarded", async (t) => {
+test("the box shows no warning when the task's next run would start unguarded (the default)", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed({ type: "task-added", task: "t", landing: "none" });
 	const a = session("a", r.repo, { guard: true });
 	await a.chief();
-	await a.guard("off");
 	await a.chiefTool([
 		"request",
 		"t",
@@ -3620,6 +3620,7 @@ test("the child discards the guard reply if state reports a different branch", {
 	r.seed(...r.launch("t", r.worktree, "wt", LIVE));
 	const a = session("a", r.repo, { guard: true });
 	await a.chief();
+	await a.guard("on");
 	t.after(() => a.shutdown());
 	await a.chiefTool(guardCheckedRequest);
 	assert.ok((await shownBox(a)).includes(`Warning: ${JSON.stringify(GUARD_WARNING)}`));
@@ -4079,7 +4080,6 @@ test("the chief tool is blocked, as bash is, while the lease does not record tha
 	const r = repository();
 	const a = session("a", r.repo, { guard: true });
 	await a.chief();
-	await a.guard("off");
 	assert.equal(await a.tool("chief", undefined), undefined);
 	a.fail = "guard";
 	await a.guard("on");

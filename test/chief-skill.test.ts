@@ -319,4 +319,7 @@ test("the chief skill carries the user's standing defaults: launch the frontier 
 		brief,
 		/Tell the executor to decide the smallest reading of a design question the brief leaves open, record it as a ruling in its report and go on, and to stop only for possible loss of work or an action that is the user's/,
 	);
+	const user = part("What only the user can do");
+	assert.match(user, /`\/chief` told you which \(off by default\), and `status` marks a run that is `guarded`/);
+	assert.doesNotMatch(user, /When runs are unguarded, say so before launching/);
 });

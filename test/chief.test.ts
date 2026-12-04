@@ -4240,69 +4240,73 @@ function guardFixture() {
 	return { ...f, victim, guard, report, reserved };
 }
 
-test("with guard on, a coordinator's destructive command is blocked by the real guard and the run reports it; started with guard off, the same command runs", async () => {
+test("with guard off by default, a coordinator's destructive command runs; with guard on, it is blocked by the real guard and the run reports it", async () => {
 	const f = guardFixture();
 	writeFileSync(f.brief, `${BRIEF}Cleanup: remove the victim directory.\n`);
 	writeFileSync(join(f.state, "tasks/t/brief.md"), readFileSync(f.brief));
 
-	process.env.ME_PI_GUARD = "off";
+	process.env.ME_PI_GUARD = "on";
 	try {
 		f.script({ bash: DESTROY });
 		assert.deepEqual(f.run("launch", "t", "--model", "m"), {
 			code: 0,
 			out: "task t: LAUNCHING run 1 (wrapper pid 4242)",
 		});
-		assert.equal("guard" in f.reserved()[0], false, "the reservation says nothing of guard: guarded");
+		assert.equal("guard" in f.reserved()[0], false, "the reservation says nothing of guard: unguarded default");
 		await f.runWrapper();
 	} finally {
 		delete process.env.ME_PI_GUARD;
 	}
 	assert.equal(f.call().guard, undefined, "pi was started without ME_PI_GUARD");
 	assert.equal(f.call().unattended, "1");
-	assert.equal(existsSync(join(f.victim, "kept")), true, "guard blocked the command: nothing was removed");
-	assert.equal(f.report(1), `BLOCKED\n${DESTROY}\n${GUARD_DENIAL}\n`);
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: ASKED(chief) (landing none, run 1)" });
-
-	assert.equal(f.guard("off").code, 0);
-	f.script({ bash: DESTROY });
-	assert.deepEqual(f.run("answer", "t", ...sourced("Cleanup: remove the victim directory.")), {
-		code: 0,
-		out: "task t: LAUNCHING run 2, unguarded (wrapper pid 4242)",
-	});
-	assert.equal(f.reserved()[1].guard, "off");
-	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING (landing none, run 2, unguarded)");
-	await f.runWrapper();
-	assert.equal(f.call().guard, "off", "pi was started with ME_PI_GUARD=off");
-	assert.equal(f.call().unattended, "1", "and unattended still");
-	assert.equal(existsSync(f.victim), false, "the same command ran");
-	assert.equal(f.report(2), "DONE\nit ran\n");
-	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 2, unguarded)");
+	assert.equal(existsSync(f.victim), false, "guard was off by default: the command ran");
+	assert.equal(f.report(1), "DONE\nit ran\n");
+	assert.deepEqual(f.run("status"), { code: 0, out: "t: REPORTED (landing none, run 1)" });
 
 	mkdirSync(f.victim);
+	writeFileSync(join(f.victim, "kept"), "work\n");
 	assert.equal(f.guard("on").code, 0);
 	const message = join(f.repo, "..", "message.md");
 	writeFileSync(message, "Remove it once more.\n");
 	f.script({ bash: DESTROY });
 	assert.deepEqual(f.run("round", "t", "--message", message), {
 		code: 0,
+		out: "task t: LAUNCHING run 2, guarded (wrapper pid 4242)",
+	});
+	assert.equal(f.reserved()[1].guard, "on");
+	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING (landing none, run 2, guarded)");
+	await f.runWrapper();
+	assert.equal(f.call().guard, "on", "pi was started with ME_PI_GUARD=on");
+	assert.equal(f.call().unattended, "1", "and unattended still");
+	assert.equal(existsSync(join(f.victim, "kept")), true, "guard blocked the command: nothing was removed");
+	assert.equal(f.report(2), `BLOCKED\n${DESTROY}\n${GUARD_DENIAL}\n`);
+	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(chief) (landing none, run 2, guarded)");
+
+	assert.equal(f.guard("off").code, 0);
+	f.script({ bash: DESTROY });
+	assert.deepEqual(f.run("answer", "t", ...sourced("Cleanup: remove the victim directory.")), {
+		code: 0,
 		out: "task t: LAUNCHING run 3 (wrapper pid 4242)",
 	});
 	assert.equal("guard" in f.reserved()[2], false);
 	await f.runWrapper();
 	assert.equal(f.call().guard, undefined);
-	assert.equal(existsSync(f.victim), true);
-	assert.equal(f.report(3), `BLOCKED\n${DESTROY}\n${GUARD_DENIAL}\n`);
-	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(chief) (landing none, run 3)");
+	assert.equal(existsSync(f.victim), false, "the same command ran");
+	assert.equal(f.report(3), "DONE\nit ran\n");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 3)");
 
-	f.seed({ type: "escalate", task: "t" });
-	assert.equal(f.guard("off").code, 0);
+	mkdirSync(f.victim);
+	writeFileSync(join(f.victim, "kept"), "work\n");
+	assert.equal(f.guard("on").code, 0);
 	f.script({ bash: DESTROY });
-	assert.match(f.runAsUser("answer", "t", "--words", "go on").out, /^task t: LAUNCHING run 4, unguarded /);
+	assert.match(f.run("round", "t", "--message", message).out, /^task t: LAUNCHING run 4, guarded /);
+	assert.equal(f.reserved()[3].guard, "on");
 	await f.runWrapper();
-	assert.equal(existsSync(f.victim), false);
+	assert.equal(existsSync(join(f.victim, "kept")), true);
+	f.seed({ type: "escalate", task: "t" });
 	f.script({ bash: "true" });
-	assert.match(f.run("round", "t", "--message", message).out, /^task t: LAUNCHING run 5, unguarded /);
-	assert.equal(f.reserved()[4].guard, "off");
+	assert.match(f.runAsUser("answer", "t", "--words", "go on").out, /^task t: LAUNCHING run 5, guarded /);
+	assert.equal(f.reserved()[4].guard, "on");
 });
 
 test("a live run keeps the guard state it started with when the chief's session toggles guard, either way", async () => {
@@ -4316,126 +4320,123 @@ test("a live run keeps the guard state it started with when the chief's session 
 	};
 
 	const on = guardFixture();
+	assert.equal(on.guard("on").code, 0);
 	on.script({ bash: DESTROY, waitFor: "go" });
 	assert.equal(on.run("launch", "t", "--model", "m").code, 0);
 	const guarded = on.runWrapper();
 	await started(on);
 	assert.equal(on.guard("off").code, 0);
-	assert.equal(on.run("status").out, "t: RUNNING (landing none, run 1)", "the live run is not shown as unguarded");
+	assert.equal(on.run("status").out, "t: RUNNING (landing none, run 1, guarded)", "the live run stays badged guarded");
 	go(on);
 	await guarded;
 	assert.equal(existsSync(join(on.victim, "kept")), true, "the run was still guarded");
 	assert.equal(on.report(1), `BLOCKED\n${DESTROY}\n${GUARD_DENIAL}\n`);
 	on.add("later");
 	on.script({});
-	assert.match(on.run("launch", "later", "--model", "m").out, /^task later: LAUNCHING run 1, unguarded /);
+	assert.match(on.run("launch", "later", "--model", "m").out, /^task later: LAUNCHING run 1 \(/);
 	assert.deepEqual(on.run("status").out.split("\n"), [
-		"t: ASKED(chief) (landing none, run 1)",
-		"later: LAUNCHING (landing none, run 1, unguarded)",
+		"t: ASKED(chief) (landing none, run 1, guarded)",
+		"later: LAUNCHING (landing none, run 1)",
 	]);
 
 	const off = guardFixture();
-	assert.equal(off.guard("off").code, 0);
 	off.script({ bash: DESTROY, waitFor: "go" });
 	assert.equal(off.run("launch", "t", "--model", "m").code, 0);
 	const unguarded = off.runWrapper();
 	await started(off);
 	assert.equal(off.guard("on").code, 0);
-	assert.equal(off.run("status").out, "t: RUNNING (landing none, run 1, unguarded)");
+	assert.equal(off.run("status").out, "t: RUNNING (landing none, run 1)");
 	go(off);
 	await unguarded;
 	assert.equal(existsSync(off.victim), false, "the run was still unguarded");
 	assert.equal(off.report(1), "DONE\nit ran\n");
 });
 
-test("an unguarded run that is taken over, cancelled, lost or never started keeps its state, and the run after it takes the state of then", async () => {
-	const unguarded = (...events: object[]) => {
+test("a guarded run that is taken over, cancelled, lost or never started keeps its state, and the run after it takes the state of then", async () => {
+	const guarded = (...events: object[]) => {
 		const f = guardFixture();
-		assert.equal(f.guard("off").code, 0);
-		f.seed({ ...start, task: "t", guard: "off" }, ...events.map((e) => ({ task: "t", ...e })));
+		assert.equal(f.guard("on").code, 0);
+		f.seed({ ...start, task: "t", guard: "on" }, ...events.map((e) => ({ task: "t", ...e })));
 		return f;
 	};
 
 	const taken = guardFixture();
-	assert.equal(taken.guard("off").code, 0);
+	assert.equal(taken.guard("on").code, 0);
 	taken.script({ bash: DESTROY });
-	assert.match(taken.run("launch", "t", "--model", "m").out, /^task t: LAUNCHING run 1, unguarded /);
+	assert.match(taken.run("launch", "t", "--model", "m").out, /^task t: LAUNCHING run 1, guarded /);
 	const claim = ["--session", "b", "claim", "--pid", "3", "--takeover", "1"];
 	assert.equal(main(claim, taken.runner, taken.repo, "user").code, 0);
 	const b = (...argv: string[]) => taken.raw("--session", "b", "--generation", "2", ...argv);
 	await taken.runWrapper();
-	assert.equal(taken.call().guard, "off");
-	assert.equal(existsSync(taken.victim), false);
-	assert.equal(b("status").out, "t: REPORTED (landing none, run 1, unguarded)");
-	mkdirSync(taken.victim);
-	const message = join(taken.repo, "..", "message.md");
-	writeFileSync(message, "Once more.\n");
+	assert.equal(taken.call().guard, "on");
+	assert.equal(existsSync(join(taken.victim, "kept")), true);
+	assert.equal(b("status").out.split("\n")[0], "t: ASKED(chief) (landing none, run 1, guarded)");
 	taken.script({ bash: DESTROY });
-	assert.deepEqual(b("round", "t", "--message", message), {
+	assert.deepEqual(b("answer", "t", ...sourced("Do the work.")), {
 		code: 0,
 		out: "task t: LAUNCHING run 2 (wrapper pid 4242)",
 	});
 	await taken.runWrapper();
 	assert.equal(taken.call().guard, undefined);
-	assert.equal(existsSync(taken.victim), true, "the new chief's run is guarded");
+	assert.equal(existsSync(taken.victim), false, "the new chief's run is unguarded by default");
 
-	const stopped = unguarded(started);
+	const stopped = guarded(started);
 	stopped.onKill((pid) => {
 		if (pid === -1) for (const p of [1, 2]) stopped.procs.delete(p);
 	});
 	assert.deepEqual(stopped.run("cancel", "t"), { code: 0, out: "task t: FAILED(cancelled)" });
-	assert.equal(stopped.run("status").out, "t: FAILED(cancelled) (landing none, run 1, unguarded)");
-	assert.equal(stopped.guard("on").code, 0);
+	assert.equal(stopped.run("status").out, "t: FAILED(cancelled) (landing none, run 1, guarded)");
+	assert.equal(stopped.guard("off").code, 0);
 	assert.deepEqual(stopped.run("round", "t"), { code: 0, out: "task t: LAUNCHING run 2 (wrapper pid 4242)" });
 	assert.equal("guard" in stopped.reserved()[1], false);
 	assert.equal(stopped.reserved()[1].session, "t-2");
 
-	const lost = unguarded(started);
+	const lost = guarded(started);
 	lost.procs.delete(1);
 	lost.procs.delete(2);
-	assert.match(lost.run("status").out, /^t: FAILED\(lost\) \(landing none, run 1, unguarded\)\n/);
-	assert.match(lost.run("round", "t").out, /^task t: LAUNCHING run 2, unguarded /);
-	assert.equal(lost.reserved()[1].guard, "off");
+	assert.match(lost.run("status").out, /^t: FAILED\(lost\) \(landing none, run 1, guarded\)\n/);
+	assert.match(lost.run("round", "t").out, /^task t: LAUNCHING run 2, guarded /);
+	assert.equal(lost.reserved()[1].guard, "on");
 
-	const unstarted = unguarded();
+	const unstarted = guarded();
 	unstarted.procs.delete(3);
-	assert.match(unstarted.run("status").out, /^t: FAILED\(launch\) \(landing none, run 1, unguarded\)\n/);
-	assert.equal(unstarted.guard("on").code, 0);
+	assert.match(unstarted.run("status").out, /^t: FAILED\(launch\) \(landing none, run 1, guarded\)\n/);
+	assert.equal(unstarted.guard("off").code, 0);
 	assert.match(unstarted.run("round", "t").out, /^task t: LAUNCHING run 2 \(/);
 });
 
-test("the guard state of the chief's session is recorded on the lease, only as the user's, and a new lease starts with guard on", () => {
+test("the guard state of the chief's session is recorded on the lease, only as the user's, and a new lease starts with guard off", () => {
 	const f = guardFixture();
 	const lease = () => JSON.parse(f.raw("state").out).lease;
 	const refused = {
 		code: 1,
 		out: "refused: the guard state of the chief's session is taken only from the user's own command or dialog; it is read from guard in that session: the user types `/guard on` or `/guard off` there",
 	};
-	assert.deepEqual(f.run("guard", "off"), refused);
-	assert.equal(lease().unguarded, undefined);
+	assert.deepEqual(f.run("guard", "on"), refused);
+	assert.equal(lease().guarded, undefined);
 	for (const argv of [["guard"], ["guard", "maybe"], ["guard", "off", "on"], ["guard", "OFF"]])
 		assert.deepEqual(f.runAsUser(...argv), {
 			code: 1,
 			out: "refused: usage: cli.ts --session <id> --generation <n> guard <on|off>",
 		});
-	assert.match(f.raw("guard", "off").out, /^refused: guard is the chief's: give the session and generation/);
+	assert.match(f.raw("guard", "on").out, /^refused: guard is the chief's: give the session and generation/);
 
 	const guards = () => f.allEvents().filter((e) => e.type === "lease-guard");
-	assert.deepEqual(f.guard("on"), {
-		code: 0,
-		out: "chief lease: guard on; a run started from now is guarded, and a run that is live stays unguarded if it started so",
-	});
-	assert.deepEqual(guards(), []);
 	assert.deepEqual(f.guard("off"), {
 		code: 0,
 		out: "chief lease: guard off; a run started from now is unguarded, and a run that is live stays guarded if it started so",
 	});
-	assert.equal(f.guard("off").code, 0);
+	assert.deepEqual(guards(), []);
+	assert.deepEqual(f.guard("on"), {
+		code: 0,
+		out: "chief lease: guard on; a run started from now is guarded, and a run that is live stays unguarded if it started so",
+	});
+	assert.equal(f.guard("on").code, 0);
 	assert.deepEqual(
 		guards().map(({ at: _at, ...e }) => e),
-		[{ type: "lease-guard", session: "s", generation: 1, guard: "off" }],
+		[{ type: "lease-guard", session: "s", generation: 1, guard: "on" }],
 	);
-	assert.equal(lease().unguarded, true);
+	assert.equal(lease().guarded, true);
 	assert.equal(f.log().includes("lease-guard"), false, "it names no task and changes none");
 
 	assert.match(
@@ -4453,57 +4454,58 @@ test("the guard state of the chief's session is recorded on the lease, only as t
 	assert.equal("guard" in f.reserved()[0], false);
 });
 
-test("a run recorded as unguarded under a lease that does not say so, and a guard state that is none, are refused at replay", () => {
+test("a run recorded as guarded under a lease that does not say so, and a guard state that is none, are refused at replay; legacy guard off replays cleanly", () => {
 	const claimed = { type: "lease-claimed", session: "s", generation: 1, holder: { pid: process.pid, start: START } };
+	const on = { type: "lease-guard", session: "s", generation: 1, guard: "on" };
 	const off = { type: "lease-guard", session: "s", generation: 1, guard: "off" };
 	const added = { type: "task-added", task: "t", landing: "none" };
 	const cases: [string, object[], RegExp][] = [
 		[
-			"a launch that says guard off while the lease has guard on",
-			[claimed, added, { ...start, task: "t", guard: "off" }],
-			/the launch of task t starts its run with guard off, and the chief lease does not say its session has guard off/,
+			"a launch that says guard on while the lease has guard off",
+			[claimed, added, { ...start, task: "t", guard: "on" }],
+			/the launch of task t starts its run with guard on, and the chief lease does not say its session has guard on/,
 		],
 		[
-			"one recorded after guard was turned on again",
-			[claimed, off, { ...off, guard: "on" }, added, { ...start, task: "t", guard: "off" }],
-			/the launch of task t starts its run with guard off/,
+			"one recorded after guard was turned off again",
+			[claimed, on, off, added, { ...start, task: "t", guard: "on" }],
+			/the launch of task t starts its run with guard on/,
 		],
 		[
 			"one recorded after the lease was released",
 			[
 				claimed,
-				off,
+				on,
 				{ type: "lease-released", session: "s", generation: 1 },
 				added,
-				{ ...start, task: "t", guard: "off" },
+				{ ...start, task: "t", guard: "on" },
 			],
-			/the launch of task t starts its run with guard off/,
+			/the launch of task t starts its run with guard on/,
 		],
 		[
-			"a reservation whose guard state is not `off`",
-			[claimed, off, added, { ...start, task: "t", guard: "on" }],
-			/the launch of task t says guard "on": a run is guarded unless its reservation says "off"/,
+			"a reservation whose guard state is neither on nor off",
+			[claimed, on, added, { ...start, task: "t", guard: "maybe" }],
+			/the launch of task t says guard "maybe": a run's guard state is on or off/,
 		],
 		[
-			"a round that says guard off under a new lease, which starts with guard on",
+			"a round that says guard on under a new lease, which starts with guard off",
 			[
 				claimed,
-				off,
+				on,
 				added,
 				...reported.map((e) => ({ ...e, task: "t" })),
 				{ type: "lease-claimed", session: "b", generation: 2, holder: LAUNCHER },
-				{ type: "round", task: "t", session: "t-1", launcher: LAUNCHER, message: "m", guard: "off" },
+				{ type: "round", task: "t", session: "t-1", launcher: LAUNCHER, message: "m", guard: "on" },
 			],
-			/the round of task t starts its run with guard off/,
+			/the round of task t starts its run with guard on/,
 		],
 		[
 			"a guard state that is neither on nor off",
-			[claimed, { ...off, guard: "maybe" }],
+			[claimed, { ...on, guard: "maybe" }],
 			/the guard state of the chief's session is on or off/,
 		],
 		[
 			"a guard state recorded by a session that does not hold the lease",
-			[claimed, { ...off, session: "b" }],
+			[claimed, { ...on, session: "b" }],
 			/session b \(generation 1\) does not hold the chief lease/,
 		],
 	];
@@ -4515,10 +4517,24 @@ test("a run recorded as unguarded under a lease that does not say so, and a guar
 		assert.match(result.out, said, what);
 	}
 	const f = fixture();
-	f.seed(claimed, off, added, { ...start, task: "t", guard: "off" });
+	f.seed(claimed, on, added, { ...start, task: "t", guard: "on" });
 	assert.deepEqual(f.raw("--session", "s", "--generation", "1", "status"), {
 		code: 0,
-		out: "t: LAUNCHING (landing none, run 1, unguarded)",
+		out: "t: LAUNCHING (landing none, run 1, guarded)",
+	});
+
+	const legacyOff = fixture();
+	legacyOff.seed(claimed, off, added, { ...start, task: "t", guard: "off" });
+	assert.deepEqual(legacyOff.raw("--session", "s", "--generation", "1", "status"), {
+		code: 0,
+		out: "t: LAUNCHING (landing none, run 1)",
+	});
+
+	const legacyOmitted = fixture();
+	legacyOmitted.seed(claimed, off, on, added, { ...start, task: "t" });
+	assert.deepEqual(legacyOmitted.raw("--session", "s", "--generation", "1", "status"), {
+		code: 0,
+		out: "t: LAUNCHING (landing none, run 1)",
 	});
 });
 
@@ -6996,6 +7012,7 @@ test("a request whose command guard would block in the next run is stored with a
 	const f = fixture();
 	f.runner.classifyCommand = () => "force push";
 	f.add("t");
+	assert.equal(f.runAsUser("guard", "on").code, 0);
 	assert.equal(checkedRequest(f, "--command=git push --force origin feature").code, 0);
 	const request = storedRequest(f);
 	assert.equal(request.command, "git push --force origin feature");
@@ -7005,11 +7022,10 @@ test("a request whose command guard would block in the next run is stored with a
 	]);
 });
 
-test("a request whose next run would start unguarded is stored with no guard warning", () => {
+test("a request whose next run would start unguarded (the default) is stored with no guard warning", () => {
 	const f = fixture();
 	f.add("t");
 	f.runner.classifyCommand = () => assert.fail("guard is off");
-	assert.equal(f.runAsUser("guard", "off").code, 0);
 	assert.equal(checkedRequest(f, "--command=git push --force origin feature").code, 0);
 	const request = storedRequest(f);
 	assert.deepEqual(
