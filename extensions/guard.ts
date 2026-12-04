@@ -8,13 +8,13 @@ export const ENV_JOB_ID = "ME_PI_DELEGATE_JOB_ID";
 export const ENV_ATTEMPT = "ME_PI_DELEGATE_ATTEMPT";
 export const ENV_UNATTENDED = "ME_PI_UNATTENDED";
 export const ENV_GUARD = "ME_PI_GUARD";
-export const GUARD_OFF = "off";
+export const GUARD_ON = "on";
 
 const isWorkerProcess = (env: NodeJS.ProcessEnv = process.env) => env[ENV_RUN] === "1";
 
 const isUnattended = (env: NodeJS.ProcessEnv = process.env) => env[ENV_UNATTENDED] === "1";
 
-const guardStartsOff = (env: NodeJS.ProcessEnv = process.env) => env[ENV_GUARD] === GUARD_OFF && !isWorkerProcess(env);
+const guardStartsOn = (env: NodeJS.ProcessEnv = process.env) => isWorkerProcess(env) || env[ENV_GUARD] === GUARD_ON;
 
 function workerIdentity(env: NodeJS.ProcessEnv = process.env): { jobId: string; attempt: number } | undefined {
 	const jobId = env[ENV_JOB_ID];
@@ -476,10 +476,10 @@ function branchIn(cwd: string): string | undefined {
 	return res.status === 0 ? res.stdout.trim() : undefined;
 }
 
-const MODES = ["on", "off"];
+const MODES = [GUARD_ON, "off"];
 
 export default function (pi: ExtensionAPI) {
-	let enabled = !guardStartsOff();
+	let enabled = guardStartsOn();
 
 	pi.events.on(GUARD_QUERY_EVENT, (reply) => {
 		if (typeof reply === "function") (reply as GuardQuery)({ enabled });
@@ -494,7 +494,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("guard", {
-		description: `Dangerous-bash guard: /guard ${MODES.join(" | ")} (current session; default on)`,
+		description: `Dangerous-bash guard: /guard ${MODES.join(" | ")} (current session; default off)`,
 		getArgumentCompletions: (prefix) =>
 			MODES.filter((s) => s.startsWith(prefix.trim())).map((s) => ({ value: s, label: s })),
 		handler: async (args, ctx) => {
@@ -504,7 +504,7 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify(
 					enabled
 						? `guard stays on: unattended session (${ENV_UNATTENDED}=1), no one can approve its commands`
-						: `/guard off is refused in an unattended session (${ENV_UNATTENDED}=1); guard is off because the session was started with ${ENV_GUARD}=${GUARD_OFF}`,
+						: `/guard off is refused in an unattended session (${ENV_UNATTENDED}=1); guard is off because the session was not started with ${ENV_GUARD}=${GUARD_ON}`,
 					"warning",
 				);
 			else if (arg) enabled = arg === "on";

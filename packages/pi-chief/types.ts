@@ -1,5 +1,5 @@
 import type { Forge, MergeMethod } from "./forge.ts";
-import type { GUARD_OFF } from "./guard-protocol.ts";
+import type { GUARD_OFF, GUARD_ON } from "./guard-protocol.ts";
 
 export interface Result {
 	code: number;
@@ -193,7 +193,7 @@ export interface Approval {
 	words: string;
 }
 
-export type GuardSetting = "on" | typeof GUARD_OFF;
+export type GuardSetting = typeof GUARD_ON | typeof GUARD_OFF;
 
 export interface HandMerge {
 	pr: number;
@@ -210,9 +210,9 @@ export type LifecycleEvent = { at: string; task: string } & (
 			checkout: string;
 			as: Checkout;
 			launcher: Identity;
-			guard?: typeof GUARD_OFF;
+			guard?: GuardSetting;
 	  }
-	| { type: "round"; session: string; launcher: Identity; message?: string; guard?: typeof GUARD_OFF }
+	| { type: "round"; session: string; launcher: Identity; message?: string; guard?: GuardSetting }
 	| {
 			type: "answer";
 			session: string;
@@ -223,7 +223,7 @@ export type LifecycleEvent = { at: string; task: string } & (
 			source?: AnswerSource;
 			model?: string;
 			found?: Checkout;
-			guard?: typeof GUARD_OFF;
+			guard?: GuardSetting;
 	  }
 	| { type: "worktree-created"; run: number }
 	| { type: "wrapper-started"; run: number; wrapper: Identity }
@@ -309,7 +309,7 @@ export interface Task {
 	asking: boolean;
 	brought?: Brought;
 	session?: string;
-	unguarded?: boolean;
+	guarded?: boolean;
 	opened?: string;
 	model?: string;
 	checkout?: string;
@@ -353,7 +353,7 @@ export interface Lease {
 	generation: number;
 	holder: Identity;
 	held: boolean;
-	unguarded: boolean;
+	guarded: boolean;
 }
 
 export interface Chief {
@@ -389,7 +389,7 @@ export interface StateView {
 		generation: number;
 		pid: number;
 		process: "live" | "gone" | "unclear";
-		unguarded?: true;
+		guarded?: true;
 	};
 	tasks: {
 		id: string;

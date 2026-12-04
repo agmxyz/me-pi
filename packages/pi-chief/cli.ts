@@ -29,7 +29,7 @@ import {
 	topOf,
 	withRemote,
 } from "./git.ts";
-import { GUARD_OFF } from "./guard-protocol.ts";
+import { GUARD_OFF, GUARD_ON } from "./guard-protocol.ts";
 import {
 	cancelRun,
 	identity,
@@ -160,7 +160,7 @@ function guardState(argv: string[], runner: Runner, cwd: string, caller: Caller,
 		"it is read from guard in that session: the user types `/guard on` or `/guard off` there",
 	);
 	commitEvent(stateDir(runner, cwd), runner, by, (_tasks, lease) =>
-		lease!.unguarded === (want === GUARD_OFF) ? undefined : { type: "lease-guard", ...by, guard: want },
+		lease!.guarded === (want === GUARD_ON) ? undefined : { type: "lease-guard", ...by, guard: want },
 	);
 	return want === GUARD_OFF
 		? "chief lease: guard off; a run started from now is unguarded, and a run that is live stays guarded if it started so"

@@ -12,7 +12,7 @@ import {
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MERGE_METHODS, type MergeMethod } from "./forge.ts";
-import { GUARD_OFF } from "./guard-protocol.ts";
+import { GUARD_OFF, GUARD_ON } from "./guard-protocol.ts";
 import {
 	ANSWER_CAP,
 	CARRIED,
@@ -56,7 +56,7 @@ import {
 	WRITING,
 } from "./types.ts";
 
-export const GUARD_STATES = ["on", GUARD_OFF] as const;
+export const GUARD_STATES = [GUARD_ON, GUARD_OFF] as const;
 
 export const UNCHECKED = "the request carries no command, so whether it can run was not checked";
 
@@ -279,9 +279,9 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (e.type === "answer") takeAnswer(task, e);
 			if (typeof e.session !== "string" || e.session === "")
 				throw new Refusal(`the ${e.type} of task ${task.id} must name its run's session`);
-			if (e.guard !== undefined && e.guard !== GUARD_OFF)
+			if (e.guard !== undefined && e.guard !== GUARD_ON && e.guard !== GUARD_OFF)
 				throw new Refusal(
-					`the ${e.type} of task ${task.id} says guard ${JSON.stringify(e.guard)}: a run is guarded unless its reservation says ${JSON.stringify(GUARD_OFF)}`,
+					`the ${e.type} of task ${task.id} says guard ${JSON.stringify(e.guard)}: a run's guard state is ${GUARD_STATES.join(" or ")}`,
 				);
 			if (e.type === "launch") {
 				const as = named(e.as, "its checkout");
@@ -307,7 +307,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 				task.brought = { what: "the chief's message", text: e.message };
 			}
 			Object.assign(task, { session: e.session, launcher: e.launcher, wrapper: undefined, pi: undefined });
-			task.unguarded = e.guard === GUARD_OFF;
+			task.guarded = e.guard === GUARD_ON;
 			Object.assign(task, { finding: undefined, broken: undefined });
 			if (task.worktree === "removed") task.worktree = "made";
 			task.since = e.at;
@@ -710,14 +710,14 @@ function foldLease(log: Log, e: LeaseEvent): void {
 		const next = (log.lease?.generation ?? 0) + 1;
 		if (!isSession(e.session) || !isIdentity(e.holder) || e.generation !== next)
 			throw new Refusal(`a claim of the chief lease must name a session, its process, and generation ${next}`);
-		log.lease = { session: e.session, generation: e.generation, holder: e.holder, held: true, unguarded: false };
+		log.lease = { session: e.session, generation: e.generation, holder: e.holder, held: true, guarded: false };
 		return;
 	}
 	fence(log.lease, e);
 	if (e.type === "lease-guard") {
 		if (!GUARD_STATES.includes(e.guard))
 			throw new Refusal(`the guard state of the chief's session is ${GUARD_STATES.join(" or ")}`);
-		log.lease!.unguarded = e.guard === GUARD_OFF;
+		log.lease!.guarded = e.guard === GUARD_ON;
 		return;
 	}
 	log.lease!.held = false;
@@ -888,9 +888,9 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	if (e.type === "launch" || e.type === "round" || e.type === "answer") {
 		guard(task, e.type);
 		free(tasks, task, e.type === "launch" ? e.checkout : task.checkout);
-		if (e.guard === GUARD_OFF && !(log.lease?.held && log.lease.unguarded))
+		if (e.guard === GUARD_ON && !(log.lease?.held && log.lease.guarded))
 			throw new Refusal(
-				`the ${e.type} of task ${e.task} starts its run with guard off, and the chief lease does not say its session has guard off`,
+				`the ${e.type} of task ${e.task} starts its run with guard on, and the chief lease does not say its session has guard on`,
 			);
 	}
 	if (e.type === "attach") {
