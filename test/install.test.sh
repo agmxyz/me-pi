@@ -75,7 +75,7 @@ cat > "$FAKE_BIN/pi" <<'PI'
 #!/usr/bin/env bash
 set -euo pipefail
 command="${1:-}"
-settings="$HOME/.pi/agent/settings.json"
+settings="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json"
 case "$command" in
   install|remove)
     [ "$#" -eq 2 ] || {
@@ -228,7 +228,9 @@ assert_file_lacks_text() { ! grep -Fq -- "$2" "$1"; }
 
 run_installer() {
   local home="$1" output="$2"
+  local agent_dir="${ME_PI_TEST_AGENT_DIR:-$home/.pi/agent}"
   if (cd "$TMP" && HOME="$home" \
+    PI_CODING_AGENT_DIR="$agent_dir" \
     PATH="$TEST_PATH" \
     ME_PI_TEST_PI_LOG="$PI_LOG" \
     ME_PI_TEST_RTK_LOG="$RTK_LOG" \
@@ -297,11 +299,11 @@ NODE
 assert_invocation_logs() {
   local expected="$TMP/expected-pi.log" expected_rtk="$TMP/expected-rtk.log"
   printf '%s\n' \
-    "install $FIXTURE" \
     "list" \
+    "install $FIXTURE" \
     "install npm:pi-web-access" \
-    "install $FIXTURE" \
     "list" \
+    "install $FIXTURE" \
     "install npm:pi-web-access" > "$expected"
   printf '%s\n' \
     "init --global --agent pi" \
@@ -311,7 +313,7 @@ assert_invocation_logs() {
 
 assert_single_install_logs() {
   local expected="$TMP/expected-single-pi.log" expected_rtk="$TMP/expected-single-rtk.log"
-  printf '%s\n' "install $FIXTURE" "list" "install npm:pi-web-access" > "$expected"
+  printf '%s\n' "list" "install $FIXTURE" "install npm:pi-web-access" > "$expected"
   printf '%s\n' "init --global --agent pi" > "$expected_rtk"
   cmp -s "$expected" "$PI_LOG" && cmp -s "$expected_rtk" "$RTK_LOG"
 }
@@ -460,7 +462,7 @@ ME_PI_TEST_PI_FAIL_INSTALL="$FIXTURE"
 export ME_PI_TEST_PI_FAIL_INSTALL
 expect_installer "failing root registration exits nonzero" 75 "$HOME_PARTIAL" "$TMP/partial-registration.out"
 unset ME_PI_TEST_PI_FAIL_INSTALL
-printf '%s\n' "install $FIXTURE" > "$TMP/expected-partial-failure-pi.log"
+printf '%s\n' "list" "install $FIXTURE" > "$TMP/expected-partial-failure-pi.log"
 check "failed registration reports the injected failure" grep -Fq "injected fixture failure: refusing to register $FIXTURE" "$TMP/partial-registration.out"
 check "failed registration reports no misleading Done" assert_file_lacks_text "$TMP/partial-registration.out" "Done."
 check "failed registration retains created global policy link" assert_link "$PARTIAL_AGENT/AGENTS.md" "$FIXTURE/GLOBAL_AGENTS.md"
@@ -504,18 +506,18 @@ cp "$POST_WRITE_SETTINGS" "$POST_WRITE_SETTINGS_BACKUP"
 : > "$PI_LOG"
 : > "$RTK_LOG"
 rm -f "$NPM_MARKER"
-ME_PI_TEST_PI_FAIL_LIST=1
-export ME_PI_TEST_PI_FAIL_LIST
-expect_installer "failure after registration exits nonzero" 76 "$HOME_POST_WRITE" "$TMP/post-write-registration.out"
-unset ME_PI_TEST_PI_FAIL_LIST
-printf '%s\n' "install $FIXTURE" "list" > "$TMP/expected-post-write-failure-pi.log"
-check "post-registration failure reports the injected list failure" grep -Fq "injected fixture failure: pi list unavailable after registration" "$TMP/post-write-registration.out"
+ME_PI_TEST_PI_FAIL_INSTALL="npm:pi-web-access"
+export ME_PI_TEST_PI_FAIL_INSTALL
+expect_installer "failure after registration exits nonzero" 75 "$HOME_POST_WRITE" "$TMP/post-write-registration.out"
+unset ME_PI_TEST_PI_FAIL_INSTALL
+printf '%s\n' "list" "install $FIXTURE" "install npm:pi-web-access" > "$TMP/expected-post-write-failure-pi.log"
+check "post-registration failure reports the injected install failure" grep -Fq "injected fixture failure: refusing to register npm:pi-web-access" "$TMP/post-write-registration.out"
 check "post-registration failure reports no misleading Done" assert_file_lacks_text "$TMP/post-write-registration.out" "Done."
 check "post-registration failure retains created global policy link" assert_link "$POST_WRITE_AGENT/AGENTS.md" "$FIXTURE/GLOBAL_AGENTS.md"
 check "post-registration failure retains created skill links" assert_skill_links "$POST_WRITE_AGENT" "$FIXTURE"
 check "post-registration failure mutates settings before failing" assert_files_differ "$POST_WRITE_SETTINGS_BACKUP" "$POST_WRITE_SETTINGS"
 check "post-registration failure keeps only the completed registration in settings" cmp -s "$POST_WRITE_SETTINGS_AFTER" "$POST_WRITE_SETTINGS"
-check "post-registration failure stops after the failed list" cmp -s "$TMP/expected-post-write-failure-pi.log" "$PI_LOG"
+check "post-registration failure stops after the failed web-access install" cmp -s "$TMP/expected-post-write-failure-pi.log" "$PI_LOG"
 check "post-registration failure invokes no RTK setup" test ! -s "$RTK_LOG"
 check "post-registration failure copies no Pi examples" test ! -e "$POST_WRITE_AGENT/extensions/interactive-shell.ts" -a ! -e "$POST_WRITE_AGENT/extensions/handoff.ts"
 check "post-registration failure leaves the extensions directory otherwise empty" test "$(find "$POST_WRITE_AGENT/extensions" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" -eq 1
@@ -655,8 +657,8 @@ fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
 NODE
 : > "$PI_LOG"
 printf '%s\n' \
-  "install $FIXTURE" \
   "list" \
+  "install $FIXTURE" \
   "remove $FIXTURE/extensions" \
   "install npm:pi-web-access" > "$TMP/expected-upgrade-pi.log"
 expect_installer "upgrade from extensions package succeeds" 0 "$HOME_UPGRADE" "$TMP/upgrade.out"
@@ -667,8 +669,8 @@ expect_installer "repeat upgrade succeeds" 0 "$HOME_UPGRADE" "$TMP/upgrade-repea
 check "repeat upgrade remains idempotent and preserves unrelated state" assert_settings_preserved "$UPGRADE_AGENT/settings.json" "$FIXTURE"
 check "repeat upgrade preserves the pinned Anthropic auth package" assert_package_source_registered "$UPGRADE_AGENT/settings.json" "npm:@gotgenes/pi-anthropic-auth@1.2.3"
 printf '%s\n' \
-  "install $FIXTURE" \
   "list" \
+  "install $FIXTURE" \
   "install npm:pi-web-access" >> "$TMP/expected-upgrade-pi.log"
 check "repeat upgrade invokes no auth extension install or removal" cmp -s "$TMP/expected-upgrade-pi.log" "$PI_LOG"
 check "upgrade never invokes npm fallback" test ! -e "$NPM_MARKER"
@@ -769,6 +771,109 @@ for kind in skill-file skill-link pilot-name; do
   esac
 done
 check "skill collision preflight invokes no network npm" test ! -e "$NPM_MARKER"
+
+HOME_LIST_FAIL="$TMP/home-preflight-list-fail"
+LIST_FAIL_AGENT="$HOME_LIST_FAIL/.pi/agent"
+mkdir -p "$LIST_FAIL_AGENT"
+printf '%s\n' '{"packages": []}' > "$LIST_FAIL_AGENT/settings.json"
+cp "$LIST_FAIL_AGENT/settings.json" "$TMP/list-fail-settings-before.json"
+: > "$PI_LOG"
+: > "$RTK_LOG"
+ME_PI_TEST_PI_FAIL_LIST=1
+export ME_PI_TEST_PI_FAIL_LIST
+expect_installer "preflight pi list failure exits nonzero without mutating state" 76 "$HOME_LIST_FAIL" "$TMP/list-fail.out"
+unset ME_PI_TEST_PI_FAIL_LIST
+printf '%s\n' "list" > "$TMP/expected-list-only-pi.log"
+check "preflight pi list failure creates no policy link" test ! -e "$LIST_FAIL_AGENT/AGENTS.md" -a ! -L "$LIST_FAIL_AGENT/AGENTS.md"
+check "preflight pi list failure creates no skill links" test ! -e "$LIST_FAIL_AGENT/skills"
+check "preflight pi list failure creates no extensions directory" test ! -e "$LIST_FAIL_AGENT/extensions"
+check "preflight pi list failure leaves settings untouched" cmp -s "$TMP/list-fail-settings-before.json" "$LIST_FAIL_AGENT/settings.json"
+check "preflight pi list failure invokes only pi list" cmp -s "$TMP/expected-list-only-pi.log" "$PI_LOG"
+check "preflight pi list failure invokes no RTK setup" test ! -s "$RTK_LOG"
+
+for pkg_case in \
+  "workers-unpinned|npm:@agmxyz/pi-workers|string" \
+  "workers-versioned|npm:@agmxyz/pi-workers@0.3.0|string" \
+  "chief-filtered|npm:@agmxyz/pi-chief@0.1.0|filtered" \
+  "git-agmxyz|git:github.com/agmxyz/me-pi|string" \
+  "git-legacy-0bmario|git:github.com/0bmario/me-pi@main|string" \
+  "https-legacy-0bmario|https://github.com/0bmario/me-pi.git|string"
+do
+  IFS='|' read -r case_name conflict_source entry_kind <<< "$pkg_case"
+  HOME_PKG_CONFLICT="$TMP/home-pkg-$case_name"
+  PKG_CONFLICT_AGENT="$HOME_PKG_CONFLICT/.pi/agent"
+  mkdir -p "$PKG_CONFLICT_AGENT"
+  node - "$PKG_CONFLICT_AGENT/settings.json" "$conflict_source" "$entry_kind" <<'NODE'
+const fs = require("node:fs");
+const [settingsPath, source, kind] = process.argv.slice(2);
+const entry = kind === "filtered" ? { source, extensions: ["./chief.ts"] } : source;
+fs.writeFileSync(settingsPath, `${JSON.stringify({ packages: ["npm:@gotgenes/pi-anthropic-auth", entry] }, null, 2)}\n`);
+NODE
+  cp "$PKG_CONFLICT_AGENT/settings.json" "$TMP/pkg-$case_name-settings-before.json"
+  : > "$PI_LOG"
+  : > "$RTK_LOG"
+  expect_installer "package collision ($case_name) fails in preflight" 1 "$HOME_PKG_CONFLICT" "$TMP/pkg-$case_name.out"
+  check "package collision ($case_name) prints exact pi remove command" grep -Fq "pi remove $conflict_source" "$TMP/pkg-$case_name.out"
+  check "package collision ($case_name) reports no misleading Done" assert_file_lacks_text "$TMP/pkg-$case_name.out" "Done."
+  check "package collision ($case_name) creates no policy link" test ! -e "$PKG_CONFLICT_AGENT/AGENTS.md" -a ! -L "$PKG_CONFLICT_AGENT/AGENTS.md"
+  check "package collision ($case_name) creates no skill links" test ! -e "$PKG_CONFLICT_AGENT/skills"
+  check "package collision ($case_name) creates no extensions directory" test ! -e "$PKG_CONFLICT_AGENT/extensions"
+  check "package collision ($case_name) leaves settings untouched" cmp -s "$TMP/pkg-$case_name-settings-before.json" "$PKG_CONFLICT_AGENT/settings.json"
+  check "package collision ($case_name) invokes only pi list" cmp -s "$TMP/expected-list-only-pi.log" "$PI_LOG"
+  check "package collision ($case_name) invokes no RTK setup" test ! -s "$RTK_LOG"
+done
+
+HOME_MULTI_CONFLICT="$TMP/home-multi-conflict"
+MULTI_AGENT="$HOME_MULTI_CONFLICT/.pi/agent"
+mkdir -p "$MULTI_AGENT/extensions"
+node - "$MULTI_AGENT/settings.json" <<'NODE'
+const fs = require("node:fs");
+const settingsPath = process.argv[2];
+fs.writeFileSync(settingsPath, `${JSON.stringify({
+  packages: [
+    "npm:@agmxyz/pi-workers@0.2.0",
+    "npm:@agmxyz/pi-chief",
+    "git:github.com/agmxyz/me-pi",
+  ],
+}, null, 2)}\n`);
+NODE
+cp "$MULTI_AGENT/settings.json" "$TMP/multi-settings-before.json"
+printf '%s\n' 'duplicate steps sentinel' > "$MULTI_AGENT/extensions/steps.ts"
+ln -s "$TMP/nonexistent-watch-target.ts" "$MULTI_AGENT/extensions/watch.ts"
+: > "$PI_LOG"
+: > "$RTK_LOG"
+expect_installer "combined package and extension collisions fail in preflight" 1 "$HOME_MULTI_CONFLICT" "$TMP/multi-conflict.out"
+check "combined collision prints pi remove for pi-workers" grep -Fq "pi remove npm:@agmxyz/pi-workers@0.2.0" "$TMP/multi-conflict.out"
+check "combined collision prints pi remove for pi-chief" grep -Fq "pi remove npm:@agmxyz/pi-chief" "$TMP/multi-conflict.out"
+check "combined collision prints pi remove for me-pi git source" grep -Fq "pi remove git:github.com/agmxyz/me-pi" "$TMP/multi-conflict.out"
+check "combined collision prints rm for duplicate steps.ts file" grep -Fq "rm $MULTI_AGENT/extensions/steps.ts" "$TMP/multi-conflict.out"
+check "combined collision prints rm for duplicate watch.ts symlink" grep -Fq "rm $MULTI_AGENT/extensions/watch.ts" "$TMP/multi-conflict.out"
+check "combined collision leaves policy link absent" test ! -e "$MULTI_AGENT/AGENTS.md" -a ! -L "$MULTI_AGENT/AGENTS.md"
+check "combined collision leaves skill links absent" test ! -e "$MULTI_AGENT/skills"
+check "combined collision leaves settings untouched" cmp -s "$TMP/multi-settings-before.json" "$MULTI_AGENT/settings.json"
+check "combined collision preserves duplicate steps.ts file" assert_file_text "$MULTI_AGENT/extensions/steps.ts" 'duplicate steps sentinel'
+check "combined collision preserves duplicate watch.ts symlink" assert_link "$MULTI_AGENT/extensions/watch.ts" "$TMP/nonexistent-watch-target.ts"
+check "combined collision invokes only pi list" cmp -s "$TMP/expected-list-only-pi.log" "$PI_LOG"
+check "combined collision invokes no RTK setup" test ! -s "$RTK_LOG"
+
+HOME_EXT_ONLY="$TMP/home-ext-only"
+CUSTOM_AGENT_DIR="$TMP/custom-pi-agent-dir"
+mkdir -p "$HOME_EXT_ONLY" "$CUSTOM_AGENT_DIR/extensions"
+ln -s "$FIXTURE/extensions/guard.ts" "$CUSTOM_AGENT_DIR/extensions/guard.ts"
+: > "$PI_LOG"
+: > "$RTK_LOG"
+ME_PI_TEST_AGENT_DIR="$CUSTOM_AGENT_DIR"
+export ME_PI_TEST_AGENT_DIR
+expect_installer "duplicate extension symlink under PI_CODING_AGENT_DIR fails in preflight" 1 "$HOME_EXT_ONLY" "$TMP/ext-only.out"
+unset ME_PI_TEST_AGENT_DIR
+check "duplicate extension symlink prints exact rm command" grep -Fq "rm $CUSTOM_AGENT_DIR/extensions/guard.ts" "$TMP/ext-only.out"
+check "duplicate extension symlink leaves policy link absent" test ! -e "$CUSTOM_AGENT_DIR/AGENTS.md" -a ! -L "$CUSTOM_AGENT_DIR/AGENTS.md"
+check "duplicate extension symlink leaves skill links absent" test ! -e "$CUSTOM_AGENT_DIR/skills"
+check "duplicate extension symlink leaves settings absent" test ! -e "$CUSTOM_AGENT_DIR/settings.json"
+check "duplicate extension symlink preserves existing symlink" assert_link "$CUSTOM_AGENT_DIR/extensions/guard.ts" "$FIXTURE/extensions/guard.ts"
+check "duplicate extension symlink invokes only pi list" cmp -s "$TMP/expected-list-only-pi.log" "$PI_LOG"
+check "duplicate extension symlink invokes no RTK setup" test ! -s "$RTK_LOG"
+check "double-load collision preflight invokes no network npm" test ! -e "$NPM_MARKER"
 
 printf '%s\n' '// upgraded Pi handoff' > "$FAKE_ROOT/examples/extensions/handoff.ts"
 printf '%s\n' '// locally edited handoff' > "$PI_AGENT/extensions/handoff.ts"

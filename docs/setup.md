@@ -7,7 +7,7 @@ Before you run it:
 - Read `GLOBAL_AGENTS.md` and `install.sh`: the first becomes the policy of every Pi session.
 - Put `pi` on `PATH`; the script stops without it.
 - Run it from the live checkout's main session, never from a worktree, temp clone, or worker: it registers the path of the checkout it runs in.
-- Remove earlier installs, or their extensions load twice: `pi remove` an installed `npm:@agmxyz/pi-workers` or `git:github.com/agmxyz/me-pi`, and delete copies of the rig's extensions (the `pi.extensions` list in `package.json`) from `~/.pi/agent/extensions/`. A leftover `steps.ts` or `watch.ts` registers the `plan` or `watch` tool a second time.
+- Remove earlier installs, or their extensions load twice: `install.sh` checks `pi list` for `npm:@agmxyz/pi-workers`, `npm:@agmxyz/pi-chief`, and `me-pi` Git sources, and checks `~/.pi/agent/extensions/` for duplicate copies of the rig's extensions (`pi.extensions` in `package.json`). If it finds any, it stops before changing anything and prints the exact `pi remove` and `rm` commands to run first.
 
 What it changes:
 
@@ -19,6 +19,21 @@ What it changes:
 - Runs `rtk init --global --agent pi` if `rtk` is on `PATH`.
 
 For model pools, worker operation, and recovery, see the [delegate guide](../packages/pi-workers/docs/delegate.md).
+
+## Install with Pi
+
+If you already have a Pi setup and want Pi to handle backups and collisions interactively, start Pi in this checkout and paste:
+
+```text
+Install the full me-pi rig from this checkout.
+
+Before changing any files or running install commands:
+1. Inspect `pi list`, `~/.pi/agent/AGENTS.md`, `~/.pi/agent/skills/`, `~/.agents/skills/`, and `~/.pi/agent/extensions/` for collisions with this checkout (such as `npm:@agmxyz/pi-workers`, `npm:@agmxyz/pi-chief`, a `me-pi` Git source, or duplicate rig extensions).
+2. Plan a backup of my existing Pi config files (`settings.json`, `AGENTS.md`, `delegate.json`, and any colliding skills or extensions) into a timestamped backup directory (for example `~/.pi/backup-YYYYMMDD-HHMMSS`). Never touch, read, or copy `auth.json`.
+3. Show me the exact install plan — the backup directory and files to copy, any `pi remove` or `rm` commands needed to clear collisions, and `./install.sh` — and wait for my confirmation before mutating anything.
+
+After I confirm, create the backup, clear the collisions, run `./install.sh`, and remind me to run `/reload` when finished.
+```
 
 ## After install
 
