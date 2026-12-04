@@ -1,61 +1,62 @@
 # @agmxyz/pi-chief
 
 [![check](https://github.com/agmxyz/me-pi/actions/workflows/check.yml/badge.svg)](https://github.com/agmxyz/me-pi/actions/workflows/check.yml)
+[![npm](https://img.shields.io/npm/v/@agmxyz/pi-chief)](https://www.npmjs.com/package/@agmxyz/pi-chief)
 
 Deterministic task and pull-request delivery for [Pi](https://github.com/earendil-works/pi).
 
 In an interactive Pi session inside a repository, `/chief` claims the repo's chief lease and drives single-task headless `pi` sessions (**executors**) to write, check, commit, and deliver pull requests. Chief never edits repository files or runs builds itself.
 
-Three layers:
+## Two actors (+ optional companions)
 
 - **Chief** (`@agmxyz/pi-chief`, `/chief`): the deterministic state machine and the interactive Pi session driving it—splits work into tasks, writes briefs, watches live runs, holds your approvals, and gates and merges pull requests.
-- **Executor**: the single-task headless `pi` session Chief launches for each task (or a standalone interactive Pi session) that edits, checks, commits, and opens PRs.
-- **Worker** (optional, `@agmxyz/pi-workers`): read-only `delegate` helpers (`scout`, `general`) an executor or Chief may invoke for exploration, research, or review; never writes to the checkout.
+- **Executors** (headless `pi` sessions): single-task headless `pi` sessions Chief launches in isolated Git worktrees to edit, check, commit, and open pull requests.
+
+Optional companions:
+
+- **[`@agmxyz/pi-workers`](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/README.md)**: read-only `delegate` workers (`scout`, `general`) that Chief or an executor can call for exploration, research, or review; never writes to the checkout.
+- **[`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard)** (`extensions/guard.ts` from `me-pi`): opt-in per-task risky-bash protection—off by default, toggled with `/guard on` or `/guard off` for subsequent executor runs.
+
+## How a run goes
+
+1. **Activate `/chief`**: Start an interactive Pi session in your repository and type `/chief` to claim the repo's chief lease.
+2. **Describe the work**: Give Chief one or more tasks or issues; Chief writes task briefs and launches headless `pi` executors in isolated worktrees.
+3. **Watch live progress**: Follow active executor tool calls above the editor while Chief tracks runs, answers grounded questions from named sources, and escalates anything needing your input (`/chief answer <task> <words>`).
+4. **Approve and gate**: Review waiting approval requests with `/chief approve` (or `ctrl+alt+a`); when an executor reports back, Chief runs its PR gate checks and watches CI, launching bounded fix rounds on red CI.
+5. **Merge and clean up**: Chief merges green PRs in per-base order and cleans up finished worktrees.
 
 ## Install
 
 Requires Node ≥22.19.0 and `git`, `ps`, and `pi` on `PATH`; GitHub PR delivery also requires `gh`.
 
-`@agmxyz/pi-chief` is not published to npm yet. Its internal judgment skill (`SKILL.md`) is read dynamically on `/chief` activation and never appears in Pi's `/skill:` list (`pi.skills: []`).
+```sh
+pi install npm:@agmxyz/pi-chief
+```
 
-### Standalone (vanilla headless `pi`)
+Restart Pi or run `/reload`. Chief runs plain headless `pi` executors standalone with zero runtime dependencies, enforces its own repo write fence, and displays live executor tool activity above the editor.
 
-Chief runs plain headless `pi` executors with zero runtime dependencies and no `@agmxyz/pi-workers` required. From a local checkout:
+### Optional companions
+
+Add read-only workers via npm:
 
 ```sh
-pi install /absolute/path/to/me-pi/packages/pi-chief
+pi install npm:@agmxyz/pi-workers
 ```
 
-Or load only Chief from the repository's Git source in `~/.pi/agent/settings.json` (root `extensions/chief.ts` remains as a compatibility re-export until existing Git-install filters naming it migrate to `@agmxyz/pi-chief`):
-
-```json
-{
-  "packages": [
-    { "source": "git:github.com/agmxyz/me-pi", "extensions": ["extensions/chief.ts"] }
-  ]
-}
-```
-
-Restart Pi or run `/reload`. Standalone Chief still enforces its own repo write fence and displays live executor tool activity above the editor.
-
-### Combined (`+ guard` and/or `@agmxyz/pi-workers`)
-
-Add the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension (`extensions/guard.ts`) for risky-bash command protection, [`@agmxyz/pi-workers`](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/README.md) (`delegate` and `skill`) for read-only workers (`scout` and `general`), or both.
-
-Load all four extensions from the single Git source (do not combine an npm install of `@agmxyz/pi-workers` with the Git source):
+Add opt-in bash guardrails (`guard`) via a zero-overlap Git filter in `~/.pi/agent/settings.json`, then run `/reload`:
 
 ```json
 {
   "packages": [
     {
       "source": "git:github.com/agmxyz/me-pi",
-      "extensions": ["extensions/chief.ts", "extensions/guard.ts", "extensions/delegate.ts", "extensions/skill.ts"]
+      "extensions": ["extensions/guard.ts"]
     }
   ]
 }
 ```
 
-When `extensions/guard.ts` is loaded on the same Pi `pi.events` bus, new Chief leases start unguarded (matching `guard`'s opt-in default), `/guard on` and `/guard off` propagate to subsequent executor runs Chief starts (`me-pi:guard-query`, `me-pi:guard-state`, `ME_PI_GUARD=on`), and while guard is on Chief queries `me-pi:guard-classify` so command approval boxes warn when `guard` would block the requested command in the executor's next run. (The older published `npm:@agmxyz/pi-workers@0.3.0` still bundled an earlier `guard` without those `pi.events` seams; prefer `extensions/guard.ts` from `me-pi`.)
+If you prefer tracking `main` from Git instead of npm, load `"extensions/chief.ts"` (and optionally `"extensions/guard.ts"`, `"extensions/delegate.ts"`, `"extensions/skill.ts"`) from `git:github.com/agmxyz/me-pi`—do not combine overlapping Git filter entries with the npm installs.
 
 ## Using `/chief`
 
@@ -72,7 +73,18 @@ Only you can run these commands in the Chief session:
 
 ## Configuration (`config.json`)
 
-You may create `<repo>.worktrees/.chief/config.json`; Chief never writes it, and a missing file or key keeps its default:
+You may create `<repo>.worktrees/.chief/config.json`; Chief never writes it, and a missing file or key keeps its default. A minimal example:
+
+```json
+{
+  "liveCap": 2,
+  "taskMergeMethod": "squash",
+  "setupCommand": "test -d node_modules || npm ci",
+  "titlePattern": "^(feat|fix|docs|refactor|test|chore)(\\([^)]+\\))?: .+$"
+}
+```
+
+All supported keys:
 
 - `liveCap` (default `4`): how many tasks run at once.
 - `ciFixCap` (default `3`): red-CI fix attempts per `pr` run.
@@ -94,7 +106,9 @@ To inspect or continue an idle executor's session interactively, run the `node �
 
 ## Architecture
 
-`@agmxyz/pi-chief` has zero external runtime dependencies, zero imports escaping the package root, and no build step (`chief-cli.mjs` strips erasable TypeScript natively on Node ≥22.19). Modules form a strict acyclic dependency graph with one owning module per invariant:
+`@agmxyz/pi-chief` has zero external runtime dependencies, zero imports escaping the package root, and no build step (`chief-cli.mjs` strips erasable TypeScript natively on Node ≥22.19). Its internal judgment skill (`SKILL.md`) is read dynamically on `/chief` activation and never registered in Pi's `/skill:` list (`pi.skills: []`).
+
+Modules form a strict acyclic dependency graph with one owning module per invariant:
 
 - **Core engine (Layers 0–3, zero Pi TUI or extension imports)**:
   - **Layer 0 (foundations)**: domain types and refusal errors (`types.ts`), `pi.events`/env wire constants (`guard-protocol.ts`), and the `Forge` seam with its GitHub adapter (`forge.ts`).
@@ -108,6 +122,8 @@ Two seams keep the core engine extensible without coupling to Pi's TUI:
 
 - **`Forge` (`forge.ts`)** isolates forge-specific branch rules, PR lookup, CI checks, branch updates, and merges, so adding another forge requires one adapter.
 - **`Runner` (`types.ts`, `runner.ts`)** isolates process execution, clock, terminal I/O, and optional `classifyCommand`, so headless or CI drivers can invoke the delivery engine directly.
+
+**Guard event bridge (`pi.events`).** When `extensions/guard.ts` is loaded on the same Pi `pi.events` bus, new Chief leases start unguarded (matching `guard`'s opt-in default). `/guard on` and `/guard off` propagate over `me-pi:guard-query` and `me-pi:guard-state` so subsequent executor runs launch with `ME_PI_GUARD=on` when enabled, and while guard is on Chief queries `me-pi:guard-classify` before surfacing approval boxes so command requests warn when `guard` would block the command in the executor's next run.
 
 ## Safety
 
