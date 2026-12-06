@@ -25,7 +25,7 @@ const scoped = () => {
 test("scopeWorkerPrompt keeps exactly the sections each worker kind may use from the real GLOBAL_AGENTS.md", () => {
 	const all = headings(POLICY);
 	const notWorkers = all.filter((h) => h.includes("(not workers)"));
-	assert.ok(notWorkers.includes("## Approval (not workers)"));
+	assert.ok(all.includes("## Approval (not workers)"));
 	assert.deepEqual(
 		all.filter((h) => h.includes("implement")),
 		[],
