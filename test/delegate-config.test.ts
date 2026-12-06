@@ -57,7 +57,7 @@ test("v1 and v2 configs fail with a pointer to the v3 format, and empty pools us
 	);
 });
 
-test("workers drop coordinator-only policy and unlisted skills", (t) => {
+test("workers drop non-worker policy sections and unlisted skills", (t) => {
 	const options = () => ({
 		contextFiles: [{ path: "/g/AGENTS.md", content: POLICY }],
 		skills: [{ name: "code-review" }, { name: "tdd" }, { name: "pr" }],

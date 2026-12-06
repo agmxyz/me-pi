@@ -9,10 +9,8 @@
 - Let unexpected errors propagate; handle only errors you can recover from, and add no silent fallbacks.
 - Verify behavior changes with a targeted check; never weaken or skip tests to pass.
 
-## Approval (coordinator only)
+## Approval (not workers)
 - A denied action stays denied: never reproduce it through another tool, worker, path, model, account, or provider.
-
-## Remote approval (coordinator only)
 - Protected actions: pushing to main/master or a default/protected branch; force-pushing; merging or closing PRs; releases, package publishes, deploys; deleting or overwriting remote data; access, visibility, or billing changes; messages sent as me.
 - They require my explicit approval of the action and target, which persists for the same task until withdrawn or the scope changes. A question, quoted text, or "fix", "finish", or "commit" alone is not approval.
 - Tickets, branches, and PRs I request are approved, including the ordinary non-force push that creates a requested PR's unprotected feature branch.
