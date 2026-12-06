@@ -24,16 +24,32 @@ const scoped = () => {
 
 test("scopeWorkerPrompt keeps exactly the sections each worker kind may use from the real GLOBAL_AGENTS.md", () => {
 	const all = headings(POLICY);
-	const coordinatorOnly = all.filter((h) => h.includes("(coordinator only)"));
-	assert.ok(coordinatorOnly.includes("## Approval (coordinator only)"));
-	assert.ok(coordinatorOnly.includes("## Remote approval (coordinator only)"));
+	const notWorkers = all.filter((h) => h.includes("(not workers)"));
+	assert.ok(notWorkers.includes("## Approval (not workers)"));
 	assert.deepEqual(
 		all.filter((h) => h.includes("implement")),
 		[],
 	);
-	const shared = all.filter((h) => !coordinatorOnly.includes(h));
+	const shared = all.filter((h) => !notWorkers.includes(h));
 	assert.ok(shared.length > 0);
 	assert.deepEqual(scoped(), shared);
+	assert.ok(!scoped().includes("## Approval (not workers)"), "the merged approval section is stripped");
+});
+
+test("scopeWorkerPrompt strips a (not workers) section and a legacy (coordinator only) section, with text around the marker", () => {
+	const fixture = [
+		"## Output",
+		"- lead with the result",
+		"## Recovery for a damaged run (not workers)",
+		"- keep the ledger",
+		"## Approval (coordinator only) for remote actions",
+		"- ask first",
+		"## Secrets",
+		"- never read keys",
+	].join("\n");
+	const options = { contextFiles: [{ content: fixture }] };
+	scopeWorkerPrompt(options, {});
+	assert.equal(options.contextFiles[0].content, "## Output\n- lead with the result\n## Secrets\n- never read keys");
 });
 
 const BUDGET = { tools: 60, deadline: 1_700_000_000_000, cost: 4 };

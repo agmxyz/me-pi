@@ -10,7 +10,7 @@ The `delegate` tool starts child Pi workers, each with its role's tools and a de
 - `output: true` adds the `write` tool, restricted to that worker's own new directory under the OS temp directory; the result reports its path. Review and copy any draft you want to keep.
 - `runs` repeats the same task once per model, for a second opinion or a panel; `rebuttal: true` lets each run answer the others.
 
-Workers load the same global and repo `AGENTS.md` as the main session, minus every `## ` section whose heading is marked `(coordinator only)`. Mark a policy section that way when it governs only the coordinator. Name in the brief any skill the worker should load with `Skill`. Workers cannot delegate.
+Workers load the same global and repo `AGENTS.md` as the main session, minus every `## ` section whose heading contains `(not workers)`. Mark a policy section that way when it should be excluded from read-only workers; `(coordinator only)` is still accepted for backward compatibility with existing installs. Name in the brief any skill the worker should load with `Skill`. Workers cannot delegate.
 
 ## Coordinate work
 

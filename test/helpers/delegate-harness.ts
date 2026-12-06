@@ -512,7 +512,7 @@ function statusFor(active) {
 const POLICY = [
 	"## Output",
 	"- lead with the result",
-	"## Recovery (coordinator only)",
+	"## Recovery (not workers)",
 	"- coordinator ledger",
 	"",
 	"## Approval (coordinator only)",
