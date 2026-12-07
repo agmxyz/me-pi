@@ -116,6 +116,12 @@ test("an infra retry stops at the aggregate spent-cost cap", async (t) => {
 	assert.equal(capped.details.round1[0].provenance.length, 2);
 	assert.equal(capped.details.round1[0].usage.cost.total, 0.004);
 	assert.equal(capped.details.round1[0].infraRetries.length, 1);
+	assert.ok(
+		capped.details.round1[0].provenance
+			.at(-1)
+			.stopFacts.some((fact) => fact.cause === "hard-cost-limit" && fact.resource === "hard-cost"),
+		"the exhausted aggregate cap is recorded",
+	);
 	assert.equal(launches(belowMarker), 3, "spend just below the cap leaves one retry eligible");
 	assert.equal(below.details.round1[0].provenance.length, 3);
 	assert.equal(below.details.round1[0].usage.cost.total, 0.006);

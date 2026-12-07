@@ -448,6 +448,44 @@ test("rebuttal runs keep the original time and cost budgets", async (t) => {
 			r.provenance[0].stopFacts.some((fact) => fact.cause === "hard-cost-limit" && fact.effect === "not-started"),
 		),
 	);
+	assert.equal(text(capped).match(/Round-1 answer:\n\{"tools"/g)?.length, 2, "round-one answers remain the fallback");
+});
+
+test("rebuttal runs do not start after their original deadline", async (t) => {
+	const marker = scratch("rebuttal-expired-budget-marker");
+	const { tool } = setup(t, {
+		config: modelSet([HAIKU, OPUS]),
+		env: { FAKE_PI_MODE: "echo-budget", FAKE_PI_MARKER: marker },
+		limits: { timeoutSecs: 10 },
+	});
+	const start = 1_000_000;
+	let now = start;
+	t.mock.method(Date, "now", () => now);
+	const res = await run(
+		tool,
+		{
+			role: "general",
+			task: "expired budget",
+			runs: [{ model: HAIKU }, { model: OPUS }],
+			rebuttal: true,
+		},
+		undefined,
+		(update) => {
+			if (now === start && update.details.view.stage === "Workers" && update.details.view.runs.every((r) => r.done))
+				now += 10_001;
+		},
+	);
+	assert.equal(res.isError, true);
+	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 2, "expired runs start no rebuttal");
+	assert.deepEqual(
+		res.details.round2.map((r) => r.failure),
+		["stopped: timeout after 10s", "stopped: timeout after 10s"],
+	);
+	assert.ok(
+		res.details.round2.every((r) =>
+			r.provenance[0].stopFacts.some((fact) => fact.cause === "hard-timeout" && fact.effect === "not-started"),
+		),
+	);
 });
 
 test("a failed round-2 run falls back to its round-1 answer, in request order", async (t) => {

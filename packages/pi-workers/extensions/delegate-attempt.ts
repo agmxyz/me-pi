@@ -456,10 +456,10 @@ export function createAttemptLedger({
 	};
 
 	const stop = (reason: string, fact?: StopFact) => {
-		if (finished || stopped || !kill) return;
+		if (finished || stopped) return;
 		stopped = reason;
 		if (fact) provenance.stopFacts.push(fact);
-		kill();
+		kill?.();
 	};
 	const close = () => {
 		if (finished) return;
@@ -507,9 +507,10 @@ export function createAttemptLedger({
 	};
 }
 
-export function infraRetryable(r: RunResult): boolean {
+export function infraRetryable(r: RunResult, hardCostCapUsd: number | null = null): boolean {
 	const last = r.provenance?.at(-1);
 	return (
+		(hardCostCapUsd === null || costOf(r.usage) < hardCostCapUsd) &&
 		r.failureClass === "infra" &&
 		last !== undefined &&
 		last.complete &&

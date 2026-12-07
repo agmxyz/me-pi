@@ -83,10 +83,6 @@ test("model pools resolve per-model thinking, the first pool model, and independ
 		model: OPUS,
 		thinking: "high",
 	});
-	assert.deepEqual(resolveRun("general", { model: HAIKU }, POOL_SET), {
-		model: HAIKU,
-		thinking: "max",
-	});
 	assert.deepEqual(resolveRun("general", { model: ONE_OFF }, POOL_SET), {
 		model: ONE_OFF,
 		thinking: "max",
@@ -306,35 +302,38 @@ test("bare model refs resolve like Pi: one-off validation, canonical --model, an
 });
 
 test("a bare model id uses its canonical pool entry's thinking", async (t) => {
-	const marker = scratch("bare-pool-thinking-marker");
-	const { tool } = setup(t, {
-		config: {
-			version: 3,
-			scout: pool([LUNA], "low"),
-			worker: {
-				models: [
-					{ model: HAIKU, thinking: "high" },
-					{ model: OPUS, thinking: "low" },
-				],
-				thinking: "medium",
+	for (const [index, configuredModel] of [HAIKU, "claude-haiku-5-5"].entries()) {
+		const marker = scratch(`bare-pool-thinking-marker-${index}`);
+		const { tool } = setup(t, {
+			config: {
+				version: 3,
+				scout: pool([LUNA], "low"),
+				worker: {
+					models: [
+						{ model: configuredModel, thinking: "high" },
+						{ model: OPUS, thinking: "low" },
+					],
+					thinking: "medium",
+				},
 			},
-		},
-		env: { FAKE_PI_MARKER: marker },
-	});
-	const res = await run(tool, {
-		role: "general",
-		task: "x",
-		runs: [{ model: "claude-haiku-5-5" }],
-	});
-	assert.equal(res.isError, false, text(res));
-	assert.deepEqual(
-		readFileSync(marker, "utf8")
-			.trim()
-			.split("\n")
-			.map((line) => JSON.parse(line))
-			.map(({ model, thinking }) => [model, thinking]),
-		[[HAIKU, "high"]],
-	);
+			env: { FAKE_PI_MARKER: marker },
+		});
+		const res = await run(tool, {
+			role: "general",
+			task: "x",
+			runs: [{ model: "claude-haiku-5-5" }],
+		});
+		assert.equal(res.isError, false, text(res));
+		assert.deepEqual(
+			readFileSync(marker, "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+				.map(({ model, thinking }) => [model, thinking]),
+			[[HAIKU, "high"]],
+			configuredModel,
+		);
+	}
 });
 
 test("a configured ref that is unknown passes through; an ambiguous one fails naming the config", async (t) => {

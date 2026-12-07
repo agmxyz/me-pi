@@ -148,6 +148,13 @@ test("ledger: auto_retry_start correlates with the requested model's provider er
 	assert.equal(malformed.provenance.complete, false);
 });
 
+test("ledger: infra retry eligibility includes the spent-cost cap", () => {
+	const { result } = ledgerFor(pi.providerRetry(MODEL, "429 rate_limit_error: too many requests"), { exit: 1 });
+	assert.equal(infraRetryable(result, 0.002), false, "spend equal to the cap is ineligible");
+	assert.equal(infraRetryable(result, 0.002001), true, "spend below the cap remains eligible");
+	assert.equal(infraRetryable(result, null), true, "a disabled cost cap does not limit eligibility");
+});
+
 test("ledger: auto_retry_start matches a provider id containing slashes", () => {
 	const failure = pi.reply("gateway/v1/model", "", {
 		stopReason: "error",

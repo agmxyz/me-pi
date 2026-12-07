@@ -153,23 +153,20 @@ function runWorkerAttempt(
 				failure: sessionEnded ? "session ended before start" : "cancelled before start",
 			});
 		}
-		const costSpent = budget.hardCostCapUsd !== null && budget.hardCostCapUsd <= 0;
+		const costExhausted = budget.hardCostCapUsd !== null && budget.hardCostCapUsd <= 0;
 		const timedOut = start >= budget.hardDeadline;
-		if (costSpent || timedOut) {
-			provenance.stopFacts.push(
+		if (costExhausted || timedOut) {
+			ledger.stop(
+				costExhausted ? `cost cap $${budget.limitCostUsd} reached` : `timeout after ${budget.limitSecs}s`,
 				ledger.parentFact(
-					costSpent ? "hard-cost-limit" : "hard-timeout",
-					costSpent ? "hard-cost" : "hard-time",
+					costExhausted ? "hard-cost-limit" : "hard-timeout",
+					costExhausted ? "hard-cost" : "hard-time",
 					"not-started",
 				),
 			);
-			result.failure = costSpent
-				? `stopped: cost cap $${budget.limitCostUsd} reached`
-				: `stopped: timeout after ${budget.limitSecs}s`;
-			result.failureClass = "model/task";
 			result.ms = Date.now() - start;
 			ledger.close();
-			return done(result);
+			return done(ledger.settle(null));
 		}
 		const { command, args: argv } = piCommand(launch.args);
 		const proc = startWorkerProcess({
@@ -275,8 +272,7 @@ async function runWorker(
 	let attempt = await runAttempt(1, budget);
 	for (const delayMs of LIMITS.infraRetryDelaysMs) {
 		const spent = costOf(attempt.usage);
-		if (budget.hardCostCapUsd !== null && spent >= budget.hardCostCapUsd) break;
-		if (!infraRetryable(attempt) || Date.now() + delayMs >= budget.toolDeadline) break;
+		if (!infraRetryable(attempt, budget.hardCostCapUsd) || Date.now() + delayMs >= budget.toolDeadline) break;
 		if (!(await sleepUnlessAborted(delayMs, signal))) break;
 		const next = await runAttempt((attempt.provenance?.length ?? 0) + 1, remainingBudget(budget, spent));
 		attempt = mergeAttempts(attempt, next);
