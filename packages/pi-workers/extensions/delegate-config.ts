@@ -140,7 +140,10 @@ export function resolveRun(
 	set: ModelSet,
 	sessionModel?: string,
 	sessionThinking?: string,
+	registry?: unknown,
 ): ResolvedRun {
+	const canonical = (model?: string) => (model && model !== sessionModel ? canonicalModel(model, registry) : model);
+	const selectedModel = canonical(run.model);
 	const scout = role === "scout";
 	const poolName = scout ? "scout" : "worker";
 	const pool = set[poolName];
@@ -152,18 +155,23 @@ export function resolveRun(
 			);
 		return thinking;
 	};
-	const configuredEntries = [...set.scout.models, ...set.worker.models];
 	const selected = run.model
 		? {
-				model: run.model,
+				model: selectedModel,
 				thinking:
 					pool.models.find((entry) => entry.model === run.model)?.thinking ??
-					configuredEntries.find((entry) => entry.model === run.model)?.thinking ??
+					pool.models.find((entry) => {
+						const resolved = isModelRefRegistry(registry) ? resolveModelRef(entry.model, registry) : undefined;
+						return (
+							entry.model === selectedModel ||
+							(resolved?.status === "resolved" && resolved.model === selectedModel)
+						);
+					})?.thinking ??
 					unlisted(),
 			}
 		: (pool.models[0] ?? { model: sessionModel, thinking: unlisted() });
 	const requested = run.thinking ?? selected.thinking;
-	return { model: selected.model, thinking: scout ? (requested === "off" ? "off" : "low") : requested };
+	return { model: canonical(selected.model), thinking: scout ? (requested === "off" ? "off" : "low") : requested };
 }
 
 export interface ResolveRunsOptions {
@@ -174,13 +182,7 @@ export interface ResolveRunsOptions {
 
 export function resolveRuns(role: string, specs: RunSpec[], set: ModelSet, options: ResolveRunsOptions = {}) {
 	const { sessionModel, sessionThinking, registry } = options;
-	return specs.map((spec): ResolvedRun => {
-		const run = resolveRun(role, spec, set, sessionModel, sessionThinking);
-		return {
-			...run,
-			model: run.model && run.model !== sessionModel ? canonicalModel(run.model, registry) : run.model,
-		};
-	});
+	return specs.map((spec): ResolvedRun => resolveRun(role, spec, set, sessionModel, sessionThinking, registry));
 }
 
 export function configuredModels(set: ModelSet): string[] {

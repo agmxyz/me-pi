@@ -97,3 +97,33 @@ test("a provider retry after the cost cap is spent records a stop and is not ret
 		r.provenance[0].stopFacts.some((fact) => fact.owner === "delegate-parent" && fact.resource === "tool-cost"),
 	);
 });
+
+test("an infra retry stops at the aggregate spent-cost cap", async (t) => {
+	const cappedMarker = scratch("aggregate-spent-cap-marker");
+	const cappedSetup = setup(t, {
+		env: { FAKE_PI_MODE: "rate-limit-model", FAKE_PI_FAIL_MODEL: OPUS, FAKE_PI_MARKER: cappedMarker },
+		limits: { costCapUsd: 0.004, wrapUpShare: 1, infraRetryDelaysMs: [1, 1] },
+	});
+	const capped = await run(cappedSetup.tool, { role: "scout", task: "look", runs: [{ model: OPUS }] });
+	const belowMarker = scratch("aggregate-spent-below-cap-marker");
+	const belowSetup = setup(t, {
+		env: { FAKE_PI_MODE: "rate-limit-model", FAKE_PI_FAIL_MODEL: OPUS, FAKE_PI_MARKER: belowMarker },
+		limits: { costCapUsd: 0.004001, wrapUpShare: 1, infraRetryDelaysMs: [1, 1] },
+	});
+	const below = await run(belowSetup.tool, { role: "scout", task: "look", runs: [{ model: OPUS }] });
+	const launches = (marker) => readFileSync(marker, "utf8").trim().split("\n").length;
+	assert.equal(launches(cappedMarker), 2, "spend equal to the cap starts no third attempt");
+	assert.equal(capped.details.round1[0].provenance.length, 2);
+	assert.equal(capped.details.round1[0].usage.cost.total, 0.004);
+	assert.equal(capped.details.round1[0].infraRetries.length, 1);
+	assert.ok(
+		capped.details.round1[0].provenance
+			.at(-1)
+			.stopFacts.some((fact) => fact.cause === "hard-cost-limit" && fact.resource === "hard-cost"),
+		"the exhausted aggregate cap is recorded",
+	);
+	assert.equal(launches(belowMarker), 3, "spend just below the cap leaves one retry eligible");
+	assert.equal(below.details.round1[0].provenance.length, 3);
+	assert.equal(below.details.round1[0].usage.cost.total, 0.006);
+	assert.equal(below.details.round1[0].infraRetries.length, 2);
+});

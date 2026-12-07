@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { isModelRefRegistry, type ModelSet, resolveModelRef } from "./delegate-config.ts";
-import { type Persona, shortModel as short } from "./delegate-render.ts";
+import { shortModel as short } from "./delegate-render.ts";
 
 export interface CallRecord {
 	at: number;
@@ -18,7 +18,6 @@ export interface ActiveWorker {
 	startedAt: number;
 	active: boolean;
 	lastTool?: string;
-	persona: Persona;
 }
 
 export interface ActiveCall {

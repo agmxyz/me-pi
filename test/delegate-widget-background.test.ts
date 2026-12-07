@@ -98,9 +98,7 @@ test(
 	},
 );
 
-test("each worker keeps one persona across progress, widget rerenders, and the rebuttal round", async (t) => {
-	const draws = [0, 0.99];
-	t.mock.method(Math, "random", () => draws.shift() ?? 0.5);
+test("each worker keeps ● while running across progress, widget rerenders, and the rebuttal round", async (t) => {
 	const { tool } = setup(t, {
 		config: modelSet([HAIKU, OPUS]),
 		env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" },
@@ -115,13 +113,13 @@ test("each worker keeps one persona across progress, widget rerenders, and the r
 		ui.ctx,
 	);
 	assert.equal(result.isError, false);
-	const light = { emoji: "🧑🏻‍🌾", phrase: "doing honest work" };
-	const dark = { emoji: "🧑🏿‍🌾", phrase: "doing honest work" };
-	for (const update of updates)
-		assert.deepEqual(
-			update.details.view.runs.map((r) => r.persona),
-			[light, dark],
+	for (const update of updates) {
+		assert.ok(
+			update.details.view.runs.every((r) => !("persona" in r)),
+			"no worker records a persona",
 		);
+		assert.doesNotMatch(update.content[0].text, /doing honest work|elf-eyes|\u200d/u);
+	}
 	assert.ok(
 		updates.some((u) => u.details.view.stage === "Rebuttal"),
 		"the rebuttal round reported progress",
@@ -132,28 +130,29 @@ test("each worker keeps one persona across progress, widget rerenders, and the r
 		"the widget showed the rebuttal round",
 	);
 	for (const line of rows) {
-		if (line.includes("claude-haiku-5-5")) assert.ok(line.startsWith("🧑🏻‍🌾 claude-haiku-5-5"), line);
-		else assert.ok(line.startsWith("🧑🏿‍🌾 claude-opus-5-5"), line);
+		assert.ok(line.startsWith("● "), line);
+		if (line.includes("claude-haiku-5-5")) assert.ok(line.startsWith("● claude-haiku-5-5"), line);
+		else assert.ok(line.startsWith("● claude-opus-5-5"), line);
 	}
 	assert.deepEqual(
-		result.details.view.runs.map((r) => r.persona),
-		[undefined, undefined],
-		"completed runs show ✓/✗",
+		result.details.view.runs.filter((r) => "persona" in r),
+		[],
+		"completed runs carry no persona",
 	);
 });
 
-test("a scout worker is an elf in progress and the widget", async (t) => {
-	t.mock.method(Math, "random", () => 0.5);
+test("a scout worker shows the same ● glyph in progress and the widget", async (t) => {
 	const { tool } = setup(t, { env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" } });
 	const ui = tuiCtx();
 	const updates = [];
 	const result = await run(tool, { role: "scout", task: "look" }, undefined, (u) => updates.push(u), ui.ctx);
 	assert.equal(result.isError, false);
 	const live = updates.find((u) => !u.details.view.runs[0].done);
-	assert.match(live.content[0].text, /^🧝🏽 \S+ @\w+ turn \d+ .*· what do your elf-eyes see\?$/mu);
-	const rows = ui.snapshots.flat().filter((line) => line.startsWith("🧝"));
+	assert.match(live.content[0].text, /^● \S+ @\w+ turn \d+ .+$/mu);
+	assert.doesNotMatch(live.content[0].text, /elf-eyes|doing honest work|\u200d/u);
+	const rows = ui.snapshots.flat().filter((line) => line.includes("@") && line.startsWith("● "));
 	assert.ok(rows.length, "the widget showed the scout");
-	for (const line of rows) assert.match(line, /^🧝🏽 [^\s/]+ @\w+ .*· what do your elf-eyes see\?$/u);
+	for (const line of rows) assert.match(line, /^● [^\s/]+ @\w+ .*$/u);
 });
 
 test("the elapsed timer stops between rebuttal rounds and restarts for active rows", async (t) => {
@@ -447,6 +446,43 @@ test("at most 4 workers run at once across foreground and background calls", asy
 	await commands.delegate.handler("cancel bg1", cmd);
 	await commands.delegate.handler("cancel bg2", cmd);
 	await waitFor(() => messages.length === 2, "both cancelled reports");
+});
+
+test("concurrency counts active workers rather than a call's model entries", async (t) => {
+	const { tool, commands, messages } = setup(t, {
+		env: {
+			FAKE_PI_MODE: "rate-limit-delayed",
+			FAKE_PI_FAIL_MODEL: OPUS,
+			FAKE_PI_RETRY_DELAY: "60000",
+		},
+	});
+	const { ctx } = bgCtx();
+	await run(
+		tool,
+		{
+			role: "general",
+			task: "one active worker",
+			runs: [{ model: OPUS }, { model: HAIKU }, { model: LUNA }],
+			background: true,
+		},
+		undefined,
+		undefined,
+		ctx,
+	);
+	const status = commandCtx();
+	await waitFor(() => {
+		void commands.delegate.handler("status", status.ctx);
+		return status.notes.at(-1)?.[0].match(/^ {4}Worker \d+:/gm)?.length === 1;
+	}, "two round-one workers to finish");
+	const second = await run(tool, {
+		role: "general",
+		task: "three available slots",
+		runs: [{ model: LUNA }, { model: LUNA }, { model: LUNA }],
+	});
+	assert.equal(second.isError, false, text(second));
+	const { ctx: cmd } = commandCtx();
+	await commands.delegate.handler("cancel bg1", cmd);
+	await waitFor(() => messages.length === 1, "the cancelled job's report");
 });
 
 test("background: a job stopped by session shutdown delivers nothing; background must be a boolean", async (t) => {

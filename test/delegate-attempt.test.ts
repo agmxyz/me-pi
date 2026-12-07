@@ -148,6 +148,39 @@ test("ledger: auto_retry_start correlates with the requested model's provider er
 	assert.equal(malformed.provenance.complete, false);
 });
 
+test("ledger: infra retry eligibility includes the spent-cost cap", () => {
+	const { result } = ledgerFor(pi.providerRetry(MODEL, "429 rate_limit_error: too many requests"), { exit: 1 });
+	assert.equal(infraRetryable(result, 0.002), false, "spend equal to the cap is ineligible");
+	assert.equal(infraRetryable(result, 0.002001), true, "spend below the cap remains eligible");
+	assert.equal(infraRetryable(result, null), true, "a disabled cost cap does not limit eligibility");
+});
+
+test("ledger: auto_retry_start matches a provider id containing slashes", () => {
+	const failure = pi.reply("gateway/v1/model", "", {
+		stopReason: "error",
+		errorMessage: "429 rate_limit_error: too many requests",
+	});
+	failure.message.provider = "gateway/v1";
+	failure.message.model = "model";
+	const { result, provenance } = ledgerFor([failure, { type: "auto_retry_start", attempt: 1, maxAttempts: 3 }], {
+		model: "gateway/v1/model",
+		exit: 1,
+	});
+	assert.deepEqual(provenance.providerRetry, {
+		owner: "pi-runtime",
+		jobId: "job-1",
+		attempt: 1,
+		provider: "gateway/v1",
+		model: "model",
+		api: "fake-api",
+		sourceEvent: "auto_retry_start",
+		retry: 1,
+	});
+	assert.equal(provenance.complete, true);
+	assert.equal(result.failureClass, "infra");
+	assert.equal(infraRetryable(result), true);
+});
+
 test("ledger: reaching the hard cost cap on a continuing reply stops synchronously", () => {
 	const budget = { ...BUDGET, limitCostUsd: 1, hardCostCapUsd: 1, toolCostCapUsd: 0.8 };
 	const { result, provenance, kills } = ledgerFor([reply("working", { cost: 1.5, stopReason: "toolUse" })], {

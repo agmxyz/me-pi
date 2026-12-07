@@ -6,8 +6,9 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 
 initTheme(undefined, false);
 
-const { activityWidget, pickPersona, progressLines, renderCall, renderHandback, renderResult, SKIN_TONES } =
-	await import("../packages/pi-workers/extensions/delegate-render.ts");
+const { activityWidget, progressLines, renderCall, renderHandback, renderResult } = await import(
+	"../packages/pi-workers/extensions/delegate-render.ts"
+);
 
 const theme = { fg: (_color, text) => `\x1b[31m${text}\x1b[39m`, bold: (text) => `\x1b[1m${text}\x1b[22m` };
 const bgAnsi = { toolPendingBg: "\x1b[44m", toolSuccessBg: "\x1b[42m", toolErrorBg: "\x1b[41m" };
@@ -34,47 +35,80 @@ const run = (over = {}) => ({
 	...over,
 });
 const long = "x".repeat(300);
-const seq =
-	(...values) =>
-	() =>
-		values.shift();
 const FARMER = { emoji: "🧑🏽‍🌾", phrase: "doing honest work" };
 const ELF = { emoji: "🧝🏻", phrase: "what do your elf-eyes see?" };
 
-test("scouts are elves; every other worker is a farmer doing honest work; every skin tone is reachable", () => {
-	assert.deepEqual(
-		SKIN_TONES.map((_, i) => pickPersona("scout", seq(i / 5)).emoji),
-		["🧝🏻", "🧝🏼", "🧝🏽", "🧝🏾", "🧝🏿"],
-	);
-	assert.equal(pickPersona("scout", seq(0)).phrase, "what do your elf-eyes see?");
-	for (const next of [0, 0.5, 0.99]) {
-		assert.deepEqual(
-			SKIN_TONES.map((_, i) => pickPersona("general", seq(i / 5, next)).emoji),
-			["🧑🏻‍🌾", "🧑🏼‍🌾", "🧑🏽‍🌾", "🧑🏾‍🌾", "🧑🏿‍🌾"],
-		);
-	}
-	assert.deepEqual(pickPersona("general", seq(0.99, 0)), { emoji: "🧑🏿‍🌾", phrase: "doing honest work" });
-	assert.deepEqual(pickPersona("general", seq(0, 0.5)), { emoji: "🧑🏻‍🌾", phrase: "doing honest work" });
-	for (let i = 0; i < 50; i++) {
-		assert.match(pickPersona("general").emoji, /^🧑[🏻🏼🏽🏾🏿]\u200d🌾$/u);
-	}
+test("worker rows use one-cell status glyphs and no flavor copy", () => {
+	const view = {
+		stage: "Workers",
+		web: false,
+		runs: [run({ done: false, lastTool: "read a.ts" }), run({}), run({ failure: "exit 1" })],
+	};
+	assert.deepEqual(progressLines(view), [
+		"Workers",
+		"● claude-haiku-5-5 @low turn 2 $0.0017 read a.ts",
+		"✓ claude-haiku-5-5 @low turn 2 $0.0017",
+		"✗ claude-haiku-5-5 @low turn 2 $0.0017",
+	]);
+	assert.doesNotMatch(progressLines(view).join("\n"), /doing honest work|elf-eyes/u);
 });
 
-test("a live run with no persona shows the farmer without a skin tone", () => {
+test("an active run shows ● with its last tool, whatever the role", () => {
 	const view = { stage: "Workers", web: false, runs: [run({ done: false, lastTool: "read" })] };
 	assert.deepEqual(
 		draw(renderResult({ content: [], details: { view } }, { expanded: false, isPartial: true }, theme), 200),
-		["Workers", "🧑‍🌾 claude-haiku-5-5 @low turn 2 $0.0017 read"],
+		["Workers", "● claude-haiku-5-5 @low turn 2 $0.0017 read"],
 	);
 });
 
-test("no chef emoji remains in the worker extensions", async () => {
+test("a session entry saved with a persona renders safely and drops the old flavor copy", () => {
+	const legacy = (over, persona) => ({ ...run(over), persona });
+	const done = {
+		stage: "Done",
+		web: false,
+		runs: [legacy({}, FARMER), legacy({ failure: "exit 1" }, ELF)],
+	};
+	const result = renderResult({ content: [], details: { view: done } }, { expanded: false, isPartial: false }, theme);
+	assert.deepEqual(draw(result, 200), [
+		"✓ claude-haiku-5-5 @low $0.0017 6s First line of the answer.",
+		"✗ claude-haiku-5-5 @low $0.0017 6s exit 1",
+	]);
+	const progress = {
+		stage: "Workers",
+		web: false,
+		runs: [legacy({ done: false, lastTool: "read" }, ELF), legacy({ done: false, lastTool: "grep" }, FARMER)],
+	};
+	const partial = renderResult(
+		{ content: [], details: { view: progress } },
+		{ expanded: false, isPartial: true },
+		theme,
+	);
+	assert.deepEqual(draw(partial, 200), [
+		"Workers",
+		"● claude-haiku-5-5 @low turn 2 $0.0017 read",
+		"● claude-haiku-5-5 @low turn 2 $0.0017 grep",
+	]);
+	for (const component of [result, partial]) {
+		const text = draw(component, 200).join("\n");
+		assert.doesNotMatch(text, /\u200d|[🏻🏼🏽🏾🏿]|doing honest work|elf-eyes/u);
+		for (let width = 1; width <= 20; width++) assertFits(component, width);
+	}
+	const expanded = renderResult({ content: [], details: { view: done } }, { expanded: true, isPartial: false }, theme);
+	assert.doesNotMatch(draw(expanded, 200).join("\n"), /doing honest work|elf-eyes/u);
+});
+
+test("no chef, farmer, or elf emoji and no flavor copy remain in the worker extensions", async () => {
 	const { readdir, readFile } = await import("node:fs/promises");
 	const dir = new URL("../packages/pi-workers/extensions/", import.meta.url);
 	for (const name of await readdir(dir)) {
 		const source = await readFile(new URL(name, dir), "utf8");
-		assert.doesNotMatch(source, /\u{1F373}|\\u\{1F373\}|time to cook/iu, name);
+		assert.doesNotMatch(source, /\u{1F373}|\\u\{1F373\}|time to cook|doing honest work|elf-eyes/iu, name);
 	}
+	const render = await readFile(new URL("delegate-render.ts", dir), "utf8");
+	assert.doesNotMatch(
+		render,
+		/\u{1F33E}|\\u\{1F33E\}|\u{1F9DD}|\\u\{1F9DD\}|\u200d|\\u200d|[\u{1F3FB}-\u{1F3FF}]|pickPersona|SKIN_TONES|DEFAULT_PERSONA/u,
+	);
 });
 
 test("the activity widget is compact, bounded, themed, sanitized, and Unicode-width-safe", () => {
@@ -95,19 +129,19 @@ test("the activity widget is compact, bounded, themed, sanitized, and Unicode-wi
 		startedAt,
 		lastTool: index === 0 ? "read" : "grep",
 		stage: index === 0 ? "Rebuttal" : "Workers",
-		persona: index === 0 ? ELF : FARMER,
 	}));
 	const component = activityWidget(() => rows, widgetTheme);
 	const lines = draw(component, 200);
 	assert.equal(lines.length, 5, "at most four workers and an overflow count, no heading");
-	assert.match(lines[0], /^🧝🏻 bg1#1 claude-haiku-5-5 R2 @low 2s · read · what do your elf-eyes see\?$/);
-	assert.ok(lines[3].startsWith("🧑🏽‍🌾 bg1#4 claude-haiku-5-5 "), "every background worker keeps its job id");
+	assert.match(lines[0], /^● bg1#1 claude-haiku-5-5 R2 @low 2s · read$/);
+	assert.ok(lines[3].startsWith("● bg1#4 claude-haiku-5-5 "), "every background worker keeps its job id");
 	const withoutElapsed = (line) => line.replace(/@low \d+s/, "@low <elapsed>");
 	assert.deepEqual(
 		draw(component, 200).map(withoutElapsed),
 		lines.map(withoutElapsed),
-		"a rerender keeps each worker's persona",
+		"a rerender keeps each worker's row",
 	);
+	assert.doesNotMatch(lines.join("\n"), /doing honest work|elf-eyes/u);
 	assert.equal(lines[4], "… 2 more workers");
 	assert.ok(colors.includes("warning") && colors.includes("accent"));
 	assert.ok(colors.includes("dim") && colors.includes("toolTitle"));
@@ -140,14 +174,15 @@ test("a foreground row shows only the model, without a call id, role, or provide
 				thinking: "low",
 				startedAt: Date.now(),
 				stage: "Workers",
-				persona: { emoji: "🧑🏾‍🌾", phrase: "doing honest work" },
 			},
 		],
 		theme,
 	);
 	const [row] = draw(component, 90);
+	assert.match(row, /^● gpt-6-luna @low/u);
 	assert.match(row, /gpt-6-luna @low/);
 	assert.doesNotMatch(row, /\/|\bfg\d|general|call_|fc_/, "no provider, call id, or role");
+	assert.doesNotMatch(row, /doing honest work|elf-eyes/u);
 	assertFits(component, 90);
 });
 
@@ -220,16 +255,16 @@ test("progress shows the stage and one line per run; the plain text is what non-
 		stage: "Rebuttal",
 		web: true,
 		runs: [
-			run({ done: false, lastTool: "read src/a.ts", persona: FARMER }),
-			run({ done: false, model: "anthropic/claude-sonnet-5-5", thinking: "off", persona: ELF }),
-			run({ failure: "exit 1", persona: FARMER }),
-			run({ persona: FARMER }),
+			run({ done: false, lastTool: "read src/a.ts" }),
+			run({ done: false, model: "anthropic/claude-sonnet-5-5", thinking: "off" }),
+			run({ failure: "exit 1" }),
+			run({}),
 		],
 	};
 	assert.deepEqual(progressLines(view), [
 		"Rebuttal [web]",
-		"🧑🏽‍🌾 claude-haiku-5-5 @low turn 2 $0.0017 read src/a.ts · doing honest work",
-		"🧝🏻 claude-sonnet-5-5 @off turn 2 $0.0017 · what do your elf-eyes see?",
+		"● claude-haiku-5-5 @low turn 2 $0.0017 read src/a.ts",
+		"● claude-sonnet-5-5 @off turn 2 $0.0017",
 		"✗ claude-haiku-5-5 @low turn 2 $0.0017",
 		"✓ claude-haiku-5-5 @low turn 2 $0.0017",
 	]);
@@ -265,13 +300,13 @@ test("expanded partial progress shows bounded per-run activity while collapsed p
 	const collapsed = renderResult({ content: [], details: { view } }, { expanded: false, isPartial: true }, theme);
 	assert.deepEqual(draw(collapsed, 200), [
 		"Workers",
-		"🧑‍🌾 worker-a @high turn 1 $0.0017 read",
+		"● worker-a @high turn 1 $0.0017 read",
 		"✗ worker-b @low turn 2 $0.0017 web_search",
 	]);
 	const expanded = renderResult({ content: [], details: { view } }, { expanded: true, isPartial: true }, theme);
 	assert.deepEqual(draw(expanded, 200), [
 		"Workers",
-		"🧑‍🌾 worker-a @high turn 1 $0.0017 read",
+		"● worker-a @high turn 1 $0.0017 read",
 		"  grep",
 		"  read",
 		"✗ worker-b @low turn 2 $0.0017 web_search",
@@ -443,7 +478,7 @@ test("line breaks inside a single line are flattened; previews skip code fences"
 		{ expanded: false, isPartial: true },
 		theme,
 	);
-	assert.deepEqual(draw(progress, 200), ["Workers", "🧑‍🌾 claude-haiku-5-5 @low turn 2 $0.0017 grep a b"]);
+	assert.deepEqual(draw(progress, 200), ["Workers", "● claude-haiku-5-5 @low turn 2 $0.0017 grep a b"]);
 });
 
 test("no delegate row draws a line wider than the terminal at widths 1 to 20", () => {
@@ -453,9 +488,9 @@ test("no delegate row draws a line wider than the terminal at widths 1 to 20", (
 	});
 	const runs = [
 		run({ web: true, output: `# ${long}\n\n- ${long}\n\n\`\`\`\n${long}\n\`\`\`` }),
-		run({ failure: long, persona: FARMER }),
+		run({ failure: long }),
 		run({ round2Failure: long, outDir: `/tmp/${long}`, files: ["a.md (3 B)"] }),
-		run({ done: false, persona: ELF, lastTool: long, activity: [long, "read"] }),
+		run({ done: false, lastTool: long, activity: [long, "read"] }),
 	];
 	const progress = { details: { view: { stage: "Rebuttal", web: true, runs } } };
 	const plainText = { content: [{ type: "text", text: `${long}\n${"line\n".repeat(9)}` }] };
@@ -507,7 +542,6 @@ test("no delegate row draws a line wider than the terminal at widths 1 to 20", (
 					startedAt: Date.now(),
 					lastTool: long,
 					stage: "Rebuttal",
-					persona: FARMER,
 				},
 			],
 			theme,
