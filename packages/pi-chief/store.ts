@@ -135,6 +135,13 @@ export const namesTasks = (ids: string[]) => `${ids.length === 1 ? "task" : "tas
 export const needsCommit = (task: Task) =>
 	`task ${task.id} has landing ${task.landing}, and accept needs ${task.landing === "branch" ? `branch ${task.branch} ahead of its base` : `a new commit on branch ${task.branch}`}`;
 
+export function requirePlainNoneUnchanged(task: Task, found: Checkout): void {
+	if (!isPlainTask(task) || task.landing !== "none" || found.tree === task.launchTree) return;
+	throw new Refusal(
+		`accepting task ${task.id} needs the plain directory contents to be unchanged since launch, but they were modified; nothing was touched`,
+	);
+}
+
 const notAccepted = (task: Task) =>
 	`task ${task.id} has landing pr, which accept does not end, so the task stays ${label(task)}`;
 
@@ -314,6 +321,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 					checkout: e.checkout,
 					branch: as.branch,
 					base: as.commit,
+					launchTree: as.tree,
 				});
 			}
 			if (e.type === "round" && e.message !== undefined) {
@@ -541,6 +549,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 				throw new Refusal(
 					`task ${task.id} is recorded on branch ${task.branch}: an accept on branch ${found.branch} is not allowed`,
 				);
+			requirePlainNoneUnchanged(task, found);
 			if (!isPlainTask(task) && found.tree !== "")
 				throw new Refusal(
 					`accepting task ${task.id} needs a clean tree, and ${task.checkout} has changes; nothing was touched`,

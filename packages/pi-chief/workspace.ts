@@ -1,8 +1,20 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type Looked, PLAIN_BRANCH, PLAIN_COMMIT, type Places, Refusal } from "./types.ts";
+
+function prospectivePath(path: string): string {
+	let current = resolve(path);
+	const rest: string[] = [];
+	while (!lstatSync(current, { throwIfNoEntry: false })) {
+		const parent = dirname(current);
+		if (parent === current) return current;
+		rest.unshift(basename(current));
+		current = parent;
+	}
+	return join(realpathSync.native(current), ...rest);
+}
 
 export function plainStateDir(repo: string): string {
 	const root =
@@ -11,7 +23,13 @@ export function plainStateDir(repo: string): string {
 		basename(repo)
 			.replace(/[^a-z0-9]+/gi, "-")
 			.replace(/^-+|-+$/g, "") || "plain";
-	return join(root, `${slug}-${createHash("sha256").update(repo).digest("hex").slice(0, 12)}`);
+	const dir = prospectivePath(join(root, `${slug}-${createHash("sha256").update(repo).digest("hex").slice(0, 12)}`));
+	const contained = relative(repo, dir);
+	if (contained === "" || (!isAbsolute(contained) && contained !== ".." && !contained.startsWith(`..${sep}`)))
+		throw new Refusal(
+			`plain workspace state directory ${dir} is inside plain directory ${repo}; set CHIEF_STATE_DIR outside the plain directory`,
+		);
+	return dir;
 }
 
 export function plainPlaces(cwd: string): Places {
@@ -55,18 +73,19 @@ function hashDirectory(root: string, current: string, seen: ReturnType<typeof cr
 }
 
 export function lookPlain(checkout: string): Looked {
-	const directory = statSync(checkout, { throwIfNoEntry: false });
-	if (!directory) return "the directory is gone";
-	if (!directory.isDirectory()) return `${checkout} is not a directory`;
-	const root = realpathSync.native(checkout);
-	const seen = createHash("sha256");
+	let root = checkout;
 	try {
+		const directory = statSync(checkout, { throwIfNoEntry: false });
+		if (!directory) return "the directory is gone";
+		if (!directory.isDirectory()) return `${checkout} is not a directory`;
+		root = realpathSync.native(checkout);
+		const seen = createHash("sha256");
 		hashDirectory(root, root, seen);
+		return {
+			at: { branch: PLAIN_BRANCH, commit: PLAIN_COMMIT, tree: seen.digest("hex") },
+			changes: [],
+		};
 	} catch (error) {
 		return `plain directory ${root} could not be read: ${(error as Error).message}`;
 	}
-	return {
-		at: { branch: PLAIN_BRANCH, commit: PLAIN_COMMIT, tree: seen.digest("hex") },
-		changes: [],
-	};
 }

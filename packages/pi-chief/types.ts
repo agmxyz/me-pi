@@ -322,6 +322,7 @@ export interface Task {
 	workspace?: WorkspaceKind;
 	branch?: string;
 	base?: string;
+	launchTree?: string;
 	worktree?: "made" | "removed";
 	autoCleanup?: "started" | "done";
 	left?: Checkout;

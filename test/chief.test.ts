@@ -809,6 +809,10 @@ test("plain places live outside the directory and plain looks hash files and sym
 	assert.notEqual(typeof changedLink === "string" ? changedLink : changedLink.at.tree, before.at.tree);
 	assert.throws(() => plainPlaces(join(f.repo, "missing")), /not an existing directory/);
 	assert.throws(() => plainPlaces(f.brief), /not a directory/);
+	symlinkSync("loop", join(f.repo, "loop"));
+	const unreadable = lookPlain(join(f.repo, "loop"));
+	assert.equal(typeof unreadable, "string");
+	assert.match(unreadable, /^plain directory .* could not be read: /);
 });
 
 test("plain state dirs honor CHIEF_STATE_DIR and otherwise use the XDG or default state root", () => {
@@ -835,6 +839,49 @@ test("plain state dirs honor CHIEF_STATE_DIR and otherwise use the XDG or defaul
 		assert.equal(plainStateDir(repo), join(xdg, "pi-chief", `repo-${suffix}`));
 		delete process.env.XDG_STATE_HOME;
 		assert.equal(plainStateDir(repo), join(ROOT, ".local", "state", "pi-chief", `repo-${suffix}`));
+	} finally {
+		restore();
+	}
+});
+
+test("plain state dirs refuse explicit and default locations inside the workspace without creating state", () => {
+	const names = ["CHIEF_STATE_DIR", "XDG_STATE_HOME", "HOME"];
+	const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+	const restore = () => {
+		for (const name of names) {
+			const value = before[name];
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	};
+	try {
+		const explicit = fixture({ plain: true });
+		const inside = join(explicit.repo, "chief-state");
+		process.env.CHIEF_STATE_DIR = inside;
+		assert.throws(() => plainStateDir(realpathSync(explicit.repo)), /inside plain directory/);
+		const refused = explicit.raw("--session", "s", "claim");
+		assert.equal(refused.code, 1);
+		assert.match(refused.out, /inside plain directory/);
+		assert.equal(existsSync(inside), false);
+		assert.equal(existsSync(explicit.state), false);
+
+		const linked = fixture({ plain: true });
+		const alias = join(linked.repo, "..", "state-alias");
+		const target = join(linked.repo, "state-through-alias");
+		symlinkSync(linked.repo, alias);
+		process.env.CHIEF_STATE_DIR = alias;
+		assert.throws(() => plainStateDir(realpathSync(linked.repo)), /inside plain directory/);
+		assert.equal(existsSync(target), false);
+
+		const home = fixture({ plain: true });
+		delete process.env.CHIEF_STATE_DIR;
+		delete process.env.XDG_STATE_HOME;
+		process.env.HOME = home.repo;
+		assert.throws(() => plainStateDir(realpathSync(home.repo)), /inside plain directory/);
+		const defaulted = home.raw("state");
+		assert.equal(defaulted.code, 1);
+		assert.match(defaulted.out, /inside plain directory/);
+		assert.equal(existsSync(join(home.repo, ".local")), false);
 	} finally {
 		restore();
 	}
@@ -878,6 +925,62 @@ test("a Git branch named (plain) retains clean-tree, new-commit, and accept-outp
 	accepted.checkout({ branch: PLAIN_BRANCH, commit: "c1" });
 	await accepted.runWrapper();
 	assert.deepEqual(accepted.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c1" });
+});
+
+test("plain none acceptance refuses content written by the run", async () => {
+	const f = fixture({ plain: true });
+	f.add("t");
+	f.script({ sh: "printf 'not read only\\n' > forbidden.txt" });
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	await f.runWrapper();
+	const accepted = f.run("accept", "t");
+	assert.equal(accepted.code, 1);
+	assert.match(accepted.out, /plain directory contents to be unchanged since launch, but they were modified/);
+	assert.match(f.run("status").out, /^t: REPORTED/);
+	assert.equal(readFileSync(join(f.repo, "forbidden.txt"), "utf8"), "not read only\n");
+	assert.equal(
+		f.events().some((event) => event.type === "accept"),
+		false,
+	);
+	f.seed({ type: "accept", task: "t", found: { branch: PLAIN_BRANCH, commit: PLAIN_COMMIT, tree: "forged" } });
+	const replayed = f.run("status");
+	assert.equal(replayed.code, 2);
+	assert.match(replayed.out, /plain directory contents to be unchanged since launch/);
+});
+
+test("plain in-place timeout keeps partial writes and accepts them when the run finishes", async () => {
+	const f = fixture({ plain: true });
+	assert.equal(f.run("add", "t", "--landing", "in-place", "--brief", f.brief, "--deadline", "1").code, 0);
+	f.script({ sh: "printf 'partial\\n' > partial.txt", waitFor: "go" });
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	const wrapping = f.runWrapper();
+	await waitUntil("plain timeout run to write", () => existsSync(join(f.repo, "partial.txt")), Boolean);
+	f.wait(2);
+	assert.equal(
+		f.run("status").out,
+		"t: RUNNING, OVERDUE (landing in-place, run 1)\n  run 1 is past its deadline of 1 minutes; nothing was stopped",
+	);
+	assert.deepEqual(f.signals, []);
+	writeFileSync(join(f.fake, "go"), "go\n");
+	await wrapping;
+	assert.equal(f.run("status").out, "t: REPORTED (landing in-place, run 1)");
+	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED" });
+});
+
+test("plain in-place recovers a lost launch through reconcile and a new round", async () => {
+	const f = fixture({ plain: true });
+	assert.equal(f.run("add", "t", "--landing", "in-place", "--brief", f.brief).code, 0);
+	f.script({});
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	f.procs.delete(4242);
+	assert.deepEqual(f.run("reconcile"), { code: 0, out: "task t: run 1 never started" });
+	assert.match(f.run("status").out, /^t: FAILED\(launch\)/);
+	assert.equal(f.wrappers.shift()?.run, 1);
+	f.script({ sh: "printf 'recovered\\n' > recovered.txt" });
+	assert.equal(f.run("round", "t").code, 0);
+	await f.runWrapper();
+	assert.equal(readFileSync(join(f.repo, "recovered.txt"), "utf8"), "recovered\n");
+	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED" });
 });
 
 test("plain directories support the lifecycle, refuse Git-only commands, and detect external edits", async () => {
@@ -935,20 +1038,26 @@ test("plain directories support the lifecycle, refuse Git-only commands, and det
 	await f.runWrapper();
 	assert.deepEqual(f.run("accept", "continue"), { code: 0, out: "task continue: ACCEPTED" });
 
-	f.add("cancel-me");
-	f.script({ waitFor: "go" });
+	assert.equal(f.run("add", "cancel-me", "--landing", "in-place", "--brief", f.brief).code, 0);
+	f.script({ sh: "printf 'partial cancel\\n' > cancelled.txt", waitFor: "go" });
 	assert.equal(f.run("launch", "cancel-me", "--model", "m").code, 0);
 	f.onKill((pid) => {
 		for (const [id, process] of f.procs)
 			if (id === Math.abs(pid) || process.pgid === Math.abs(pid)) f.procs.delete(id);
 	});
 	const wrapping = f.runWrapper();
-	await waitUntil("plain run to start", () => existsSync(join(f.fake, "call.json")), Boolean);
+	await waitUntil("plain run to partially write", () => existsSync(join(f.repo, "cancelled.txt")), Boolean);
 	assert.deepEqual(f.run("cancel", "cancel-me"), { code: 0, out: "task cancel-me: FAILED(cancelled)" });
 	writeFileSync(join(f.fake, "go"), "go\n");
 	await wrapping;
 	assert.match(f.run("status").out, /^cancel-me: FAILED\(cancelled\)/);
 	assert.deepEqual(f.run("reconcile"), { code: 0, out: "nothing to reconcile" });
+	f.script({ sh: "printf 'after cancel\\n' > recovered-cancel.txt" });
+	assert.equal(f.run("round", "cancel-me").code, 0);
+	await f.runWrapper();
+	assert.equal(readFileSync(join(f.repo, "cancelled.txt"), "utf8"), "partial cancel\n");
+	assert.equal(readFileSync(join(f.repo, "recovered-cancel.txt"), "utf8"), "after cancel\n");
+	assert.deepEqual(f.run("accept", "cancel-me"), { code: 0, out: "task cancel-me: ACCEPTED" });
 	assert.equal(existsSync(join(f.repo, ".chief")), false);
 });
 
