@@ -101,12 +101,14 @@ test("workerLaunch builds a scout's read-only args and protocol env", () => {
 		ME_PI_RUN: "1",
 		ME_PI_OUTPUT_DIR: "",
 		ME_PI_SKILLS: '["pr"]',
+		ME_PI_MCP: "",
 		ME_PI_DELEGATE_JOB_ID: "job-1",
 		ME_PI_DELEGATE_ATTEMPT: "2",
 		ME_PI_BUDGET: JSON.stringify(BUDGET),
 	});
 	const read = readWorkerEnv(env);
 	assert.deepEqual(read.skills, ["pr"]);
+	assert.deepEqual(read.mcp, undefined);
 	assert.deepEqual(read.budget, BUDGET);
 	assert.deepEqual(read.identity, { jobId: "job-1", attempt: 2 });
 	const off = { ...BUDGET, cost: null };
@@ -115,6 +117,42 @@ test("workerLaunch builds a scout's read-only args and protocol env", () => {
 	assert.deepEqual(readWorkerEnv(offEnv).budget, off);
 	for (const raw of ['{"tools":60,"deadline":1}', '{"tools":60,"deadline":1,"cost":"4"}'])
 		assert.throws(() => readWorkerEnv({ ...offEnv, ME_PI_BUDGET: raw }), /invalid ME_PI_BUDGET/, raw);
+});
+
+test("workerLaunch enables only the profile's MCP tools and appends its prompt suffix", () => {
+	const attempt = { run: { thinking: "high" }, outDir: undefined, attemptIndex: 1, budget: BUDGET };
+	const all: Job = {
+		...ROLES.general,
+		role: "general",
+		web: false,
+		output: false,
+		jobId: "all-mcp",
+		mcp: true,
+		prompt: "Use only read-only operations.",
+	};
+	const enabled = workerLaunch(all, attempt, BASE);
+	assert.ok(!enabled.args.includes("--no-mcp"));
+	assert.equal(enabled.args[enabled.args.indexOf("--tools") + 1], LOCAL_TOOLS);
+	assert.ok(
+		enabled.args[enabled.args.indexOf("--append-system-prompt") + 1].endsWith("\nUse only read-only operations."),
+	);
+	assert.equal(readWorkerEnv(enabled.env).mcp, undefined);
+
+	const allowed = ["mcp__docs__search", "mcp__docs__fetch"];
+	const limited = workerLaunch({ ...all, mcp: allowed }, attempt, BASE);
+	assert.ok(!limited.args.includes("--no-mcp"));
+	const toolList = limited.args[limited.args.indexOf("--tools") + 1];
+	assert.equal(toolList, `${LOCAL_TOOLS},${allowed.join(",")}`);
+	assert.deepEqual(toolList.split(","), [...LOCAL_TOOLS.split(","), ...allowed]);
+	assert.ok(!toolList.split(",").includes("bash"));
+	assert.deepEqual(readWorkerEnv(limited.env).mcp, allowed);
+	const off = workerLaunch({ ...all, mcp: false }, attempt, BASE);
+	assert.ok(off.args.includes("--no-mcp"));
+	assert.equal(off.env.ME_PI_MCP, "");
+	const empty = workerLaunch({ ...all, mcp: [] }, attempt, BASE);
+	assert.ok(empty.args.includes("--no-mcp"));
+	assert.equal(empty.args[empty.args.indexOf("--tools") + 1], LOCAL_TOOLS);
+	assert.deepEqual(readWorkerEnv(empty.env).mcp, []);
 });
 
 test("workerLaunch keeps the coordinator's supervisor status variables from every worker", () => {

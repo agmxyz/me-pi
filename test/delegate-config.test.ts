@@ -182,7 +182,7 @@ test("an implementSkills key fails with a migration pointer before any worker st
 	writeFileSync(path, JSON.stringify({ ...base, implementSkils: ["tdd"] }));
 	assert.throws(
 		() => loadModelSet(path),
-		/unknown key\(s\) implementSkils \(allowed: version, scout, worker, readOnlySkills, costCapUsd\)/,
+		/unknown key\(s\) implementSkils \(allowed: version, scout, worker, readOnlySkills, costCapUsd, profiles\)/,
 	);
 });
 test("v3 model configs validate per-model thinking", (t) => {
@@ -262,8 +262,92 @@ test("costCapUsd takes a positive number or false; omitted keeps the default; an
 	}
 	assert.throws(
 		() => loadModelSet(write(JSON.stringify({ ...base, costCap: 5 }))),
-		/unknown key\(s\) costCap \(allowed: version, scout, worker, readOnlySkills, costCapUsd\)/,
+		/unknown key\(s\) costCap \(allowed: version, scout, worker, readOnlySkills, costCapUsd, profiles\)/,
 	);
+});
+
+test("profiles validate names, defaults, and MCP allowlists without changing profile-less v3 configs", () => {
+	const base = { version: 3, scout: { models: [] }, worker: { models: [] } };
+	const write = (value: unknown) => {
+		const path = scratch("profiles-delegate.json");
+		writeFileSync(path, JSON.stringify(value));
+		return path;
+	};
+	assert.deepEqual(loadModelSet(write(base)), base);
+	const profiles = {
+		scout: { thinking: "high", toolCalls: false },
+		general: { timeoutSecs: 12.5, costCapUsd: 2, web: true, output: false, mcp: true },
+		ops: {
+			thinking: "medium",
+			toolCalls: 8,
+			costCapUsd: false,
+			mcp: ["mcp__ops__read", "mcp__ops__status"],
+			prompt: "  Keep operational changes out of the checkout.  ",
+			answer: "  A short status table.  ",
+			skills: ["research"],
+		},
+	};
+	const loaded = loadModelSet(write({ ...base, profiles }));
+	assert.deepEqual(loaded.profiles?.scout, profiles.scout);
+	assert.deepEqual(loaded.profiles?.general, profiles.general);
+	assert.deepEqual(loaded.profiles?.ops, {
+		...profiles.ops,
+		prompt: "Keep operational changes out of the checkout.",
+		answer: "A short status table.",
+	});
+	assert.deepEqual(loadModelSet(write({ ...base, profiles: {} })).profiles, {});
+	assert.deepEqual(loadModelSet(write({ ...base, profiles: { reader: { mcp: [] } } })).profiles?.reader.mcp, []);
+
+	for (const name of ["implement", "Implement", "1ops", "ops_reader", ""])
+		assert.throws(
+			() => loadModelSet(write({ ...base, profiles: { [name]: {} } })),
+			/profile names must match .*cannot be "implement"/,
+			name,
+		);
+	for (const [profile, error] of [
+		[null, /expected an object/],
+		[[], /expected an object/],
+		[{ bash: true }, /unknown key\(s\) bash .*thinking, timeoutSecs/],
+		[{ thinking: "huge" }, /\.thinking must be one of off, minimal/],
+		[{ timeoutSecs: 0 }, /\.timeoutSecs must be a positive finite number/],
+		[{ timeoutSecs: null }, /\.timeoutSecs must be a positive finite number/],
+		[{ costCapUsd: 0 }, /\.costCapUsd must be a positive number/],
+		[{ toolCalls: 1.5 }, /\.toolCalls must be a positive integer/],
+		[{ toolCalls: 0 }, /\.toolCalls must be a positive integer/],
+		[{ web: 1 }, /\.web must be true or false/],
+		[{ output: null }, /\.output must be true or false/],
+		[{ mcp: "yes" }, /\.mcp must be a boolean or an array/],
+		[{ mcp: ["read"] }, /\.mcp must be a boolean or an array/],
+		[{ mcp: ["mcp__ops__*"] }, /\.mcp must be a boolean or an array of literal mcp__server__tool/],
+		[{ mcp: ["mcp__ops,bash"] }, /\.mcp must be a boolean or an array of literal mcp__server__tool/],
+		[{ mcp: ["mcp__ops__read,bash"] }, /\.mcp must be a boolean or an array of literal mcp__server__tool/],
+		[{ mcp: ["mcp__ops__read+write"] }, /\.mcp must be a boolean or an array of literal mcp__server__tool/],
+		[{ prompt: " " }, /\.prompt must be a non-empty string/],
+		[{ prompt: "x".repeat(2001) }, /\.prompt must be a non-empty string of at most 2000/],
+		[{ answer: "" }, /\.answer must be a non-empty string/],
+		[{ answer: "x".repeat(401) }, /\.answer must be a non-empty string of at most 400/],
+		[{ skills: "research" }, /\.skills must be an array of skill names/],
+		[{ skills: ["research", "research"] }, /\.skills lists a skill twice/],
+	] as const)
+		assert.throws(() => loadModelSet(write({ ...base, profiles: { custom: profile } })), error);
+	assert.throws(() => loadModelSet(write({ ...base, profiles: [] })), /\.profiles: expected an object/);
+});
+
+test("MCP tool-list injection is rejected before any worker launch", async (t) => {
+	const marker = scratch("mcp-tool-injection-marker");
+	const { tool } = setup(t, {
+		config: {
+			version: 3,
+			scout: { models: [] },
+			worker: { models: [] },
+			profiles: { ops: { mcp: ["mcp__ops,bash"] } },
+		},
+		env: { FAKE_PI_MARKER: marker },
+	});
+	const res = await run(tool, { role: "ops", task: "attempt tool injection" });
+	assert.equal(res.isError, true);
+	assert.match(text(res), /profiles\.ops\.mcp must be .*literal mcp__server__tool names/);
+	assert.equal(existsSync(marker), false, "invalid MCP config cannot launch a worker or add bash");
 });
 
 test("a review pool fails with a migration pointer before any worker starts, without rewriting the file", async (t) => {

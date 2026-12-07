@@ -4,6 +4,7 @@ import {
 	ENV_ATTEMPT,
 	ENV_BUDGET,
 	ENV_JOB_ID,
+	ENV_MCP,
 	ENV_OUTPUT_DIR,
 	ENV_RUN,
 	ENV_SKILLS,
@@ -80,9 +81,13 @@ export function workerLaunch(
 	{ run, outDir, attemptIndex, budget, session }: WorkerAttempt,
 	base: NodeJS.ProcessEnv = process.env,
 ): { args: string[]; env: NodeJS.ProcessEnv } {
-	const tools = `${job.web ? WEB_TOOLS : LOCAL_TOOLS}${outDir ? ",write" : ""}`;
+	const mcp = Array.isArray(job.mcp) ? job.mcp : [];
+	const tools = `${job.web ? WEB_TOOLS : LOCAL_TOOLS}${outDir ? ",write" : ""}${mcp.length ? `,${mcp.join(",")}` : ""}`;
 	const sessionArgs = session ? ["--session-dir", session.dir, "--session-id", session.id] : ["--no-session"];
-	const args = ["--mode", "json", "-p", ...sessionArgs, "--no-mcp", "--tools", tools];
+	const args = ["--mode", "json", "-p", ...sessionArgs];
+	if (job.mcp === undefined || job.mcp === false || (Array.isArray(job.mcp) && job.mcp.length === 0))
+		args.push("--no-mcp");
+	args.push("--tools", tools);
 	args.push("--thinking", run.thinking, "--append-system-prompt", workerSystemPrompt(job, outDir));
 	if (run.model) args.push("--model", run.model);
 	const env: NodeJS.ProcessEnv = {
@@ -90,6 +95,7 @@ export function workerLaunch(
 		[ENV_RUN]: "1",
 		[ENV_OUTPUT_DIR]: outDir ?? "",
 		[ENV_SKILLS]: job.skills ? JSON.stringify(job.skills) : "",
+		[ENV_MCP]: Array.isArray(job.mcp) ? JSON.stringify(job.mcp) : "",
 		[ENV_JOB_ID]: job.jobId,
 		[ENV_ATTEMPT]: String(attemptIndex),
 		[ENV_BUDGET]: JSON.stringify(budget),
@@ -101,15 +107,18 @@ export function workerLaunch(
 export interface WorkerEnv {
 	outputDir: string | undefined;
 	skills: string[] | undefined;
+	mcp: string[] | undefined;
 	identity: { jobId: string; attempt: number } | undefined;
 	budget: Budget | undefined;
 }
 
 export function readWorkerEnv(env: NodeJS.ProcessEnv = process.env): WorkerEnv {
 	const skills = env[ENV_SKILLS];
+	const mcp = env[ENV_MCP];
 	return {
 		outputDir: env[ENV_OUTPUT_DIR],
 		skills: skills ? (JSON.parse(skills) as string[]) : undefined,
+		mcp: mcp ? (JSON.parse(mcp) as string[]) : undefined,
 		identity: workerIdentity(env),
 		budget: parseBudget(env[ENV_BUDGET]),
 	};
@@ -126,6 +135,10 @@ export interface Job extends Role {
 	jobId: string;
 	skills?: string[];
 	costCapUsd?: number | false;
+	timeoutSecs?: number;
+	toolCalls?: number | false;
+	mcp?: boolean | string[];
+	prompt?: string;
 }
 
 export const ROLES: Record<string, Role> = {
@@ -194,12 +207,12 @@ export const workerContract = (web: boolean) =>
 		{ web },
 	);
 
-export const workerSystemPrompt = ({ role, answer, web }: Job, outDir?: string) =>
+export const workerSystemPrompt = ({ role, answer, web, prompt }: Job, outDir?: string) =>
 	`${workerContract(web)}\nRole: ${role}.${answer ? ` Final answer format: ${answer}` : ""}${
 		outDir
 			? `\nOutput (exception to read-only): you may also \`write\` your drafts, only to absolute paths inside ${outDir} (relative paths resolve against the project); writes elsewhere are blocked. Within your answer format, list each file you wrote with one line on what it holds, not its contents.`
 			: ""
-	}`;
+	}${prompt ? `\n${prompt}` : ""}`;
 
 const policySection = (marker: string) =>
 	new RegExp(`^## [^\\n]*\\(${marker}\\)[^\\n]*\\n(?:(?!##? )[^\\n]*(?:\\n|$))*`, "gm");
@@ -226,7 +239,7 @@ export function scopeWorkerPrompt(
 export const costOf = (usage: Record<string, any>): number => usage.cost?.total ?? 0;
 
 export function registerWorker(pi: ExtensionAPI): void {
-	const { budget, identity, skills, outputDir } = readWorkerEnv();
+	const { budget, identity, skills, mcp, outputDir } = readWorkerEnv();
 	let calls = 0;
 	let overBudget = 0;
 	let cost = 0;
@@ -313,6 +326,12 @@ export function registerWorker(pi: ExtensionAPI): void {
 				exhausted,
 			);
 		}
+		if (event.toolName.startsWith("mcp__") && mcp && !mcp.includes(event.toolName))
+			return recordBlock(
+				`Blocked: MCP tool ${event.toolName} is not in this worker profile's allowlist.`,
+				"worker-fence-denial",
+				"guard",
+			);
 		const secret = secretPathIn(event.toolName, event.input, ctx.cwd);
 		if (secret)
 			return recordBlock(

@@ -105,6 +105,64 @@ test("registers delegate in the main session; workers get only the secret-path b
 	]);
 });
 
+test("custom profiles join the schema and runtime role validation without changing built-in-only configs", async (t) => {
+	const plain = setup(t);
+	assert.deepEqual(plain.tool.parameters.properties.role.enum, ["general", "scout"]);
+	const config = {
+		version: 3,
+		scout: { models: [] },
+		worker: { models: [] },
+		profiles: { general: { thinking: "medium" }, ops: { mcp: ["mcp__ops__status"] } },
+	};
+	const custom = setup(t, { config });
+	assert.deepEqual(custom.tool.parameters.properties.role.enum, ["general", "scout", "ops"]);
+	const ok = await run(custom.tool, { role: "ops", task: "status" });
+	assert.equal(ok.isError, false, text(ok));
+	assert.match(text(ok), /role=ops /);
+	const bad = await run(custom.tool, { role: "unknown", task: "x" });
+	assert.equal(bad.isError, true);
+	assert.match(text(bad), /^role must be one of general, scout, ops$/);
+});
+
+test("MCP allowlists block other MCP tools with worker-fence provenance", async (t) => {
+	const { handlers } = setup(t, {
+		env: {
+			ME_PI_RUN: "1",
+			ME_PI_MCP: JSON.stringify(["mcp__ops__status"]),
+			ME_PI_DELEGATE_JOB_ID: "mcp-job",
+			ME_PI_DELEGATE_ATTEMPT: "1",
+		},
+	});
+	const call = (toolName: string) =>
+		handlers.tool_call({ toolName, toolCallId: `call-${toolName}`, input: {} }, { cwd: REPO_ROOT });
+	assert.equal(await call("mcp__ops__status"), undefined);
+	assert.equal(await call("read"), undefined);
+	const blocked = await call("mcp__ops__write");
+	assert.equal(blocked.block, true);
+	assert.match(blocked.reason, /MCP tool mcp__ops__write is not in this worker profile's allowlist/);
+	const event = {
+		toolCallId: "call-mcp__ops__write",
+		result: { content: [], details: {} },
+	};
+	await handlers.tool_execution_end(event);
+	assert.deepEqual(event.result.details[TOOL_PROVENANCE_DETAIL_KEY], [
+		{
+			owner: "delegate-worker",
+			jobId: "mcp-job",
+			attempt: 1,
+			toolCallId: "call-mcp__ops__write",
+			cause: "worker-fence-denial",
+			resource: "guard",
+			effect: "denied",
+		},
+	]);
+	const unrestricted = setup(t, { env: { ME_PI_RUN: "1", ME_PI_MCP: "" } }).handlers;
+	assert.equal(
+		await unrestricted.tool_call({ toolName: "mcp__ops__write", input: {} }, { cwd: REPO_ROOT }),
+		undefined,
+	);
+});
+
 test("Pi blocked calls are reported on tool_execution_end, not tool_result", async (t) => {
 	const { handlers } = setup(t, {
 		env: {
@@ -345,6 +403,31 @@ test("workers get a wrap-up budget: scout tool calls, 80% of the time limit and 
 	}
 });
 
+test("profile time, cost, and tool-call caps override role defaults", async (t) => {
+	const config = {
+		version: 3,
+		scout: { models: [] },
+		worker: { models: [] },
+		profiles: {
+			general: { timeoutSecs: 20, costCapUsd: 10, toolCalls: 3 },
+			scout: { toolCalls: false },
+			ops: { timeoutSecs: 30, toolCalls: 2 },
+		},
+	};
+	const { tool } = setup(t, { config, env: { FAKE_PI_MODE: "echo-budget" } });
+	for (const [role, tools, secs, cost] of [
+		["general", 3, 20, 8],
+		["scout", null, 300, 4],
+		["ops", 2, 30, 4],
+	] as const) {
+		const before = Date.now();
+		const budget = JSON.parse(text(await run(tool, { role, task: "x" })).split("\n")[0]);
+		assert.equal(budget.tools, tools, role);
+		assert.equal(budget.cost, cost, role);
+		assert.ok(budget.deadline >= before + secs * 800 && budget.deadline <= Date.now() + secs * 800, role);
+	}
+});
+
 test("delegate.json costCapUsd sets every role's cost cap, or turns it off with false", async (t) => {
 	const base = { version: 3, scout: { models: [] }, worker: { models: [] } };
 	for (const [costCapUsd, cost] of [
@@ -557,8 +640,8 @@ test("output: the file list is capped and quotes names with control characters",
 	const { tool } = setup(t, { config: modelSet([HAIKU, OPUS]), env: { FAKE_PI_MODE: "write-many" } });
 	const res = text(await run(tool, { task: "x", output: true }));
 	assert.match(res, /: "a\\n\[forged label\]" \(1 B\), f00 \(1 B\), /);
-	assert.match(res, /, f48 \(1 B\), \u2026 3 more\n\[claude-opus-5-5 /);
-	assert.equal(res.split("\n").length, 3, res);
+	assert.match(res, /, f48 \(1 B\), \u2026 3 more\nResume: w1\n\[claude-opus-5-5 /);
+	assert.equal(res.split("\n").length, 4, res);
 });
 
 test("output: a failed round-2 run lists its own directory", async (t) => {
@@ -592,7 +675,7 @@ test("output: a failed run still lists its files; a failed mkdtemp is reported",
 test("output with no files written says so; without output there is no write tool", async (t) => {
 	const none = setup(t, { config: modelSet([HAIKU, OPUS]) });
 	const empty = text(await run(none.tool, { task: "x", output: true }));
-	assert.match(empty, /^DONE .*tools=read,grep,find,ls,Skill,write .*\nFiles in \S+: none written\n\[/);
+	assert.match(empty, /^DONE .*tools=read,grep,find,ls,Skill,write .*\nFiles in \S+: none written\nResume: w1\n\[/);
 	const without = text(await run(none.tool, { task: "x" }));
 	assert.doesNotMatch(without, /Files in|,write/);
 });

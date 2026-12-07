@@ -33,6 +33,7 @@ import {
 	resolveRuns,
 	THINKING_LEVELS,
 	validateOneOffModel,
+	type WorkerProfile,
 } from "./delegate-config.ts";
 import { isWorkerProcess } from "./delegate-env.ts";
 import { startWorkerProcess } from "./delegate-process.ts";
@@ -221,7 +222,7 @@ function runWorkerAttempt(
 }
 
 function workerBudget(job: Job, start: number): AttemptBudget {
-	const limitSecs = job.role === "scout" ? LIMITS.scoutTimeoutSecs : LIMITS.timeoutSecs;
+	const limitSecs = job.timeoutSecs ?? (job.role === "scout" ? LIMITS.scoutTimeoutSecs : LIMITS.timeoutSecs);
 	const hardCostCapUsd = job.costCapUsd === false ? null : (job.costCapUsd ?? LIMITS.costCapUsd);
 	return {
 		limitSecs,
@@ -230,7 +231,8 @@ function workerBudget(job: Job, start: number): AttemptBudget {
 		hardCostCapUsd,
 		toolDeadline: start + LIMITS.wrapUpShare * limitSecs * 1000,
 		toolCostCapUsd: hardCostCapUsd === null ? null : LIMITS.wrapUpShare * hardCostCapUsd,
-		toolCalls: job.role === "scout" ? LIMITS.scoutToolCalls : null,
+		toolCalls:
+			job.toolCalls === false ? null : (job.toolCalls ?? (job.role === "scout" ? LIMITS.scoutToolCalls : null)),
 	};
 }
 
@@ -385,10 +387,10 @@ function trimMiddle(answer: string): string {
 	return `${head}\n[${tailStart - headEnd} bytes cut]\n${blocked}${tail}\nFull answer: ${saveFull(answer)}`;
 }
 
-function formatRun(r: RunResult): string {
+function formatRun(r: RunResult, sessionNote?: string): string {
 	const answer = r.output.trim() || "(empty answer)";
 	let body: string;
-	if (!r.failure) body = `${trimMiddle(answer)}${filesLine(r)}\n${label(r)}`;
+	if (!r.failure) body = `${trimMiddle(answer)}${filesLine(r)}\n${sessionNote ? `${sessionNote}\n` : ""}${label(r)}`;
 	else {
 		const partial = r.output.trim() ? `\nPartial answer:\n${trimMiddle(r.output.trim())}` : "";
 		body = `✗ ${r.failure}${failureClassLine(r)}${partial}${filesLine(r)}\n${label(r)}\n${RECOVERY_POINTER}`;
@@ -403,7 +405,15 @@ function rebuttalPrompt(task: string, own: RunResult, others: RunResult[]): stri
 	return `Task:\n${task}\n\n## Round 2 (rebuttal)\nYou already answered this task in round 1. Your round-1 answer:\n\n${cap(own.output.trim(), ANSWER_CAP)}${filesLine(own)}\n\nOther workers answered the same task independently:\n\n${answers}\n\nReuse files already in this session before re-reading; check their evidence against yours with your tools only where needed. Keep, revise, or retract each of your claims and point out errors in theirs. Carry forward every objection, yours or theirs, that is still open. Final answer in the format your system prompt or the task sets, then \`Changed: yes|no\` with the reason and, for each change, what changed and why.`;
 }
 
-function buildSchema() {
+function delegateRoleNames(set?: ModelSet): string[] {
+	return [...new Set([...ROLE_NAMES, ...Object.keys(set?.profiles ?? {})])];
+}
+
+function profileSpecs(specs: RunSpec[], profile?: WorkerProfile): RunSpec[] {
+	return specs.map((spec) => ({ ...spec, thinking: spec.thinking ?? profile?.thinking }));
+}
+
+function buildSchema(roleNames = ROLE_NAMES) {
 	const model = {
 		type: "string",
 		minLength: 1,
@@ -414,7 +424,7 @@ function buildSchema() {
 		properties: {
 			role: {
 				type: "string",
-				enum: ROLE_NAMES,
+				enum: roleNames,
 				description: "Omit for general: read-only work of any kind. scout: fast bounded read-only search.",
 			},
 			task: {
@@ -457,6 +467,12 @@ function buildSchema() {
 				description:
 					"For a draft (docs, a plan, a patch): each worker may `write` only into its own temp directory; the result lists file paths, not contents. Copy what you keep and check the diff yourself.",
 			},
+			resume: {
+				type: "string",
+				minLength: 1,
+				description:
+					"Continue one completed worker session by its wN handle, with its cached context; defaults to its role and model.",
+			},
 			rebuttal: {
 				type: "boolean",
 				description:
@@ -477,7 +493,7 @@ export const PROMPT_SNIPPET = "Run read-only workers, alone or as a multi-model 
 
 export const PROMPT_GUIDELINES = [
 	"Delegate only to keep a large read out of context or to work in the background; a few reads or a small edit stay inline, even one that needs a review. A read over ~3 files, ~300 lines, or ~12 KB (changelogs and docs run long), or of unknown scope, goes to `scout`, except your own brief and the files you will edit; web research to `general` with `web: true`, not your own web tools; independent judgment to `general`. Make a change yourself, however many files it spans; when it is too big for your context, say so and propose a split for the user or a chief. User, repo (use delegate for required subagents), or skill requirements come first.",
-	"Work from handbacks: read only lines you will act on; spot-check only claims a decision rests on. Give a worker any diff or log as a temp file path; do not read or print it yourself. Resolve or report each BLOCKED line.",
+	"Work from handbacks: read only lines you will act on; spot-check only claims a decision rests on. Give a worker any diff or log as a temp file path; do not read or print it yourself. Resolve or report each BLOCKED line. For research, writing, ops, or code follow-ups, use `resume` with the returned `wN` handle to continue that worker with its cached context.",
 	"Past ~50 changed lines of your own, on security or data risk, a breaking public-contract change, or when asked, give one `general` reviewer the diff file with `answer` set to severity-ranked findings, and fix them yourself. A skill's own review replaces this.",
 	"Workers see only the brief, not this chat or loaded skill bodies: give scope, deliverable, context, acceptance evidence, and any skill to load with `Skill`. When a skill applies, you keep its user decisions and orchestration; a handback completes only its step.",
 	"For several models on one question, make one call, one `runs` entry each, plus `rebuttal: true` to cross-check; report agreements, disagreements with evidence, and your verdict.",
@@ -534,6 +550,17 @@ function coordinatorStatus(pi: ExtensionAPI): (cost: number) => void {
 	return addSpend;
 }
 
+function schemaRoleNames(): string[] {
+	try {
+		return delegateRoleNames(loadModelSet());
+	} catch {
+		return ROLE_NAMES;
+	}
+}
+
+type WorkerSessionRecord = WorkerSession & { handle: string; role: string; job: Job; run: ResolvedRun };
+type PendingWorkerSession = Omit<WorkerSessionRecord, "dir"> & { dir?: string };
+
 export default function (pi: ExtensionAPI) {
 	if (isWorkerProcess()) {
 		registerWorker(pi);
@@ -544,6 +571,18 @@ export default function (pi: ExtensionAPI) {
 	const running = new Set<Promise<unknown>>();
 	const active = new Map<string, ActiveCall>();
 	let activeCallCount = 0;
+	let sessionRoot: string | undefined;
+	let nextWorker = 1;
+	const workerSessions = new Map<string, WorkerSessionRecord>();
+	const completeSession = (
+		session: PendingWorkerSession,
+		result: RunResult,
+		staged: Map<string, WorkerSessionRecord>,
+	) => {
+		if (result.failure || !session.dir) return;
+		session.id = result.sessionId ?? session.id;
+		staged.set(session.handle, { ...session, dir: session.dir });
+	};
 	const ACTIVITY_WIDGET_KEY = "delegate-activity";
 	let activityUi: Pick<ExtensionContext["ui"], "setWidget"> | undefined;
 	let activityTui: { requestRender: () => void } | undefined;
@@ -621,6 +660,10 @@ export default function (pi: ExtensionAPI) {
 		shutdown.abort(SESSION_ENDED);
 		shutdown = new AbortController();
 		await Promise.allSettled([...running]);
+		if (sessionRoot) rmSync(sessionRoot, { recursive: true, force: true });
+		sessionRoot = undefined;
+		workerSessions.clear();
+		nextWorker = 1;
 	});
 	pi.registerMessageRenderer("delegate", (message, options, theme) => {
 		const text =
@@ -638,7 +681,7 @@ export default function (pi: ExtensionAPI) {
 		promptGuidelines: PROMPT_GUIDELINES,
 		renderCall: (args, theme, context) => renderCall(args, theme, context),
 		renderResult: (result, options, theme, context) => renderResult(result as any, options, theme, context),
-		parameters: buildSchema() as any,
+		parameters: buildSchema(schemaRoleNames()) as any,
 		prepareArguments: (args: any) => {
 			if (args?.role === "implement" || args?.check !== undefined) throw new Error(IMPLEMENT_REMOVED);
 			return args;
@@ -650,16 +693,14 @@ export default function (pi: ExtensionAPI) {
 				details,
 				isError: true,
 			});
-			const { role = "general", task, web, answer, output, rebuttal, background } = params ?? {};
+			const { task, web, answer, output, resume, rebuttal, background } = params ?? {};
 			const unknown = Object.keys(params ?? {}).filter(
-				(k) => !["role", "task", "web", "answer", "output", "runs", "rebuttal", "background"].includes(k),
+				(k) => !["role", "task", "web", "answer", "output", "runs", "resume", "rebuttal", "background"].includes(k),
 			);
 			if (unknown.length)
 				return fail(
 					`unknown parameter(s) ${unknown.join(", ")}; set model and thinking inside runs: [{ model, thinking }]`,
 				);
-			if (typeof role !== "string" || !Object.hasOwn(ROLES, role))
-				return fail(`role must be one of ${ROLE_NAMES.join(", ")}`);
 			if (typeof task !== "string" || !task.trim()) return fail("task must be a non-empty string");
 			if (web !== undefined && typeof web !== "boolean") return fail("web must be true or false");
 			if (answer !== undefined && (typeof answer !== "string" || !answer.trim() || answer.length > MAX_FORMAT))
@@ -671,16 +712,15 @@ export default function (pi: ExtensionAPI) {
 				return fail(
 					`background: true is refused in ${ctx.mode} mode: the run exits when its reply ends, so the job's answer would be lost. Run it in the foreground: call delegate again without background and wait for the answer.`,
 				);
-			const job: Job = {
-				role,
-				jobId: randomUUID(),
-				web: web === true,
-				answer: answer?.trim() ?? ROLES[role].answer,
-				output: output === true,
-			};
+			if (resume !== undefined && (typeof resume !== "string" || !resume.trim()))
+				return fail("resume must be a non-empty worker session handle");
+			if (resume && rebuttal) return fail("resume cannot be combined with rebuttal: true");
+			const resumed = resume ? workerSessions.get(resume) : undefined;
+			if (resume && !resumed) return fail(`unknown worker session ${JSON.stringify(resume)}`);
 			const specs: RunSpec[] = params.runs ?? [{}];
 			if (!Array.isArray(specs) || specs.length < 1 || specs.length > MAX_RUNS)
 				return fail(`runs must have 1-${MAX_RUNS} entries`);
+			if (resume && specs.length !== 1) return fail("resume follows up exactly one worker session");
 			const badRun = specs.findIndex(
 				(r: any) =>
 					!r ||
@@ -694,19 +734,52 @@ export default function (pi: ExtensionAPI) {
 			let set: ModelSet;
 			let session: string | undefined;
 			let resolved: ResolvedRun[];
+			let role = "general";
+			let job: Job;
 			try {
 				set = loadModelSet();
+				role = params.role ?? resumed?.role ?? "general";
+				const roleNames = delegateRoleNames(set);
+				if (typeof role !== "string" || !roleNames.includes(role))
+					return fail(`role must be one of ${roleNames.join(", ")}`);
+				const cached = resumed?.role === role ? resumed : undefined;
+				const profile = set.profiles?.[role];
+				job = {
+					role,
+					jobId: randomUUID(),
+					web: web ?? cached?.job.web ?? profile?.web ?? false,
+					answer: answer?.trim() ?? (cached ? cached.job.answer : (profile?.answer ?? ROLES[role]?.answer)),
+					output: output ?? cached?.job.output ?? profile?.output ?? false,
+					skills: cached ? cached.job.skills : (profile?.skills ?? set.readOnlySkills),
+					costCapUsd: cached ? cached.job.costCapUsd : (profile?.costCapUsd ?? set.costCapUsd),
+					timeoutSecs: cached ? cached.job.timeoutSecs : profile?.timeoutSecs,
+					toolCalls: cached ? cached.job.toolCalls : profile?.toolCalls,
+					mcp: cached ? cached.job.mcp : profile?.mcp,
+					prompt: cached ? cached.job.prompt : profile?.prompt,
+				};
 				session = ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+				const reuseResolved = cached && !specs[0].model && !specs[0].thinking;
+				const effectiveSpecs = resumed
+					? [
+							{
+								...specs[0],
+								model: specs[0].model ?? resumed.run.model,
+								thinking:
+									specs[0].thinking ?? (cached && !specs[0].model ? cached.run.thinking : profile?.thinking),
+							},
+						]
+					: profileSpecs(specs, profile);
 				const configured = new Set(configuredModels(set));
-				for (const spec of specs)
-					if (spec.model && !configured.has(spec.model)) validateOneOffModel(spec.model, ctx?.modelRegistry);
-				resolved = resolveRuns(role, specs, set, {
-					sessionModel: session,
-					sessionThinking: ctx?.thinkingLevel,
-					registry: ctx?.modelRegistry,
-				});
-				job.skills = set.readOnlySkills;
-				job.costCapUsd = set.costCapUsd;
+				if (!reuseResolved)
+					for (const spec of effectiveSpecs)
+						if (spec.model && !configured.has(spec.model)) validateOneOffModel(spec.model, ctx?.modelRegistry);
+				resolved = reuseResolved
+					? [cached.run]
+					: resolveRuns(role, effectiveSpecs, set, {
+							sessionModel: session,
+							sessionThinking: ctx?.thinkingLevel,
+							registry: ctx?.modelRegistry,
+						});
 			} catch (err: any) {
 				return fail(err.message);
 			}
@@ -730,6 +803,14 @@ export default function (pi: ExtensionAPI) {
 			) => {
 				const start = Date.now();
 				const budgets = resolved.map(() => workerBudget(job, start));
+				let sessionError: string | undefined;
+				try {
+					if (!sessionRoot) sessionRoot = mkdtempSync(join(tmpdir(), "me-pi-delegate-sessions-"));
+				} catch (err: any) {
+					sessionRoot = undefined;
+					sessionError = `could not create the worker session directory: ${err?.message ?? err}`;
+				}
+				if (sessionError && resumed) return fail(sessionError);
 				active.set(key, {
 					role,
 					models,
@@ -738,7 +819,12 @@ export default function (pi: ExtensionAPI) {
 					workers: initialActivity(resolved, session, start),
 					stage: "Workers",
 				});
-				const sessionDir = rebuttal ? mkdtempSync(join(tmpdir(), "me-pi-delegate-sessions-")) : undefined;
+				const dir = sessionRoot;
+				const callSessions = resolved.map((run, index) => {
+					const cached = index === 0 ? resumed : undefined;
+					const handle = cached?.handle ?? `w${nextWorker++}`;
+					return { dir, id: cached?.id ?? handle, handle, role, job, run };
+				});
 				try {
 					updateActivityWidget(ctx, ended);
 					const cwd = ctx?.cwd ?? process.cwd();
@@ -747,7 +833,7 @@ export default function (pi: ExtensionAPI) {
 						prompts: string[],
 						runs: typeof resolved,
 						runBudgets: AttemptBudget[],
-						runSessions: (WorkerSession & { resume?: boolean })[] = [],
+						runSessions: ((WorkerSession & { resume?: boolean }) | undefined)[] = [],
 					) => {
 						const states: (RunResult | undefined)[] = runs.map(() => undefined);
 						const finished = runs.map(() => false);
@@ -812,14 +898,21 @@ export default function (pi: ExtensionAPI) {
 						);
 					};
 
-					const r1Sessions = sessionDir ? resolved.map((_, i) => ({ dir: sessionDir, id: `r1-${i}` })) : [];
 					const round1 = await round(
 						"Workers",
 						resolved.map(() => prompt),
 						resolved,
 						budgets,
-						r1Sessions,
+						callSessions.map((session, index) =>
+							session.dir
+								? { ...session, dir: session.dir, resume: index === 0 && Boolean(resumed) }
+								: undefined,
+						),
 					);
+					const stagedSessions = new Map<string, WorkerSessionRecord>();
+					round1.forEach((result, index) => {
+						completeSession(callSessions[index], result, stagedSessions);
+					});
 					let shown: { run: RunResult; failedRound2?: RunResult }[] = round1.map((run) => ({ run }));
 					let round2: RunResult[] = [];
 					let note = "";
@@ -837,13 +930,12 @@ export default function (pi: ExtensionAPI) {
 									ok.filter((o) => o !== r),
 								),
 							);
-							const r2Sessions = sessionDir
-								? ok.map((r) => ({
-										dir: sessionDir,
-										id: r.sessionId ?? `r1-${round1.indexOf(r)}`,
-										resume: true,
-									}))
-								: [];
+							const r2Sessions = ok.map((r) => {
+								const session = callSessions[round1.indexOf(r)];
+								return session.dir
+									? { ...session, dir: session.dir, id: r.sessionId ?? session.id, resume: true }
+									: undefined;
+							});
 							round2 = await round(
 								"Rebuttal",
 								prompts,
@@ -851,6 +943,9 @@ export default function (pi: ExtensionAPI) {
 								ok.map((r) => remainingBudget(budgets[round1.indexOf(r)], costOf(r.usage))),
 								r2Sessions,
 							);
+							round2.forEach((result, index) => {
+								completeSession(callSessions[round1.indexOf(ok[index])], result, stagedSessions);
+							});
 							shown = round1.map((run) => {
 								const r2 = round2[ok.indexOf(run)];
 								if (!r2) return { run };
@@ -864,6 +959,7 @@ export default function (pi: ExtensionAPI) {
 							note = `Round-1 answers: ${saveFull(full.join("\n\n"))}`;
 						}
 					}
+					if (!failed) for (const [handle, session] of stagedSessions) workerSessions.set(handle, session);
 					const all = [...round1, ...round2];
 					const cost = all.reduce((sum, r) => sum + costOf(r.usage), 0);
 					addSpend(cost);
@@ -880,10 +976,19 @@ export default function (pi: ExtensionAPI) {
 					for (const r of all) addUsage(usage, r.usage);
 					const footer =
 						all.length > 1 ? `Total: ${all.length} runs, $${costOf(usage).toFixed(4)}. ${note}` : note;
-					const sections = shown.map(({ run, failedRound2: r2 }) =>
+					const sections = shown.map(({ run, failedRound2: r2 }, index) =>
 						r2
 							? `✗ round 2 failed: ${r2.failure}${filesLine(r2)}\nRound-1 answer:\n${formatRun(run)}`
-							: formatRun(run),
+							: formatRun(
+									run,
+									failed
+										? undefined
+										: callSessions[index].dir
+											? `Resume: ${callSessions[index].handle}`
+											: sessionError
+												? `Resume unavailable: ${sessionError}`
+												: undefined,
+								),
 					);
 					const view: DelegateView = {
 						stage: "Done",
@@ -900,13 +1005,27 @@ export default function (pi: ExtensionAPI) {
 						details: {
 							round1: round1.map(withoutOutput),
 							round2: round2.map(withoutOutput),
+							sessions: failed
+								? {}
+								: Object.fromEntries(
+										[...stagedSessions].map(([handle, session]) => [
+											handle,
+											{
+												role: session.role,
+												model: session.run.model,
+												thinking: session.run.thinking,
+												sessionDir: session.dir,
+												sessionId: session.id,
+											},
+										]),
+									),
+							...(sessionError ? { sessionError } : {}),
 							view,
 						},
 						...(usage.cost && { usage: usage as any }),
 						isError: failed,
 					};
 				} finally {
-					if (sessionDir) rmSync(sessionDir, { recursive: true, force: true });
 					active.delete(key);
 					updateActivityWidget(ctx, ended);
 				}
