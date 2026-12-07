@@ -195,7 +195,7 @@ export const workerSystemPrompt = ({ role, answer, web }: Job, outDir?: string) 
 	}`;
 
 const policySection = (marker: string) =>
-	new RegExp(`^## [^\\n]*\\(${marker}\\)[^\\n]*\\n(?:(?!## )[^\\n]*(?:\\n|$))*`, "gm");
+	new RegExp(`^## [^\\n]*\\(${marker}\\)[^\\n]*\\n(?:(?!##? )[^\\n]*(?:\\n|$))*`, "gm");
 const NOT_WORKERS = policySection("not workers");
 const LEGACY_COORDINATOR_ONLY = policySection("coordinator only");
 

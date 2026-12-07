@@ -120,6 +120,12 @@ test("failedWithoutEffect: read-only tools always", () => {
 	for (const tool of ["read", "grep", "find", "ls", "Skill"]) assert.equal(failedWithoutEffect(tool, undefined), true);
 });
 
+test("failedWithoutEffect: web reads are replay-safe", () => {
+	for (const tool of ["web_search", "fetch_content", "get_search_content"])
+		assert.equal(failedWithoutEffect(tool, undefined), true, tool);
+	assert.equal(failedWithoutEffect("bash", undefined), false, "a non-read-only tool remains disqualifying");
+});
+
 test("failedWithoutEffect: edit rejected before write", () => {
 	for (const message of [
 		"Could not find the exact text in a.ts",

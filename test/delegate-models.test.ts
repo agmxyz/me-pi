@@ -85,7 +85,7 @@ test("model pools resolve per-model thinking, the first pool model, and independ
 	});
 	assert.deepEqual(resolveRun("general", { model: HAIKU }, POOL_SET), {
 		model: HAIKU,
-		thinking: "off",
+		thinking: "max",
 	});
 	assert.deepEqual(resolveRun("general", { model: ONE_OFF }, POOL_SET), {
 		model: ONE_OFF,
@@ -128,6 +128,17 @@ test("model pools resolve per-model thinking, the first pool model, and independ
 	assert.deepEqual(resolveRun("scout", { model: ONE_OFF, thinking: "high" }, POOL_SET), {
 		model: ONE_OFF,
 		thinking: "low",
+	});
+});
+
+test("a general worker uses its own thinking policy for a scout-only model", () => {
+	assert.deepEqual(resolveRun("general", { model: HAIKU }, POOL_SET), {
+		model: HAIKU,
+		thinking: "max",
+	});
+	assert.deepEqual(resolveRun("general", { model: HAIKU, thinking: "high" }, POOL_SET), {
+		model: HAIKU,
+		thinking: "high",
 	});
 });
 
@@ -292,6 +303,38 @@ test("bare model refs resolve like Pi: one-off validation, canonical --model, an
 	);
 	assert.equal(oneOff.isError, false, text(oneOff));
 	assert.deepEqual(launches(), [ONE_OFF], "a bare unique one-off ref is accepted and canonicalized");
+});
+
+test("a bare model id uses its canonical pool entry's thinking", async (t) => {
+	const marker = scratch("bare-pool-thinking-marker");
+	const { tool } = setup(t, {
+		config: {
+			version: 3,
+			scout: pool([LUNA], "low"),
+			worker: {
+				models: [
+					{ model: HAIKU, thinking: "high" },
+					{ model: OPUS, thinking: "low" },
+				],
+				thinking: "medium",
+			},
+		},
+		env: { FAKE_PI_MARKER: marker },
+	});
+	const res = await run(tool, {
+		role: "general",
+		task: "x",
+		runs: [{ model: "claude-haiku-5-5" }],
+	});
+	assert.equal(res.isError, false, text(res));
+	assert.deepEqual(
+		readFileSync(marker, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.map(({ model, thinking }) => [model, thinking]),
+		[[HAIKU, "high"]],
+	);
 });
 
 test("a configured ref that is unknown passes through; an ambiguous one fails naming the config", async (t) => {

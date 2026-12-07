@@ -382,13 +382,10 @@ export function createAttemptLedger({
 		if (event.type === "auto_retry_start") {
 			const failed = latestAssistantError;
 			latestAssistantError = undefined;
-			const slash = run.model?.indexOf("/") ?? -1;
 			const retry = event.attempt;
 			if (
 				!failed ||
-				slash <= 0 ||
-				failed.provider !== run.model?.slice(0, slash) ||
-				failed.model !== run.model?.slice(slash + 1) ||
+				run.model !== `${failed.provider}/${failed.model}` ||
 				!Number.isSafeInteger(retry) ||
 				retry < 1
 			) {

@@ -152,14 +152,10 @@ export function resolveRun(
 			);
 		return thinking;
 	};
-	const configuredEntries = [...set.scout.models, ...set.worker.models];
 	const selected = run.model
 		? {
 				model: run.model,
-				thinking:
-					pool.models.find((entry) => entry.model === run.model)?.thinking ??
-					configuredEntries.find((entry) => entry.model === run.model)?.thinking ??
-					unlisted(),
+				thinking: pool.models.find((entry) => entry.model === run.model)?.thinking ?? unlisted(),
 			}
 		: (pool.models[0] ?? { model: sessionModel, thinking: unlisted() });
 	const requested = run.thinking ?? selected.thinking;
@@ -175,7 +171,16 @@ export interface ResolveRunsOptions {
 export function resolveRuns(role: string, specs: RunSpec[], set: ModelSet, options: ResolveRunsOptions = {}) {
 	const { sessionModel, sessionThinking, registry } = options;
 	return specs.map((spec): ResolvedRun => {
-		const run = resolveRun(role, spec, set, sessionModel, sessionThinking);
+		const run = resolveRun(
+			role,
+			{
+				...spec,
+				model: spec.model && spec.model !== sessionModel ? canonicalModel(spec.model, registry) : spec.model,
+			},
+			set,
+			sessionModel,
+			sessionThinking,
+		);
 		return {
 			...run,
 			model: run.model && run.model !== sessionModel ? canonicalModel(run.model, registry) : run.model,

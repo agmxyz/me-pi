@@ -449,6 +449,43 @@ test("at most 4 workers run at once across foreground and background calls", asy
 	await waitFor(() => messages.length === 2, "both cancelled reports");
 });
 
+test("concurrency counts active workers rather than a call's model entries", async (t) => {
+	const { tool, commands, messages } = setup(t, {
+		env: {
+			FAKE_PI_MODE: "rate-limit-delayed",
+			FAKE_PI_FAIL_MODEL: OPUS,
+			FAKE_PI_RETRY_DELAY: "60000",
+		},
+	});
+	const { ctx } = bgCtx();
+	await run(
+		tool,
+		{
+			role: "general",
+			task: "one active worker",
+			runs: [{ model: OPUS }, { model: HAIKU }, { model: LUNA }],
+			background: true,
+		},
+		undefined,
+		undefined,
+		ctx,
+	);
+	const status = commandCtx();
+	await waitFor(() => {
+		void commands.delegate.handler("status", status.ctx);
+		return status.notes.at(-1)?.[0].match(/^ {4}Worker \d+:/gm)?.length === 1;
+	}, "two round-one workers to finish");
+	const second = await run(tool, {
+		role: "general",
+		task: "three available slots",
+		runs: [{ model: LUNA }, { model: LUNA }, { model: LUNA }],
+	});
+	assert.equal(second.isError, false, text(second));
+	const { ctx: cmd } = commandCtx();
+	await commands.delegate.handler("cancel bg1", cmd);
+	await waitFor(() => messages.length === 1, "the cancelled job's report");
+});
+
 test("background: a job stopped by session shutdown delivers nothing; background must be a boolean", async (t) => {
 	const { tool, handlers, messages } = setup(t, { env: { FAKE_PI_MODE: "hang" } });
 	const { ctx } = bgCtx();
