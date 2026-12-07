@@ -21,7 +21,7 @@ import {
 } from "./helpers/delegate-harness.ts";
 
 test(
-	"the TUI widget shows coalesced foreground and background tool activity by stable ID without payloads",
+	"the TUI widget shows only background activity while foreground progress stays inline",
 	{ timeout: 20000 },
 	async (t) => {
 		const release = scratch("activity-release");
@@ -54,12 +54,13 @@ test(
 		assert.match(text(second), /^Started background job bg2 /);
 
 		let foregroundDone = false;
+		const foregroundUpdates = [];
 		const foreground = tool
 			.execute(
 				"call-foreground-9",
 				{ role: "general", task: "PRIVATE_TASK_THREE", runs: [{ model: LUNA, thinking: "low" }] },
 				undefined,
-				undefined,
+				(update) => foregroundUpdates.push(update),
 				ui.ctx,
 			)
 			.then((result) => {
@@ -71,7 +72,12 @@ test(
 			return (
 				rows.some((line) => line.includes("bg1 claude-haiku-5-5 @off") && line.includes("read")) &&
 				rows.some((line) => line.includes("bg2 claude-opus-5-5 @max") && line.includes("grep")) &&
-				rows.some((line) => /^\S+ gpt-6-luna @low/u.test(line) && line.includes("grep"))
+				foregroundUpdates.some(
+					(update) =>
+						!update.details.view.runs[0].done &&
+						update.content[0].text.includes("gpt-6-luna @low") &&
+						update.content[0].text.includes("grep"),
+				)
 			);
 		}, "widget tool-start updates before turn completion");
 		assert.equal(foregroundDone, false, "foreground tool call is still waiting on its answer");
@@ -80,7 +86,8 @@ test(
 			live,
 			/PRIVATE_(?:TASK_ONE|TASK_TWO|TASK_THREE|ARGUMENT|COMMAND|OUTPUT|REASONING|STDERR)|activity answer|stderr/i,
 		);
-		assert.equal(ui.widget().length, 3, "three active worker rows, no heading");
+		assert.equal(ui.widget().length, 2, "only the two background workers have widget rows");
+		assert.doesNotMatch(live, /gpt-6-luna|PRIVATE_TASK_THREE/);
 		assert.deepEqual([...intervals.values()], [1000], "one TUI-only elapsed timer for the active panel");
 		const timer = [...intervals.keys()][0];
 		const rendersBeforeTick = ui.requests.length;
@@ -98,7 +105,7 @@ test(
 	},
 );
 
-test("each worker keeps ● while running across progress, widget rerenders, and the rebuttal round", async (t) => {
+test("foreground progress keeps ● through rebuttal without creating a widget", async (t) => {
 	const { tool } = setup(t, {
 		config: modelSet([HAIKU, OPUS]),
 		env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" },
@@ -124,16 +131,15 @@ test("each worker keeps ● while running across progress, widget rerenders, and
 		updates.some((u) => u.details.view.stage === "Rebuttal"),
 		"the rebuttal round reported progress",
 	);
-	const rows = ui.snapshots.flat().filter((line) => /claude-(haiku|opus)/.test(line));
-	assert.ok(
-		rows.some((line) => line.includes(" R2 ")),
-		"the widget showed the rebuttal round",
+	const active = updates.flatMap((update) =>
+		update.details.view.runs.filter((run) => !run.done).map((run) => [update.details.view.stage, run.model]),
 	);
-	for (const line of rows) {
-		assert.ok(line.startsWith("● "), line);
-		if (line.includes("claude-haiku-5-5")) assert.ok(line.startsWith("● claude-haiku-5-5"), line);
-		else assert.ok(line.startsWith("● claude-opus-5-5"), line);
-	}
+	assert.ok(
+		active.some(([stage]) => stage === "Rebuttal"),
+		"inline progress showed the rebuttal round",
+	);
+	assert.deepEqual(ui.widget(), [], "foreground workers have no widget rows");
+	assert.equal(ui.updates.length, 0, "foreground-only execution never sets the widget");
 	assert.deepEqual(
 		result.details.view.runs.filter((r) => "persona" in r),
 		[],
@@ -141,30 +147,29 @@ test("each worker keeps ● while running across progress, widget rerenders, and
 	);
 });
 
-test("a scout worker shows the same ● glyph in progress and the widget", async (t) => {
+test("a foreground scout shows ● inline without a widget", async (t) => {
 	const { tool } = setup(t, { env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" } });
 	const ui = tuiCtx();
 	const updates = [];
 	const result = await run(tool, { role: "scout", task: "look" }, undefined, (u) => updates.push(u), ui.ctx);
 	assert.equal(result.isError, false);
 	const live = updates.find((u) => !u.details.view.runs[0].done);
-	assert.match(live.content[0].text, /^● \S+ @\w+ turn \d+ .+$/mu);
+	assert.match(live.content[0].text, /^● \S+ @\w+ (?:\d+s · )?turn \d+/u);
 	assert.doesNotMatch(live.content[0].text, /elf-eyes|doing honest work|\u200d/u);
-	const rows = ui.snapshots.flat().filter((line) => line.includes("@") && line.startsWith("● "));
-	assert.ok(rows.length, "the widget showed the scout");
-	for (const line of rows) assert.match(line, /^● [^\s/]+ @\w+ .*$/u);
+	assert.deepEqual(ui.widget(), []);
+	assert.equal(ui.updates.length, 0);
 });
 
 test("the elapsed timer stops between rebuttal rounds and restarts for active rows", async (t) => {
 	const intervals = trackIntervals(t);
-	const { tool } = setup(t, {
+	const { tool, messages } = setup(t, {
 		config: modelSet([HAIKU, OPUS]),
 		env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" },
 	});
 	const ui = tuiCtx();
-	const pending = run(
+	await run(
 		tool,
-		{ role: "general", task: "timer lifecycle", runs: [{}, {}], rebuttal: true },
+		{ role: "general", task: "timer lifecycle", runs: [{}, {}], rebuttal: true, background: true },
 		undefined,
 		undefined,
 		ui.ctx,
@@ -176,39 +181,46 @@ test("the elapsed timer stops between rebuttal rounds and restarts for active ro
 		ui.widget().some((line) => line.includes("R2")),
 		"the restarted widget shows rebuttal workers",
 	);
-	assert.equal((await pending).isError, false);
+	await waitFor(() => messages.length === 1, "the background rebuttal answer");
+	assert.equal(messages[0].message.details.failed, false);
 	assert.equal(intervals.size, 0, "the final idle state clears the restarted timer");
 	assert.deepEqual(intervals.cleared, intervals.started);
 });
 
-test("concurrent foreground calls each get a widget row without call ids", async (t) => {
+test("concurrent foreground calls stay inline and never set a widget", async (t) => {
 	const { tool } = setup(t, {
 		env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" },
 	});
 	const ui = tuiCtx();
+	const firstUpdates = [];
+	const secondUpdates = [];
 	const first = tool.execute(
 		"call_01JAZ9M4X2F1D8B3C5E7|fc_01JAZ9M4X2F1D8B3C5E7",
 		{ role: "general", task: "first foreground" },
 		undefined,
-		undefined,
+		(update) => firstUpdates.push(update),
 		ui.ctx,
 	);
 	const second = tool.execute(
 		"call_01JAZ9M4X2F1D8B3C5E8|fc_01JAZ9M4X2F1D8B3C5E8",
 		{ role: "general", task: "second foreground" },
 		undefined,
-		undefined,
+		(update) => secondUpdates.push(update),
 		ui.ctx,
 	);
 	await waitFor(
-		() => ui.widget().length === 2 && ui.widget().every((line) => !/call_|fc_|\bfg\d/.test(line)),
-		"both foreground rows, unlabelled",
+		() =>
+			firstUpdates.some((update) => !update.details.view.runs[0].done) &&
+			secondUpdates.some((update) => !update.details.view.runs[0].done),
+		"both foreground calls stream inline progress",
 	);
+	assert.deepEqual(ui.widget(), []);
+	assert.equal(ui.updates.length, 0);
 	assert.equal((await first).isError, false);
 	assert.equal((await second).isError, false);
 });
 
-test("the TUI widget keeps the first pool model after a provider retry", async (t) => {
+test("foreground progress keeps the first pool model after a provider retry without a widget", async (t) => {
 	const { tool } = setup(t, {
 		config: {
 			version: 3,
@@ -224,29 +236,45 @@ test("the TUI widget keeps the first pool model after a provider retry", async (
 		env: { FAKE_PI_MODE: "rate-limit-model", FAKE_PI_FAIL_MODEL: HAIKU },
 	});
 	const ui = tuiCtx();
-	const result = await run(tool, { role: "general", task: "fallback widget" }, undefined, undefined, ui.ctx);
+	const updates = [];
+	const result = await run(
+		tool,
+		{ role: "general", task: "fallback widget" },
+		undefined,
+		(update) => updates.push(update),
+		ui.ctx,
+	);
 	assert.equal(result.isError, true);
-	assert.ok(ui.snapshots.some((snapshot) => snapshot.some((line) => line.includes("claude-haiku-5-5 @high"))));
+	assert.ok(updates.some((update) => update.content[0].text.includes("claude-haiku-5-5 @high")));
 	assert.ok(
-		ui.snapshots.every((snapshot) =>
-			snapshot.every((line) => !line.includes("claude-sonnet-5-5 @low") && !line.includes("↻")),
+		updates.every(
+			(update) =>
+				!update.content[0].text.includes("claude-sonnet-5-5 @low") && !update.content[0].text.includes("↻"),
 		),
 		"the disabled fallback never appears as a started worker",
 	);
-	assert.deepEqual(ui.widget(), [], "the final completion hides the widget");
+	assert.deepEqual(ui.widget(), []);
+	assert.equal(ui.updates.length, 0);
 });
 
-test("the TUI widget shows the rebuttal stage", async (t) => {
-	const { tool } = setup(t, { config: modelSet([HAIKU, OPUS]) });
+test("the TUI widget shows the rebuttal stage for a background job", async (t) => {
+	const { tool, messages } = setup(t, { config: modelSet([HAIKU, OPUS]) });
 	const ui = tuiCtx();
 	const result = await run(
 		tool,
-		{ role: "general", task: "PRIVATE_REBUTTAL_TASK", runs: [{ model: HAIKU }, { model: OPUS }], rebuttal: true },
+		{
+			role: "general",
+			task: "PRIVATE_REBUTTAL_TASK",
+			runs: [{ model: HAIKU }, { model: OPUS }],
+			rebuttal: true,
+			background: true,
+		},
 		undefined,
 		undefined,
 		ui.ctx,
 	);
-	assert.equal(result.isError, false);
+	assert.match(text(result), /^Started background job bg1 /);
+	await waitFor(() => messages.length === 1, "the background rebuttal answer");
 	assert.ok(ui.snapshots.some((snapshot) => snapshot.some((line) => line.includes("R2"))));
 	assert.doesNotMatch(ui.snapshots.flat().join("\n"), /PRIVATE_REBUTTAL_TASK|DONE model=/);
 	assert.deepEqual(ui.widget(), [], "the widget hides after the rebuttal finishes");
