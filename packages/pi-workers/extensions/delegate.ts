@@ -588,20 +588,22 @@ export default function (pi: ExtensionAPI) {
 	let activityTui: { requestRender: () => void } | undefined;
 	let activityTimer: NodeJS.Timeout | undefined;
 	const activityRows = (): ActivityWidgetRow[] =>
-		[...active.values()].flatMap((call) =>
-			(call.workers ?? [])
-				.filter((worker) => worker.active)
-				.map((worker) => ({
-					job: call.job,
-					worker: worker.index,
-					workerCount: call.workers?.length ?? 0,
-					model: worker.model,
-					thinking: worker.thinking,
-					startedAt: worker.startedAt,
-					lastTool: worker.lastTool,
-					stage: call.stage ?? "Workers",
-				})),
-		);
+		[...active.values()]
+			.filter((call) => call.job !== undefined)
+			.flatMap((call) =>
+				(call.workers ?? [])
+					.filter((worker) => worker.active)
+					.map((worker) => ({
+						job: call.job,
+						worker: worker.index,
+						workerCount: call.workers?.length ?? 0,
+						model: worker.model,
+						thinking: worker.thinking,
+						startedAt: worker.startedAt,
+						lastTool: worker.lastTool,
+						stage: call.stage ?? "Workers",
+					})),
+			);
 	const clearActivityWidget = () => {
 		clearInterval(activityTimer);
 		activityTimer = undefined;
@@ -841,13 +843,15 @@ export default function (pi: ExtensionAPI) {
 							const view: DelegateView = {
 								stage,
 								web: job.web,
-								runs: runs.map((r, i) =>
-									runView(
+								runs: runs.map((r, i) => {
+									const run = runView(
 										states[i] ?? { requested: { model: r.model, thinking: r.thinking }, web: job.web },
 										finished[i],
 										undefined,
-									),
-								),
+									);
+									run.ms = finished[i] ? run.ms : Date.now() - start;
+									return run;
+								}),
 							};
 							const callState = active.get(key);
 							if (callState) {

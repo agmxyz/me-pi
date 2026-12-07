@@ -45,19 +45,34 @@ test("worker rows use one-cell status glyphs and no flavor copy", () => {
 		runs: [run({ done: false, lastTool: "read a.ts" }), run({}), run({ failure: "exit 1" })],
 	};
 	assert.deepEqual(progressLines(view), [
-		"Workers",
-		"● claude-haiku-5-5 @low turn 2 $0.0017 read a.ts",
-		"✓ claude-haiku-5-5 @low turn 2 $0.0017",
-		"✗ claude-haiku-5-5 @low turn 2 $0.0017",
+		"● claude-haiku-5-5 @low 6s · turn 2 · $0.0017 · read a.ts",
+		"✓ claude-haiku-5-5 @low turn 2 · $0.0017",
+		"✗ claude-haiku-5-5 @low turn 2 · $0.0017",
 	]);
 	assert.doesNotMatch(progressLines(view).join("\n"), /doing honest work|elf-eyes/u);
+});
+
+test("running rows use deterministic live elapsed time and omit zero time and cost", (t) => {
+	t.mock.method(Date, "now", () => 176_000);
+	const view = {
+		stage: "Workers",
+		web: false,
+		runs: [
+			run({ done: false, startedAt: 0, turns: 14, cost: 0.3804, lastTool: "read" }),
+			run({ done: false, ms: 0, turns: 0, cost: 0 }),
+		],
+	};
+	assert.deepEqual(progressLines(view), [
+		"● claude-haiku-5-5 @low 176s · turn 14 · $0.3804 · read",
+		"● claude-haiku-5-5 @low turn 0",
+	]);
 });
 
 test("an active run shows ● with its last tool, whatever the role", () => {
 	const view = { stage: "Workers", web: false, runs: [run({ done: false, lastTool: "read" })] };
 	assert.deepEqual(
 		draw(renderResult({ content: [], details: { view } }, { expanded: false, isPartial: true }, theme), 200),
-		["Workers", "● claude-haiku-5-5 @low turn 2 $0.0017 read"],
+		["● claude-haiku-5-5 @low 6s · turn 2 · $0.0017 · read"],
 	);
 });
 
@@ -84,9 +99,8 @@ test("a session entry saved with a persona renders safely and drops the old flav
 		theme,
 	);
 	assert.deepEqual(draw(partial, 200), [
-		"Workers",
-		"● claude-haiku-5-5 @low turn 2 $0.0017 read",
-		"● claude-haiku-5-5 @low turn 2 $0.0017 grep",
+		"● claude-haiku-5-5 @low 6s · turn 2 · $0.0017 · read",
+		"● claude-haiku-5-5 @low 6s · turn 2 · $0.0017 · grep",
 	]);
 	for (const component of [result, partial]) {
 		const text = draw(component, 200).join("\n");
@@ -186,7 +200,7 @@ test("a foreground row shows only the model, without a call id, role, or provide
 	assertFits(component, 90);
 });
 
-test("the call preview is one line: role, models with thinking, badges, the task's first line", () => {
+test("the call preview trims default labels and keeps explicit roles, models, thinking, and badges", () => {
 	const call = renderCall(
 		{
 			task: "Find the bug\nwith more lines",
@@ -198,10 +212,23 @@ test("the call preview is one line: role, models with thinking, badges, the task
 		theme,
 	);
 	assert.deepEqual(draw(call, 200), [
-		"delegate general claude-haiku-5-5@low, claude-sonnet-5-5 [web, rebuttal, output] Find the bug",
+		"delegate claude-haiku-5-5@low, claude-sonnet-5-5 [web, rebuttal, output] Find the bug",
 	]);
-	assert.deepEqual(draw(renderCall({ role: "scout", task: "x" }, theme), 200), ["delegate scout default x"]);
-	assert.deepEqual(draw(renderCall({}, theme), 200), ["delegate general default ..."]);
+	assert.deepEqual(draw(renderCall({ role: "scout", task: "x" }, theme), 200), ["delegate scout x"]);
+	assert.deepEqual(draw(renderCall({ role: "reviewer", task: "x" }, theme), 200), ["delegate reviewer x"]);
+	assert.deepEqual(draw(renderCall({ role: "general", task: "x" }, theme), 200), ["delegate x"]);
+	assert.deepEqual(draw(renderCall({ task: "x", runs: [{ thinking: "high" }] }, theme), 200), ["delegate @high x"]);
+	assert.deepEqual(
+		draw(
+			renderCall(
+				{ task: "Re-review the final commit", resume: "w7", runs: [{ model: "kimi/k3.1-pro", thinking: "high" }] },
+				theme,
+			),
+			200,
+		),
+		["delegate k3.1-pro@high [resume:w7] Re-review the final commit"],
+	);
+	assert.deepEqual(draw(renderCall({}, theme), 200), ["delegate ..."]);
 	for (const width of [10, 40]) assertFits(renderCall({ task: long, runs: [{ model: long }] }, theme), width);
 });
 
@@ -246,7 +273,7 @@ test("truncation ellipses retain the pending, success, and error tool background
 
 	const plainTheme = { fg: (_color, text) => text, bold: (text) => text };
 	const plainLine = renderCall({ role: "scout", task: long }, plainTheme).render(40)[0];
-	assert.equal(strip(plainLine), "delegate scout default xxxxxxxxxxxxxx...");
+	assert.equal(strip(plainLine), `delegate scout ${"x".repeat(22)}...`);
 	assert.doesNotMatch(plainLine, /\x1b\[(?:41|42|44)m/);
 });
 
@@ -263,11 +290,12 @@ test("progress shows the stage and one line per run; the plain text is what non-
 	};
 	assert.deepEqual(progressLines(view), [
 		"Rebuttal [web]",
-		"● claude-haiku-5-5 @low turn 2 $0.0017 read src/a.ts",
-		"● claude-sonnet-5-5 @off turn 2 $0.0017",
-		"✗ claude-haiku-5-5 @low turn 2 $0.0017",
-		"✓ claude-haiku-5-5 @low turn 2 $0.0017",
+		"● claude-haiku-5-5 @low 6s · turn 2 · $0.0017 · read src/a.ts",
+		"● claude-sonnet-5-5 @off 6s · turn 2 · $0.0017",
+		"✗ claude-haiku-5-5 @low turn 2 · $0.0017",
+		"✓ claude-haiku-5-5 @low turn 2 · $0.0017",
 	]);
+	assert.equal(progressLines({ ...view, stage: "Workers" })[0], "[web]");
 	assert.doesNotMatch(progressLines(view).join("\n"), /--\*/);
 	const partial = renderResult({ content: [], details: { view } }, { expanded: false, isPartial: true }, theme);
 	assert.deepEqual(draw(partial, 200), progressLines(view));
@@ -299,17 +327,15 @@ test("expanded partial progress shows bounded per-run activity while collapsed p
 	};
 	const collapsed = renderResult({ content: [], details: { view } }, { expanded: false, isPartial: true }, theme);
 	assert.deepEqual(draw(collapsed, 200), [
-		"Workers",
-		"● worker-a @high turn 1 $0.0017 read",
-		"✗ worker-b @low turn 2 $0.0017 web_search",
+		"● worker-a @high 6s · turn 1 · $0.0017 · read",
+		"✗ worker-b @low turn 2 · $0.0017 · web_search",
 	]);
 	const expanded = renderResult({ content: [], details: { view } }, { expanded: true, isPartial: true }, theme);
 	assert.deepEqual(draw(expanded, 200), [
-		"Workers",
-		"● worker-a @high turn 1 $0.0017 read",
+		"● worker-a @high 6s · turn 1 · $0.0017 · read",
 		"  grep",
 		"  read",
-		"✗ worker-b @low turn 2 $0.0017 web_search",
+		"✗ worker-b @low turn 2 · $0.0017 · web_search",
 		"  web_search",
 	]);
 	assert.doesNotMatch(draw(expanded, 200).join("\n"), /ANSWER_SECRET/);
@@ -478,7 +504,7 @@ test("line breaks inside a single line are flattened; previews skip code fences"
 		{ expanded: false, isPartial: true },
 		theme,
 	);
-	assert.deepEqual(draw(progress, 200), ["Workers", "● claude-haiku-5-5 @low turn 2 $0.0017 grep a b"]);
+	assert.deepEqual(draw(progress, 200), ["● claude-haiku-5-5 @low 6s · turn 2 · $0.0017 · grep a b"]);
 });
 
 test("no delegate row draws a line wider than the terminal at widths 1 to 20", () => {
