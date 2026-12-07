@@ -24,6 +24,7 @@ import { classify } from "../extensions/guard.ts";
 import { CHIEF_CLI, main, type Result, type Runner, systemRunner, wrap } from "../packages/pi-chief/cli.ts";
 import { ForgeUnavailable, githubForge, type PullRequest } from "../packages/pi-chief/forge.ts";
 import { look, places } from "../packages/pi-chief/git.ts";
+import { quotaResetAt } from "../packages/pi-chief/process.ts";
 import { PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-chief/types.ts";
 import { lookPlain, plainPlaces, plainStateDir } from "../packages/pi-chief/workspace.ts";
 
@@ -6394,6 +6395,9 @@ test("the contract tells a mutating executor to run the repo's check alone, with
 		),
 		rules,
 	);
+	assert.ok(rules.includes("run one independent read-only review"), rules);
+	assert.ok(rules.includes("no multi-round rebuttal unless the brief explicitly requests it"), rules);
+	assert.ok(rules.includes("The chief handles any corrective-delta re-review."), rules);
 });
 
 function rulesOf(f: ReturnType<typeof fixture>, id: string) {
@@ -10964,4 +10968,188 @@ test("status --short and status <task> on pr tasks: the PR line is a fact, and t
 		r.run("status", "--short").out,
 		/^ {2}t: GATED, run 1, PR #42: CI passed; CONFLICTING \| next: merge t$/m,
 	);
+});
+
+test("brief atomically replaces an unlaunched queued brief and refuses missing, invalid, or launched tasks", () => {
+	const f = fixture();
+	assert.equal(f.run("brief", "ghost", "--brief", f.brief).code, 1);
+	f.add("t");
+	const path = join(f.state, "tasks/t/brief.md");
+	const updated = BRIEF.replace("say hello", "say something new");
+	writeFileSync(f.brief, updated);
+	const before = f.log();
+	assert.deepEqual(f.run("brief", "t", "--brief", f.brief), {
+		code: 0,
+		out: "task t: brief replaced; still QUEUED",
+	});
+	assert.equal(readFileSync(path, "utf8"), updated);
+	assert.equal(existsSync(`${path}.tmp`), false);
+	assert.equal(f.log(), before, "replacing the file adds no lifecycle event");
+	writeFileSync(f.brief, "Goal: incomplete.\n");
+	assert.equal(f.run("brief", "t", "--brief", f.brief).code, 1);
+	assert.equal(readFileSync(path, "utf8"), updated, "validation leaves the old brief intact");
+	writeFileSync(f.brief, `${updated}More detail.\n`);
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	const refused = f.run("brief", "t", "--brief", f.brief);
+	assert.equal(refused.code, 1);
+	assert.match(refused.out, /LAUNCHING at run 1: its brief can be replaced only while it is QUEUED/);
+	assert.equal(readFileSync(path, "utf8"), updated);
+});
+
+test("help works globally and per command without a lease, while bare invocation keeps its usage refusal", () => {
+	const f = fixture();
+	const commands = [
+		"claim",
+		"add",
+		"brief",
+		"status",
+		"reconcile",
+		"launch",
+		"cancel",
+		"round",
+		"answer",
+		"escalate",
+		"accept",
+		"gate",
+		"merge",
+		"base",
+		"request",
+		"hold",
+		"resolve",
+		"approve",
+		"withdraw",
+		"drop",
+		"lift",
+		"cleanup",
+		"release",
+		"guard",
+		"state",
+		"ci",
+		"attach",
+		"help",
+	];
+	for (const argv of [["help"], ["--help"], ["-h"]]) {
+		const result = f.raw(...argv);
+		assert.equal(result.code, 0, argv.join(" "));
+		for (const command of commands) assert.match(result.out, new RegExp(`\\b${command}\\b`), command);
+	}
+	for (const command of commands) {
+		for (const argv of [
+			["help", command],
+			[command, "--help"],
+			[command, "-h"],
+			["--session", "s", "--generation", "1", command, "--help"],
+		]) {
+			const result = f.raw(...argv);
+			assert.equal(result.code, 0, argv.join(" "));
+			assert.match(result.out, new RegExp(`^usage:.*\\b${command}\\b`), argv.join(" "));
+		}
+	}
+	assert.equal(f.raw().code, 1);
+	assert.match(f.raw().out, /^usage:.*attach <task>$/);
+	assert.equal(f.raw("help", "nonsense").code, 1);
+	assert.equal(existsSync(f.state), false, "help reads no repository state");
+});
+
+test("quotaResetAt parses provider reset durations and Retry-After, with a fifteen-minute quota fallback", () => {
+	const now = new Date("2026-11-27T10:00:00.000Z");
+	const cases: [detail: string, expected: string | undefined][] = [
+		["GoUsageLimitError: usage limit reached; resets in 2h 3m", "2026-11-27T12:04:00.000Z"],
+		["FreeUsageLimitError: resets in 5m", "2026-11-27T10:06:00.000Z"],
+		["usage limit reached; resets in 45s", "2026-11-27T10:01:45.000Z"],
+		["quota exceeded\nRetry-After: 120", "2026-11-27T10:03:00.000Z"],
+		["Retry-After: Fri, 27 Nov 2026 10:30:00 GMT", "2026-11-27T10:31:00.000Z"],
+		["GoUsageLimitError: try again later", "2026-11-27T10:15:00.000Z"],
+		["quota exceeded", "2026-11-27T10:15:00.000Z"],
+		["529 overloaded", undefined],
+	];
+	for (const [detail, expected] of cases) assert.equal(quotaResetAt(detail, now), expected, detail);
+});
+
+test("a provider quota failure records its cooldown in the event, state, and status, unlike overload", async () => {
+	const f = fixture();
+	f.add("t");
+	f.script({
+		stream: [
+			{
+				type: "message_end",
+				message: {
+					role: "assistant",
+					stopReason: "error",
+					errorMessage: "GoUsageLimitError: usage limit reached; resets in 5m",
+				},
+			},
+			{ type: "agent_settled", aborted: false },
+		],
+	});
+	f.run("launch", "t", "--model", "m");
+	await f.runWrapper();
+	const ended = f.events().at(-1);
+	assert.equal(ended.reason, "provider");
+	assert.match(ended.resumeAfter, /^2026-11-27T10:\d\d:\d\d\.000Z$/);
+	const view = JSON.parse(f.raw("state").out).tasks[0];
+	assert.deepEqual(
+		{ reason: view.reason, detail: view.detail, resumeAfter: view.resumeAfter },
+		{ reason: "provider", detail: ended.detail, resumeAfter: ended.resumeAfter },
+	);
+	assert.match(f.run("status").out, new RegExp(`quota cooldown: resume after ${ended.resumeAfter}`));
+	const overloaded = fixture();
+	overloaded.add("t");
+	overloaded.script({ stream: PROVIDER_ERROR });
+	overloaded.run("launch", "t", "--model", "m");
+	await overloaded.runWrapper();
+	assert.equal(overloaded.events().at(-1).resumeAfter, undefined);
+	assert.equal(JSON.parse(overloaded.raw("state").out).tasks[0].resumeAfter, undefined);
+});
+
+test("quota cooldowns do not consume the two-failure cap and a new round clears the old cooldown", () => {
+	const f = fixture();
+	f.add("t");
+	const quota = (run: number) => ({
+		...ended({
+			outcome: "failed",
+			reason: "provider",
+			detail: "quota exceeded",
+			resumeAfter: "2026-11-27T12:00:00.000Z",
+		}),
+		run,
+	});
+	f.seed(
+		...[
+			{ ...start, checkout: f.repo },
+			started,
+			quota(1),
+			{ type: "round", session: "t-2", launcher: LAUNCHER },
+			{ ...started, run: 2 },
+			quota(2),
+		].map((event) => ({ task: "t", ...event })),
+	);
+	const view = JSON.parse(f.raw("state").out).tasks[0];
+	assert.equal(view.waitsOnUser, false);
+	assert.equal(view.resumeAfter, "2026-11-27T12:00:00.000Z");
+	assert.equal(f.run("round", "t").code, 0);
+	const next = JSON.parse(f.raw("state").out).tasks[0];
+	assert.equal(next.run, 3);
+	assert.equal(next.resumeAfter, undefined);
+});
+
+test("the Chief CLI suppresses only its type-stripping warning on stderr", () => {
+	const g = gitRepo();
+	const state = spawnSync(process.execPath, [SCRIPT, "state"], {
+		cwd: g.repo,
+		env: g.env,
+		encoding: "utf8",
+		timeout: 10_000,
+	});
+	assert.ifError(state.error);
+	assert.equal(state.status, 0);
+	assert.equal(state.stderr, "");
+});
+
+test("the chief skill documents parallel read-only none runs, brief replacement, and help", () => {
+	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
+	assert.match(skill, /Read-only `none` tasks may run there in parallel/);
+	assert.doesNotMatch(skill, /a `none` or `in-place` task runs there alone/);
+	assert.match(skill, /`brief <task> --brief <file>`/);
+	assert.match(skill, /`help`, `help <command>`, or `<command> --help`/);
 });

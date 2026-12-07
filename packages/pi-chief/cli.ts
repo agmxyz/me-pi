@@ -58,6 +58,7 @@ import {
 	needsCommit,
 	noSession,
 	ordered,
+	replacePrivate,
 	replay,
 	requirePlainNoneUnchanged,
 	runDirOf,
@@ -306,6 +307,24 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 		};
 	});
 	return `task ${task}: QUEUED${pr?.noAdapter ? `; remote ${REMOTE} has no forge adapter, so the script makes no call to that forge for it and the chief accepts it on its report` : ""}`;
+}
+
+function brief(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
+	const { task: id, values } = parse(argv, { brief: "string" }, "brief <task> --brief <file>");
+	if (!existsSync(values.brief)) throw new Refusal(`there is no brief at ${values.brief}`);
+	const text = validateBriefText(readFileSync(values.brief, "utf8"), id, values.brief);
+	const { dir } = places(runner, cwd);
+	commitEvent(dir, runner, by, (tasks) => {
+		const task = tasks.get(id);
+		if (!task) throw new Refusal(`there is no task ${id}; add it first`);
+		if (task.state !== "QUEUED" || task.run !== 0)
+			throw new Refusal(
+				`task ${id} is ${label(task)} at run ${task.run}: its brief can be replaced only while it is QUEUED before its first run`,
+			);
+		replacePrivate(join(dir, "tasks", id, "brief.md"), text);
+		return undefined;
+	});
+	return `task ${id}: brief replaced; still QUEUED`;
 }
 
 const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.exec.bind(runner), REMOTE);
@@ -752,8 +771,51 @@ function attach(argv: string[], runner: Runner, cwd: string): string {
 
 type Command = (argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief) => string;
 
+const COMMAND_USAGE: Record<string, string> = {
+	claim: `cli.ts --session <id> claim [--pid <pid>] [--takeover <generation>]`,
+	add: `cli.ts ${CALLER} add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...`,
+	brief: `cli.ts ${CALLER} brief <task> --brief <file>`,
+	status: `cli.ts ${CALLER} status [--all | --short | <task>]`,
+	reconcile: `cli.ts ${CALLER} reconcile`,
+	launch: `cli.ts ${CALLER} launch <task> --model <provider/id>`,
+	cancel: `cli.ts ${CALLER} cancel <task>`,
+	round: `cli.ts ${CALLER} round <task> [--message <file>]`,
+	answer: `cli.ts ${CALLER} answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`,
+	escalate: `cli.ts ${CALLER} escalate <task>`,
+	accept: `cli.ts ${CALLER} accept <task>`,
+	gate: `cli.ts ${CALLER} gate <task> --review <line>`,
+	merge: `cli.ts ${CALLER} merge <task>`,
+	base: `cli.ts ${CALLER} base <name>`,
+	request: `cli.ts ${CALLER} request <task> --merge --reason <reason> | request <task>[,<task>...] --merge-when-green --words <the user's sentence> | request <task> --action <action> --target <target> --reason <reason> [--command <the exact command>]`,
+	hold: `cli.ts ${CALLER} hold <task> --reason <why>`,
+	resolve: `cli.ts ${CALLER} resolve <task> --id <id> --choice <approve|deny> [--words <note>]`,
+	approve: `cli.ts ${CALLER} approve <task> --action <action> --target <target> --words <the user's words>`,
+	withdraw: `cli.ts ${CALLER} withdraw <task> --action <action> --target <target>`,
+	drop: `cli.ts ${CALLER} drop <task>`,
+	lift: `cli.ts ${CALLER} lift <task>`,
+	cleanup: `cli.ts ${CALLER} cleanup <task>`,
+	release: `cli.ts ${CALLER} release`,
+	guard: `cli.ts ${CALLER} guard <${GUARD_STATES.join("|")}>`,
+	state: "cli.ts state",
+	ci: "cli.ts ci",
+	attach: "cli.ts attach <task>",
+	help: "cli.ts help [command]",
+};
+
+function help(command?: string): string {
+	if (command === undefined)
+		return [
+			`usage: cli.ts ${CALLER} <command> [options], cli.ts help [command], or cli.ts <command> --help`,
+			...Object.values(COMMAND_USAGE).map((usage) => `  ${usage}`),
+		].join("\n");
+	const usage = COMMAND_USAGE[command];
+	if (!usage) throw new Refusal(`unknown command ${JSON.stringify(command)}; usage: cli.ts help [command]`);
+	return `usage: ${usage}`;
+}
+
 const COMMANDS: Record<string, Command> = {
 	add,
+	brief,
 	status,
 	reconcile,
 	launch,
@@ -802,6 +864,15 @@ export function main(
 	try {
 		const { session, generation, rest: said } = callerOf(argv);
 		const [command, ...rest] = said;
+		if (command === "help" && rest.length === 1 && ["--help", "-h"].includes(rest[0]))
+			return { code: 0, out: help("help") };
+		if (command === "help" || command === "--help" || command === "-h") {
+			if ((command === "help" && rest.length > 1) || (command !== "help" && rest.length > 0))
+				throw new Refusal("usage: cli.ts help [command], cli.ts --help, or cli.ts -h");
+			return { code: 0, out: help(command === "help" ? rest[0] : undefined) };
+		}
+		if (command && Object.hasOwn(COMMAND_USAGE, command) && rest.length === 1 && ["--help", "-h"].includes(rest[0]))
+			return { code: 0, out: help(command) };
 		if (command === "claim") {
 			if (session === undefined || generation !== undefined)
 				throw new Refusal("claim takes --session and no --generation: the claim is given its generation");

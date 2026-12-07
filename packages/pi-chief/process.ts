@@ -63,10 +63,38 @@ import {
 	type Unstamped,
 } from "./types.ts";
 
-function runResult(runDir: string, landing: Landing): { exit: number | null } & RunResult {
+const QUOTA_LIMIT = /GoUsageLimitError|FreeUsageLimitError|usage limit reached|quota exceeded/i;
+const QUOTA_BUFFER_MS = 60_000;
+const QUOTA_FALLBACK_MS = 15 * 60_000;
+
+export function quotaResetAt(detail: string, now: Date): string | undefined {
+	const reset =
+		/\bresets?\s+in\s+(?:(\d+)\s*(?:hours?|hrs?|h))?\s*(?:(\d+)\s*(?:minutes?|mins?|m))?\s*(?:(\d+)\s*(?:seconds?|secs?|s))?\b/i.exec(
+			detail,
+		);
+	const retry = /\bretry-after\s*:\s*([^\r\n;]+)/i.exec(detail)?.[1].trim();
+	if (!QUOTA_LIMIT.test(detail) && reset === null && retry === undefined) return undefined;
+	if (reset?.slice(1).some((part) => part !== undefined)) {
+		const [hours = "0", minutes = "0", seconds = "0"] = reset.slice(1);
+		const duration = (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000;
+		return new Date(now.getTime() + duration + QUOTA_BUFFER_MS).toISOString();
+	}
+	if (retry !== undefined) {
+		const seconds = /^\d+(?:\.\d+)?$/.test(retry) ? Number(retry) : undefined;
+		if (seconds !== undefined) return new Date(now.getTime() + seconds * 1000 + QUOTA_BUFFER_MS).toISOString();
+		const at = Date.parse(retry);
+		if (Number.isFinite(at)) return new Date(at + QUOTA_BUFFER_MS).toISOString();
+	}
+	return new Date(now.getTime() + QUOTA_FALLBACK_MS).toISOString();
+}
+
+function runResult(runDir: string, landing: Landing, now: Date): { exit: number | null } & RunResult {
 	const exitText = readFileSync(join(runDir, "exit"), "utf8");
 	const exit = /^\d{1,3}\n$/.test(exitText) ? Number(exitText) : null;
-	const failed = (reason: FailReason, detail: string) => ({ exit, outcome: "failed" as const, reason, detail });
+	const failed = (reason: FailReason, detail: string) => {
+		const resumeAfter = reason === "provider" ? quotaResetAt(detail, now) : undefined;
+		return { exit, outcome: "failed" as const, reason, detail, ...(resumeAfter && { resumeAfter }) };
+	};
 	if (exit === null)
 		return failed("crash", `the exit evidence is not a status: ${JSON.stringify(exitText.slice(0, 200))}`);
 	const missing = ["stream.jsonl", "stderr.log"].find((name) => !existsSync(join(runDir, name)));
@@ -129,14 +157,14 @@ function leftBy(runDir: string): Checkout | undefined {
 	return isCheckout(found) ? found : undefined;
 }
 
-function evidence(dir: string, task: Task): Unstamped<ChiefEvent> | undefined {
+function evidence(dir: string, task: Task, now: () => Date): Unstamped<ChiefEvent> | undefined {
 	const runDir = runDirOf(dir, task.id, task.run);
 	if (task.state !== "RUNNING" || !existsSync(join(runDir, "exit"))) return undefined;
 	return {
 		type: "run-ended",
 		task: task.id,
 		run: task.run,
-		...runResult(runDir, task.landing),
+		...runResult(runDir, task.landing, now()),
 		found: leftBy(runDir),
 	};
 }
@@ -145,7 +173,7 @@ function consume(dir: string, runner: Runner, id: string, run: number): boolean 
 	let appended = false;
 	commitEvent(dir, runner, UNFENCED, (tasks) => {
 		const task = tasks.get(id);
-		const event = task?.run === run ? evidence(dir, task) : undefined;
+		const event = task?.run === run ? evidence(dir, task, () => runner.now()) : undefined;
 		appended = event !== undefined;
 		return event;
 	});
@@ -326,7 +354,7 @@ export function settle(
 			const task = tasks.get(id)!;
 			if (task.state !== "LAUNCHING" && task.state !== "RUNNING") return undefined;
 			const ended = () => {
-				const event = evidence(dir, task);
+				const event = evidence(dir, task, () => runner.now());
 				if (event) lines.push(`task ${id}: run ${task.run} ended`);
 				return event;
 			};
@@ -385,7 +413,8 @@ export function cancelRun(dir: string, runner: Runner, by: Chief, id: string): s
 		const task = tasks.get(id)!;
 		if (task.run !== run) throw new Refusal(`task ${id} has gone on from run ${run} to run ${task.run}; see status`);
 		if (task.state === "RUNNING") {
-			if (evidence(dir, task)) throw new Refusal(`run ${task.run} of task ${id} has ended; see status`);
+			if (evidence(dir, task, () => runner.now()))
+				throw new Refusal(`run ${task.run} of task ${id} has ended; see status`);
 			const owner = ownerOf(runner, task);
 			if (owner.is === "unexplained")
 				throw new Refusal(`task ${id} is RUNNING: cancel is not allowed; ${blocked(task, owner.why)}`);

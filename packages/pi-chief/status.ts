@@ -243,6 +243,9 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				...(task.autoCleanup === "done" ? ["  automatic cleanup: worktree and local branch removed"] : []),
 				...(cleanupLine?.split("\n").map((line, i) => `  ${i === 0 ? "automatic cleanup: " : ""}${line}`) ?? []),
 				...(task.detail?.split("\n").map((line) => `  ${line}`) ?? []),
+				...(task.state === "FAILED" && task.resumeAfter
+					? [`  quota cooldown: resume after ${task.resumeAfter}`]
+					: []),
 				...(task.request && !task.request.green
 					? [
 							`  approval requested: action ${JSON.stringify(task.request.action)} on target ${JSON.stringify(task.request.target)}`,
@@ -324,6 +327,11 @@ export function stateView(runner: Runner, cwd: string): StateView {
 				waitsOnUser: waitsOnUser(task),
 				finishedThisGeneration: finished(task) && !!held && task.finishedInGeneration === held.generation,
 				waitsForCi: waitsForCi(task) && task.updated!.to,
+				...(task.state === "FAILED" && {
+					reason: task.reason,
+					...(task.detail !== undefined && { detail: task.detail }),
+					...(task.resumeAfter !== undefined && { resumeAfter: task.resumeAfter }),
+				}),
 				landing: task.landing,
 				...(task.branch !== undefined && { branch: task.branch }),
 				...(task.after && {

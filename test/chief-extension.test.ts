@@ -254,7 +254,7 @@ function session(
 		shortcut: (key: string) => shortcuts[key].handler(ctx),
 		guard: (args = "") => commands.guard.handler(args, ctx),
 		start: () => fire("session_start", { reason: "startup" }),
-		shutdown: () => fire("session_shutdown", { reason: "quit" }),
+		shutdown: (reason = "quit") => fire("session_shutdown", { reason }),
 		tool: (toolName: string, path: unknown) => fire("tool_call", { toolName, input: { path, content: "" } }) as any,
 		tools,
 		chiefTool: (args: string[], signal?: AbortSignal) =>
@@ -450,6 +450,7 @@ test("the chief's lease is released when its session ends, and a lease left by a
 	await a.chief();
 	await a.shutdown();
 	assert.equal(leaseOf(r.repo), undefined);
+	assert.equal(a.sent.length, 1, "an ordinary quit adds no lease notice");
 	assert.deepEqual(
 		r.events().map((e) => e.type),
 		["lease-claimed", "lease-released"],
@@ -462,6 +463,26 @@ test("the chief's lease is released when its session ends, and a lease left by a
 	await b.chief();
 	assert.deepEqual(leaseOf(r.repo), { session: "b", generation: 3, pid: process.pid, process: "live" });
 	await b.shutdown();
+});
+
+test("reload releases the lease and leaves a non-turn notice until /chief is run again", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.shutdown("reload");
+	assert.equal(leaseOf(r.repo), undefined);
+	assert.equal(a.sent.length, 2);
+	assert.equal(a.sent[1].options, undefined);
+	assert.deepEqual(
+		{ customType: a.sent[1].message.customType, display: a.sent[1].message.display },
+		{ customType: "chief", display: true },
+	);
+	assert.match(a.sent[1].message.content, /lease was released on reload\/shutdown/);
+	assert.match(a.sent[1].message.content, /no longer the chief until `\/chief` is run again/);
+	assert.deepEqual(a.wakes(), []);
+	await a.shutdown("reload");
+	assert.equal(a.sent.length, 2, "a session holding no lease adds no second notice");
 });
 
 test("when a run ends the chief receives one short status wake", async (t) => {
@@ -523,6 +544,44 @@ test("a run that ended before /chief wakes nobody, and one past its deadline wak
 	await tick(t, 3);
 	assert.equal(a.wakes().length, 1, "one wake for the run, however long it stays overdue");
 	assert.equal(a.wakes()[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
+	await a.shutdown();
+});
+
+test("a due quota cooldown wakes once per task and run, but a cooldown already due at claim wakes nobody", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const past = new Date(Date.now() - 1000).toISOString();
+	const future = new Date(Date.now() + 60_000).toISOString();
+	const startRun = (task: string, run = 1) => ({
+		type: "run-started",
+		task,
+		run,
+		wrapper: GONE,
+		pi: GONE,
+	});
+	const quota = (task: string, run: number, resumeAfter: string) => ({
+		type: "run-ended",
+		task,
+		run,
+		exit: 0,
+		outcome: "failed",
+		reason: "provider",
+		detail: "quota exceeded",
+		resumeAfter,
+	});
+	r.seed(...r.launch("old", r.worktree, "wt"), startRun("old"), quota("old", 1, past));
+	r.seed(...r.launch("t", r.worktree, "wt"), startRun("t"), quota("t", 1, future));
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t, 3);
+	assert.deepEqual(a.wakes(), [], "both failures predate the claim, and only one cooldown is due");
+	const log = readFileSync(join(r.state, "events.jsonl"), "utf8").replaceAll(future, past);
+	writeFileSync(join(r.state, "events.jsonl"), log);
+	await tick(t, 3);
+	assert.equal(a.wakes().length, 1, "the newly due run wakes once");
+	r.seed({ type: "round", task: "t", session: "t-2", launcher: GONE }, startRun("t", 2), quota("t", 2, past));
+	await tick(t, 3);
+	assert.equal(a.wakes().length, 2, "a new run has its own one wake");
 	await a.shutdown();
 });
 

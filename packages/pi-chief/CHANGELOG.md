@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Chief adds atomic queued-brief replacement and comprehensive CLI help, quiet type-stripping warnings, reload lease-release notices, bounded executor review instructions, and provider quota cooldowns with structured failure metadata and one wake per due task run.
+
 - Chief works in plain non-Git directories with `none` and `in-place` landings, deterministic content-change detection, state stored outside the directory, and clear refusals for Git-only landings and commands.
 
 - Chief validates briefs at `add` (supporting multi-line Markdown `Goal:`, `Done when:`, `Landing:`, and `Scope:` sections), allows concurrent read-only `--landing none` runs on the same checkout, and tailors `--landing none` contracts to skip unnecessary code-review/test ceremony.
