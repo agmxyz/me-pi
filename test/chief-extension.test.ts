@@ -413,14 +413,34 @@ test("/chief is refused where the repo's git directory is not in its main checko
 	assert.deepEqual(a.sent, []);
 });
 
-test("/chief outside a git checkout is refused by the script", async () => {
+test("/chief activates in a plain directory and fences repo and state writes but not notes", async () => {
 	const dir = join(ROOT, "plain");
 	mkdirSync(dir);
+	const stateRoot = join(ROOT, "plain-state");
+	const before = process.env.CHIEF_STATE_DIR;
+	process.env.CHIEF_STATE_DIR = stateRoot;
 	const a = session("a", dir);
-	await a.chief();
-	assert.match(a.notes[0].text, /^\/chief: refused: .* is not in a git checkout/);
-	await a.start();
-	assert.equal(a.notes.length, 1, "and a session started there shows no notice");
+	try {
+		await a.chief();
+		assert.match(a.notes[0].text, /^chief lease: session a holds generation 1$/);
+		assert.equal(a.sent.length, 1);
+		assert.match(a.sent[0].message.content, new RegExp(`This session is the chief of ${dir}`));
+		const view = JSON.parse(script(dir, "state").out);
+		assert.equal(view.kind, "plain");
+		assert.equal(view.repo, realpathSync(dir));
+		assert.equal(view.worktrees, view.stateDir);
+		assert.ok(view.stateDir.startsWith(`${stateRoot}/`));
+		assert.equal(await a.tool("write", join(view.notes, "note.md")), undefined);
+		assert.equal((await a.tool("write", join(dir, "repo-file"))).block, true);
+		assert.equal((await a.tool("write", join(view.stateDir, "state-file"))).block, true);
+		await a.start();
+		assert.equal(a.notes.length, 1, "and a session started there shows no notice");
+		assert.equal(existsSync(join(dir, ".chief")), false);
+		await a.shutdown();
+	} finally {
+		if (before === undefined) delete process.env.CHIEF_STATE_DIR;
+		else process.env.CHIEF_STATE_DIR = before;
+	}
 });
 
 test("the chief's lease is released when its session ends, and a lease left by a session that is gone is reclaimed", async (t) => {
@@ -725,6 +745,7 @@ test("another interactive session in the repo or a worktree shows one line namin
 test("state reads the log for a session that is not the chief, and records nothing", () => {
 	const r = repository();
 	assert.deepEqual(JSON.parse(script(r.worktree, "state").out), {
+		kind: "git",
 		repo: r.repo,
 		worktrees: r.worktrees,
 		stateDir: r.state,
@@ -754,6 +775,7 @@ test("state reads the log for a session that is not the chief, and records nothi
 	for (const caller of [[], ["--session", "zz", "--generation", "9"]])
 		assert.deepEqual(JSON.parse(script(r.worktree, ...caller, "state").out).tasks, tasks);
 	assert.deepEqual(JSON.parse(script(r.repo, "state").out), {
+		kind: "git",
 		repo: r.repo,
 		worktrees: r.worktrees,
 		stateDir: r.state,

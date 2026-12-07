@@ -590,7 +590,7 @@ export function createChief({
 				const view = state(ctx.cwd);
 				if ("refused" in view) return ctx.ui.notify(`/chief: ${view.refused}`, "error");
 				const there = state(view.repo);
-				if ("refused" in there || there.repo !== view.repo)
+				if ("refused" in there || there.repo !== view.repo || there.kind !== view.kind)
 					return ctx.ui.notify(
 						`/chief: refused: ${view.repo} is not this repo's main checkout (a git directory kept apart from it, or a submodule), which the chief does not support`,
 						"error",

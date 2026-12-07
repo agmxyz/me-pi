@@ -183,6 +183,7 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		["forge.ts", 0],
 		["guard-protocol.ts", 0],
 		["store.ts", 1],
+		["workspace.ts", 1],
 		["git.ts", 2],
 		["contract.ts", 2],
 		["process.ts", 3],
@@ -209,6 +210,10 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 	}
 	for (const file of ["forge.ts", "guard-protocol.ts", "extensions/pi-stream.ts", "extensions/write-fence.ts"])
 		assert.deepEqual(internal.get(file), [], file);
+	assert.deepEqual(
+		(internal.get("workspace.ts") ?? []).map(({ target }) => target),
+		["types.ts"],
+	);
 	assert.deepEqual(
 		(internal.get("types.ts") ?? []).filter(({ typeOnly }) => !typeOnly),
 		[],

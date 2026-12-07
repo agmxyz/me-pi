@@ -34,6 +34,7 @@ import {
 	Held,
 	IDLE,
 	type Identity,
+	isPlainTask,
 	type Lease,
 	type LeaseEvent,
 	LIVE,
@@ -42,6 +43,8 @@ import {
 	type Log,
 	type MergePin,
 	ownWorktree,
+	PLAIN_BRANCH,
+	PLAIN_COMMIT,
 	type PrFields,
 	REMOTE,
 	Refusal,
@@ -131,6 +134,13 @@ export const namesTasks = (ids: string[]) => `${ids.length === 1 ? "task" : "tas
 
 export const needsCommit = (task: Task) =>
 	`task ${task.id} has landing ${task.landing}, and accept needs ${task.landing === "branch" ? `branch ${task.branch} ahead of its base` : `a new commit on branch ${task.branch}`}`;
+
+export function requirePlainNoneUnchanged(task: Task, found: Checkout): void {
+	if (!isPlainTask(task) || task.landing !== "none" || found.tree === task.launchTree) return;
+	throw new Refusal(
+		`accepting task ${task.id} needs the plain directory contents to be unchanged since launch, but they were modified; nothing was touched`,
+	);
+}
 
 const notAccepted = (task: Task) =>
 	`task ${task.id} has landing pr, which accept does not end, so the task stays ${label(task)}`;
@@ -285,7 +295,15 @@ function fold(task: Task, e: LifecycleEvent): void {
 				);
 			if (e.type === "launch") {
 				const as = named(e.as, "its checkout");
-				if (task.landing === "in-place" && as.tree !== "")
+				if (e.workspace !== undefined && e.workspace !== "git" && e.workspace !== "plain")
+					throw new Refusal(`the launch of task ${task.id} names an unknown workspace kind`);
+				const plainShape = as.branch === PLAIN_BRANCH && as.commit === PLAIN_COMMIT;
+				if (e.workspace !== undefined && (e.workspace === "plain") !== plainShape)
+					throw new Refusal(
+						`the launch of task ${task.id} names a workspace kind that does not match its checkout`,
+					);
+				const workspace = e.workspace ?? (plainShape ? "plain" : "git");
+				if (task.landing === "in-place" && workspace !== "plain" && as.tree !== "")
 					throw new Refusal(
 						`task ${task.id} has landing in-place, which needs a clean tree at launch, and ${e.checkout} has changes; nothing was touched`,
 					);
@@ -297,7 +315,14 @@ function fold(task: Task, e: LifecycleEvent): void {
 					throw new Refusal(
 						`task ${task.id} has landing ${task.landing}: its launch names the worktree it makes, clean, on a branch, at the commit that is the branch's base`,
 					);
-				Object.assign(task, { model: e.model, checkout: e.checkout, branch: as.branch, base: as.commit });
+				Object.assign(task, {
+					workspace,
+					model: e.model,
+					checkout: e.checkout,
+					branch: as.branch,
+					base: as.commit,
+					launchTree: as.tree,
+				});
 			}
 			if (e.type === "round" && e.message !== undefined) {
 				if (task.asking)
@@ -524,11 +549,12 @@ function fold(task: Task, e: LifecycleEvent): void {
 				throw new Refusal(
 					`task ${task.id} is recorded on branch ${task.branch}: an accept on branch ${found.branch} is not allowed`,
 				);
-			if (found.tree !== "")
+			requirePlainNoneUnchanged(task, found);
+			if (!isPlainTask(task) && found.tree !== "")
 				throw new Refusal(
 					`accepting task ${task.id} needs a clean tree, and ${task.checkout} has changes; nothing was touched`,
 				);
-			if (task.landing !== "none" && found.commit === task.base)
+			if (!isPlainTask(task) && task.landing !== "none" && found.commit === task.base)
 				throw new Refusal(`${needsCommit(task)}: it is at ${found.commit}, the commit it was launched at`);
 			task.accepted = found.commit;
 			if (!task.request?.green) delete task.request;

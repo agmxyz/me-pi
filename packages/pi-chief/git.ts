@@ -1,21 +1,12 @@
 import { createHash } from "node:crypto";
-import {
-	closeSync,
-	existsSync,
-	fstatSync,
-	lstatSync,
-	mkdirSync,
-	openSync,
-	readFileSync,
-	readlinkSync,
-	readSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { commit as commitStore, config, writePrivate } from "./store.ts";
 import {
 	type Checkout,
 	type Chief,
 	type ChiefEvent,
+	isPlainTask,
 	LIVE,
 	type Looked,
 	type Places,
@@ -30,16 +21,30 @@ import {
 	type Unstamped,
 	WRITING,
 } from "./types.ts";
+import { holds, lookPlain, plainPlaces } from "./workspace.ts";
 
 const sameCheckout = (a: Checkout | undefined, b: Checkout | undefined) =>
 	a === b || (!!a && !!b && a.branch === b.branch && a.commit === b.commit && a.tree === b.tree);
 
+function hasGitMarker(cwd: string): boolean {
+	let current = resolve(cwd);
+	for (;;) {
+		if (lstatSync(join(current, ".git"), { throwIfNoEntry: false })) return true;
+		const parent = dirname(current);
+		if (parent === current) return false;
+		current = parent;
+	}
+}
+
 export function places(runner: Runner, cwd: string): Places {
 	const out = runner.exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
-	if (out.code !== 0) throw new Refusal(`${cwd} is not in a git checkout: ${out.stderr.trim()}`);
+	if (out.code !== 0) {
+		if (out.code === 128 && !hasGitMarker(cwd)) return plainPlaces(cwd);
+		throw new Refusal(`${cwd} is not in a git checkout: ${out.stderr.trim()}`);
+	}
 	const repo = dirname(out.stdout.trim());
 	const worktrees = `${repo}.worktrees`;
-	return { repo, worktrees, dir: join(worktrees, ".chief") };
+	return { kind: "git", repo, worktrees, dir: join(worktrees, ".chief") };
 }
 
 export const stateDir = (runner: Runner, cwd: string) => places(runner, cwd).dir;
@@ -50,20 +55,17 @@ const BEFORE_PATH: Record<string, number> = { "1": 8, "2": 9, u: 10, "?": 1 };
 
 export const topOf = (out: Result) => out.stdout.replace(/\n$/, "");
 
-const HASHED_BYTES = 8 * 1024 * 1024;
-
-function holds(path: string): string {
-	const file = lstatSync(path, { throwIfNoEntry: false });
-	if (!file) return "gone";
-	if (file.isSymbolicLink()) return `link ${readlinkSync(path)}`;
-	if (!file.isFile() || file.size > HASHED_BYTES) return `${file.mode} ${file.size} ${file.mtimeMs}`;
-	return `${file.mode} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
-}
-
 export function look(runner: Runner, checkout: string): Looked {
 	const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd: checkout });
-	if (top.code !== 0)
+	if (top.code !== 0) {
+		if (existsSync(checkout)) {
+			const common = runner.exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+				cwd: checkout,
+			});
+			if (common.code === 128 && !hasGitMarker(checkout)) return lookPlain(checkout);
+		}
 		return existsSync(checkout) ? `git finds no working tree there: ${top.stderr.trim()}` : "the directory is gone";
+	}
 	if (topOf(top) !== checkout) return `it is no longer the top of a working tree, which is ${topOf(top)}`;
 	const out = runner.exec("git", STATUS, { cwd: checkout });
 	if (out.code !== 0) return `git status failed there: ${out.stderr.trim()}`;
@@ -119,6 +121,13 @@ export function changed(task: Task, now: Looked): string | undefined {
 function mismatch(task: Task, { at, changes }: Exclude<Looked, string>, where: string): string | undefined {
 	const { left } = task;
 	const run = `run ${task.endedRun}`;
+	if (isPlainTask(task)) {
+		if (!left)
+			return `what ${run} left in plain directory ${task.checkout} is not known: the directory could not be read when the run's end was recorded; ${UNTOUCHED}`;
+		if (at.tree !== left.tree)
+			return `the contents of plain directory ${task.checkout} are not as ${run} left them: a change no run of the task explains; ${UNTOUCHED}`;
+		return undefined;
+	}
 	if (at.branch !== task.branch)
 		return `${where} is on branch ${at.branch}, not on ${task.branch}, the branch recorded for the task; ${UNTOUCHED}`;
 	if (!left)

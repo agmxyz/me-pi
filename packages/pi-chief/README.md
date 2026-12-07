@@ -7,10 +7,12 @@ Deterministic task and pull-request delivery for [Pi](https://github.com/earendi
 
 In an interactive Pi session inside a Git repository, `/chief` claims the repo lease and drives headless `pi` sessions (**executors**) to write, check, commit, and deliver pull requests. Chief never edits repository files or runs builds directly.
 
+Chief also works in an existing plain non-Git directory with `none` and `in-place` landings. An `in-place` executor edits the directory directly and is accepted with its changes instead of making a commit; later external edits are surfaced for the user. `branch`, `pr`, and `base` require Git and are refused there. Plain-directory state lives under `${CHIEF_STATE_DIR}` or, when that is unset, `${XDG_STATE_HOME:-~/.local/state}/pi-chief`, so Chief stores nothing inside the plain directory.
+
 ## Two actors (+ optional companions)
 
 - **Chief** (`@agmxyz/pi-chief`, `/chief`): the state machine and interactive Pi session. It splits work into tasks, writes briefs, watches runs, holds approvals, gates PRs, and merges them.
-- **Executors** (headless `pi` sessions): single-task headless `pi` sessions that Chief starts in isolated Git worktrees to edit, test, commit, and open PRs.
+- **Executors** (headless `pi` sessions): single-task headless `pi` sessions that Chief starts in isolated Git worktrees, an existing checkout, or a plain directory to perform their assigned work.
 
 Optional companions:
 
@@ -19,8 +21,8 @@ Optional companions:
 
 ## How a run goes
 
-1. **Start Chief:** Open an interactive Pi session in your repository and run `/chief`.
-2. **Assign work:** Describe tasks or issues. Chief writes briefs and launches headless `pi` executors in isolated worktrees.
+1. **Start Chief:** Open an interactive Pi session in your Git repository or plain directory and run `/chief`.
+2. **Assign work:** Describe tasks or issues. Chief writes briefs and launches headless `pi` executors in the landing's checkout or plain directory.
 3. **Monitor runs:** Watch live executor tool calls above the editor. Chief answers grounded questions from named sources and escalates user questions (`/chief answer <task> <words>`).
 4. **Approve and gate:** Review approval requests with `/chief approve` (or `ctrl+alt+a`). Chief runs PR gate checks, watches CI, and launches bounded fix rounds on failure.
 5. **Merge and clean up:** Chief merges green PRs in per-base order and removes finished worktrees.
@@ -60,7 +62,7 @@ To track `main` from Git instead of npm, load `"extensions/chief.ts"` from `git:
 
 ## Commands
 
-Run `/chief` in an interactive Pi session inside the target repository. Run `/chief` again after `/reload`.
+Run `/chief` in an interactive Pi session inside the target Git repository or plain directory. Run `/chief` again after `/reload`.
 
 User-only commands in the Chief session:
 
@@ -73,7 +75,7 @@ User-only commands in the Chief session:
 
 ## Configuration (`config.json`)
 
-Create `<repo>.worktrees/.chief/config.json` to override defaults. Chief never writes this file.
+Create `<repo>.worktrees/.chief/config.json` to override defaults. In a plain directory, create `config.json` in the external state directory shown by `chief state`. Chief never writes this file.
 
 ```json
 {
@@ -110,17 +112,23 @@ To inspect or continue an idle executor session interactively, run the `node ...
 
 Modules form a strict acyclic graph with one owning module per invariant:
 
-- **Core engine (Layers 0-3, no Pi TUI imports):**
+- **Core engine (Layers 0-8, no Pi TUI imports):**
   - **Layer 0:** `types.ts` (domain types, refusal errors), `guard-protocol.ts` (`pi.events`/env constants), `forge.ts` (`Forge` seam and GitHub adapter).
-  - **Layer 1:** `store.ts` (SQLite lock, event log, `config.json`), `git.ts` (checkout inspection, worktrees), `contract.ts` (brief validation, fenced contracts).
-  - **Layer 2:** `process.ts` (process ownership, reconcile, headless `pi` launch), `delivery.ts` (PR gate, per-base merges, cleanup), `approvals.ts` (approval requests, merge-when-green), `status.ts` (status views).
-  - **Layer 3:** `runner.ts` (`Runner` implementation), `cli.ts` (CLI dispatch), `chief-cli.mjs` (executable entrypoint).
+  - **Layer 1:** `store.ts` (SQLite lock, event log, `config.json`), `workspace.ts` (plain-directory places and content hashing).
+  - **Layer 2:** `git.ts` (Git and plain checkout inspection, worktrees), `contract.ts` (brief validation, fenced contracts).
+  - **Layer 3:** `process.ts` (process ownership, reconcile, headless `pi` launch).
+  - **Layer 4:** `delivery.ts` (PR gate, per-base merges, cleanup).
+  - **Layer 5:** `approvals.ts` (approval requests, merge-when-green), `status.ts` (status views).
+  - **Layer 6:** `runner.ts` (`Runner` implementation).
+  - **Layer 7:** `cli.ts` (CLI dispatch).
+  - **Layer 8:** `chief-cli.mjs` (executable entrypoint).
 - **Extension layer (`extensions/`):** `extensions/chief.ts` (`/chief`, `chief` tool, wake/CI loop, write fence, `pi.events` guard bridge), `extensions/chief-ui.ts` (TUI views), `extensions/pi-stream.ts`, `extensions/write-fence.ts`.
 
 Seams:
 
 - **`Forge` (`forge.ts`)** isolates forge rules, PRs, CI checks, branch updates, and merges.
 - **`Runner` (`types.ts`, `runner.ts`)** isolates process execution, clock, terminal I/O, and optional `classifyCommand`.
+- **Workspace (`workspace.ts`, `git.ts`)** keeps Git checkout safety intact while giving plain directories content-hash checkout stamps and external state.
 
 **Guard bridge (`pi.events`):** When `extensions/guard.ts` shares the Pi `pi.events` bus, new leases start unguarded. `/guard on` and `/guard off` sync over `me-pi:guard-query` and `me-pi:guard-state` so guarded runs launch with `ME_PI_GUARD=on`. While guard is on, Chief queries `me-pi:guard-classify` before showing command approval boxes.
 

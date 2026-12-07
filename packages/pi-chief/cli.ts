@@ -59,6 +59,7 @@ import {
 	noSession,
 	ordered,
 	replay,
+	requirePlainNoneUnchanged,
 	runDirOf,
 	SOURCE_LIST,
 	writePrivate,
@@ -70,6 +71,7 @@ import {
 	type CiRead,
 	FINISHED,
 	Held,
+	isPlainTask,
 	LANDINGS,
 	type Lease,
 	type Looked,
@@ -240,7 +242,8 @@ function prTask(
 function base(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	if (argv.length !== 1 || argv[0].startsWith("-")) throw new Refusal("usage: cli.ts base <name>");
 	const [name] = argv;
-	const { repo, dir } = places(runner, cwd);
+	const { kind, repo, dir } = places(runner, cwd);
+	if (kind === "plain") throw new Refusal(`base requires a Git repository; ${repo} is a plain non-Git directory`);
 	commitEvent(dir, runner, by, () => undefined);
 	branchName(runner, repo, name, "");
 	withRemote(runner, repo);
@@ -275,15 +278,18 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 	if (!landing) throw new Refusal(`landing ${values.landing} is not built; built landings: ${LANDINGS.join(", ")}`);
 	const prOnly = ["base", "head", "issue"].find((name) => given[name] !== undefined);
 	if (landing !== "pr" && prOnly) throw new Refusal(`--${prOnly} is taken only with --landing pr`);
+	const at = places(runner, cwd);
+	if (at.kind === "plain" && (landing === "branch" || landing === "pr"))
+		throw new Refusal(`--landing ${landing} requires a Git repository; ${at.repo} is a plain non-Git directory`);
 	const pr = landing === "pr" ? prTask(runner, cwd, task, given, lists.issue ?? []) : undefined;
 	if (landing === "in-place") {
-		const now = look(runner, cwd);
+		const now = look(runner, at.kind === "plain" ? at.repo : cwd);
 		if (typeof now === "string") throw new Refusal(`checkout ${cwd} cannot be read: ${now}`);
-		checkInPlace(runner, cwd, now.at.branch);
+		if (at.kind === "git") checkInPlace(runner, cwd, now.at.branch);
 	}
 	if (!existsSync(values.brief)) throw new Refusal(`there is no brief at ${values.brief}`);
 	const brief = validateBriefText(readFileSync(values.brief, "utf8"), task, values.brief);
-	const dir = stateDir(runner, cwd);
+	const { dir } = at;
 	commitEvent(dir, runner, by, (tasks) => {
 		if (!tasks.has(task)) {
 			comesAfter(tasks, task, after);
@@ -307,9 +313,12 @@ const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.ex
 function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id, values } = parse(argv, { model: "string" }, "launch <task> --model <provider/id>");
 	const at = places(runner, cwd);
-	const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
-	if (top.code !== 0) throw new Refusal(`${cwd} has no working tree: ${top.stderr.trim()}`);
-	const here = topOf(top);
+	let here = at.repo;
+	if (at.kind === "git") {
+		const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
+		if (top.code !== 0) throw new Refusal(`${cwd} has no working tree: ${top.stderr.trim()}`);
+		here = topOf(top);
+	}
 	const requested = request(at.dir, runner, by, id, "launch");
 	ordered(replay(at.dir).tasks, requested);
 	let checkedBranch: string | undefined;
@@ -317,7 +326,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		const before = look(runner, here);
 		if (typeof before === "string") throw new Refusal(`checkout ${here} cannot be read: ${before}`);
 		checkedBranch = before.at.branch;
-		checkInPlace(runner, here, checkedBranch);
+		if (at.kind === "git") checkInPlace(runner, here, checkedBranch);
 	}
 	const cut = requested.pr && fetchCut(runner, at.repo, requested.pr);
 	return startRun(at, runner, forgeOf(runner), by, id, "launch", ({ task, tasks, session, launcher }) => {
@@ -327,7 +336,15 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			throw new Refusal(
 				`branch changed from ${checkedBranch} to ${now.at.branch} after the forge check; no run started`,
 			);
-		const reserved = { type: "launch" as const, task: id, run: task.run + 1, session, model: values.model, launcher };
+		const reserved = {
+			type: "launch" as const,
+			task: id,
+			run: task.run + 1,
+			session,
+			model: values.model,
+			launcher,
+			workspace: at.kind,
+		};
 		if (!ownWorktree(task.landing)) return { ...reserved, checkout: here, as: now.at };
 		const checkout = join(realpathSync(at.worktrees), id);
 		const branch = task.pr?.head ?? id;
@@ -616,8 +633,9 @@ function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		moved = changed(task, now);
 		if (moved !== undefined) return checkoutChanged(id, moved, now);
 		const { at } = now as Exclude<Looked, string>;
+		requirePlainNoneUnchanged(task, at);
 		const { base, checkout } = task;
-		if (task.landing !== "none" && at.commit !== base && base !== UNBORN) {
+		if (!isPlainTask(task) && task.landing !== "none" && at.commit !== base && base !== UNBORN) {
 			const behind = runner.exec("git", ["merge-base", "--is-ancestor", base!, at.commit], { cwd: checkout });
 			if (behind.code !== 0)
 				throw new Refusal(
@@ -627,7 +645,7 @@ function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		return { type: "accept", task: id, found: at };
 	}).get(id)!;
 	if (moved !== undefined) throw new Refusal(`task ${id} is now ASKED(user), and was not accepted: ${moved}`);
-	return `task ${id}: ACCEPTED at commit ${task.accepted}`;
+	return isPlainTask(task) ? `task ${id}: ACCEPTED` : `task ${id}: ACCEPTED at commit ${task.accepted}`;
 }
 
 function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
