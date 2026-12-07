@@ -145,6 +145,21 @@ function runWorkerAttempt(
 				failure: sessionEnded ? "session ended before start" : "cancelled before start",
 			});
 		}
+		const costExhausted = budget.hardCostCapUsd !== null && budget.hardCostCapUsd <= 0;
+		const timedOut = start >= budget.hardDeadline;
+		if (costExhausted || timedOut) {
+			ledger.stop(
+				costExhausted ? `cost cap $${budget.limitCostUsd} reached` : `timeout after ${budget.limitSecs}s`,
+				ledger.parentFact(
+					costExhausted ? "hard-cost-limit" : "hard-timeout",
+					costExhausted ? "hard-cost" : "hard-time",
+					"not-started",
+				),
+			);
+			result.ms = Date.now() - start;
+			ledger.close();
+			return done(ledger.settle(null));
+		}
 		const { command, args: argv } = piCommand(launch.args);
 		const proc = startWorkerProcess({
 			command,
@@ -192,20 +207,38 @@ function runWorkerAttempt(
 	});
 }
 
+function workerBudget(job: Job, start: number): AttemptBudget {
+	const limitSecs = job.role === "scout" ? LIMITS.scoutTimeoutSecs : LIMITS.timeoutSecs;
+	const hardCostCapUsd = job.costCapUsd === false ? null : (job.costCapUsd ?? LIMITS.costCapUsd);
+	return {
+		limitSecs,
+		hardDeadline: start + limitSecs * 1000,
+		limitCostUsd: hardCostCapUsd,
+		hardCostCapUsd,
+		toolDeadline: start + LIMITS.wrapUpShare * limitSecs * 1000,
+		toolCostCapUsd: hardCostCapUsd === null ? null : LIMITS.wrapUpShare * hardCostCapUsd,
+		toolCalls: job.role === "scout" ? LIMITS.scoutToolCalls : null,
+	};
+}
+
+function remainingBudget(budget: AttemptBudget, spent: number): AttemptBudget {
+	return {
+		...budget,
+		hardCostCapUsd: budget.hardCostCapUsd === null ? null : budget.hardCostCapUsd - spent,
+		toolCostCapUsd: budget.toolCostCapUsd === null ? null : budget.toolCostCapUsd - spent,
+	};
+}
+
 async function runWorker(
 	job: Job,
 	prompt: string,
 	run: ResolvedRun,
 	cwd: string,
 	signal: AbortSignal,
+	budget: AttemptBudget,
 	onProgress: (r: RunResult) => void,
 ): Promise<RunResult> {
 	const start = Date.now();
-	const secs = job.role === "scout" ? LIMITS.scoutTimeoutSecs : LIMITS.timeoutSecs;
-	const hardDeadline = start + secs * 1000;
-	const toolDeadline = start + LIMITS.wrapUpShare * secs * 1000;
-	const hardCostCap = job.costCapUsd === false ? null : (job.costCapUsd ?? LIMITS.costCapUsd);
-	const toolCostCap = hardCostCap === null ? null : LIMITS.wrapUpShare * hardCostCap;
 	let outDir: string | undefined;
 	if (job.output) {
 		try {
@@ -226,27 +259,14 @@ async function runWorker(
 	}
 
 	const selected = Object.freeze({ model: run.model, thinking: run.thinking });
-	const budget: AttemptBudget = {
-		limitSecs: secs,
-		hardDeadline,
-		limitCostUsd: hardCostCap,
-		hardCostCapUsd: hardCostCap,
-		toolDeadline,
-		toolCostCapUsd: toolCostCap,
-		toolCalls: job.role === "scout" ? LIMITS.scoutToolCalls : null,
-	};
 	const runAttempt = (index: number, attemptBudget: AttemptBudget) =>
 		runWorkerAttempt(job, prompt, selected, cwd, signal, onProgress, outDir, attemptBudget, index);
 	let attempt = await runAttempt(1, budget);
 	for (const delayMs of LIMITS.infraRetryDelaysMs) {
-		if (!infraRetryable(attempt) || Date.now() + delayMs >= budget.toolDeadline) break;
-		if (!(await sleepUnlessAborted(delayMs, signal))) break;
 		const spent = costOf(attempt.usage);
-		const next = await runAttempt((attempt.provenance?.length ?? 0) + 1, {
-			...budget,
-			hardCostCapUsd: budget.hardCostCapUsd === null ? null : budget.hardCostCapUsd - spent,
-			toolCostCapUsd: budget.toolCostCapUsd === null ? null : budget.toolCostCapUsd - spent,
-		});
+		if (!infraRetryable(attempt, budget.hardCostCapUsd) || Date.now() + delayMs >= budget.toolDeadline) break;
+		if (!(await sleepUnlessAborted(delayMs, signal))) break;
+		const next = await runAttempt((attempt.provenance?.length ?? 0) + 1, remainingBudget(budget, spent));
 		attempt = mergeAttempts(attempt, next);
 	}
 	return attempt;
@@ -652,7 +672,10 @@ export default function (pi: ExtensionAPI) {
 				return fail(err.message);
 			}
 			const models = resolved.map((r) => r.model ?? "session model");
-			const busy = [...active.values()].reduce((sum, a) => sum + a.models.length, 0);
+			const busy = [...active.values()].reduce(
+				(sum, a) => sum + (a.workers?.filter((worker) => worker.active).length ?? 0),
+				0,
+			);
 			if (busy + resolved.length > MAX_RUNS)
 				return fail(
 					`${busy} worker(s) already running; at most ${MAX_RUNS} run at once. Wait for a background answer or stop one with /delegate cancel <id>.`,
@@ -667,6 +690,7 @@ export default function (pi: ExtensionAPI) {
 				jobId?: string,
 			) => {
 				const start = Date.now();
+				const budgets = resolved.map(() => workerBudget(job, start));
 				active.set(key, {
 					role,
 					models,
@@ -682,6 +706,7 @@ export default function (pi: ExtensionAPI) {
 						stage: Exclude<DelegateView["stage"], "Done">,
 						prompts: string[],
 						runs: typeof resolved,
+						runBudgets: AttemptBudget[],
 					) => {
 						const states: (RunResult | undefined)[] = runs.map(() => undefined);
 						const finished = runs.map(() => false);
@@ -720,7 +745,7 @@ export default function (pi: ExtensionAPI) {
 						progress(false);
 						return Promise.all(
 							runs.map(async (r, i) => {
-								const p = runWorker(job, prompts[i], r, cwd, signal, (s) => {
+								const p = runWorker(job, prompts[i], r, cwd, signal, runBudgets[i], (s) => {
 									states[i] = s;
 									progress();
 								});
@@ -741,6 +766,7 @@ export default function (pi: ExtensionAPI) {
 						"Workers",
 						resolved.map(() => prompt),
 						resolved,
+						budgets,
 					);
 					let shown: { run: RunResult; failedRound2?: RunResult }[] = round1.map((run) => ({ run }));
 					let round2: RunResult[] = [];
@@ -763,6 +789,7 @@ export default function (pi: ExtensionAPI) {
 								"Rebuttal",
 								prompts,
 								ok.map((r) => resolved[round1.indexOf(r)]),
+								ok.map((r) => remainingBudget(budgets[round1.indexOf(r)], costOf(r.usage))),
 							);
 							shown = round1.map((run) => {
 								const r2 = round2[ok.indexOf(run)];

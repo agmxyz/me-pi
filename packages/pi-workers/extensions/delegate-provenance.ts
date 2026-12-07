@@ -187,7 +187,16 @@ export function toolResultText(result: EventRecord | undefined): string | undefi
 	return text.length ? text.join("\n") : undefined;
 }
 
-export const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "Skill"]);
+export const READ_ONLY_TOOLS = new Set([
+	"read",
+	"grep",
+	"find",
+	"ls",
+	"Skill",
+	"web_search",
+	"fetch_content",
+	"get_search_content",
+]);
 
 const EDIT_REJECTED_BEFORE_WRITE =
 	/^(?:Could not find (?:the exact text|edits\[\d+\]) in |Found \d+ occurrences of |(?:edits\[\d+\]\.)?oldText must not be empty in |No changes made to |edits\[\d+\] and edits\[\d+\] overlap in |Could not edit file: |Edit tool input is invalid\.)/;

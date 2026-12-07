@@ -52,6 +52,25 @@ test("scopeWorkerPrompt strips a (not workers) section and a legacy (coordinator
 	assert.equal(options.contextFiles[0].content, "## Output\n- lead with the result\n## Secrets\n- never read keys");
 });
 
+test("scopeWorkerPrompt stops a removed policy section at a top-level heading", () => {
+	const fixture = [
+		"## Output",
+		"- lead with the result",
+		"## Recovery (not workers)",
+		"- remove this policy body",
+		"# Coordinator policy",
+		"- keep the top-level body",
+		"## Secrets",
+		"- never read keys",
+	].join("\n");
+	const options = { contextFiles: [{ content: fixture }] };
+	scopeWorkerPrompt(options, {});
+	assert.equal(
+		options.contextFiles[0].content,
+		"## Output\n- lead with the result\n# Coordinator policy\n- keep the top-level body\n## Secrets\n- never read keys",
+	);
+});
+
 const BUDGET = { tools: 60, deadline: 1_700_000_000_000, cost: 4 };
 const BASE = { PATH: "/bin", GH_TOKEN: "secret", GIT_CONFIG_COUNT: "1" };
 

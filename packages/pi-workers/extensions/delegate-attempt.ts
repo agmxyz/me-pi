@@ -382,13 +382,10 @@ export function createAttemptLedger({
 		if (event.type === "auto_retry_start") {
 			const failed = latestAssistantError;
 			latestAssistantError = undefined;
-			const slash = run.model?.indexOf("/") ?? -1;
 			const retry = event.attempt;
 			if (
 				!failed ||
-				slash <= 0 ||
-				failed.provider !== run.model?.slice(0, slash) ||
-				failed.model !== run.model?.slice(slash + 1) ||
+				run.model !== `${failed.provider}/${failed.model}` ||
 				!Number.isSafeInteger(retry) ||
 				retry < 1
 			) {
@@ -459,10 +456,10 @@ export function createAttemptLedger({
 	};
 
 	const stop = (reason: string, fact?: StopFact) => {
-		if (finished || stopped || !kill) return;
+		if (finished || stopped) return;
 		stopped = reason;
 		if (fact) provenance.stopFacts.push(fact);
-		kill();
+		kill?.();
 	};
 	const close = () => {
 		if (finished) return;
@@ -510,9 +507,10 @@ export function createAttemptLedger({
 	};
 }
 
-export function infraRetryable(r: RunResult): boolean {
+export function infraRetryable(r: RunResult, hardCostCapUsd: number | null = null): boolean {
 	const last = r.provenance?.at(-1);
 	return (
+		(hardCostCapUsd === null || costOf(r.usage) < hardCostCapUsd) &&
 		r.failureClass === "infra" &&
 		last !== undefined &&
 		last.complete &&
