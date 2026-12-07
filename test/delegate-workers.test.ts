@@ -208,7 +208,7 @@ test("profiles provide custom roles and defaults, with explicit call parameters 
 	const system = text(await run(tool, { task: "prompt defaults" }));
 	assert.match(
 		system,
-		/Final answer format: A compact findings list\.\nKeep the answer domain-agnostic\.\nResume: w5\n/,
+		/Final answer format: A compact findings list\.\nKeep the answer domain-agnostic\.\nResume: w\d+\n/,
 	);
 	const explicit = text(await run(tool, { task: "prompt override", answer: "Explicit format." }));
 	assert.match(explicit, /Final answer format: Explicit format\.\nKeep the answer domain-agnostic\./);
@@ -306,6 +306,18 @@ test("resume rejects unknown handles and non-single-run follow-ups before launch
 		assert.match(text(res), error);
 	}
 	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 1, "only the initial worker launched");
+});
+
+test("session storage failure is explicit and preserves an ephemeral worker handback", async (t) => {
+	const blocker = scratch("session-root-not-a-dir");
+	writeFileSync(blocker, "");
+	const { tool } = setup(t, { env: { TMPDIR: blocker } });
+	const res = await run(tool, { task: "ephemeral fallback" });
+	assert.equal(res.isError, false, text(res));
+	assert.match(text(res), /\nResume unavailable: could not create the worker session directory: .*\n\[/);
+	assert.match(res.details.sessionError, /^could not create the worker session directory: /);
+	assert.deepEqual(res.details.sessions, {});
+	assert.doesNotMatch(text(res), /\nResume: w\d+/);
 });
 
 test("session_shutdown removes the coordinator's worker session root and invalidates handles", async (t) => {
@@ -713,7 +725,7 @@ test("a full answer that cannot be saved is reported, not thrown", async (t) => 
 	writeFileSync(blocker, "");
 	const { tool } = setup(t, { env: { FAKE_PI_MODE: "long", TMPDIR: blocker } });
 	const res = await run(tool, { role: "scout", task: "x" });
-	assert.match(text(res), /\n\[\d+ bytes cut\]\ny+\nFull answer: \(not saved: .*\)\n\[/);
+	assert.match(text(res), /\n\[\d+ bytes cut\]\ny+\nFull answer: \(not saved: .*\)\nResume unavailable: .*\n\[/);
 });
 
 test("answers are capped for the main context without splitting UTF-8", async (t) => {
@@ -750,6 +762,7 @@ test("a failed run points at the recovery rules by absolute path", async (t) => 
 	const res = await run(setup(t, { env: { FAKE_PI_MODE: "silent" } }).tool, { role: "scout", task: "x" });
 	assert.match(text(res), /\nRecovery rules: \/\S+\/docs\/delegate\.md#coordinator-recovery$/);
 	assert.doesNotMatch(text(res), /Resume:/);
+	assert.deepEqual(res.details.sessions, {});
 });
 
 test("always-loaded policy and tool text stay under the pre-#58 word count", (t) => {

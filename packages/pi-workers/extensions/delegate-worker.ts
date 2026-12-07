@@ -85,7 +85,8 @@ export function workerLaunch(
 	const tools = `${job.web ? WEB_TOOLS : LOCAL_TOOLS}${outDir ? ",write" : ""}${mcp.length ? `,${mcp.join(",")}` : ""}`;
 	const sessionArgs = session ? ["--session-dir", session.dir, "--session-id", session.id] : ["--no-session"];
 	const args = ["--mode", "json", "-p", ...sessionArgs];
-	if (job.mcp === undefined || job.mcp === false) args.push("--no-mcp");
+	if (job.mcp === undefined || job.mcp === false || (Array.isArray(job.mcp) && job.mcp.length === 0))
+		args.push("--no-mcp");
 	args.push("--tools", tools);
 	args.push("--thinking", run.thinking, "--append-system-prompt", workerSystemPrompt(job, outDir));
 	if (run.model) args.push("--model", run.model);

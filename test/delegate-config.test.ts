@@ -318,6 +318,7 @@ test("profiles validate names, defaults, and MCP allowlists without changing pro
 		[{ output: null }, /\.output must be true or false/],
 		[{ mcp: "yes" }, /\.mcp must be a boolean or an array/],
 		[{ mcp: ["read"] }, /\.mcp must be a boolean or an array/],
+		[{ mcp: ["mcp__ops__*"] }, /\.mcp must be a boolean or an array of literal .*without wildcards/],
 		[{ prompt: " " }, /\.prompt must be a non-empty string/],
 		[{ prompt: "x".repeat(2001) }, /\.prompt must be a non-empty string of at most 2000/],
 		[{ answer: "" }, /\.answer must be a non-empty string/],

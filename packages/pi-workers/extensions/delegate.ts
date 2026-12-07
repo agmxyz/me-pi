@@ -387,10 +387,10 @@ function trimMiddle(answer: string): string {
 	return `${head}\n[${tailStart - headEnd} bytes cut]\n${blocked}${tail}\nFull answer: ${saveFull(answer)}`;
 }
 
-function formatRun(r: RunResult, resume?: string): string {
+function formatRun(r: RunResult, sessionNote?: string): string {
 	const answer = r.output.trim() || "(empty answer)";
 	let body: string;
-	if (!r.failure) body = `${trimMiddle(answer)}${filesLine(r)}\n${resume ? `Resume: ${resume}\n` : ""}${label(r)}`;
+	if (!r.failure) body = `${trimMiddle(answer)}${filesLine(r)}\n${sessionNote ? `${sessionNote}\n` : ""}${label(r)}`;
 	else {
 		const partial = r.output.trim() ? `\nPartial answer:\n${trimMiddle(r.output.trim())}` : "";
 		body = `✗ ${r.failure}${failureClassLine(r)}${partial}${filesLine(r)}\n${label(r)}\n${RECOVERY_POINTER}`;
@@ -558,6 +558,9 @@ function schemaRoleNames(): string[] {
 	}
 }
 
+type WorkerSessionRecord = WorkerSession & { handle: string; role: string; job: Job; run: ResolvedRun };
+type PendingWorkerSession = Omit<WorkerSessionRecord, "dir"> & { dir?: string };
+
 export default function (pi: ExtensionAPI) {
 	if (isWorkerProcess()) {
 		registerWorker(pi);
@@ -570,10 +573,12 @@ export default function (pi: ExtensionAPI) {
 	let activeCallCount = 0;
 	let sessionRoot: string | undefined;
 	let nextWorker = 1;
-	const workerSessions = new Map<
-		string,
-		WorkerSession & { handle: string; role: string; job: Job; run: ResolvedRun }
-	>();
+	const workerSessions = new Map<string, WorkerSessionRecord>();
+	const completeSession = (session: PendingWorkerSession, result: RunResult) => {
+		if (result.failure || !session.dir) return;
+		session.id = result.sessionId ?? session.id;
+		workerSessions.set(session.handle, { ...session, dir: session.dir });
+	};
 	const ACTIVITY_WIDGET_KEY = "delegate-activity";
 	let activityUi: Pick<ExtensionContext["ui"], "setWidget"> | undefined;
 	let activityTui: { requestRender: () => void } | undefined;
@@ -793,6 +798,14 @@ export default function (pi: ExtensionAPI) {
 			) => {
 				const start = Date.now();
 				const budgets = resolved.map(() => workerBudget(job, start));
+				let sessionError: string | undefined;
+				try {
+					if (!sessionRoot) sessionRoot = mkdtempSync(join(tmpdir(), "me-pi-delegate-sessions-"));
+				} catch (err: any) {
+					sessionRoot = undefined;
+					sessionError = `could not create the worker session directory: ${err?.message ?? err}`;
+				}
+				if (sessionError && resumed) return fail(sessionError);
 				active.set(key, {
 					role,
 					models,
@@ -801,11 +814,6 @@ export default function (pi: ExtensionAPI) {
 					workers: initialActivity(resolved, session, start),
 					stage: "Workers",
 				});
-				try {
-					if (!sessionRoot) sessionRoot = mkdtempSync(join(tmpdir(), "me-pi-delegate-sessions-"));
-				} catch {
-					sessionRoot = undefined;
-				}
 				const dir = sessionRoot;
 				const callSessions = resolved.map((run, index) => {
 					const cached = index === 0 ? resumed : undefined;
@@ -897,9 +905,7 @@ export default function (pi: ExtensionAPI) {
 						),
 					);
 					round1.forEach((result, index) => {
-						const session = callSessions[index];
-						session.id = result.sessionId ?? session.id;
-						if (session.dir) workerSessions.set(session.handle, { ...session, dir: session.dir });
+						completeSession(callSessions[index], result);
 					});
 					let shown: { run: RunResult; failedRound2?: RunResult }[] = round1.map((run) => ({ run }));
 					let round2: RunResult[] = [];
@@ -932,9 +938,7 @@ export default function (pi: ExtensionAPI) {
 								r2Sessions,
 							);
 							round2.forEach((result, index) => {
-								const session = callSessions[round1.indexOf(ok[index])];
-								session.id = result.sessionId ?? session.id;
-								if (session.dir) workerSessions.set(session.handle, { ...session, dir: session.dir });
+								completeSession(callSessions[round1.indexOf(ok[index])], result);
 							});
 							shown = round1.map((run) => {
 								const r2 = round2[ok.indexOf(run)];
@@ -968,7 +972,16 @@ export default function (pi: ExtensionAPI) {
 					const sections = shown.map(({ run, failedRound2: r2 }, index) =>
 						r2
 							? `✗ round 2 failed: ${r2.failure}${filesLine(r2)}\nRound-1 answer:\n${formatRun(run)}`
-							: formatRun(run, failed || !callSessions[index].dir ? undefined : callSessions[index].handle),
+							: formatRun(
+									run,
+									failed
+										? undefined
+										: callSessions[index].dir
+											? `Resume: ${callSessions[index].handle}`
+											: sessionError
+												? `Resume unavailable: ${sessionError}`
+												: undefined,
+								),
 					);
 					const view: DelegateView = {
 						stage: "Done",
@@ -986,19 +999,25 @@ export default function (pi: ExtensionAPI) {
 							round1: round1.map(withoutOutput),
 							round2: round2.map(withoutOutput),
 							sessions: Object.fromEntries(
-								callSessions
-									.filter((session) => session.dir)
-									.map((session) => [
-										session.handle,
-										{
-											role: session.role,
-											model: session.run.model,
-											thinking: session.run.thinking,
-											sessionDir: session.dir,
-											sessionId: session.id,
-										},
-									]),
+								callSessions.flatMap((session) => {
+									const completed = workerSessions.get(session.handle);
+									return completed
+										? [
+												[
+													session.handle,
+													{
+														role: completed.role,
+														model: completed.run.model,
+														thinking: completed.run.thinking,
+														sessionDir: completed.dir,
+														sessionId: completed.id,
+													},
+												],
+											]
+										: [];
+								}),
 							),
+							...(sessionError ? { sessionError } : {}),
 							view,
 						},
 						...(usage.cost && { usage: usage as any }),

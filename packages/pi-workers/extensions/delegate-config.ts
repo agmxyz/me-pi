@@ -203,8 +203,11 @@ function positiveNumber(value: unknown, where: string): number {
 
 function mcpTools(value: unknown, where: string): boolean | string[] {
 	if (typeof value === "boolean") return value;
-	if (!Array.isArray(value) || value.some((name) => typeof name !== "string" || !/^mcp__\S+$/.test(name)))
-		throw new Error(`${where} must be a boolean or an array of mcp__* tool names`);
+	if (
+		!Array.isArray(value) ||
+		value.some((name) => typeof name !== "string" || !/^mcp__\S+$/.test(name) || name.includes("*"))
+	)
+		throw new Error(`${where} must be a boolean or an array of literal mcp__* tool names, without wildcards`);
 	return value;
 }
 

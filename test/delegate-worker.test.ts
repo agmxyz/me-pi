@@ -146,6 +146,10 @@ test("workerLaunch enables only the profile's MCP tools and appends its prompt s
 	const off = workerLaunch({ ...all, mcp: false }, attempt, BASE);
 	assert.ok(off.args.includes("--no-mcp"));
 	assert.equal(off.env.ME_PI_MCP, "");
+	const empty = workerLaunch({ ...all, mcp: [] }, attempt, BASE);
+	assert.ok(empty.args.includes("--no-mcp"));
+	assert.equal(empty.args[empty.args.indexOf("--tools") + 1], LOCAL_TOOLS);
+	assert.deepEqual(readWorkerEnv(empty.env).mcp, []);
 });
 
 test("workerLaunch keeps the coordinator's supervisor status variables from every worker", () => {
