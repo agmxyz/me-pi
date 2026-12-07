@@ -190,7 +190,7 @@ test("profiles provide custom roles and defaults, with explicit call parameters 
 	assert.equal(general.isError, false, text(general));
 	assert.match(
 		text(general),
-		new RegExp(`thinking=medium tools=${WEB_TOOLS} .* mcp=on role=general .* skills=\\["pr"\\]`),
+		new RegExp(`thinking=medium tools=${WEB_TOOLS},mcp__\\* .* mcp=on role=general .* skills=\\["pr"\\]`),
 	);
 	const overridden = await run(tool, {
 		task: "explicit overrides",
@@ -198,7 +198,7 @@ test("profiles provide custom roles and defaults, with explicit call parameters 
 		answer: "Explicit format.",
 		runs: [{ thinking: "xhigh" }],
 	});
-	assert.match(text(overridden), new RegExp(`thinking=xhigh tools=${LOCAL_TOOLS} .* mcp=on role=general `));
+	assert.match(text(overridden), new RegExp(`thinking=xhigh tools=${LOCAL_TOOLS},mcp__\\* .* mcp=on role=general `));
 	const scout = await run(tool, { role: "scout", task: "profile cap" });
 	assert.match(text(scout), new RegExp(`thinking=low tools=${LOCAL_TOOLS} .* role=scout `));
 	const ops = await run(tool, { role: "ops", task: "custom role" });
