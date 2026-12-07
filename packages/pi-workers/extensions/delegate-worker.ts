@@ -60,22 +60,29 @@ function budgetResource(budget: Budget, calls: number, cost: number, now = Date.
 export const LOCAL_TOOLS = "read,grep,find,ls,Skill";
 export const WEB_TOOLS = `${LOCAL_TOOLS},web_search,fetch_content,get_search_content`;
 
+export interface WorkerSession {
+	dir: string;
+	id: string;
+}
+
 export interface WorkerAttempt {
 	run: { model?: string; thinking: string };
 	outDir: string | undefined;
 	attemptIndex: number;
 	budget: Budget;
+	session?: WorkerSession;
 }
 
 const COORDINATOR_ONLY_ENV = ["ME_PI_STATUS_LOG", "ME_PI_SPEND_BUDGET_USD"];
 
 export function workerLaunch(
 	job: Job,
-	{ run, outDir, attemptIndex, budget }: WorkerAttempt,
+	{ run, outDir, attemptIndex, budget, session }: WorkerAttempt,
 	base: NodeJS.ProcessEnv = process.env,
 ): { args: string[]; env: NodeJS.ProcessEnv } {
 	const tools = `${job.web ? WEB_TOOLS : LOCAL_TOOLS}${outDir ? ",write" : ""}`;
-	const args = ["--mode", "json", "-p", "--no-session", "--no-mcp", "--tools", tools];
+	const sessionArgs = session ? ["--session-dir", session.dir, "--session-id", session.id] : ["--no-session"];
+	const args = ["--mode", "json", "-p", ...sessionArgs, "--no-mcp", "--tools", tools];
 	args.push("--thinking", run.thinking, "--append-system-prompt", workerSystemPrompt(job, outDir));
 	if (run.model) args.push("--model", run.model);
 	const env: NodeJS.ProcessEnv = {

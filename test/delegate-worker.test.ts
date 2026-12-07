@@ -193,3 +193,26 @@ test("scopeWorkerPrompt filters a worker's skills to its allowlist, in place", (
 	scopeWorkerPrompt(all, {});
 	assert.equal(all.skills.length, 2, "no readOnlySkills keeps every skill");
 });
+
+test("workerLaunch uses --session-dir and --session-id when a session is provided, and --no-session otherwise", () => {
+	const job: Job = { ...ROLES.general, role: "general", web: false, output: false, jobId: "j1" };
+	const budget = { tools: null, deadline: 1000, cost: 5 };
+	const ephemeral = workerLaunch(job, { run: { thinking: "high" }, outDir: undefined, attemptIndex: 1, budget }, {});
+	assert.ok(ephemeral.args.includes("--no-session"));
+	assert.ok(!ephemeral.args.includes("--session-dir"));
+
+	const resumable = workerLaunch(
+		job,
+		{
+			run: { thinking: "high" },
+			outDir: undefined,
+			attemptIndex: 1,
+			budget,
+			session: { dir: "/tmp/sdir", id: "r1-0" },
+		},
+		{},
+	);
+	assert.ok(!resumable.args.includes("--no-session"));
+	assert.equal(resumable.args[resumable.args.indexOf("--session-dir") + 1], "/tmp/sdir");
+	assert.equal(resumable.args[resumable.args.indexOf("--session-id") + 1], "r1-0");
+});

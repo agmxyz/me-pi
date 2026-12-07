@@ -4,6 +4,8 @@ Pi shows new entries here after an update. Versions follow [semver](https://semv
 
 ## [Unreleased]
 
+- Rebuttal rounds now resume each worker's Round-1 session via a temporary `--session-dir`/`--session-id` (cleaned up on completion) so Round 2 reuses cached context instead of cold re-reading files, and `runs[].thinking` instructs coordinators to omit it unless overridden.
+
 - Worker rows show one-cell status glyphs (`●` running, `✓` done, `✗` failed) instead of a random skin-tone farmer or elf emoji and a flavor phrase. Those emoji split into several glyphs and pushed neighbouring columns out of place in some terminals; sessions saved with them still render.
 - Delegate now preserves retry provenance for multi-slash providers, treats web reads as retry-safe, resolves pool thinking by canonical model and role, enforces aggregate retry and rebuttal budgets, counts only active workers toward concurrency, and stops removed policy sections at either heading level.
 - Workers drop a `GLOBAL_AGENTS.md` section whose heading contains `(not workers)`, now the preferred marker for policy that stays out of read-only workers. `(coordinator only)` still drops a section, for existing installs. See [Roles and tools](docs/delegate.md#roles-and-tools).
