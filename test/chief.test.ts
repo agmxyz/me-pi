@@ -11135,7 +11135,7 @@ test("quota cooldowns do not consume the two-failure cap and a new round clears 
 	assert.equal(next.resumeAfter, undefined);
 });
 
-test("the Chief CLI suppresses only its type-stripping warning on stderr", () => {
+test("the Chief CLI suppresses Node's type-stripping and SQLite experimental warnings on stderr", () => {
 	const g = gitRepo();
 	const state = spawnSync(process.execPath, [SCRIPT, "state"], {
 		cwd: g.repo,
