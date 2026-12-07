@@ -32,8 +32,6 @@ import {
 	type ActivityWidgetRow,
 	activityWidget,
 	type DelegateView,
-	type Persona,
-	pickPersona,
 	progressLines,
 	type RunView,
 	renderCall,
@@ -80,19 +78,13 @@ function listOutput(dir: string): string[] {
 	return files.length > MAX_LISTED ? [...listed, `\u2026 ${files.length - MAX_LISTED} more`] : listed;
 }
 
-function initialActivity(
-	runs: ResolvedRun[],
-	personas: Persona[],
-	sessionModel: string | undefined,
-	startedAt: number,
-): ActiveWorker[] {
+function initialActivity(runs: ResolvedRun[], sessionModel: string | undefined, startedAt: number): ActiveWorker[] {
 	return runs.map((run, index) => ({
 		index: index + 1,
 		model: run.model ?? sessionModel ?? "session model",
 		thinking: run.thinking,
 		startedAt,
 		active: true,
-		persona: personas[index],
 	}));
 }
 
@@ -309,10 +301,8 @@ function runView(
 	r: Pick<RunResult, "requested" | "web"> & Partial<RunResult>,
 	done: boolean,
 	round2Failure?: string,
-	persona?: Persona,
 ): RunView {
 	return {
-		persona,
 		model: r.requested.model ?? r.model ?? "session model",
 		thinking: r.requested.thinking,
 		web: r.web,
@@ -512,7 +502,6 @@ export default function (pi: ExtensionAPI) {
 					startedAt: worker.startedAt,
 					lastTool: worker.lastTool,
 					stage: call.stage ?? "Workers",
-					persona: worker.persona,
 				})),
 		);
 	const clearActivityWidget = () => {
@@ -663,7 +652,6 @@ export default function (pi: ExtensionAPI) {
 				return fail(err.message);
 			}
 			const models = resolved.map((r) => r.model ?? "session model");
-			const personas = resolved.map(() => pickPersona(role));
 			const busy = [...active.values()].reduce((sum, a) => sum + a.models.length, 0);
 			if (busy + resolved.length > MAX_RUNS)
 				return fail(
@@ -684,7 +672,7 @@ export default function (pi: ExtensionAPI) {
 					models,
 					start,
 					job: jobId,
-					workers: initialActivity(resolved, personas, session, start),
+					workers: initialActivity(resolved, session, start),
 					stage: "Workers",
 				});
 				try {
@@ -694,7 +682,6 @@ export default function (pi: ExtensionAPI) {
 						stage: Exclude<DelegateView["stage"], "Done">,
 						prompts: string[],
 						runs: typeof resolved,
-						runPersonas: Persona[],
 					) => {
 						const states: (RunResult | undefined)[] = runs.map(() => undefined);
 						const finished = runs.map(() => false);
@@ -707,7 +694,6 @@ export default function (pi: ExtensionAPI) {
 										states[i] ?? { requested: { model: r.model, thinking: r.thinking }, web: job.web },
 										finished[i],
 										undefined,
-										runPersonas[i],
 									),
 								),
 							};
@@ -721,7 +707,6 @@ export default function (pi: ExtensionAPI) {
 									startedAt: callState.workers?.[i]?.startedAt ?? callState.start,
 									active: !finished[i],
 									lastTool: run.lastTool,
-									persona: runPersonas[i],
 								}));
 								updateActivityWidget(ctx, ended);
 							}
@@ -756,7 +741,6 @@ export default function (pi: ExtensionAPI) {
 						"Workers",
 						resolved.map(() => prompt),
 						resolved,
-						personas,
 					);
 					let shown: { run: RunResult; failedRound2?: RunResult }[] = round1.map((run) => ({ run }));
 					let round2: RunResult[] = [];
@@ -779,7 +763,6 @@ export default function (pi: ExtensionAPI) {
 								"Rebuttal",
 								prompts,
 								ok.map((r) => resolved[round1.indexOf(r)]),
-								ok.map((r) => personas[round1.indexOf(r)]),
 							);
 							shown = round1.map((run) => {
 								const r2 = round2[ok.indexOf(run)];
