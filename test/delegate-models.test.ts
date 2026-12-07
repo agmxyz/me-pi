@@ -310,6 +310,7 @@ test("a bare model id uses its canonical pool entry's thinking", async (t) => {
 				scout: pool([LUNA], "low"),
 				worker: {
 					models: [
+						{ model: "claude-sonnet-5-5", thinking: "low" },
 						{ model: configuredModel, thinking: "high" },
 						{ model: OPUS, thinking: "low" },
 					],

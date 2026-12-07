@@ -160,7 +160,13 @@ export function resolveRun(
 				model: selectedModel,
 				thinking:
 					pool.models.find((entry) => entry.model === run.model)?.thinking ??
-					pool.models.find((entry) => canonical(entry.model) === selectedModel)?.thinking ??
+					pool.models.find((entry) => {
+						const resolved = isModelRefRegistry(registry) ? resolveModelRef(entry.model, registry) : undefined;
+						return (
+							entry.model === selectedModel ||
+							(resolved?.status === "resolved" && resolved.model === selectedModel)
+						);
+					})?.thinking ??
 					unlisted(),
 			}
 		: (pool.models[0] ?? { model: sessionModel, thinking: unlisted() });
