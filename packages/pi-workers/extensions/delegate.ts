@@ -574,10 +574,14 @@ export default function (pi: ExtensionAPI) {
 	let sessionRoot: string | undefined;
 	let nextWorker = 1;
 	const workerSessions = new Map<string, WorkerSessionRecord>();
-	const completeSession = (session: PendingWorkerSession, result: RunResult) => {
+	const completeSession = (
+		session: PendingWorkerSession,
+		result: RunResult,
+		staged: Map<string, WorkerSessionRecord>,
+	) => {
 		if (result.failure || !session.dir) return;
 		session.id = result.sessionId ?? session.id;
-		workerSessions.set(session.handle, { ...session, dir: session.dir });
+		staged.set(session.handle, { ...session, dir: session.dir });
 	};
 	const ACTIVITY_WIDGET_KEY = "delegate-activity";
 	let activityUi: Pick<ExtensionContext["ui"], "setWidget"> | undefined;
@@ -755,12 +759,13 @@ export default function (pi: ExtensionAPI) {
 				};
 				session = ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 				const reuseResolved = cached && !specs[0].model && !specs[0].thinking;
-				const effectiveSpecs = cached
+				const effectiveSpecs = resumed
 					? [
 							{
 								...specs[0],
-								model: specs[0].model ?? cached.run.model,
-								thinking: specs[0].thinking ?? (specs[0].model ? profile?.thinking : cached.run.thinking),
+								model: specs[0].model ?? resumed.run.model,
+								thinking:
+									specs[0].thinking ?? (cached && !specs[0].model ? cached.run.thinking : profile?.thinking),
 							},
 						]
 					: profileSpecs(specs, profile);
@@ -904,8 +909,9 @@ export default function (pi: ExtensionAPI) {
 								: undefined,
 						),
 					);
+					const stagedSessions = new Map<string, WorkerSessionRecord>();
 					round1.forEach((result, index) => {
-						completeSession(callSessions[index], result);
+						completeSession(callSessions[index], result, stagedSessions);
 					});
 					let shown: { run: RunResult; failedRound2?: RunResult }[] = round1.map((run) => ({ run }));
 					let round2: RunResult[] = [];
@@ -938,7 +944,7 @@ export default function (pi: ExtensionAPI) {
 								r2Sessions,
 							);
 							round2.forEach((result, index) => {
-								completeSession(callSessions[round1.indexOf(ok[index])], result);
+								completeSession(callSessions[round1.indexOf(ok[index])], result, stagedSessions);
 							});
 							shown = round1.map((run) => {
 								const r2 = round2[ok.indexOf(run)];
@@ -953,6 +959,7 @@ export default function (pi: ExtensionAPI) {
 							note = `Round-1 answers: ${saveFull(full.join("\n\n"))}`;
 						}
 					}
+					if (!failed) for (const [handle, session] of stagedSessions) workerSessions.set(handle, session);
 					const all = [...round1, ...round2];
 					const cost = all.reduce((sum, r) => sum + costOf(r.usage), 0);
 					addSpend(cost);
@@ -998,25 +1005,20 @@ export default function (pi: ExtensionAPI) {
 						details: {
 							round1: round1.map(withoutOutput),
 							round2: round2.map(withoutOutput),
-							sessions: Object.fromEntries(
-								callSessions.flatMap((session) => {
-									const completed = workerSessions.get(session.handle);
-									return completed
-										? [
-												[
-													session.handle,
-													{
-														role: completed.role,
-														model: completed.run.model,
-														thinking: completed.run.thinking,
-														sessionDir: completed.dir,
-														sessionId: completed.id,
-													},
-												],
-											]
-										: [];
-								}),
-							),
+							sessions: failed
+								? {}
+								: Object.fromEntries(
+										[...stagedSessions].map(([handle, session]) => [
+											handle,
+											{
+												role: session.role,
+												model: session.run.model,
+												thinking: session.run.thinking,
+												sessionDir: session.dir,
+												sessionId: session.id,
+											},
+										]),
+									),
 							...(sessionError ? { sessionError } : {}),
 							view,
 						},

@@ -318,7 +318,10 @@ test("profiles validate names, defaults, and MCP allowlists without changing pro
 		[{ output: null }, /\.output must be true or false/],
 		[{ mcp: "yes" }, /\.mcp must be a boolean or an array/],
 		[{ mcp: ["read"] }, /\.mcp must be a boolean or an array/],
-		[{ mcp: ["mcp__ops__*"] }, /\.mcp must be a boolean or an array of literal .*without wildcards/],
+		[{ mcp: ["mcp__ops__*"] }, /\.mcp must be a boolean or an array of literal mcp__server__tool/],
+		[{ mcp: ["mcp__ops,bash"] }, /\.mcp must be a boolean or an array of literal mcp__server__tool/],
+		[{ mcp: ["mcp__ops__read,bash"] }, /\.mcp must be a boolean or an array of literal mcp__server__tool/],
+		[{ mcp: ["mcp__ops__read+write"] }, /\.mcp must be a boolean or an array of literal mcp__server__tool/],
 		[{ prompt: " " }, /\.prompt must be a non-empty string/],
 		[{ prompt: "x".repeat(2001) }, /\.prompt must be a non-empty string of at most 2000/],
 		[{ answer: "" }, /\.answer must be a non-empty string/],
@@ -328,6 +331,23 @@ test("profiles validate names, defaults, and MCP allowlists without changing pro
 	] as const)
 		assert.throws(() => loadModelSet(write({ ...base, profiles: { custom: profile } })), error);
 	assert.throws(() => loadModelSet(write({ ...base, profiles: [] })), /\.profiles: expected an object/);
+});
+
+test("MCP tool-list injection is rejected before any worker launch", async (t) => {
+	const marker = scratch("mcp-tool-injection-marker");
+	const { tool } = setup(t, {
+		config: {
+			version: 3,
+			scout: { models: [] },
+			worker: { models: [] },
+			profiles: { ops: { mcp: ["mcp__ops,bash"] } },
+		},
+		env: { FAKE_PI_MARKER: marker },
+	});
+	const res = await run(tool, { role: "ops", task: "attempt tool injection" });
+	assert.equal(res.isError, true);
+	assert.match(text(res), /profiles\.ops\.mcp must be .*literal mcp__server__tool names/);
+	assert.equal(existsSync(marker), false, "invalid MCP config cannot launch a worker or add bash");
 });
 
 test("a review pool fails with a migration pointer before any worker starts, without rewriting the file", async (t) => {

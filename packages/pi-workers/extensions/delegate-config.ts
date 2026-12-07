@@ -205,9 +205,11 @@ function mcpTools(value: unknown, where: string): boolean | string[] {
 	if (typeof value === "boolean") return value;
 	if (
 		!Array.isArray(value) ||
-		value.some((name) => typeof name !== "string" || !/^mcp__\S+$/.test(name) || name.includes("*"))
+		value.some((name) => typeof name !== "string" || !/^mcp__[A-Za-z0-9_]+__[A-Za-z0-9_-]+$/.test(name))
 	)
-		throw new Error(`${where} must be a boolean or an array of literal mcp__* tool names, without wildcards`);
+		throw new Error(
+			`${where} must be a boolean or an array of literal mcp__server__tool names using only letters, digits, underscores, or hyphens`,
+		);
 	return value;
 }
 

@@ -256,7 +256,10 @@ test("resume continues a worker with its cached role, model, and session, and ac
 	const marker = scratch("resume-marker");
 	const config = {
 		...modelSet([HAIKU, SONNET, OPUS]),
-		profiles: { general: { thinking: "medium", prompt: "Retain the original context." } },
+		profiles: {
+			general: { thinking: "medium", prompt: "Retain the original context." },
+			scout: { thinking: "high" },
+		},
 	};
 	const { tool } = setup(t, { config, env: { FAKE_PI_MARKER: marker } });
 	const first = await run(tool, { task: "first question", runs: [{ model: SONNET }] });
@@ -277,6 +280,14 @@ test("resume continues a worker with its cached role, model, and session, and ac
 	assert.match(text(second), /prompt="Task:\\nfollow-up question"/);
 	assert.match(text(second), /\nResume: w1\n\[/);
 
+	const roleOnly = await run(tool, { task: "role-only override", resume: "w1", role: "scout" });
+	assert.equal(roleOnly.isError, false, text(roleOnly));
+	assert.equal(roleOnly.details.round1[0].requested.model, SONNET);
+	assert.equal(roleOnly.details.round1[0].requested.thinking, "low");
+	assert.equal(roleOnly.details.sessions.w1.role, "scout");
+	assert.equal(roleOnly.details.sessions.w1.model, SONNET);
+	assert.match(text(roleOnly), /role=scout /);
+
 	const overridden = await run(tool, {
 		task: "switch specialist",
 		resume: "w1",
@@ -288,7 +299,7 @@ test("resume continues a worker with its cached role, model, and session, and ac
 	assert.equal(overridden.details.round1[0].requested.thinking, "off");
 	assert.equal(overridden.details.sessions.w1.role, "scout");
 	assert.equal(overridden.details.sessions.w1.sessionId, cached.sessionId);
-	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 3);
+	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 4);
 });
 
 test("resume rejects unknown handles and non-single-run follow-ups before launching a worker", async (t) => {
@@ -306,6 +317,42 @@ test("resume rejects unknown handles and non-single-run follow-ups before launch
 		assert.match(text(res), error);
 	}
 	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 1, "only the initial worker launched");
+});
+
+test("failed resume hides the prior session record without destroying it for a later retry", async (t) => {
+	const { tool } = setup(t);
+	const first = await run(tool, { task: "initial success" });
+	assert.equal(first.isError, false, text(first));
+	assert.ok(first.details.sessions.w1);
+	process.env.FAKE_PI_MODE = "silent";
+	const failed = await run(tool, { task: "failed follow-up", resume: "w1" });
+	assert.equal(failed.isError, true);
+	assert.deepEqual(failed.details.sessions, {});
+	assert.doesNotMatch(text(failed), /Resume:/);
+	assert.match(text(failed), /\nRecovery rules: \/\S+\/docs\/delegate\.md#coordinator-recovery$/);
+	process.env.FAKE_PI_MODE = "";
+	const retry = await run(tool, { task: "successful retry", resume: "w1" });
+	assert.equal(retry.isError, false, text(retry));
+	assert.equal(retry.details.sessions.w1.sessionId, first.details.sessions.w1.sessionId);
+});
+
+test("failed panels do not publish or expose their successful round-one sessions", async (t) => {
+	const { tool } = setup(t, {
+		config: modelSet([HAIKU, OPUS]),
+		env: { FAKE_PI_MODE: "fail-model", FAKE_PI_FAIL_MODEL: HAIKU },
+	});
+	const res = await run(tool, { task: "partial panel failure", runs: [{ model: HAIKU }, { model: OPUS }] });
+	assert.equal(res.isError, true);
+	assert.equal(res.details.round1[0].failure !== undefined, true);
+	assert.equal(res.details.round1[1].failure, undefined);
+	assert.deepEqual(res.details.sessions, {});
+	assert.doesNotMatch(text(res), /Resume:/);
+	assert.match(text(res), /Recovery rules: \/\S+\/docs\/delegate\.md#coordinator-recovery/);
+	for (const handle of ["w1", "w2"]) {
+		const resumed = await run(tool, { task: "not published", resume: handle });
+		assert.equal(resumed.isError, true);
+		assert.match(text(resumed), new RegExp(`unknown worker session "${handle}"`));
+	}
 });
 
 test("session storage failure is explicit and preserves an ephemeral worker handback", async (t) => {
@@ -369,6 +416,8 @@ test("details carry a view for the TUI: progress per round, then the reported ru
 	);
 	assert.match(view.runs[0].output, /## Round 2/);
 	assert.match(view.footer, /^Total: 4 runs, \$0\.0080\. Round-1 answers: /);
+	assert.deepEqual(res.details.sessions, {});
+	assert.doesNotMatch(text(res), /Resume:/);
 });
 
 test("several runs answer the same task in parallel; usage is summed", async (t) => {
@@ -384,6 +433,9 @@ test("several runs answer the same task in parallel; usage is summed", async (t)
 	assert.match(out, new RegExp(`model=${OPUS} thinking=medium`));
 	assert.match(out, /Total: 2 runs, \$0\.0040\.$/);
 	assert.equal(res.usage.cost.total, 0.004);
+	assert.deepEqual(Object.keys(res.details.sessions), ["w1", "w2"]);
+	assert.match(out, /\nResume: w1\n\[/);
+	assert.match(out, /\nResume: w2\n\[/);
 });
 
 test("rebuttals keep each run's exact model without cross-model fallback", async (t) => {

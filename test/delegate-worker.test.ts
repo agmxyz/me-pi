@@ -141,7 +141,10 @@ test("workerLaunch enables only the profile's MCP tools and appends its prompt s
 	const allowed = ["mcp__docs__search", "mcp__docs__fetch"];
 	const limited = workerLaunch({ ...all, mcp: allowed }, attempt, BASE);
 	assert.ok(!limited.args.includes("--no-mcp"));
-	assert.equal(limited.args[limited.args.indexOf("--tools") + 1], `${LOCAL_TOOLS},${allowed.join(",")}`);
+	const toolList = limited.args[limited.args.indexOf("--tools") + 1];
+	assert.equal(toolList, `${LOCAL_TOOLS},${allowed.join(",")}`);
+	assert.deepEqual(toolList.split(","), [...LOCAL_TOOLS.split(","), ...allowed]);
+	assert.ok(!toolList.split(",").includes("bash"));
 	assert.deepEqual(readWorkerEnv(limited.env).mcp, allowed);
 	const off = workerLaunch({ ...all, mcp: false }, attempt, BASE);
 	assert.ok(off.args.includes("--no-mcp"));
