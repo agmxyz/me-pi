@@ -132,7 +132,7 @@ test("workerLaunch enables only the profile's MCP tools and appends its prompt s
 	};
 	const enabled = workerLaunch(all, attempt, BASE);
 	assert.ok(!enabled.args.includes("--no-mcp"));
-	assert.equal(enabled.args[enabled.args.indexOf("--tools") + 1], LOCAL_TOOLS);
+	assert.equal(enabled.args[enabled.args.indexOf("--tools") + 1], `${LOCAL_TOOLS},mcp__*`);
 	assert.ok(
 		enabled.args[enabled.args.indexOf("--append-system-prompt") + 1].endsWith("\nUse only read-only operations."),
 	);

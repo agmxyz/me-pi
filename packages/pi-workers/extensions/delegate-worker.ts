@@ -81,7 +81,7 @@ export function workerLaunch(
 	{ run, outDir, attemptIndex, budget, session }: WorkerAttempt,
 	base: NodeJS.ProcessEnv = process.env,
 ): { args: string[]; env: NodeJS.ProcessEnv } {
-	const mcp = Array.isArray(job.mcp) ? job.mcp : [];
+	const mcp = job.mcp === true ? ["mcp__*"] : Array.isArray(job.mcp) ? job.mcp : [];
 	const tools = `${job.web ? WEB_TOOLS : LOCAL_TOOLS}${outDir ? ",write" : ""}${mcp.length ? `,${mcp.join(",")}` : ""}`;
 	const sessionArgs = session ? ["--session-dir", session.dir, "--session-id", session.id] : ["--no-session"];
 	const args = ["--mode", "json", "-p", ...sessionArgs];
