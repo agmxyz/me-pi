@@ -11,6 +11,7 @@ import {
 	validateCommandRequest,
 	withdrawApproval,
 } from "./approvals.ts";
+import { validateBriefText } from "./contract.ts";
 import { automaticCleanup, cleanupTask, gateTask, mergeTask } from "./delivery.ts";
 import { type Forge, ForgeUnavailable, githubForge, readBranchRules } from "./forge.ts";
 import {
@@ -281,7 +282,7 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 		checkInPlace(runner, cwd, now.at.branch);
 	}
 	if (!existsSync(values.brief)) throw new Refusal(`there is no brief at ${values.brief}`);
-	const brief = readFileSync(values.brief, "utf8");
+	const brief = validateBriefText(readFileSync(values.brief, "utf8"), task, values.brief);
 	const dir = stateDir(runner, cwd);
 	commitEvent(dir, runner, by, (tasks) => {
 		if (!tasks.has(task)) {

@@ -637,9 +637,18 @@ function greenTasks(tasks: Map<string, Task>, e: { task: string; green: { tasks:
 	});
 }
 
-export function free(tasks: Map<string, Task>, task: Task, checkout: string | undefined): void {
+export function free(
+	tasks: Map<string, Task>,
+	task: Task,
+	checkout: string | undefined,
+	allowParallelNone = false,
+): void {
 	const busy = [...tasks.values()].find(
-		(o) => o !== task && o.checkout === checkout && (LIVE.includes(o.state) || WRITING.includes(o.state)),
+		(o) =>
+			o !== task &&
+			o.checkout === checkout &&
+			(WRITING.includes(o.state) ||
+				(LIVE.includes(o.state) && !(allowParallelNone && task.landing === "none" && o.landing === "none"))),
 	);
 	if (!busy) return;
 	throw new Refusal(
@@ -650,7 +659,7 @@ export function free(tasks: Map<string, Task>, task: Task, checkout: string | un
 }
 
 export function room(tasks: Map<string, Task>, task: Task, checkout: string | undefined, cap: number): void {
-	free(tasks, task, checkout);
+	free(tasks, task, checkout, true);
 	const live = [...tasks.values()].filter((other) => other !== task && LIVE.includes(other.state));
 	if (live.length >= cap)
 		throw new Refusal(
@@ -887,7 +896,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	}
 	if (e.type === "launch" || e.type === "round" || e.type === "answer") {
 		guard(task, e.type);
-		free(tasks, task, e.type === "launch" ? e.checkout : task.checkout);
+		free(tasks, task, e.type === "launch" ? e.checkout : task.checkout, true);
 		if (e.guard === GUARD_ON && !(log.lease?.held && log.lease.guarded))
 			throw new Refusal(
 				`the ${e.type} of task ${e.task} starts its run with guard on, and the chief lease does not say its session has guard on`,
