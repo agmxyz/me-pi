@@ -42,6 +42,7 @@
     "status.ts",
     "store.ts",
     "types.ts",
+    "workspace.ts",
     "extensions/chief-ui.ts",
     "extensions/chief.ts",
     "extensions/pi-stream.ts",

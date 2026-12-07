@@ -33,6 +33,10 @@ export class UncertainRemoval extends Error {}
 export const LANDINGS = ["none", "in-place", "branch", "pr"] as const;
 export type Landing = (typeof LANDINGS)[number];
 
+export type WorkspaceKind = "git" | "plain";
+export const PLAIN_BRANCH = "(plain)";
+export const PLAIN_COMMIT = "(plain)";
+
 export const ownWorktree = (landing: Landing) => landing === "branch" || landing === "pr";
 
 export const REMOTE = "origin";
@@ -105,6 +109,7 @@ export interface Checkout {
 export type Looked = { at: Checkout; changes: string[] } | string;
 
 export interface Places {
+	kind: WorkspaceKind;
 	repo: string;
 	worktrees: string;
 	dir: string;
@@ -204,6 +209,7 @@ export interface HandMerge {
 export type LifecycleEvent = { at: string; task: string } & (
 	| {
 			type: "launch";
+			workspace?: WorkspaceKind;
 			run: number;
 			session: string;
 			model: string;
@@ -313,8 +319,10 @@ export interface Task {
 	opened?: string;
 	model?: string;
 	checkout?: string;
+	workspace?: WorkspaceKind;
 	branch?: string;
 	base?: string;
+	launchTree?: string;
 	worktree?: "made" | "removed";
 	autoCleanup?: "started" | "done";
 	left?: Checkout;
@@ -348,6 +356,10 @@ export interface Task {
 	attached?: { holder: Identity; group: number };
 }
 
+export const isPlainTask = (task: Pick<Task, "workspace" | "branch" | "base">) =>
+	task.workspace === "plain" ||
+	(task.workspace === undefined && task.branch === PLAIN_BRANCH && task.base === PLAIN_COMMIT);
+
 export interface Lease {
 	session: string;
 	generation: number;
@@ -380,6 +392,7 @@ export interface ChiefConfig {
 }
 
 export interface StateView {
+	kind: WorkspaceKind;
 	repo: string;
 	worktrees: string;
 	stateDir: string;

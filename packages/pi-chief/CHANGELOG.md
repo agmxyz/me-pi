@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Chief works in plain non-Git directories with `none` and `in-place` landings, deterministic content-change detection, state stored outside the directory, and clear refusals for Git-only landings and commands.
+
 - Chief validates briefs at `add` (supporting multi-line Markdown `Goal:`, `Done when:`, `Landing:`, and `Scope:` sections), allows concurrent read-only `--landing none` runs on the same checkout, and tailors `--landing none` contracts to skip unnecessary code-review/test ceremony.
 
 - Chief uses a width-safe single-cell `●` status glyph instead of the `👨‍🍳` ZWJ emoji, omits `you: nothing now` and redundant ungrouped `chief` headings, excludes dropped tasks from `✓ N done`, trims leading `cd <worktree> &&` and worktree path prefixes from live tool previews, and refreshes the status/widget immediately after `chief` tool calls.

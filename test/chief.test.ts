@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	appendFileSync,
 	chmodSync,
@@ -22,6 +23,9 @@ import test from "node:test";
 import { classify } from "../extensions/guard.ts";
 import { CHIEF_CLI, main, type Result, type Runner, systemRunner, wrap } from "../packages/pi-chief/cli.ts";
 import { ForgeUnavailable, githubForge, type PullRequest } from "../packages/pi-chief/forge.ts";
+import { look, places } from "../packages/pi-chief/git.ts";
+import { PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-chief/types.ts";
+import { lookPlain, plainPlaces, plainStateDir } from "../packages/pi-chief/workspace.ts";
 
 test("a chief files a pending request without creating an approval", () => {
 	const f = fixture();
@@ -563,13 +567,13 @@ const AS = { ...CLEAN, tree: "" };
 
 const START = "Fri Nov 27 10:00:00 2026";
 
-function fixture() {
+function fixture({ plain = false }: { plain?: boolean } = {}) {
 	const dir = join(ROOT, `f${fixtures++}`);
 	const repo = join(dir, "repo");
 	const fake = join(dir, "fake-pi");
 	mkdirSync(repo, { recursive: true });
 	mkdirSync(fake);
-	const state = join(`${repo}.worktrees`, ".chief");
+	const state = plain ? plainPlaces(repo).dir : join(`${repo}.worktrees`, ".chief");
 	const wrappers: { dir: string; task: string; run: number; checkout: string }[] = [];
 	const procs = new Map<number, { pgid: number; start: string; stat?: string; ppid?: number }>([
 		[process.pid, { pgid: process.pid, start: START }],
@@ -657,9 +661,11 @@ function fixture() {
 			}
 			if (cmd === "git" && args[0] === "merge-base")
 				return { code: ancestors.has(`${args[2]} ${args[3]}`) ? 0 : 1, stdout: "", stderr: "" };
-			if (line === "git rev-parse --path-format=absolute --git-common-dir") return ok(`${repo}/.git\n`);
+			if (line === "git rev-parse --path-format=absolute --git-common-dir")
+				return plain ? { code: 128, stdout: "", stderr: "fatal: not a git repository" } : ok(`${repo}/.git\n`);
 			if (line === "git rev-parse --show-toplevel") {
 				const cwd = options?.cwd ?? repo;
+				if (plain) return { code: 128, stdout: "", stderr: "fatal: not a git repository" };
 				const unmade = cwd.startsWith(`${repo}.worktrees/`) && !existsSync(cwd);
 				if (checkouts.get(cwd)?.gone || unmade)
 					return { code: 128, stdout: "", stderr: "fatal: not a git repository" };
@@ -707,6 +713,7 @@ function fixture() {
 		exit?: number;
 		signal?: string;
 		bash?: string;
+		sh?: string;
 		waitFor?: string;
 	}) => {
 		process.env.FAKE_PI = fake;
@@ -769,6 +776,290 @@ function fixture() {
 		},
 	};
 }
+
+test("plain places live outside the directory and plain looks hash files and symlinks, not .git", () => {
+	const f = fixture({ plain: true });
+	const at = places(f.runner, f.repo);
+	assert.equal(at.kind, "plain");
+	assert.equal(at.repo, realpathSync(f.repo));
+	assert.equal(at.worktrees, at.dir);
+	assert.equal(at.dir.startsWith(`${f.repo}/`), false);
+	assert.equal(JSON.parse(f.raw("state").out).kind, "plain");
+
+	mkdirSync(join(f.repo, "nested"));
+	writeFileSync(join(f.repo, "nested", "b.txt"), "bravo\n");
+	writeFileSync(join(f.repo, "a.txt"), "alpha\n");
+	symlinkSync("a.txt", join(f.repo, "link"));
+	const before = lookPlain(f.repo);
+	assert.deepEqual(look(f.runner, f.repo), before);
+	mkdirSync(join(f.repo, ".git"));
+	writeFileSync(join(f.repo, ".git", "ignored"), "one\n");
+	assert.deepEqual(lookPlain(f.repo), before);
+	if (typeof before === "string") assert.fail(before);
+	assert.equal(before.at.branch, PLAIN_BRANCH);
+	assert.equal(before.at.commit, PLAIN_COMMIT);
+	assert.match(before.at.tree, /^[a-f0-9]{64}$/);
+	writeFileSync(join(f.repo, ".git", "ignored"), "two\n");
+	assert.deepEqual(lookPlain(f.repo), before);
+	writeFileSync(join(f.repo, "a.txt"), "changed\n");
+	const changedFile = lookPlain(f.repo);
+	assert.notEqual(typeof changedFile === "string" ? changedFile : changedFile.at.tree, before.at.tree);
+	symlinkSync("nested/b.txt", join(f.repo, "other-link"));
+	const changedLink = lookPlain(f.repo);
+	assert.notEqual(typeof changedLink === "string" ? changedLink : changedLink.at.tree, before.at.tree);
+	assert.throws(() => plainPlaces(join(f.repo, "missing")), /not an existing directory/);
+	assert.throws(() => plainPlaces(f.brief), /not a directory/);
+	symlinkSync("loop", join(f.repo, "loop"));
+	const unreadable = lookPlain(join(f.repo, "loop"));
+	assert.equal(typeof unreadable, "string");
+	assert.match(unreadable, /^plain directory .* could not be read: /);
+});
+
+test("plain state dirs honor CHIEF_STATE_DIR and otherwise use the XDG or default state root", () => {
+	const f = fixture({ plain: true });
+	const repo = realpathSync(f.repo);
+	const names = ["CHIEF_STATE_DIR", "XDG_STATE_HOME"];
+	const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+	const restore = () => {
+		for (const name of names) {
+			const value = before[name];
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	};
+	try {
+		const chiefRoot = join(f.repo, "..", "chief-state");
+		process.env.CHIEF_STATE_DIR = chiefRoot;
+		process.env.XDG_STATE_HOME = join(f.repo, "..", "ignored-xdg");
+		const suffix = createHash("sha256").update(repo).digest("hex").slice(0, 12);
+		assert.equal(plainStateDir(repo), join(chiefRoot, `repo-${suffix}`));
+		delete process.env.CHIEF_STATE_DIR;
+		const xdg = join(f.repo, "..", "xdg-state");
+		process.env.XDG_STATE_HOME = xdg;
+		assert.equal(plainStateDir(repo), join(xdg, "pi-chief", `repo-${suffix}`));
+		delete process.env.XDG_STATE_HOME;
+		assert.equal(plainStateDir(repo), join(ROOT, ".local", "state", "pi-chief", `repo-${suffix}`));
+	} finally {
+		restore();
+	}
+});
+
+test("plain state dirs refuse explicit and default locations inside the workspace without creating state", () => {
+	const names = ["CHIEF_STATE_DIR", "XDG_STATE_HOME", "HOME"];
+	const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+	const restore = () => {
+		for (const name of names) {
+			const value = before[name];
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	};
+	try {
+		const explicit = fixture({ plain: true });
+		const inside = join(explicit.repo, "chief-state");
+		process.env.CHIEF_STATE_DIR = inside;
+		assert.throws(() => plainStateDir(realpathSync(explicit.repo)), /inside plain directory/);
+		const refused = explicit.raw("--session", "s", "claim");
+		assert.equal(refused.code, 1);
+		assert.match(refused.out, /inside plain directory/);
+		assert.equal(existsSync(inside), false);
+		assert.equal(existsSync(explicit.state), false);
+
+		const linked = fixture({ plain: true });
+		const alias = join(linked.repo, "..", "state-alias");
+		const target = join(linked.repo, "state-through-alias");
+		symlinkSync(linked.repo, alias);
+		process.env.CHIEF_STATE_DIR = alias;
+		assert.throws(() => plainStateDir(realpathSync(linked.repo)), /inside plain directory/);
+		assert.equal(existsSync(target), false);
+
+		const home = fixture({ plain: true });
+		delete process.env.CHIEF_STATE_DIR;
+		delete process.env.XDG_STATE_HOME;
+		process.env.HOME = home.repo;
+		assert.throws(() => plainStateDir(realpathSync(home.repo)), /inside plain directory/);
+		const defaulted = home.raw("state");
+		assert.equal(defaulted.code, 1);
+		assert.match(defaulted.out, /inside plain directory/);
+		assert.equal(existsSync(join(home.repo, ".local")), false);
+	} finally {
+		restore();
+	}
+});
+
+test("broken Git markers are not plain directories, and plain detection does not depend on English stderr", () => {
+	const broken = fixture({ plain: true });
+	writeFileSync(join(broken.repo, ".git"), "gitdir: /missing/chief-gitdir\n");
+	assert.throws(() => places(systemRunner, broken.repo), /is not in a git checkout/);
+	const found = look(systemRunner, broken.repo);
+	assert.equal(typeof found, "string");
+	assert.match(found, /^git finds no working tree there:/);
+
+	const localized = fixture({ plain: true });
+	const exec = localized.runner.exec;
+	localized.runner.exec = (cmd, args, options) => {
+		const result = exec(cmd, args, options);
+		return cmd === "git" && args[0] === "rev-parse" ? { ...result, stderr: "lokalisiert" } : result;
+	};
+	assert.equal(places(localized.runner, localized.repo).kind, "plain");
+	assert.notEqual(typeof look(localized.runner, localized.repo), "string");
+});
+
+test("a Git branch named (plain) retains clean-tree, new-commit, and accept-output rules", async () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "in-place", "--brief", f.brief).code, 0);
+	f.checkout({ branch: PLAIN_BRANCH, changes: ["? notes.txt"] });
+	assert.match(f.run("launch", "t", "--model", "m").out, /needs a clean tree at launch/);
+	f.checkout({ branch: PLAIN_BRANCH });
+	f.script({});
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	assert.equal(f.events().find((event) => event.type === "launch").workspace, "git");
+	await f.runWrapper();
+	assert.match(f.run("accept", "t").out, /accept needs a new commit on branch \(plain\)/);
+
+	const accepted = fixture();
+	assert.equal(accepted.run("add", "t", "--landing", "in-place", "--brief", accepted.brief).code, 0);
+	accepted.checkout({ branch: PLAIN_BRANCH });
+	accepted.script({});
+	assert.equal(accepted.run("launch", "t", "--model", "m").code, 0);
+	accepted.checkout({ branch: PLAIN_BRANCH, commit: "c1" });
+	await accepted.runWrapper();
+	assert.deepEqual(accepted.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c1" });
+});
+
+test("plain none acceptance refuses content written by the run", async () => {
+	const f = fixture({ plain: true });
+	f.add("t");
+	f.script({ sh: "printf 'not read only\\n' > forbidden.txt" });
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	await f.runWrapper();
+	const accepted = f.run("accept", "t");
+	assert.equal(accepted.code, 1);
+	assert.match(accepted.out, /plain directory contents to be unchanged since launch, but they were modified/);
+	assert.match(f.run("status").out, /^t: REPORTED/);
+	assert.equal(readFileSync(join(f.repo, "forbidden.txt"), "utf8"), "not read only\n");
+	assert.equal(
+		f.events().some((event) => event.type === "accept"),
+		false,
+	);
+	f.seed({ type: "accept", task: "t", found: { branch: PLAIN_BRANCH, commit: PLAIN_COMMIT, tree: "forged" } });
+	const replayed = f.run("status");
+	assert.equal(replayed.code, 2);
+	assert.match(replayed.out, /plain directory contents to be unchanged since launch/);
+});
+
+test("plain in-place timeout keeps partial writes and accepts them when the run finishes", async () => {
+	const f = fixture({ plain: true });
+	assert.equal(f.run("add", "t", "--landing", "in-place", "--brief", f.brief, "--deadline", "1").code, 0);
+	f.script({ sh: "printf 'partial\\n' > partial.txt", waitFor: "go" });
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	const wrapping = f.runWrapper();
+	await waitUntil("plain timeout run to write", () => existsSync(join(f.repo, "partial.txt")), Boolean);
+	f.wait(2);
+	assert.equal(
+		f.run("status").out,
+		"t: RUNNING, OVERDUE (landing in-place, run 1)\n  run 1 is past its deadline of 1 minutes; nothing was stopped",
+	);
+	assert.deepEqual(f.signals, []);
+	writeFileSync(join(f.fake, "go"), "go\n");
+	await wrapping;
+	assert.equal(f.run("status").out, "t: REPORTED (landing in-place, run 1)");
+	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED" });
+});
+
+test("plain in-place recovers a lost launch through reconcile and a new round", async () => {
+	const f = fixture({ plain: true });
+	assert.equal(f.run("add", "t", "--landing", "in-place", "--brief", f.brief).code, 0);
+	f.script({});
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	f.procs.delete(4242);
+	assert.deepEqual(f.run("reconcile"), { code: 0, out: "task t: run 1 never started" });
+	assert.match(f.run("status").out, /^t: FAILED\(launch\)/);
+	assert.equal(f.wrappers.shift()?.run, 1);
+	f.script({ sh: "printf 'recovered\\n' > recovered.txt" });
+	assert.equal(f.run("round", "t").code, 0);
+	await f.runWrapper();
+	assert.equal(readFileSync(join(f.repo, "recovered.txt"), "utf8"), "recovered\n");
+	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED" });
+});
+
+test("plain directories support the lifecycle, refuse Git-only commands, and detect external edits", async () => {
+	const f = fixture({ plain: true });
+	writeFileSync(join(f.repo, "seed.txt"), "seed\n");
+	for (const landing of ["branch", "pr"]) {
+		const refused = f.run("add", "bad", "--landing", landing, "--brief", f.brief);
+		assert.equal(refused.code, 1);
+		assert.match(refused.out, new RegExp(`--landing ${landing} requires a Git repository`));
+	}
+	assert.match(f.run("base", "spec").out, /^refused: base requires a Git repository/);
+
+	f.add("read-a");
+	f.add("read-b");
+	f.script({});
+	assert.equal(f.run("launch", "read-a", "--model", "m").code, 0);
+	assert.equal(f.run("launch", "read-b", "--model", "m").code, 0);
+	assert.equal(f.wrappers.length, 2);
+	await f.runWrapper();
+	await f.runWrapper();
+	assert.deepEqual(f.run("accept", "read-a"), { code: 0, out: "task read-a: ACCEPTED" });
+	assert.deepEqual(f.run("accept", "read-b"), { code: 0, out: "task read-b: ACCEPTED" });
+	assert.doesNotMatch(f.run("status", "--all").out, /read-a:.*commit/);
+	assert.deepEqual(f.run("reconcile"), { code: 0, out: "nothing to reconcile" });
+
+	f.add("dropped");
+	assert.deepEqual(f.runAsUser("drop", "dropped"), { code: 0, out: "task dropped: DROPPED" });
+
+	assert.equal(f.run("add", "write", "--landing", "in-place", "--brief", f.brief).code, 0);
+	f.script({ sh: "printf 'run one\\n' > result.txt" });
+	assert.equal(f.run("launch", "write", "--model", "m").code, 0);
+	const contract = readFileSync(join(f.state, "tasks", "write", "contract.md"), "utf8");
+	assert.match(contract, /changes to this plain directory, which has no Git branch or commit/);
+	assert.doesNotMatch(contract, /one or more commits|leave a clean tree/);
+	await f.runWrapper();
+	assert.equal(readFileSync(join(f.repo, "result.txt"), "utf8"), "run one\n");
+	assert.deepEqual(f.run("accept", "write"), { code: 0, out: "task write: ACCEPTED" });
+
+	assert.equal(f.run("add", "continue", "--landing", "in-place", "--brief", f.brief).code, 0);
+	f.script({});
+	assert.equal(f.run("launch", "continue", "--model", "m").code, 0);
+	await f.runWrapper();
+	const message = join(f.repo, "..", "message.md");
+	writeFileSync(message, "Make another change.\n");
+	f.script({ sh: "printf 'run two\\n' > result.txt" });
+	assert.equal(f.run("round", "continue", "--message", message).code, 0);
+	await f.runWrapper();
+	writeFileSync(join(f.repo, "external.txt"), "outside the run\n");
+	const external = f.run("accept", "continue");
+	assert.equal(external.code, 1);
+	assert.match(external.out, /contents of plain directory .* are not as run 2 left them/);
+	assert.match(f.run("status").out, /^continue: ASKED\(user\)/);
+	f.script({});
+	assert.equal(f.runAsUser("answer", "continue", "--words", "keep the external edit").code, 0);
+	await f.runWrapper();
+	assert.deepEqual(f.run("accept", "continue"), { code: 0, out: "task continue: ACCEPTED" });
+
+	assert.equal(f.run("add", "cancel-me", "--landing", "in-place", "--brief", f.brief).code, 0);
+	f.script({ sh: "printf 'partial cancel\\n' > cancelled.txt", waitFor: "go" });
+	assert.equal(f.run("launch", "cancel-me", "--model", "m").code, 0);
+	f.onKill((pid) => {
+		for (const [id, process] of f.procs)
+			if (id === Math.abs(pid) || process.pgid === Math.abs(pid)) f.procs.delete(id);
+	});
+	const wrapping = f.runWrapper();
+	await waitUntil("plain run to partially write", () => existsSync(join(f.repo, "cancelled.txt")), Boolean);
+	assert.deepEqual(f.run("cancel", "cancel-me"), { code: 0, out: "task cancel-me: FAILED(cancelled)" });
+	writeFileSync(join(f.fake, "go"), "go\n");
+	await wrapping;
+	assert.match(f.run("status").out, /^cancel-me: FAILED\(cancelled\)/);
+	assert.deepEqual(f.run("reconcile"), { code: 0, out: "nothing to reconcile" });
+	f.script({ sh: "printf 'after cancel\\n' > recovered-cancel.txt" });
+	assert.equal(f.run("round", "cancel-me").code, 0);
+	await f.runWrapper();
+	assert.equal(readFileSync(join(f.repo, "cancelled.txt"), "utf8"), "partial cancel\n");
+	assert.equal(readFileSync(join(f.repo, "recovered-cancel.txt"), "utf8"), "after cancel\n");
+	assert.deepEqual(f.run("accept", "cancel-me"), { code: 0, out: "task cancel-me: ACCEPTED" });
+	assert.equal(existsSync(join(f.repo, ".chief")), false);
+});
 
 const LAUNCHER = { pid: 3, start: "z" };
 
