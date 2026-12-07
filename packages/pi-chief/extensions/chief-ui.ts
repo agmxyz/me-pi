@@ -94,7 +94,7 @@ export function activityRow(task: Pick<ChiefTask, "id" | "run">, seen: Activity,
 			? "?"
 			: seen.tool
 				? [seen.tool.stale && "?", seen.tool.name, seen.tool.arg].filter(Boolean).join(" ")
-				: "no tool yet";
+				: "starting";
 	const quiet = seen.written !== undefined && now - seen.written >= QUIET_MS && `quiet ${age(now - seen.written)}`;
 	const since = seen.since !== undefined && age(now - seen.since);
 	const glyph = quiet || seen.error || seen.unknown ? "⏵" : SPINNER[Math.floor(now / REDRAW_MS) % SPINNER.length];
@@ -129,14 +129,14 @@ export function pendingApprovals(tasks: StateView["tasks"]): ChiefTask[] {
 	return tasks.filter((task) => task.request).sort((a, b) => a.requestOrder! - b.requestOrder!);
 }
 
-function youLine(tasks: StateView["tasks"]): string {
+function youLine(tasks: StateView["tasks"]): string | undefined {
 	const [next, ...more] = pendingApprovals(tasks);
 	if (next)
 		return `you: approve ${sanitize(next.id, MAX_NAME)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
 	const waiting = tasks
 		.filter((task) => task.waitsOnUser)
 		.map((task) => `${sanitize(task.id, MAX_NAME)} ${waitText(task)}`);
-	return `you: ${waiting.join(" · ") || "nothing now"}`;
+	return waiting.length ? `you: ${waiting.join(" · ")}` : undefined;
 }
 
 const urgency = (task: ChiefTask) =>
@@ -160,7 +160,7 @@ function tally(tasks: StateView["tasks"]): string {
 export function statusLine(tasks: StateView["tasks"], theme: Pick<Theme, "fg" | "bold">): string {
 	const waiting = tasks.filter((task) => task.request).length;
 	const approvals = waiting > 0 && theme.fg("warning", theme.bold(approvalsWaiting(waiting)));
-	return ["👨‍🍳 chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · ");
+	return ["● chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · ");
 }
 
 function pipelineLines(
@@ -169,7 +169,7 @@ function pipelineLines(
 	now: number,
 	dim: (text: string) => string,
 ): string[] {
-	const done = tasks.filter((task) => task.finished && task.finishedThisGeneration);
+	const done = tasks.filter((task) => task.finished && task.finishedThisGeneration && task.state !== "DROPPED");
 	const open = tasks.filter((task) => !task.finished).sort((a, b) => urgency(a) - urgency(b));
 	const queued = open.filter((task) => urgency(task) === QUEUED_URGENCY);
 	const room = Math.max(0, MAX_ROWS - (open.length - queued.length));
@@ -187,14 +187,15 @@ function pipelineLines(
 			? bases.map((base) => ({ base, rows: kept.filter((task) => task.pr?.base === base) }))
 			: [{ base: named[0], rows: kept }];
 	const merged = done.every((task) => task.state === "MERGED");
+	const you = youLine(tasks);
 	return [
 		...groups.flatMap(({ base, rows }) => [
-			base === undefined ? "chief" : `chief · ${sanitize(base, MAX_NAME)}`,
+			...(base === undefined ? [] : [`chief · ${sanitize(base, MAX_NAME)}`]),
 			...rows.map(row),
 		]),
 		...(cut ? [dim(`  · ${cut} more queued`)] : []),
 		...(done.length ? [dim(`  ✓ ${done.length} ${merged ? "merged" : "done"}`)] : []),
-		youLine(tasks),
+		...(you ? [you] : []),
 	];
 }
 

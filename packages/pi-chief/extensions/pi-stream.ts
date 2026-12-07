@@ -57,6 +57,15 @@ export function readLastTool(
 	return { next: start + end, skipped, rewritten };
 }
 
+const LEADING_CD = /^\s*cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*(?:&&|;)\s*/;
+const WORKTREE_PREFIX = /^\/[^\s]*\.worktrees\/[^/]+\//;
+
+function compactArg(key: string, value: string): string {
+	if (key === "command") return value.replace(LEADING_CD, "");
+	if (key === "path") return value.replace(WORKTREE_PREFIX, "");
+	return value;
+}
+
 function parseToolStart(line: string): ToolCall | undefined {
 	let event: { type?: unknown; toolName?: unknown; args?: Record<string, unknown> };
 	try {
@@ -68,8 +77,8 @@ function parseToolStart(line: string): ToolCall | undefined {
 	const name = sanitize(event.toolName, MAX_TOOL_NAME);
 	if (!name) return undefined;
 	const args = event.args && typeof event.args === "object" ? event.args : {};
-	const raw = ["command", "path", "task", "name"].map((key) => args[key]).find((v) => typeof v === "string");
-	const arg = typeof raw === "string" ? sanitize(raw, MAX_TOOL_ARG) : undefined;
+	const match = (["command", "path", "task", "name"] as const).find((key) => typeof args[key] === "string");
+	const arg = match ? sanitize(compactArg(match, args[match] as string), MAX_TOOL_ARG) : undefined;
 	return { name, arg: arg || undefined };
 }
 
