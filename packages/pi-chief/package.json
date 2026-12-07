@@ -22,7 +22,7 @@
     "@earendil-works/pi-tui": { "optional": true },
     "typebox": { "optional": true }
   },
-  "bin": { "pi-chief": "./chief-cli.mjs" },
+  "bin": { "pi-chief": "chief-cli.mjs" },
   "pi": { "extensions": ["extensions/chief.ts"], "skills": [] },
   "files": [
     "README.md",

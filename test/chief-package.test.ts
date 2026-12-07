@@ -61,7 +61,7 @@ test("pi-chief is publish-ready and keeps the root Git filter entry", { timeout:
 	assert.deepEqual(manifest.dependencies ?? {}, {});
 	assert.deepEqual(manifest.optionalDependencies ?? {}, {});
 	assert.deepEqual(manifest.pi, { extensions: ["extensions/chief.ts"], skills: [] });
-	assert.deepEqual(manifest.bin, { "pi-chief": "./chief-cli.mjs" });
+	assert.deepEqual(manifest.bin, { "pi-chief": "chief-cli.mjs" });
 	const sourceFiles = packageSourceFiles(root);
 	for (const entry of requiredEntries) assert.ok(sourceFiles.includes(entry), entry);
 	const expectedPublished = [...requiredDocs, ...sourceFiles].sort();
