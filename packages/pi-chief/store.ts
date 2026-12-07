@@ -42,6 +42,7 @@ import {
 	type Log,
 	type MergePin,
 	ownWorktree,
+	PLAIN_BRANCH,
 	type PrFields,
 	REMOTE,
 	Refusal,
@@ -285,7 +286,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 				);
 			if (e.type === "launch") {
 				const as = named(e.as, "its checkout");
-				if (task.landing === "in-place" && as.tree !== "")
+				if (task.landing === "in-place" && as.branch !== PLAIN_BRANCH && as.tree !== "")
 					throw new Refusal(
 						`task ${task.id} has landing in-place, which needs a clean tree at launch, and ${e.checkout} has changes; nothing was touched`,
 					);
@@ -524,11 +525,11 @@ function fold(task: Task, e: LifecycleEvent): void {
 				throw new Refusal(
 					`task ${task.id} is recorded on branch ${task.branch}: an accept on branch ${found.branch} is not allowed`,
 				);
-			if (found.tree !== "")
+			if (task.branch !== PLAIN_BRANCH && found.tree !== "")
 				throw new Refusal(
 					`accepting task ${task.id} needs a clean tree, and ${task.checkout} has changes; nothing was touched`,
 				);
-			if (task.landing !== "none" && found.commit === task.base)
+			if (task.branch !== PLAIN_BRANCH && task.landing !== "none" && found.commit === task.base)
 				throw new Refusal(`${needsCommit(task)}: it is at ${found.commit}, the commit it was launched at`);
 			task.accepted = found.commit;
 			if (!task.request?.green) delete task.request;

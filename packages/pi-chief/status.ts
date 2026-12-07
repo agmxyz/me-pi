@@ -283,14 +283,18 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 }
 
 export function stateView(runner: Runner, cwd: string): StateView {
-	const { repo, worktrees, dir } = places(runner, cwd);
+	const { kind, repo, worktrees, dir } = places(runner, cwd);
 	const { tasks, lease } = replay(dir);
 	const held = lease?.held ? lease : undefined;
 	const table = held && processes(runner);
-	const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
-	const here = top.code === 0 ? topOf(top) : undefined;
+	let here = kind === "plain" ? repo : undefined;
+	if (kind === "git") {
+		const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
+		here = top.code === 0 ? topOf(top) : undefined;
+	}
 	const now = runner.now();
 	return {
+		kind,
 		repo,
 		worktrees,
 		stateDir: dir,

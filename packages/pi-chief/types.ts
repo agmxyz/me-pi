@@ -33,6 +33,10 @@ export class UncertainRemoval extends Error {}
 export const LANDINGS = ["none", "in-place", "branch", "pr"] as const;
 export type Landing = (typeof LANDINGS)[number];
 
+export type WorkspaceKind = "git" | "plain";
+export const PLAIN_BRANCH = "(plain)";
+export const PLAIN_COMMIT = "(plain)";
+
 export const ownWorktree = (landing: Landing) => landing === "branch" || landing === "pr";
 
 export const REMOTE = "origin";
@@ -105,6 +109,7 @@ export interface Checkout {
 export type Looked = { at: Checkout; changes: string[] } | string;
 
 export interface Places {
+	kind: WorkspaceKind;
 	repo: string;
 	worktrees: string;
 	dir: string;
@@ -380,6 +385,7 @@ export interface ChiefConfig {
 }
 
 export interface StateView {
+	kind: WorkspaceKind;
 	repo: string;
 	worktrees: string;
 	stateDir: string;
