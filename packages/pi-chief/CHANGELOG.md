@@ -1,15 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-07
 
 - Chief suppresses spurious post-acceptance `status changed` wakes when a finished task was already acted on during the chief's turn, and tightens read-only `none` contracts to avoid unnecessary checkout/report verification shell calls.
 - Chief simplifies the editor top border label to `chief` (omitting redundant repo name and generation) and removes the redundant `● chief ...` bottom footer status line, and live tool previews strip repo, worktree, and `.chief` state path prefixes from both `path` and `command` arguments and tail-truncate long paths so filenames stay visible in narrow panes.
 - Chief adds atomic queued-brief replacement and comprehensive CLI help, quiet type-stripping warnings, reload lease-release notices, bounded executor review instructions, and provider quota cooldowns with structured failure metadata and one wake per due task run.
-
 - Chief works in plain non-Git directories with `none` and `in-place` landings, deterministic content-change detection, state stored outside the directory, and clear refusals for Git-only landings and commands.
-
 - Chief validates briefs at `add` (supporting multi-line Markdown `Goal:`, `Done when:`, `Landing:`, and `Scope:` sections), allows concurrent read-only `--landing none` runs on the same checkout, and tailors `--landing none` contracts to skip unnecessary code-review/test ceremony.
-
 - Chief uses a width-safe single-cell `●` status glyph instead of the `👨‍🍳` ZWJ emoji, omits `you: nothing now` and redundant ungrouped `chief` headings, excludes dropped tasks from `✓ N done`, trims leading `cd <worktree> &&` and worktree path prefixes from live tool previews, and refreshes the status/widget immediately after `chief` tool calls.
 
 ## [0.1.0] - 2026-12-04

@@ -49,7 +49,7 @@ function fixture(t: TestContext) {
 
 test("pi-chief is publish-ready and keeps the root Git filter entry", { timeout: 20_000 }, (t) => {
 	assert.equal(manifest.name, "@agmxyz/pi-chief");
-	assert.equal(manifest.version, "0.1.0");
+	assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
 	assert.equal(manifest.type, "module");
 	assert.equal(manifest.license, "MIT");
 	assert.equal(manifest.engines.node, ">=22.19.0");
