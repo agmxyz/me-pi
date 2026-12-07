@@ -10,6 +10,7 @@ export function readLastTool(
 	path: string,
 	from = 0,
 	maxBytes = STREAM_MAX_READ,
+	roots: readonly string[] = [],
 ): { tool?: ToolCall; next: number; skipped?: boolean; rewritten?: boolean } {
 	let fd: number;
 	try {
@@ -49,7 +50,7 @@ export function readLastTool(
 	for (let at = end ? bytes.lastIndexOf(marker, end - 1) : -1; at !== -1; ) {
 		const lineStart = bytes.lastIndexOf(10, at) + 1;
 		if (lineStart < first) break;
-		const tool = parseToolStart(bytes.subarray(lineStart, bytes.indexOf(10, at)).toString("utf8"));
+		const tool = parseToolStart(bytes.subarray(lineStart, bytes.indexOf(10, at)).toString("utf8"), roots);
 		if (tool) return { tool, next: start + end, skipped, rewritten };
 		if (lineStart === 0) break;
 		at = bytes.lastIndexOf(marker, lineStart - 1);
@@ -58,15 +59,35 @@ export function readLastTool(
 }
 
 const LEADING_CD = /^\s*cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*(?:&&|;)\s*/;
-const WORKTREE_PREFIX = /^\/[^\s]*\.worktrees\/[^/]+\//;
+const WORKTREE_PREFIX = /\/[^\s'"]*\.worktrees\/[^/\s'"]+\//g;
 
-function compactArg(key: string, value: string): string {
-	if (key === "command") return value.replace(LEADING_CD, "");
-	if (key === "path") return value.replace(WORKTREE_PREFIX, "");
+function stripRoots(value: string, roots: readonly string[]): string {
+	let out = value;
+	const sorted = [...new Set(roots.map((r) => r.replace(/\/+$/, "")).filter(Boolean))].sort(
+		(a, b) => b.length - a.length,
+	);
+	for (const root of sorted) {
+		const prefix = `${root}/`;
+		if (out.includes(prefix)) out = out.split(prefix).join("");
+	}
+	return out.replace(WORKTREE_PREFIX, "");
+}
+
+function compactPath(value: string, max: number): string {
+	const chars = [...value];
+	if (chars.length <= max) return value;
+	const tail = chars.slice(-(max - 1)).join("");
+	const slash = tail.indexOf("/");
+	return `…${slash > 0 && slash < tail.length - 1 ? tail.slice(slash) : tail}`;
+}
+
+function compactArg(key: string, value: string, roots: readonly string[]): string {
+	if (key === "command") return stripRoots(value.replace(LEADING_CD, ""), roots);
+	if (key === "path") return compactPath(stripRoots(value, roots), MAX_TOOL_ARG);
 	return value;
 }
 
-function parseToolStart(line: string): ToolCall | undefined {
+function parseToolStart(line: string, roots: readonly string[]): ToolCall | undefined {
 	let event: { type?: unknown; toolName?: unknown; args?: Record<string, unknown> };
 	try {
 		event = JSON.parse(line);
@@ -78,7 +99,7 @@ function parseToolStart(line: string): ToolCall | undefined {
 	if (!name) return undefined;
 	const args = event.args && typeof event.args === "object" ? event.args : {};
 	const match = (["command", "path", "task", "name"] as const).find((key) => typeof args[key] === "string");
-	const arg = match ? sanitize(compactArg(match, args[match] as string), MAX_TOOL_ARG) : undefined;
+	const arg = match ? sanitize(compactArg(match, args[match] as string, roots), MAX_TOOL_ARG) : undefined;
 	return { name, arg: arg || undefined };
 }
 

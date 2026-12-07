@@ -85,12 +85,12 @@ interface Held {
 
 const onOff = ({ enabled }: GuardState) => (enabled ? "on" : "off");
 
-function follow(runDir: string, seen: Activity) {
+function follow(runDir: string, seen: Activity, roots: readonly string[] = []) {
 	const path = join(runDir, "stream.jsonl");
 	try {
 		const dir = statSync(runDir, { throwIfNoEntry: false });
 		seen.since ??= dir?.birthtimeMs || undefined;
-		const { tool, next, skipped, rewritten } = readLastTool(path, seen.read);
+		const { tool, next, skipped, rewritten } = readLastTool(path, seen.read, undefined, roots);
 		if (rewritten) seen.tool = undefined;
 		if (tool) seen.tool = tool;
 		else if (skipped && seen.tool) seen.tool = { ...seen.tool, stale: true };
@@ -209,7 +209,9 @@ export function createChief({
 					seen = { run: task.run };
 					activity.set(task.id, seen);
 				}
-				follow(runDirOf(view.stateDir, task.id, task.run), seen);
+				const runDir = runDirOf(view.stateDir, task.id, task.run);
+				const taskDir = join(view.stateDir, "tasks", task.id);
+				follow(runDir, seen, [runDir, taskDir, view.stateDir, view.worktrees, view.repo]);
 			}
 			tasks = view.tasks;
 			if (widget) return widget.tui?.requestRender();

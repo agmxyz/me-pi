@@ -4240,6 +4240,12 @@ test("live tool previews strip leading cd boilerplate and worktree path prefixes
 	);
 	await tick(t);
 	assert.match(a.widget()![0], / · edit packages\/pi-chief\/extensions\/chief-ui\.ts$/);
+	s.add(toolLine("read", { path: join(r.repo, "packages/pi-workers/extensions/delegate-config.ts") }));
+	await tick(t);
+	assert.match(a.widget()![0], / · read …\/extensions\/delegate-config\.ts$/);
+	s.add(toolLine("bash", { command: `mkdir -p ${join(r.state, "tasks", "alpha", "runs", "1")}` }));
+	await tick(t);
+	assert.match(a.widget()![0], / · bash mkdir -p runs\/1$/);
 	await a.shutdown();
 });
 
