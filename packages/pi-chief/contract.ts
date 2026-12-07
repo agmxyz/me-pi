@@ -216,6 +216,7 @@ export function contract(
 			? [
 					`- Write only your report and temporary files in your task scratch directory \`${scratch}\`. Do not edit repository files.`,
 					"- This is a read-only `none` landing: no code review, git inspection, or repo test check is required unless the brief explicitly asks for one.",
+					"- Write your report file directly and finish; do not run `git status`, `git log`, `head`, `cat`, or `od` to inspect or verify the checkout or report.",
 				]
 			: [
 					`- Write only in your checkout, \`${task.checkout}\`, your report, and your task scratch directory \`${scratch}\`. Put temporary files there, such as a diff for a reviewer, so ${isPlainTask(task) ? "no temporary files are left in the directory" : "the worktree is left clean"}.`,

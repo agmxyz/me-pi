@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Chief suppresses spurious post-acceptance `status changed` wakes when a finished task was already acted on during the chief's turn, and tightens read-only `none` contracts to avoid unnecessary checkout/report verification shell calls.
 - Chief simplifies the editor top border label to `chief` (omitting redundant repo name and generation) and removes the redundant `● chief ...` bottom footer status line, and live tool previews strip repo, worktree, and `.chief` state path prefixes from both `path` and `command` arguments and tail-truncate long paths so filenames stay visible in narrow panes.
 - Chief adds atomic queued-brief replacement and comprehensive CLI help, quiet type-stripping warnings, reload lease-release notices, bounded executor review instructions, and provider quota cooldowns with structured failure metadata and one wake per due task run.
 
