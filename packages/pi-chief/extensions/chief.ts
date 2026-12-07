@@ -72,6 +72,7 @@ interface Held {
 	places: Pick<StateView, "repo" | "worktrees" | "notes">;
 	ended: Map<string, number>;
 	overdue: Set<string>;
+	resumed: Set<string>;
 	ciLooks: number;
 	ciReading: boolean;
 	ciDone: Map<string, { update: string; head: string }>;
@@ -114,6 +115,8 @@ interface Badged {
 }
 
 const runOf = (task: StateView["tasks"][number]) => `${task.id} ${task.run}`;
+const quotaDue = (task: StateView["tasks"][number]) =>
+	task.resumeAfter !== undefined && Date.parse(task.resumeAfter) <= Date.now();
 
 const RECONCILE_MS = 60_000;
 
@@ -418,7 +421,10 @@ export function createChief({
 
 		const wake = (chief: Held, view: StateView) => {
 			const news = view.tasks.filter(
-				(task) => task.ended > (chief.ended.get(task.id) ?? 0) || (task.overdue && !chief.overdue.has(runOf(task))),
+				(task) =>
+					task.ended > (chief.ended.get(task.id) ?? 0) ||
+					(task.overdue && !chief.overdue.has(runOf(task))) ||
+					(quotaDue(task) && !chief.resumed.has(runOf(task))),
 			);
 			const ci = ciNews(chief, view);
 			if ((news.length === 0 && ci.length === 0) || !chief.isIdle() || chief.unrecorded?.enabled) return;
@@ -426,6 +432,7 @@ export function createChief({
 			for (const task of view.tasks) {
 				chief.ended.set(task.id, task.ended);
 				if (task.overdue) chief.overdue.add(runOf(task));
+				if (quotaDue(task)) chief.resumed.add(runOf(task));
 			}
 			for (const key of ci) chief.ciWoken.add(key);
 		};
@@ -620,6 +627,7 @@ export function createChief({
 					places: { repo, worktrees, notes },
 					ended: new Map(view.tasks.map((task) => [task.id, task.ended])),
 					overdue: new Set(view.tasks.filter((task) => task.overdue).map(runOf)),
+					resumed: new Set(view.tasks.filter(quotaDue).map(runOf)),
 					ciLooks: 0,
 					ciReading: false,
 					ciDone: new Map(),
@@ -682,7 +690,7 @@ export function createChief({
 			ctx.ui.notify(`chief: ${who}${what}`, "info");
 		});
 
-		pi.on("session_shutdown", () => {
+		pi.on("session_shutdown", (event) => {
 			stopTimer();
 			hideActivity();
 			hideBadge();
@@ -695,6 +703,13 @@ export function createChief({
 				throw new Error(
 					`chief: the lease of ${chief.places.repo} was not released (${released.out}); /chief in this session takes it up again`,
 				);
+			if (released.code === 0 && event?.reason === "reload")
+				pi.sendMessage({
+					customType: KEY,
+					content:
+						"chief: the lease was released on reload/shutdown; this session is no longer the chief until `/chief` is run again.",
+					display: true,
+				});
 		});
 	};
 }

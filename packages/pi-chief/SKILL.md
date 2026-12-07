@@ -36,11 +36,11 @@ You choose the landing; the user is not asked to pick.
 
 For a PR-only branch, use the `pr` landing. It authorizes a named, non-force push and one pull request, not a merge. `add` and `launch` refuse `in-place` on a PR-only branch, or when the forge's rules for it cannot be read. When `add` says the remote has no forge adapter, the task follows the no-adapter rule under Reviewing a result.
 
-The main checkout takes one run at a time, so a `none` or `in-place` task runs there alone; `branch` and `pr` tasks each run in a worktree of their own. A `branch` task starts from the commit the checkout you launch it in is at, so `launch` refuses it while an `in-place` task launched in that checkout is neither accepted nor dropped: it would take that run's commits as its base. A `pr` task is cut from the remote and is not held by that rule. Nothing is merged by you or by `accept` on the other three landings: their result waits for the user.
+An `in-place` task runs in the main checkout alone. Read-only `none` tasks may run there in parallel; `branch` and `pr` tasks each run in a worktree of their own. A `branch` task starts from the commit the checkout you launch it in is at, so `launch` refuses it while an `in-place` task launched in that checkout is neither accepted nor dropped: it would take that run's commits as its base. A `pr` task is cut from the remote and is not held by that rule. Nothing is merged by you or by `accept` on the other three landings: their result waits for the user.
 
 ## Writing a brief
 
-A task is one piece of work one executor can finish in one run. Write its brief as a file under the notes area, then `add <task> --landing <landing> --brief <file>`. The brief is everything the executor knows: it sees none of this conversation.
+A task is one piece of work one executor can finish in one run. Write its brief as a file under the notes area, then `add <task> --landing <landing> --brief <file>`. The brief is everything the executor knows: it sees none of this conversation. Replace an unlaunched queued task's brief with `brief <task> --brief <file>`; once a run has started, its brief is fixed. Use `help`, `help <command>`, or `<command> --help` for command usage.
 
 - `Goal:` the outcome, in one line the executor could repeat back.
 - `Done when:` a check someone else can run or read: an exact command and its expected result, or the facts a report must contain. "Works" and "is clean" are not checks. When you cannot state one, ask the user before adding the task.

@@ -6,6 +6,7 @@ import {
 	mkdirSync,
 	openSync,
 	readFileSync,
+	renameSync,
 	truncateSync,
 	writeFileSync,
 } from "node:fs";
@@ -331,7 +332,13 @@ function fold(task: Task, e: LifecycleEvent): void {
 					);
 				task.brought = { what: "the chief's message", text: e.message };
 			}
-			Object.assign(task, { session: e.session, launcher: e.launcher, wrapper: undefined, pi: undefined });
+			Object.assign(task, {
+				session: e.session,
+				launcher: e.launcher,
+				wrapper: undefined,
+				pi: undefined,
+				resumeAfter: undefined,
+			});
 			task.guarded = e.guard === GUARD_ON;
 			Object.assign(task, { finding: undefined, broken: undefined });
 			if (task.worktree === "removed") task.worktree = "made";
@@ -370,6 +377,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			break;
 		case "launch-failed":
 			task.endedRun = e.run;
+			task.resumeAfter = undefined;
 			task.failures += 1;
 			leave(e.found);
 			become("FAILED", "launch", e.detail);
@@ -377,9 +385,10 @@ function fold(task: Task, e: LifecycleEvent): void {
 			break;
 		case "run-ended":
 			task.endedRun = e.run;
+			task.resumeAfter = e.outcome === "failed" ? e.resumeAfter : undefined;
 			leave(e.found);
-			if (e.outcome === "failed") task.failures += 1;
-			else if (!task.gateFailed) task.failures = 0;
+			if (e.outcome === "failed" && e.resumeAfter === undefined) task.failures += 1;
+			else if (e.outcome !== "failed" && !task.gateFailed) task.failures = 0;
 			if (e.outcome === "failed") {
 				become("FAILED", e.reason, e.detail);
 				switched();
@@ -399,6 +408,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 		case "stopped":
 			task.others = undefined;
 			task.endedRun = task.run;
+			task.resumeAfter = undefined;
 			task.failures += 1;
 			leave(e.found);
 			become("FAILED", "cancelled");
@@ -943,6 +953,12 @@ const SQLITE_BUSY = 5;
 
 export function writePrivate(path: string, text: string): void {
 	writeFileSync(path, text, { mode: 0o600 });
+}
+
+export function replacePrivate(path: string, text: string): void {
+	const temporary = `${path}.tmp`;
+	writePrivate(temporary, text);
+	renameSync(temporary, path);
 }
 
 export const MERGE_DEFAULTS = { taskMergeMethod: "squash", specMergeMethod: "merge" } satisfies Record<

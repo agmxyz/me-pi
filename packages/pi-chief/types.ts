@@ -118,7 +118,7 @@ export interface Places {
 export type RunResult =
 	| { outcome: "reported" }
 	| { outcome: "asked" }
-	| { outcome: "failed"; reason: FailReason; detail: string };
+	| { outcome: "failed"; reason: FailReason; detail: string; resumeAfter?: string };
 
 export interface MergeIntent {
 	id: string;
@@ -306,6 +306,7 @@ export interface Task {
 	denial?: { action: string; target: string };
 	reason?: FailReason;
 	detail?: string;
+	resumeAfter?: string;
 	run: number;
 	startedRun: number;
 	endedRun: number;
@@ -416,6 +417,9 @@ export interface StateView {
 		waitsOnUser: boolean;
 		finishedThisGeneration: boolean;
 		waitsForCi: string | false;
+		reason?: FailReason;
+		detail?: string;
+		resumeAfter?: string;
 		landing: Landing;
 		branch?: string;
 		after?: { id: string; holds: boolean }[];

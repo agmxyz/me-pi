@@ -224,7 +224,7 @@ export function contract(
 								"- The worktree's dependencies were prepared by the repo's setup command and may be shared with other checkouts. Do not install, upgrade or remove dependencies through what it prepared. If the task changes a dependency manifest or lockfile, first replace what it prepared with a real, private copy and say so in the report.",
 							]
 						: []),
-					"- When you changed files, get an independent review of the change before you report: a read-only reviewer that is not you.",
+					"- When you changed files, run one independent read-only review of the change before you report: one reviewer, with no multi-round rebuttal unless the brief explicitly requests it. The chief handles any corrective-delta re-review.",
 					"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
 				]),
 		"- Collect the result of everything you started before your final reply: the run ends there.",
