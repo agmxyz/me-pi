@@ -1432,7 +1432,8 @@ test("a waiting request notifies once and the user opens the box to approve its 
 	);
 	a.keys = [" ", "a"];
 	await tick(t);
-	assert.match(a.status()!, /1 approval waiting/);
+	assert.equal(a.status(), undefined);
+	assert.match(a.widget()!.join("\n"), /approval waiting \(ctrl\+alt\+a\)/);
 	assert.equal(a.boxes.length, 0);
 	assert.match(a.notes.at(-1)!.text, /t.*\/chief approve/);
 	await a.chief("approve");
@@ -1666,7 +1667,8 @@ test("multiple waiting requests notify once each and never open a box", async (t
 		);
 	await tick(t, 4);
 	assert.equal(a.boxes.length, 0);
-	assert.match(a.status()!, /^● chief · 2 approvals waiting \(ctrl\+alt\+a\) · /);
+	assert.equal(a.status(), undefined);
+	assert.match(a.widget()!.at(-1)!, /you: approve t \(ctrl\+alt\+a\) \+1 more/);
 	assert.equal(a.notes.filter((note) => note.text.includes("requests approval")).length, 2);
 	await a.shutdown();
 });
@@ -3117,7 +3119,7 @@ test("a quiet row, one whose stream cannot be read and one whose call is unknown
 	assert.equal(activityRow(task, stale, 120), "⠙ t  run 1 · ? read x.ts");
 });
 
-test("while it holds the lease, the editor's top border names the chief, its repo and generation, in neon green, and the footer counts the tasks under a chef", async (t) => {
+test("while it holds the lease, the editor's top border names the chief, its repo and generation, in neon green, with no redundant footer", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -3140,34 +3142,27 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	);
 	editor.setWorkingStatusIndicator(undefined);
 	assert.equal(editor.render(60)[0], lines[0]);
-	assert.equal(a.status(), "● chief");
+	assert.equal(a.status(), undefined);
 
 	r.seed(...r.launch("alpha", r.repo, "main", LIVE), ...r.launch("beta", r.worktree, "wt", LIVE));
 	r.seed({ type: "run-started", task: "alpha", run: 1, wrapper: LIVE, pi: LIVE });
 	r.seed({ type: "run-started", task: "beta", run: 1, wrapper: LIVE, pi: LIVE });
 	r.seed({ type: "task-added", task: "q", landing: "none" });
 	await tick(t);
-	assert.equal(a.drawEditor(60)![0], lines[0], "the border shows no counts: the footer does");
-	assert.equal(a.status(), "● chief · 2 running · 1 queued");
+	assert.equal(a.drawEditor(60)![0], lines[0], "the border shows no counts: the pipeline widget does");
+	assert.equal(a.status(), undefined);
 	r.seed({ type: "cancel", task: "beta" });
 	await tick(t);
-	assert.equal(a.status(), "● chief · 1 running · 1 stopping · 1 queued");
+	assert.equal(a.status(), undefined);
 
 	a.colors = true;
 	const painted = a.drawEditor(40)![0];
 	assert.equal(painted, `${"─".repeat(17)} \x1b[38;2;57;255;20mchief · repo · gen 1\x1b[39m ─`);
 	assert.equal(visibleWidth(painted), 40);
-	assert.equal(
-		visibleWidth(a.status()!),
-		1 + visibleWidth(" chief · 1 running · 1 stopping · 1 queued"),
-		"the status glyph is one column wide",
-	);
-	assert.equal(visibleWidth("●"), 1);
-	assert.ok(a.status()!.startsWith("● chief · "), "single-cell status glyph");
 	await a.shutdown();
 });
 
-test("the footer counts only what is unfinished, a waiting approval first and highlighted with its key, and the widget draws a row for each", async (t) => {
+test("the widget draws a row for each unfinished task with waiting approvals first and highlighted with its key", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const done = (task: string, outcome: object) => [
@@ -3206,10 +3201,7 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 		"--reason=needed",
 	);
 	await tick(t);
-	assert.equal(
-		a.status(),
-		"● chief · 1 approval waiting (ctrl+alt+a) · 1 running · 1 waiting on you · 1 reported · 1 failed · 1 queued",
-	);
+	assert.equal(a.status(), undefined);
 	assert.deepEqual(a.widget(), [
 		"  ● rep   reported · approval waiting (ctrl+alt+a)",
 		"  ● ask   asks you a question",
@@ -3218,9 +3210,6 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 		"  · q     queued",
 		"you: approve rep (ctrl+alt+a)",
 	]);
-	a.colors = true;
-	await tick(t);
-	assert.match(a.status()!, /^● chief · <warning>\*\*1 approval waiting \(ctrl\+alt\+a\)\*\*<\/> · 1 running · /);
 	await a.shutdown();
 
 	const b = session("b", r.repo);
@@ -3237,11 +3226,12 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 		{ type: "drop", task: "live" },
 	);
 	await b.chief();
-	assert.equal(b.status(), "● chief");
+	assert.equal(b.status(), undefined);
+	assert.equal(b.widget(), undefined);
 	await b.shutdown();
 });
 
-test("the footer and the widget take finished and waiting on you from the script: a merged task is not counted, a gated one is, and one failed at the retry cap waits on you", async (t) => {
+test("the widget takes finished and waiting on you from the script: a merged task is not shown, a gated one is, and one failed at the retry cap waits on you", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const head = git(r.worktree, "rev-parse", "HEAD").trim();
@@ -3280,7 +3270,7 @@ test("the footer and the widget take finished and waiting on you from the script
 	const a = session("a", r.repo);
 	await a.chief();
 	await tick(t);
-	assert.equal(a.status(), "● chief · 1 running · 1 waiting on you · 1 gated");
+	assert.equal(a.status(), undefined);
 	assert.deepEqual(a.widget(), [
 		"chief · main",
 		"  ● cap   failed at the retry cap",
@@ -3404,13 +3394,13 @@ test("the chief's label sits at the right end of the top border, after what Pi d
 	await b.shutdown();
 });
 
-test("the editor and the footer go back to what they were on release, on the lease's loss and at the session's end", async (t) => {
+test("the editor goes back to what it was on release, on the lease's loss and at the session's end", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.notEqual(a.editor(), undefined);
-	assert.equal(a.status(), "● chief");
+	assert.equal(a.status(), undefined);
 	await a.shutdown();
 	assert.equal(a.editor(), undefined, "Pi's own editor again");
 	assert.equal(a.status(), undefined);
@@ -4249,17 +4239,17 @@ test("live tool previews strip leading cd boilerplate and worktree path prefixes
 	await a.shutdown();
 });
 
-test("calling the chief tool refreshes the status line and widget immediately without waiting for the poll tick", async (t) => {
+test("calling the chief tool refreshes the widget immediately without waiting for the poll tick", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.equal(a.widget(), undefined);
-	assert.equal(a.status(), "● chief");
+	assert.equal(a.status(), undefined);
 	mkdirSync(r.notes, { recursive: true });
 	writeFileSync(join(r.notes, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
 	await a.chiefTool(["add", "q", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
-	assert.equal(a.status(), "● chief · 1 queued");
+	assert.equal(a.status(), undefined);
 	assert.deepEqual(a.widget(), ["  · q  queued"]);
 	await a.shutdown();
 });
