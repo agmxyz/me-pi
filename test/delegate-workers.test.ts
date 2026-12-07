@@ -37,7 +37,7 @@ test("a scout runs read-only, one-shot, marked as a worker, with the prompt on s
 	assert.match(
 		text(res),
 		new RegExp(
-			`^DONE model=${HAIKU} thinking=low tools=${LOCAL_TOOLS} session=none mcp=off role=scout workerRun=1 prompt="Task:\\\\n-- find foo"`,
+			`^DONE model=${HAIKU} thinking=low tools=${LOCAL_TOOLS} session=\\? mcp=off role=scout workerRun=1 prompt="Task:\\\\n-- find foo"`,
 		),
 	);
 	assert.match(text(res), /\n\[claude-haiku-5-5 @low \$0\.0020 \d+s\]$/);
@@ -114,7 +114,10 @@ test("the default role is general: local tools, first worker model, max thinking
 		env: { FAKE_PI_MODE: "echo-system" },
 	});
 	const system = text(await run(tool, { task: "x" }));
-	assert.ok(system.startsWith(`${workerContract(false)}\nRole: general.\n[claude-sonnet-5-5 @max `), system);
+	assert.ok(
+		system.startsWith(`${workerContract(false)}\nRole: general.\nResume: w1\n[claude-sonnet-5-5 @max `),
+		system,
+	);
 	process.env.FAKE_PI_MODE = "";
 	const res = await run(tool, { task: "x" });
 	assert.equal(res.isError, false, text(res));
@@ -145,13 +148,71 @@ test("web does not lift scout's thinking cap", async (t) => {
 
 test("a call's answer replaces the role's format, up to 400 characters", async (t) => {
 	const { tool } = setup(t, { config: modelSet([HAIKU, OPUS]), env: { FAKE_PI_MODE: "echo-system" } });
-	const prompt = (role, format) => `${workerContract(false)}\nRole: ${role}. Final answer format: ${format}\n[`;
+	const prompt = (role, format) =>
+		`${workerContract(false)}\nRole: ${role}. Final answer format: ${format}\nResume: w`;
 	const general = text(await run(tool, { role: "general", task: "x", answer: "  a table: option | risk \n" }));
 	assert.ok(general.startsWith(prompt("general", "a table: option | risk")), general);
 	const scout = text(await run(tool, { role: "scout", task: "x", answer: "one path" }));
 	assert.ok(scout.startsWith(prompt("scout", "one path")), scout);
 	const longest = text(await run(tool, { task: "x", answer: "y".repeat(400) }));
 	assert.ok(longest.startsWith(prompt("general", "y".repeat(400))), longest);
+});
+
+test("profiles provide custom roles and defaults, with explicit call parameters taking precedence", async (t) => {
+	const config = {
+		...modelSet([HAIKU, OPUS]),
+		readOnlySkills: ["code-review"],
+		profiles: {
+			general: {
+				thinking: "medium",
+				web: true,
+				mcp: true,
+				prompt: "Keep the answer domain-agnostic.",
+				answer: "A compact findings list.",
+				skills: ["pr"],
+			},
+			scout: { thinking: "high" },
+			ops: {
+				thinking: "low",
+				output: true,
+				mcp: ["mcp__ops__status"],
+				prompt: "Report operational status only.",
+				answer: "One status line.",
+				skills: [],
+			},
+		},
+	};
+	const { tool } = setup(t, { config });
+	const general = await run(tool, { task: "profile defaults" });
+	assert.equal(general.isError, false, text(general));
+	assert.match(
+		text(general),
+		new RegExp(`thinking=medium tools=${WEB_TOOLS} .* mcp=on role=general .* skills=\\["pr"\\]`),
+	);
+	const overridden = await run(tool, {
+		task: "explicit overrides",
+		web: false,
+		answer: "Explicit format.",
+		runs: [{ thinking: "xhigh" }],
+	});
+	assert.match(text(overridden), new RegExp(`thinking=xhigh tools=${LOCAL_TOOLS} .* mcp=on role=general `));
+	const scout = await run(tool, { role: "scout", task: "profile cap" });
+	assert.match(text(scout), new RegExp(`thinking=low tools=${LOCAL_TOOLS} .* role=scout `));
+	const ops = await run(tool, { role: "ops", task: "custom role" });
+	assert.equal(ops.isError, false, text(ops));
+	assert.match(
+		text(ops),
+		new RegExp(`thinking=low tools=${LOCAL_TOOLS},write,mcp__ops__status .* mcp=on role=ops .* skills=\\[\\]`),
+	);
+	process.env.FAKE_PI_MODE = "echo-system";
+	const system = text(await run(tool, { task: "prompt defaults" }));
+	assert.match(
+		system,
+		/Final answer format: A compact findings list\.\nKeep the answer domain-agnostic\.\nResume: w5\n/,
+	);
+	const explicit = text(await run(tool, { task: "prompt override", answer: "Explicit format." }));
+	assert.match(explicit, /Final answer format: Explicit format\.\nKeep the answer domain-agnostic\./);
+	process.env.FAKE_PI_MODE = "";
 });
 
 test("bad calls are refused before any worker starts", async (t) => {
@@ -189,6 +250,80 @@ test("bad calls are refused before any worker starts", async (t) => {
 		assert.match(text(res), error);
 	}
 	assert.equal(existsSync(marker), false, "no worker started");
+});
+
+test("resume continues a worker with its cached role, model, and session, and accepts explicit overrides", async (t) => {
+	const marker = scratch("resume-marker");
+	const config = {
+		...modelSet([HAIKU, SONNET, OPUS]),
+		profiles: { general: { thinking: "medium", prompt: "Retain the original context." } },
+	};
+	const { tool } = setup(t, { config, env: { FAKE_PI_MARKER: marker } });
+	const first = await run(tool, { task: "first question", runs: [{ model: SONNET }] });
+	assert.equal(first.isError, false, text(first));
+	assert.match(text(first), /\nResume: w1\n\[/);
+	const cached = first.details.sessions.w1;
+	assert.equal(cached.role, "general");
+	assert.equal(cached.model, SONNET);
+	assert.equal(cached.thinking, "medium");
+	assert.equal(cached.sessionId, "w1");
+	assert.equal(existsSync(cached.sessionDir), true);
+
+	const second = await run(tool, { task: "follow-up question", resume: "w1" });
+	assert.equal(second.isError, false, text(second));
+	assert.equal(second.details.round1[0].requested.model, SONNET);
+	assert.equal(second.details.round1[0].requested.thinking, "medium");
+	assert.deepEqual(second.details.sessions.w1, cached);
+	assert.match(text(second), /prompt="Task:\\nfollow-up question"/);
+	assert.match(text(second), /\nResume: w1\n\[/);
+
+	const overridden = await run(tool, {
+		task: "switch specialist",
+		resume: "w1",
+		role: "scout",
+		runs: [{ model: HAIKU, thinking: "off" }],
+	});
+	assert.equal(overridden.isError, false, text(overridden));
+	assert.equal(overridden.details.round1[0].requested.model, HAIKU);
+	assert.equal(overridden.details.round1[0].requested.thinking, "off");
+	assert.equal(overridden.details.sessions.w1.role, "scout");
+	assert.equal(overridden.details.sessions.w1.sessionId, cached.sessionId);
+	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 3);
+});
+
+test("resume rejects unknown handles and non-single-run follow-ups before launching a worker", async (t) => {
+	const marker = scratch("resume-errors-marker");
+	const { tool } = setup(t, { env: { FAKE_PI_MARKER: marker } });
+	assert.equal((await run(tool, { task: "initial" })).isError, false);
+	for (const [params, error] of [
+		[{ task: "x", resume: "missing" }, /unknown worker session "missing"/],
+		[{ task: "x", resume: "" }, /resume must be a non-empty worker session handle/],
+		[{ task: "x", resume: "w1", rebuttal: true }, /resume cannot be combined with rebuttal: true/],
+		[{ task: "x", resume: "w1", runs: [{}, {}] }, /resume follows up exactly one worker session/],
+	] as const) {
+		const res = await run(tool, params);
+		assert.equal(res.isError, true, JSON.stringify(params));
+		assert.match(text(res), error);
+	}
+	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 1, "only the initial worker launched");
+});
+
+test("session_shutdown removes the coordinator's worker session root and invalidates handles", async (t) => {
+	const { tool, handlers } = setup(t);
+	const first = await run(tool, { task: "initial" });
+	const dir = first.details.sessions.w1.sessionDir;
+	assert.equal(existsSync(dir), true);
+	await handlers.session_shutdown();
+	assert.equal(existsSync(dir), false);
+	const resumed = await run(tool, { task: "too late", resume: "w1" });
+	assert.equal(resumed.isError, true);
+	assert.match(text(resumed), /unknown worker session "w1"/);
+	const fresh = await run(tool, { task: "fresh session" });
+	assert.equal(fresh.isError, false, text(fresh));
+	assert.ok(fresh.details.sessions.w1);
+	assert.notEqual(fresh.details.sessions.w1.sessionDir, dir);
+	await handlers.session_shutdown();
+	assert.equal(existsSync(fresh.details.sessions.w1.sessionDir), false);
 });
 
 test("details carry a view for the TUI: progress per round, then the reported runs and the footer", async (t) => {
@@ -388,6 +523,14 @@ test("rebuttal returns only round 2; each worker saw its own and the others' ans
 	assert.match(readFileSync(saved[1], "utf8"), new RegExp(`^## ${SONNET} \\(round 1\\)\\n\\nDONE model=${SONNET}`));
 	assert.equal(res.details.round1.length, 2);
 	assert.equal(res.usage.cost.total, 0.008);
+	assert.deepEqual(Object.keys(res.details.sessions), ["w1", "w2"]);
+	assert.match(out, /\nResume: w1\n\[/);
+	assert.match(out, /\nResume: w2\n\[/);
+	assert.deepEqual(
+		res.details.round2.map((run, index) => [run.sessionId, res.details.round1[index].sessionId]),
+		res.details.round1.map((run) => [run.sessionId, run.sessionId]),
+		"round two resumes each round-one session",
+	);
 });
 
 test("rebuttal runs keep the original time and cost budgets", async (t) => {
@@ -575,7 +718,7 @@ test("a full answer that cannot be saved is reported, not thrown", async (t) => 
 
 test("answers are capped for the main context without splitting UTF-8", async (t) => {
 	const long = await run(setup(t, { env: { FAKE_PI_MODE: "long" } }).tool, { role: "scout", task: "x" });
-	const m = text(long).match(/^y{3496}\n\[26624 bytes cut\]\ny{600}\nFull answer: (\S+)\n\[/);
+	const m = text(long).match(/^y{3496}\n\[26624 bytes cut\]\ny{600}\nFull answer: (\S+)\nResume: w1\n\[/);
 	assert.ok(m, text(long).slice(-200));
 	assert.equal(readFileSync(m[1], "utf8"), "y".repeat(30 * 1024));
 	assert.equal(statSync(m[1]).mode & 0o777, 0o600);
@@ -590,7 +733,7 @@ test("a long answer keeps its head, tail, and every BLOCKED line from the cut mi
 	assert.match(out, /^Findings first\n/);
 	assert.match(
 		out,
-		/\n\[\d+ bytes cut\]\nBLOCKED: run tests: no bash\nw+\nAssumptions: none; unverified: all\nFull answer: \S+\n\[/,
+		/\n\[\d+ bytes cut\]\nBLOCKED: run tests: no bash\nw+\nAssumptions: none; unverified: all\nFull answer: \S+\nResume: w1\n\[/,
 	);
 	assert.ok(Buffer.byteLength(out) < 5 * 1024, `${Buffer.byteLength(out)} bytes`);
 });
@@ -606,6 +749,7 @@ test("a long answer restores at most three cut BLOCKED lines, list items include
 test("a failed run points at the recovery rules by absolute path", async (t) => {
 	const res = await run(setup(t, { env: { FAKE_PI_MODE: "silent" } }).tool, { role: "scout", task: "x" });
 	assert.match(text(res), /\nRecovery rules: \/\S+\/docs\/delegate\.md#coordinator-recovery$/);
+	assert.doesNotMatch(text(res), /Resume:/);
 });
 
 test("always-loaded policy and tool text stay under the pre-#58 word count", (t) => {
@@ -884,6 +1028,8 @@ test("package-default guidelines retain delegation capabilities and safety, not 
 	assert.match(all, /`runs` entry each/);
 	assert.match(all, /`rebuttal: true`/);
 	assert.match(all, /Resolve or report each BLOCKED line/);
+	assert.match(all, /research, writing, ops, or code follow-ups/);
+	assert.match(all, /`resume` with the returned `wN` handle/);
 	assert.match(
 		all,
 		/When a skill applies, you keep its user decisions and orchestration; a handback completes only its step/,

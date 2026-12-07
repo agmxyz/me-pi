@@ -6,11 +6,14 @@ The `delegate` tool starts child Pi workers, each with its role's tools and a de
 
 - `general` is the default, for read-only work of any kind: investigation, review, research, or challenging a plan. Set `answer` for a specific answer format.
 - `scout` is a short, bounded local lookup with path-and-line evidence.
+- Custom names in `profiles` select a configured worker profile; `profiles.general` and `profiles.scout` override built-in defaults without changing their model pools.
 - `web: true` turns on web tools for that call; nothing else does. They come from the separately installed `pi-web-access` extension (`pi install npm:pi-web-access`). A web-enabled worker reads project files as well as fetched pages, so enable web only when outside sources are needed.
 - `output: true` adds the `write` tool, restricted to that worker's own new directory under the OS temp directory; the result reports its path. Review and copy any draft you want to keep.
 - `runs` repeats the same task once per model, for a second opinion or a panel; `rebuttal: true` lets each run answer the others.
 
 Workers load the same global and repo `AGENTS.md` as the main session, minus every `## ` section whose heading contains `(not workers)`. Mark a policy section that way when it should be excluded from read-only workers; `(coordinator only)` is still accepted for backward compatibility with existing installs, until the next breaking release. Name in the brief any skill the worker should load with `Skill`. Workers cannot delegate.
+
+A successful handback includes `Resume: wN` for each worker and exposes its role, model, thinking, session directory, and session id in `details.sessions`. Pass `resume: "wN"` with a new `task` for a multi-turn follow-up in that worker's cached context. Role and model default to the resumed worker; override `role` or one `runs` entry when needed. Resume accepts exactly one run and cannot be combined with `rebuttal: true`. Rebuttals continue to reuse Round-1 sessions automatically. Handles belong to the current coordinator session: `session_shutdown` removes its temporary session root and invalidates them.
 
 ## Coordinate work
 
@@ -38,6 +41,17 @@ Optional model pools live at `~/.pi/agent/delegate.json` (set `ME_PI_DELEGATE_CO
   },
   "worker": {
     "models": [{ "model": "provider/worker-model", "thinking": "medium" }]
+  },
+  "profiles": {
+    "ops": {
+      "thinking": "medium",
+      "timeoutSecs": 300,
+      "toolCalls": 20,
+      "mcp": ["mcp__ops__status"],
+      "prompt": "Report operational status without changing resources.",
+      "answer": "A compact status table.",
+      "skills": ["research"]
+    }
   }
 }
 ```
@@ -49,6 +63,9 @@ Edit the file yourself, then `/reload`. `/delegate models` prints a config to pa
 - **Thinking.** Each entry needs a `thinking` value: scout entries accept `low` or `off`; worker entries accept `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. An optional pool-level `thinking` applies to models without an entry of their own; without it the session level is used.
 - **`readOnlySkills`** (optional, top level) lists the skills workers see in their prompt and can load with `Skill`, for example `["code-review", "research"]`. Without it they see all discovered skills. A listed name that Pi did not discover is ignored.
 - **`costCapUsd`** (optional, top level) is the hard cap on Pi's estimated cost per worker run: a positive number of USD (`"costCapUsd": 2`), or `false` for no cost cap (`"costCapUsd": false`). The default is $5. Any other value (`0`, a negative number, a string, `true`, `null`) fails every call with an error naming `costCapUsd`. With a subscription (for example `claude-code` or `openai-codex`), Pi's cost is an estimate at API list prices, not a charge, so a subscription-only setup can use `false` and rely on the time limits, which do not change.
+- **`profiles`** (optional, top level) maps worker names to defaults. Names match `/^[a-z][a-z0-9-]*$/`; `implement` is reserved. A profile can set `thinking`, `timeoutSecs`, `costCapUsd`, `toolCalls`, `web`, `output`, `mcp`, `prompt`, `answer`, and `skills`. Unknown keys and invalid values fail with the profile path. `prompt` is a non-empty system-prompt suffix of at most 2000 characters; `answer` is at most 400. `skills` replaces `readOnlySkills` for that profile. `timeoutSecs` must be positive and finite, and `toolCalls` is a positive integer or `false` for no count cap. Profiles never add `edit`, `bash`, or repository `write`; only the existing `output` temp-directory exception is available.
+- **Profile MCP.** MCP is off by default. `"mcp": true` omits `--no-mcp`. An array such as `["mcp__ops__status"]` enables only those named MCP tools and the worker fence denies every other `mcp__*` call. MCP servers and their permissions remain Pi configuration; review what they can do before opting in.
+- **Precedence.** Explicit `web`, `output`, and `answer` call parameters override profile defaults, as does `runs[].thinking`. A profile `costCapUsd` overrides the top-level value for that role. Custom roles use the `worker` pool. Built-in scout thinking remains capped at `low` (or `off`).
 
 Only `"version": 3` is accepted. An older file (v1 `{ "models": [...], "default": ... }` or v2 string-list pools) fails every call until it is rewritten in the shape above, and so does a file with an unknown key; the file is never rewritten for you. A session must `/reload` after an upgrade before you add a key the new version introduced.
 
@@ -74,10 +91,10 @@ This is not a sandbox: Pi extensions and the coordinator's Bash run with Pi's op
 
 ### Limits
 
-- **Time.** 5 minutes for `scout`, 15 minutes for `general`. On timeout the worker's process group is stopped.
+- **Time.** 5 minutes for `scout`, 15 minutes for `general` and custom roles, unless the profile sets `timeoutSecs`. On timeout the worker's process group is stopped.
 - **Cost.** A cap per run on Pi's estimated cost (default $5; see [`costCapUsd`](#configure-model-pools)). The estimate may be absent or overshoot, and is not billing authorization.
 - **Wrap-up.** Tool calls are blocked at 80% of the time or cost limit to prompt a final answer; a worker that ignores three such blocks is terminated on the next blocked call. An `output: true` worker can still `write` into its own directory after that point, and each such write counts as one of the three.
-- **Tool calls.** `scout` is capped at 60; `general` has no count limit.
+- **Tool calls.** `scout` is capped at 60; `general` and custom roles have no count limit. A profile can set a positive `toolCalls` cap or disable the built-in cap with `false`.
 - **Concurrency.** At most four workers run at once, across calls.
 - **Answers.** Workers are asked for answers under ~300 words. An answer over 4 KiB reaches the main session as its head, `[N bytes cut]`, up to three cut `BLOCKED:` lines, and its last 600 bytes, with a path to the full answer.
 

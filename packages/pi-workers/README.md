@@ -32,7 +32,7 @@ Switching from a Git install? Run `pi remove git:github.com/agmxyz/me-pi` (or `g
 
 ## What's in the package
 
-- **`delegate`** runs read-only workers: `scout` for a short search with `path:line` evidence, and `general`, which you brief as a reviewer, researcher, plan critic or investigator. Workers load your own `AGENTS.md` and skills. `/delegate status` shows jobs and model resolution; `/delegate cancel <id>` requests cancellation.
+- **`delegate`** runs read-only workers: `scout` for a short search with `path:line` evidence, `general` for any investigation, and optional custom profiles for research, writing, operations, or code. Workers load your own `AGENTS.md` and skills. Successful calls return `wN` handles for multi-turn `resume` follow-ups with cached context. `/delegate status` shows jobs and model resolution; `/delegate cancel <id>` requests cancellation.
 - **`Skill`** loads an already-discovered skill by name.
 
 For risky-bash protection (`guard`), install the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension from `me-pi` (`"extensions/guard.ts"`).
@@ -48,9 +48,8 @@ Roles, limits, environment variables and recovery are in the [delegation guide](
 
 ## Where it's weaker
 
-- **Custom worker profiles.** You can brief `general` for different jobs and choose models per call, but you can't define a new persistent role with its own toolset and defaults.
-- **Delegated writing.** Workers don't edit. For a second feature at the same time, add a Git worktree and start a Pi session there; `delegate` does not create or clean up worktrees for you.
-- **Long-lived jobs.** Background jobs end on `/reload`, a session switch, or Pi exit, and a worker's session can't be resumed.
+- **Delegated writing.** Workers don't edit the checkout, even with a custom profile. For a second feature at the same time, add a Git worktree and start a Pi session there; `delegate` does not create or clean up worktrees for you.
+- **Long-lived jobs.** Background jobs end on `/reload`, a session switch, or Pi exit. Resume handles live only for the current coordinator session; their temporary worker sessions are removed on shutdown.
 - **A live view or built-in chains.** You see progress and the final answer, not the worker's conversation; workflows beyond that depend on your own skills.
 
 Packages such as [`pi-subagents`](https://www.npmjs.com/package/pi-subagents) and [`pi-side-agents`](https://www.npmjs.com/package/pi-side-agents) aim at some of these; compare before choosing.
@@ -65,11 +64,22 @@ Model pools live in `~/.pi/agent/delegate.json` (set `ME_PI_DELEGATE_CONFIG` to 
 {
   "version": 3,
   "scout": { "models": [{ "model": "provider/fast-model", "thinking": "low" }] },
-  "worker": { "models": [{ "model": "provider/strong-model", "thinking": "medium" }] }
+  "worker": { "models": [{ "model": "provider/strong-model", "thinking": "medium" }] },
+  "profiles": {
+    "ops": {
+      "thinking": "medium",
+      "timeoutSecs": 300,
+      "toolCalls": 20,
+      "mcp": ["mcp__ops__status"],
+      "prompt": "Report status without changing resources."
+    }
+  }
 }
 ```
 
-`scout` serves scouts and `worker` serves `general`. All keys are in [Configure model pools](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md#configure-model-pools).
+`scout` serves scouts and `worker` serves `general` and custom profiles. Profiles can set `thinking`, `timeoutSecs`, `costCapUsd`, `toolCalls`, `web`, `output`, `mcp`, `prompt`, `answer`, and `skills`; explicit call parameters take precedence. They never grant `edit`, `bash`, or repository `write`. MCP stays off unless a profile opts in, and an `mcp__*` allowlist is enforced in the worker. All keys and validation rules are in [Configure model pools](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md#configure-model-pools).
+
+After a successful call, use `resume: "w1"` with a new `task` to continue that worker with its cached role, model, and context. Resume takes one run and cannot be combined with `rebuttal: true`; panel rebuttals reuse their Round-1 sessions automatically. See [Roles and tools](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md#roles-and-tools).
 
 Calls with `web: true` need web tools: `pi install npm:pi-web-access`.
 

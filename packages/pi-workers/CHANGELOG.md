@@ -4,6 +4,7 @@ Pi shows new entries here after an update. Versions follow [semver](https://semv
 
 ## [Unreleased]
 
+- `delegate.json` now supports backward-compatible custom worker `profiles` with validated model, budget, tool, prompt, answer, and skill defaults, including opt-in MCP and enforced `mcp__*` allowlists. Successful worker handbacks return `wN` handles for single-run multi-turn `resume` follow-ups with cached role, model, and context; coordinator session roots are removed on shutdown, and rebuttals continue to reuse Round-1 sessions. Workers still cannot edit the checkout or run shell commands.
 - Rebuttal rounds now resume each worker's Round-1 session via a temporary `--session-dir`/`--session-id` (cleaned up on completion) so Round 2 reuses cached context instead of cold re-reading files, and `runs[].thinking` instructs coordinators to omit it unless overridden.
 
 - Worker rows show one-cell status glyphs (`●` running, `✓` done, `✗` failed) instead of a random skin-tone farmer or elf emoji and a flavor phrase. Those emoji split into several glyphs and pushed neighbouring columns out of place in some terminals; sessions saved with them still render.

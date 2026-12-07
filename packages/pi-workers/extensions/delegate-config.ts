@@ -16,12 +16,26 @@ export interface ModelPool {
 	thinking?: string;
 }
 
+export interface WorkerProfile {
+	thinking?: string;
+	timeoutSecs?: number;
+	costCapUsd?: number | false;
+	toolCalls?: number | false;
+	web?: boolean;
+	output?: boolean;
+	mcp?: boolean | string[];
+	prompt?: string;
+	answer?: string;
+	skills?: string[];
+}
+
 export interface ModelSet {
 	version: 3;
 	scout: ModelPool;
 	worker: ModelPool;
 	readOnlySkills?: string[];
 	costCapUsd?: number | false;
+	profiles?: Record<string, WorkerProfile>;
 }
 
 const defaultModelSet = (): ModelSet => ({
@@ -97,7 +111,7 @@ function validModelSet(raw: any, where: string): ModelSet {
 		throw new Error(
 			`${where}: implementSkills was removed with the implement role in 0.3.0: delete the key; coordinators write their own changes; see docs/delegate.md#migrating-from-implement`,
 		);
-	const allowed = ["version", "scout", "worker", "readOnlySkills", "costCapUsd"];
+	const allowed = ["version", "scout", "worker", "readOnlySkills", "costCapUsd", "profiles"];
 	const unknown = Object.keys(raw).filter((k) => !allowed.includes(k));
 	if (unknown.length)
 		throw new Error(`${where}: unknown key(s) ${unknown.join(", ")} (allowed: ${allowed.join(", ")})`);
@@ -109,7 +123,89 @@ function validModelSet(raw: any, where: string): ModelSet {
 			? { readOnlySkills: skillNames(raw.readOnlySkills, `${where}.readOnlySkills`) }
 			: {}),
 		...(raw.costCapUsd !== undefined ? { costCapUsd: costCap(raw.costCapUsd, `${where}.costCapUsd`) } : {}),
+		...(raw.profiles !== undefined ? { profiles: workerProfiles(raw.profiles, `${where}.profiles`) } : {}),
 	};
+}
+
+const PROFILE_KEYS = [
+	"thinking",
+	"timeoutSecs",
+	"costCapUsd",
+	"toolCalls",
+	"web",
+	"output",
+	"mcp",
+	"prompt",
+	"answer",
+	"skills",
+];
+
+function workerProfiles(value: unknown, where: string): Record<string, WorkerProfile> {
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${where}: expected an object`);
+	return Object.fromEntries(
+		Object.entries(value).map(([name, profile]) => {
+			const profileWhere = `${where}.${name}`;
+			if (!/^[a-z][a-z0-9-]*$/.test(name) || name === "implement")
+				throw new Error(`${profileWhere}: profile names must match /^[a-z][a-z0-9-]*$/ and cannot be "implement"`);
+			return [name, workerProfile(profile, profileWhere)];
+		}),
+	);
+}
+
+function workerProfile(raw: unknown, where: string): WorkerProfile {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${where}: expected an object`);
+	const profile = raw as Record<string, unknown>;
+	const unknown = Object.keys(profile).filter((key) => !PROFILE_KEYS.includes(key));
+	if (unknown.length)
+		throw new Error(`${where}: unknown key(s) ${unknown.join(", ")} (allowed: ${PROFILE_KEYS.join(", ")})`);
+	const result: WorkerProfile = {};
+	if (profile.thinking !== undefined) {
+		if (typeof profile.thinking !== "string" || !THINKING_LEVELS.includes(profile.thinking))
+			throw new Error(`${where}.thinking must be one of ${THINKING_LEVELS.join(", ")}`);
+		result.thinking = profile.thinking;
+	}
+	if (profile.timeoutSecs !== undefined)
+		result.timeoutSecs = positiveNumber(profile.timeoutSecs, `${where}.timeoutSecs`);
+	if (profile.costCapUsd !== undefined) result.costCapUsd = costCap(profile.costCapUsd, `${where}.costCapUsd`);
+	if (profile.toolCalls !== undefined) {
+		if (
+			profile.toolCalls !== false &&
+			(typeof profile.toolCalls !== "number" || !Number.isInteger(profile.toolCalls) || profile.toolCalls <= 0)
+		)
+			throw new Error(`${where}.toolCalls must be a positive integer, or false for no tool-call cap`);
+		result.toolCalls = profile.toolCalls;
+	}
+	for (const key of ["web", "output"] as const) {
+		if (profile[key] === undefined) continue;
+		if (typeof profile[key] !== "boolean") throw new Error(`${where}.${key} must be true or false`);
+		result[key] = profile[key];
+	}
+	if (profile.mcp !== undefined) result.mcp = mcpTools(profile.mcp, `${where}.mcp`);
+	for (const [key, max] of [
+		["prompt", 2000],
+		["answer", 400],
+	] as const) {
+		if (profile[key] === undefined) continue;
+		const value = profile[key];
+		if (typeof value !== "string" || !value.trim() || value.length > max)
+			throw new Error(`${where}.${key} must be a non-empty string of at most ${max} characters`);
+		result[key] = value.trim();
+	}
+	if (profile.skills !== undefined) result.skills = skillNames(profile.skills, `${where}.skills`);
+	return result;
+}
+
+function positiveNumber(value: unknown, where: string): number {
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0)
+		throw new Error(`${where} must be a positive finite number`);
+	return value;
+}
+
+function mcpTools(value: unknown, where: string): boolean | string[] {
+	if (typeof value === "boolean") return value;
+	if (!Array.isArray(value) || value.some((name) => typeof name !== "string" || !/^mcp__\S+$/.test(name)))
+		throw new Error(`${where} must be a boolean or an array of mcp__* tool names`);
+	return value;
 }
 
 function costCap(value: unknown, where: string): number | false {

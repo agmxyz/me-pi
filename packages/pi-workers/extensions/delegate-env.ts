@@ -1,6 +1,7 @@
 export const ENV_RUN = "ME_PI_RUN";
 export const ENV_OUTPUT_DIR = "ME_PI_OUTPUT_DIR";
 export const ENV_SKILLS = "ME_PI_SKILLS";
+export const ENV_MCP = "ME_PI_MCP";
 export const ENV_JOB_ID = "ME_PI_DELEGATE_JOB_ID";
 export const ENV_ATTEMPT = "ME_PI_DELEGATE_ATTEMPT";
 export const ENV_BUDGET = "ME_PI_BUDGET";
