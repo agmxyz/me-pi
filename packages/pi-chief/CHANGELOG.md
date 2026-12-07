@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Chief live tool previews strip repo, worktree, and `.chief` state path prefixes from both `path` and `command` arguments and tail-truncate long paths so filenames stay visible in narrow panes.
+- Chief shows `● chief` (without `· nothing unfinished`) in the footer when idle, and live tool previews strip repo, worktree, and `.chief` state path prefixes from both `path` and `command` arguments and tail-truncate long paths so filenames stay visible in narrow panes.
 - Chief adds atomic queued-brief replacement and comprehensive CLI help, quiet type-stripping warnings, reload lease-release notices, bounded executor review instructions, and provider quota cooldowns with structured failure metadata and one wake per due task run.
 
 - Chief works in plain non-Git directories with `none` and `in-place` landings, deterministic content-change detection, state stored outside the directory, and clear refusals for Git-only landings and commands.
