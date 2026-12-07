@@ -12,6 +12,7 @@ export interface RunView {
 	turns: number;
 	cost: number;
 	ms: number;
+	startedAt?: number;
 	lastTool?: string;
 	activity?: string[];
 	output: string;
@@ -130,13 +131,23 @@ function problem(run: RunView): string | undefined {
 }
 
 export function progressLines(view: DelegateView, fg: Fg = plain, expanded = false): string[] {
-	const header = fg("toolTitle", view.stage) + (view.web ? fg("muted", " [web]") : "");
+	const stage = view.stage === "Rebuttal" ? fg("toolTitle", "Rebuttal") : "";
+	const web = view.web ? fg("muted", "[web]") : "";
+	const header = stage || web ? [[stage, web].filter(Boolean).join(" ")] : [];
 	const runs = view.runs.flatMap((r) => {
-		const tail = r.lastTool ? ` ${fg("dim", r.lastTool)}` : "";
-		const row = `${icon(r, fg)} ${fg("accent", shortModel(r.model))} ${fg("dim", `@${r.thinking} turn ${r.turns} $${r.cost.toFixed(4)}`)}${tail}`;
+		const elapsed =
+			r.startedAt === undefined
+				? Math.floor(r.ms / 1000)
+				: Math.max(0, Math.floor((Date.now() - r.startedAt) / 1000));
+		const elapsedLabel = !r.done && elapsed > 0 ? ` ${elapsed}s ·` : "";
+		const meta = [`@${r.thinking}${elapsedLabel} turn ${r.turns}`, r.cost > 0 ? `$${r.cost.toFixed(4)}` : ""]
+			.filter(Boolean)
+			.join(" · ");
+		const tail = r.lastTool ? ` · ${fg("dim", r.lastTool)}` : "";
+		const row = `${icon(r, fg)} ${fg("accent", shortModel(r.model))} ${fg("dim", meta)}${tail}`;
 		return [row, ...(expanded ? (r.activity ?? []).map((tool) => fg("dim", `  ${tool}`)) : [])];
 	});
-	return [header, ...runs];
+	return [...header, ...runs];
 }
 
 export function renderCall(args: any, theme: Theme, context?: RenderStatus): Component {
@@ -144,14 +155,30 @@ export function renderCall(args: any, theme: Theme, context?: RenderStatus): Com
 	const ellipsis = truncationEllipsis(theme, context);
 	const runs: any[] = Array.isArray(args?.runs) && args.runs.length ? args.runs : [{}];
 	const models = runs
-		.map((r) => `${r?.model ? shortModel(String(r.model)) : "default"}${r?.thinking ? `@${r.thinking}` : ""}`)
+		.map((r) => {
+			const model = r?.model ? shortModel(String(r.model)) : "";
+			const thinking = r?.thinking ? `@${r.thinking}` : "";
+			return model || thinking ? `${model}${thinking}` : "";
+		})
+		.filter(Boolean)
 		.join(", ");
-	const badges = [args?.web === true && "web", args?.rebuttal && "rebuttal", args?.output && "output"].filter(Boolean);
+	const badges = [
+		args?.web === true && "web",
+		args?.rebuttal && "rebuttal",
+		args?.output && "output",
+		args?.resume && `resume:${args.resume}`,
+	].filter(Boolean);
+	const role = args?.role && args.role !== "general" ? fg("accent", args.role) : "";
 	const task = firstLine(typeof args?.task === "string" ? args.task : "...");
-	const line =
-		`${theme.bold(fg("toolTitle", "delegate"))} ${fg("accent", args?.role ?? "general")} ${fg("muted", models)}` +
-		(badges.length ? ` ${fg("warning", `[${badges.join(", ")}]`)}` : "") +
-		` ${fg("dim", task)}`;
+	const line = [
+		theme.bold(fg("toolTitle", "delegate")),
+		role,
+		models && fg("muted", models),
+		badges.length ? fg("warning", `[${badges.join(", ")}]`) : "",
+		fg("dim", task),
+	]
+		.filter(Boolean)
+		.join(" ");
 	return new Lines([line], ellipsis);
 }
 

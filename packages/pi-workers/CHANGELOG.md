@@ -4,6 +4,7 @@ Pi shows new entries here after an update. Versions follow [semver](https://semv
 
 ## [Unreleased]
 
+- Delegate progress is quieter and more informative: redundant `Workers`, `general`, and `default` labels are omitted, running rows include live elapsed time, and the activity widget is reserved for background jobs so foreground workers appear only inline.
 - `delegate.json` now supports backward-compatible custom worker `profiles` with validated model, budget, tool, prompt, answer, and skill defaults, including opt-in MCP and enforced `mcp__*` allowlists. Successful worker handbacks return `wN` handles for single-run multi-turn `resume` follow-ups with cached role, model, and context; coordinator session roots are removed on shutdown, and rebuttals continue to reuse Round-1 sessions. Workers still cannot edit the checkout or run shell commands.
 - Rebuttal rounds now resume each worker's Round-1 session via a temporary `--session-dir`/`--session-id` so Round 2 reuses cached context instead of cold re-reading files, and `runs[].thinking` instructs coordinators to omit it unless overridden.
 

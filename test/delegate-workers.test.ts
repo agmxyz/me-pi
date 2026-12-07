@@ -131,12 +131,15 @@ test("web: true adds web tools and a badge to progress and results; web: false k
 	const on = await run(tool, { role: "general", task: "x", web: true }, undefined, onUpdate);
 	assert.match(text(on), new RegExp(`thinking=max tools=${WEB_TOOLS} .* role=general `));
 	assert.match(text(on), /\n\[claude-opus-5-5 @max web \$0\.0020 \d+s\]$/);
-	assert.ok(progress.length && progress.every((p) => p.startsWith("Workers [web]\n")), progress.join("|"));
+	assert.ok(progress.length && progress.every((p) => p.startsWith("[web]\n")), progress.join("|"));
 	progress.length = 0;
 	const off = await run(tool, { role: "general", task: "x", web: false }, undefined, onUpdate);
 	assert.match(text(off), new RegExp(`thinking=max tools=${LOCAL_TOOLS} .* role=general `));
 	assert.match(text(off), /\n\[claude-opus-5-5 @max \$0\.0020 \d+s\]$/);
-	assert.ok(progress.length && progress.every((p) => p.startsWith("Workers\n")), progress.join("|"));
+	assert.ok(
+		progress.length && progress.every((p) => /^[●✓✗] /u.test(p) && !p.startsWith("Workers")),
+		progress.join("|"),
+	);
 });
 
 test("web does not lift scout's thinking cap", async (t) => {
@@ -403,7 +406,7 @@ test("details carry a view for the TUI: progress per round, then the reported ru
 	assert.equal(last.content[0].text, progressLines(last.details.view).join("\n"));
 	assert.match(
 		last.content[0].text,
-		/^Rebuttal \[web\]\n\u2713 claude-haiku-5-5 @max turn 1 \$0\.0020\n\u2717 claude-opus-5-5 @max/,
+		/^Rebuttal \[web\]\n\u2713 claude-haiku-5-5 @max turn 1 · \$0\.0020\n\u2717 claude-opus-5-5 @max/,
 	);
 	const view = res.details.view;
 	assert.equal(view.stage, "Done");
