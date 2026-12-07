@@ -38,7 +38,6 @@ import {
 	renderChiefMessage,
 	renderPipeline,
 	renderToolResult,
-	statusLine,
 } from "./chief-ui.ts";
 import { readLastTool, sanitize } from "./pi-stream.ts";
 import { blocked } from "./write-fence.ts";
@@ -169,14 +168,11 @@ export function createChief({
 			if (!badge) return;
 			const { factory, previous } = badge;
 			badge = undefined;
-			ui?.setStatus(KEY, undefined);
 			if (ui?.getEditorComponent() === factory) ui.setEditorComponent(previous);
 		};
 
-		const showBadge = (chief: Held, tasks: StateView["tasks"]) => {
-			if (!ui) return;
-			ui.setStatus(KEY, statusLine(tasks, ui.theme));
-			if (badge) return;
+		const showBadge = (chief: Held) => {
+			if (!ui || badge) return;
 			const previous = ui.getEditorComponent();
 			const drawn: Badged = {
 				previous,
@@ -282,7 +278,7 @@ export function createChief({
 					if (held === chief) {
 						const current = heldBy(chief);
 						if (current) {
-							showBadge(chief, current.tasks);
+							showBadge(chief);
 							showActivity(current);
 						}
 					}
@@ -367,7 +363,7 @@ export function createChief({
 			shown = undefined;
 			wake(chief, view);
 			showActivity(view);
-			showBadge(chief, view.tasks);
+			showBadge(chief);
 			for (const task of view.tasks) {
 				if (task.request && !notified.has(task.request.id)) {
 					notified.add(task.request.id);
@@ -657,7 +653,7 @@ export function createChief({
 				}, interval);
 				timer.unref();
 				tell(held);
-				showBadge(held, view.tasks);
+				showBadge(held);
 				ctx.ui.notify(claimed.out, "info");
 			},
 		});

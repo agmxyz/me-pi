@@ -35,8 +35,6 @@ const QUIET_MS = 60_000;
 const PREVIEW_LINES = 6;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-const WAITING_ON_USER = "waiting on you";
-
 const LABELS: Record<string, string> = {
 	LAUNCHING: "running",
 	RUNNING: "running",
@@ -52,17 +50,6 @@ const WAITS: Record<string, string> = {
 	"ASKED(user)": "asks you a question",
 	FAILED: "failed at the retry cap",
 };
-
-const ORDER = [
-	"running",
-	"stopping",
-	WAITING_ON_USER,
-	"waiting on the chief",
-	"attached",
-	"reported",
-	"failed",
-	"queued",
-];
 
 const QUEUED_URGENCY = 3;
 
@@ -109,9 +96,6 @@ const stateLabel = (state: string) => LABELS[state] ?? sanitize(state.toLowerCas
 
 const waitText = (task: ChiefTask) => WAITS[stateOf(task)] ?? "waits on you";
 
-const approvalsWaiting = (count: number) =>
-	`${count} ${count === 1 ? "approval" : "approvals"} waiting (${APPROVE_KEY})`;
-
 function stageRow(task: ChiefTask, pad: number): string {
 	const glyph = task.waitsOnUser || task.request ? "●" : "·";
 	const holding = (task.after ?? []).filter((other) => other.holds).map((other) => sanitize(other.id, MAX_NAME));
@@ -141,27 +125,6 @@ function youLine(tasks: StateView["tasks"]): string | undefined {
 
 const urgency = (task: ChiefTask) =>
 	task.waitsOnUser || task.request ? 0 : task.live ? 1 : stateOf(task) === "QUEUED" ? QUEUED_URGENCY : 2;
-
-function tally(tasks: StateView["tasks"]): string {
-	const counts = new Map<string, number>();
-	for (const task of tasks) {
-		if (task.finished) continue;
-		const state = stateOf(task);
-		const label = task.waitsOnUser ? WAITING_ON_USER : stateLabel(state);
-		counts.set(label, (counts.get(label) ?? 0) + 1);
-	}
-	const rank = (label: string) => (ORDER.includes(label) ? ORDER.indexOf(label) : ORDER.length);
-	return [...counts]
-		.sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
-		.map(([label, count]) => `${count} ${label}`)
-		.join(" · ");
-}
-
-export function statusLine(tasks: StateView["tasks"], theme: Pick<Theme, "fg" | "bold">): string {
-	const waiting = tasks.filter((task) => task.request).length;
-	const approvals = waiting > 0 && theme.fg("warning", theme.bold(approvalsWaiting(waiting)));
-	return ["● chief", approvals, tally(tasks)].filter(Boolean).join(" · ");
-}
 
 function pipelineLines(
 	tasks: StateView["tasks"],
