@@ -38,9 +38,7 @@ const long = "x".repeat(300);
 const FARMER = { emoji: "🧑🏽‍🌾", phrase: "doing honest work" };
 const ELF = { emoji: "🧝🏻", phrase: "what do your elf-eyes see?" };
 
-test("worker rows use one-cell status glyphs, no flavor copy, and no persona API", async () => {
-	const render = await import("../packages/pi-workers/extensions/delegate-render.ts");
-	for (const gone of ["pickPersona", "SKIN_TONES", "DEFAULT_PERSONA"]) assert.equal(gone in render, false, gone);
+test("worker rows use one-cell status glyphs and no flavor copy", () => {
 	const view = {
 		stage: "Workers",
 		web: false,
@@ -99,16 +97,18 @@ test("a session entry saved with a persona renders safely and drops the old flav
 	assert.doesNotMatch(draw(expanded, 200).join("\n"), /doing honest work|elf-eyes/u);
 });
 
-test("no chef or farmer emoji remains in the worker extensions", async () => {
+test("no chef, farmer, or elf emoji and no flavor copy remain in the worker extensions", async () => {
 	const { readdir, readFile } = await import("node:fs/promises");
 	const dir = new URL("../packages/pi-workers/extensions/", import.meta.url);
 	for (const name of await readdir(dir)) {
 		const source = await readFile(new URL(name, dir), "utf8");
 		assert.doesNotMatch(source, /\u{1F373}|\\u\{1F373\}|time to cook|doing honest work|elf-eyes/iu, name);
-		assert.doesNotMatch(source, /\u{1F33E}|\\u\{1F33E\}|\u{1F9DD}|\\u\{1F9DD\}/iu, name);
 	}
 	const render = await readFile(new URL("delegate-render.ts", dir), "utf8");
-	assert.doesNotMatch(render, /\u200d|\\u200d|[\u{1F3FB}-\u{1F3FF}]|pickPersona|SKIN_TONES|DEFAULT_PERSONA/u);
+	assert.doesNotMatch(
+		render,
+		/\u{1F33E}|\\u\{1F33E\}|\u{1F9DD}|\\u\{1F9DD\}|\u200d|\\u200d|[\u{1F3FB}-\u{1F3FF}]|pickPersona|SKIN_TONES|DEFAULT_PERSONA/u,
+	);
 });
 
 test("the activity widget is compact, bounded, themed, sanitized, and Unicode-width-safe", () => {

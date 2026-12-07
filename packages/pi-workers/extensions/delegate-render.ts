@@ -59,7 +59,7 @@ export function activityWidget(rows: () => readonly ActivityWidgetRow[], theme: 
 				const elapsed = Math.max(0, Math.floor((Date.now() - row.startedAt) / 1000));
 				const stage = row.stage === "Rebuttal" ? fg("warning", " R2") : "";
 				const tail = `${fg("dim", `@${thinking} ${elapsed}s`)}${tool ? ` · ${fg("toolTitle", tool)}` : ""}`;
-				return `${fg("warning", "●")} ${label}${fg("accent", model)}${stage} ${tail}`;
+				return `${activeGlyph(fg)} ${label}${fg("accent", model)}${stage} ${tail}`;
 			});
 			const overflow = current.length - shown.length;
 			const lines = [
@@ -109,8 +109,10 @@ const plainPreview = (text: string) =>
 		.replace(/\*\*|`/g, "")
 		.replace(/^#+\s*/, "");
 
+const activeGlyph = (fg: Fg) => fg("warning", "●");
+
 function icon(run: RunView, fg: Fg): string {
-	if (!run.done) return fg("warning", "●");
+	if (!run.done) return activeGlyph(fg);
 	return run.failure || run.round2Failure ? fg("error", "✗") : fg("success", "✓");
 }
 
