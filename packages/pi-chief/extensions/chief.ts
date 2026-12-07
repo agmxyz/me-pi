@@ -274,6 +274,9 @@ export function createChief({
 					if (held === chief) {
 						const current = heldBy(chief);
 						if (current) {
+							for (const task of current.tasks)
+								if (task.finished)
+									chief.ended.set(task.id, Math.max(chief.ended.get(task.id) ?? 0, task.ended));
 							showBadge();
 							showActivity(current);
 						}
@@ -416,7 +419,7 @@ export function createChief({
 		const wake = (chief: Held, view: StateView) => {
 			const news = view.tasks.filter(
 				(task) =>
-					task.ended > (chief.ended.get(task.id) ?? 0) ||
+					(!task.finished && task.ended > (chief.ended.get(task.id) ?? 0)) ||
 					(task.overdue && !chief.overdue.has(runOf(task))) ||
 					(quotaDue(task) && !chief.resumed.has(runOf(task))),
 			);

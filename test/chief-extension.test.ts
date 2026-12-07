@@ -4216,3 +4216,22 @@ test("calling the chief tool refreshes the widget immediately without waiting fo
 	assert.deepEqual(a.widget(), ["  · q  queued"]);
 	await a.shutdown();
 });
+
+test("a task that finishes and is accepted during the chief's busy turn does not trigger a spurious wake after the turn", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const head = git(r.repo, "rev-parse", "HEAD").trim();
+	const found = { branch: "main", commit: head, tree: "" };
+	r.seed(...r.launch("t", r.repo, "main", LIVE), { type: "run-started", task: "t", run: 1, wrapper: LIVE, pi: LIVE });
+	await tick(t);
+	assert.deepEqual(a.wakes(), []);
+	a.idle = false;
+	r.seed({ type: "run-ended", task: "t", run: 1, exit: 0, outcome: "reported", found });
+	await a.chiefTool(["accept", "t"]);
+	a.idle = true;
+	await tick(t);
+	assert.deepEqual(a.wakes(), [], "already accepted in the same turn, so no follow-up wake is sent");
+	await a.shutdown();
+});
