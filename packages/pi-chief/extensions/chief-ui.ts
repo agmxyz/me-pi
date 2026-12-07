@@ -160,7 +160,7 @@ function tally(tasks: StateView["tasks"]): string {
 export function statusLine(tasks: StateView["tasks"], theme: Pick<Theme, "fg" | "bold">): string {
 	const waiting = tasks.filter((task) => task.request).length;
 	const approvals = waiting > 0 && theme.fg("warning", theme.bold(approvalsWaiting(waiting)));
-	return ["● chief", approvals, tally(tasks) || "nothing unfinished"].filter(Boolean).join(" · ");
+	return ["● chief", approvals, tally(tasks)].filter(Boolean).join(" · ");
 }
 
 function pipelineLines(

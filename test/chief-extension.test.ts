@@ -3140,7 +3140,7 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	);
 	editor.setWorkingStatusIndicator(undefined);
 	assert.equal(editor.render(60)[0], lines[0]);
-	assert.equal(a.status(), "● chief · nothing unfinished");
+	assert.equal(a.status(), "● chief");
 
 	r.seed(...r.launch("alpha", r.repo, "main", LIVE), ...r.launch("beta", r.worktree, "wt", LIVE));
 	r.seed({ type: "run-started", task: "alpha", run: 1, wrapper: LIVE, pi: LIVE });
@@ -3237,7 +3237,7 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 		{ type: "drop", task: "live" },
 	);
 	await b.chief();
-	assert.equal(b.status(), "● chief · nothing unfinished");
+	assert.equal(b.status(), "● chief");
 	await b.shutdown();
 });
 
@@ -3410,7 +3410,7 @@ test("the editor and the footer go back to what they were on release, on the lea
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.notEqual(a.editor(), undefined);
-	assert.equal(a.status(), "● chief · nothing unfinished");
+	assert.equal(a.status(), "● chief");
 	await a.shutdown();
 	assert.equal(a.editor(), undefined, "Pi's own editor again");
 	assert.equal(a.status(), undefined);
@@ -4255,7 +4255,7 @@ test("calling the chief tool refreshes the status line and widget immediately wi
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.equal(a.widget(), undefined);
-	assert.equal(a.status(), "● chief · nothing unfinished");
+	assert.equal(a.status(), "● chief");
 	mkdirSync(r.notes, { recursive: true });
 	writeFileSync(join(r.notes, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
 	await a.chiefTool(["add", "q", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
