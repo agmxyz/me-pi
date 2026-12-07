@@ -2058,15 +2058,24 @@ test("the wrapper killed while pi runs: status names the run as unexplained unti
 });
 
 for (const part of ["Goal", "Done when", "Landing", "Scope"]) {
-	test(`launch refuses a brief missing its \`${part}\` line, and one that names it but says nothing`, () => {
+	test(`add and launch refuse a brief missing its \`${part}\` line, and one that names it but says nothing`, () => {
 		const named = new RegExp(`^${part}:.*\n`, "m");
 		assert.match(BRIEF, named);
 		for (const brief of [BRIEF.replace(named, ""), BRIEF.replace(named, `${part}:  \n`)]) {
 			const f = fixture();
 			writeFileSync(f.brief, brief);
+			const beforeAdd = f.log();
+			assert.deepEqual(f.run("add", "t", "--landing", "none", "--brief", f.brief), {
+				code: 1,
+				out: `refused: the brief of task t (${f.brief}) is missing \`${part}: …\`; each is a line that starts with its name and says something`,
+			});
+			assert.equal(f.log(), beforeAdd, "a refused add records no task");
+
+			writeFileSync(f.brief, BRIEF);
 			f.add("t");
-			const before = f.log();
 			const path = join(f.state, "tasks/t/brief.md");
+			writeFileSync(path, brief);
+			const before = f.log();
 			assert.deepEqual(f.run("launch", "t", "--model", "m"), {
 				code: 1,
 				out: `refused: the brief of task t (${path}) is missing \`${part}: …\`; each is a line that starts with its name and says something`,
@@ -2079,20 +2088,27 @@ for (const part of ["Goal", "Done when", "Landing", "Scope"]) {
 	});
 }
 
-test("launch names every part a brief lacks, and refuses a task whose brief file is gone", () => {
+test("add and launch name every part a brief lacks, accept multi-line markdown sections, and refuse a task whose brief file is gone", () => {
 	const f = fixture();
 	writeFileSync(f.brief, "Say hello.\nScope: nothing.\n");
-	f.add("t");
+	assert.match(
+		f.run("add", "t", "--landing", "none", "--brief", f.brief).out,
+		/is missing `Goal: …`, `Done when: …`, `Landing: …`; each/,
+	);
+	writeFileSync(f.brief, "Goal: Compare docs.\nDone when:\n- Every doc is listed\nLanding: none\nScope:\n- docs/\n");
+	assert.equal(f.run("add", "t", "--landing", "none", "--brief", f.brief).code, 0);
+	const path = join(f.state, "tasks/t/brief.md");
+	writeFileSync(path, "Say hello.\nScope: nothing.\n");
 	assert.match(f.run("launch", "t", "--model", "m").out, /is missing `Goal: …`, `Done when: …`, `Landing: …`; each/);
-	rmSync(join(f.state, "tasks/t/brief.md"));
+	rmSync(path);
 	assert.deepEqual(f.run("launch", "t", "--model", "m"), {
 		code: 1,
-		out: `refused: task t has no brief at ${join(f.state, "tasks/t/brief.md")}`,
+		out: `refused: task t has no brief at ${path}`,
 	});
 	assert.deepEqual(f.wrappers, []);
 });
 
-test("the contract carries the brief, what the landing requires, the report path and format, and the rules; the fake pi receives it as its prompt", async () => {
+test("the contract carries the brief, what the landing requires, the report path and format, and landing-appropriate rules; the fake pi receives it as its prompt", async () => {
 	const f = fixture();
 	f.add("t");
 	f.script({});
@@ -2105,14 +2121,15 @@ test("the contract carries the brief, what the landing requires, the report path
 		`Work in \`${f.repo}\`. The landing is \`none\`: there is nothing to integrate, and the result is your report. Leave the checkout as you found it`,
 		"None is recorded for this task.",
 		`Write your report to \`${report}\`. Its first line is exactly \`DONE\` or \`BLOCKED\`.`,
-		`- Write only in your checkout, \`${f.repo}\`, your report, and your task scratch directory`,
-		"- When you changed files, get an independent review of the change before you report",
+		"- Write only your report and temporary files in your task scratch directory",
+		"- This is a read-only `none` landing: no code review, git inspection, or repo test check is required unless the brief explicitly asks for one.",
 		"- Collect the result of everything you started before your final reply: the run ends there.",
 		"- `guard` may block a command of yours, and says so, with its reason, where the command's output would be. An approval above does not lift that. Do not run the command another way (another tool, a script, a worker, other wording): stop and report `BLOCKED` with the command and guard's reason, with any secret in them replaced by its variable name.",
 		"- `BLOCKED`: you need an answer the brief does not give, or guard blocked a command the work needs.",
 	])
 		assert.equal(contract.includes(text), true, `the contract lacks: ${text}\n${contract}`);
 	assert.doesNotMatch(contract, /\brm\b|git (reset|clean|restore|checkout|stash|branch|push)|force push/);
+	assert.equal(contract.includes("get an independent review"), false);
 
 	await f.runWrapper();
 	assert.equal(f.call().argv.at(-1), contract);
@@ -3226,10 +3243,11 @@ test("a fifth task is refused while four are launching or running, whether it is
 	assert.match(bad.run("status").out, /e: LAUNCHING/);
 });
 
-test("a second launch on a checkout with a live run is refused, until that run is over", () => {
+test("a second mutating launch on a checkout with a live run is refused, until that run is over, while two read-only none tasks run in parallel", () => {
 	const f = fixture();
-	f.add("a");
-	f.add("b");
+	f.checkout({ branch: "feat" });
+	assert.equal(f.run("add", "a", "--landing", "in-place", "--brief", f.brief).code, 0);
+	assert.equal(f.run("add", "b", "--landing", "in-place", "--brief", f.brief).code, 0);
 	assert.equal(f.run("launch", "a", "--model", "m").code, 0);
 	const busy = (state: string) =>
 		`refused: checkout ${f.repo} has the live run of task a (${state}): a checkout takes one run at a time`;
@@ -3258,10 +3276,17 @@ test("a second launch on a checkout with a live run is refused, until that run i
 		out: `refused: checkout ${f.repo} has the live run of task b (LAUNCHING): a checkout takes one run at a time`,
 	});
 
+	const par = fixture();
+	par.add("r1");
+	par.add("r2");
+	assert.equal(par.run("launch", "r1", "--model", "m").code, 0);
+	assert.equal(par.run("launch", "r2", "--model", "m").code, 0);
+	assert.equal(par.wrappers.length, 2);
+
 	const bad = fixture();
 	bad.seed(
-		{ type: "task-added", task: "a", landing: "none" },
-		{ type: "task-added", task: "b", landing: "none" },
+		{ type: "task-added", task: "a", landing: "in-place" },
+		{ type: "task-added", task: "b", landing: "in-place" },
 		{ ...start, task: "a" },
 		{ ...start, task: "b", session: "b-1" },
 	);
@@ -6064,9 +6089,10 @@ test("a remote URL lookup timeout refuses in-place add", () => {
 	assert.equal(existsSync(join(f.state, "tasks/t")), false);
 });
 
-test("the contract tells the executor to run the repo's check alone, with no pipe, and quote its exit code and result line", () => {
+test("the contract tells a mutating executor to run the repo's check alone, with no pipe, and quote its exit code and result line", () => {
 	const f = fixture();
-	f.add("t");
+	f.checkout({ branch: "feat" });
+	assert.equal(f.run("add", "t", "--landing", "in-place", "--brief", f.brief).code, 0);
 	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
 	const contract = readFileSync(join(f.state, "tasks/t/contract.md"), "utf8");
 	assert.match(contract, /^You are the executor of this task\./m);

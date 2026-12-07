@@ -4014,7 +4014,7 @@ test("the chief tool runs a script command as the session that holds the lease, 
 	await a.chief();
 	assert.deepEqual((await a.chiefTool(["status"])).content, [{ type: "text", text: "no tasks" }]);
 	mkdirSync(r.notes, { recursive: true });
-	writeFileSync(join(r.notes, "brief.md"), "Goal: x\n");
+	writeFileSync(join(r.notes, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
 	await a.chiefTool(["add", "t", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
 	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: QUEUED/);
 	await assert.rejects(a.chiefTool(["attach", "t"]), /^Error: refused: attach takes no --session/);

@@ -14,17 +14,28 @@ import {
 } from "./types.ts";
 
 const BRIEF_PARTS = ["Goal", "Done when", "Landing", "Scope"] as const;
+const BRIEF_HEADINGS = BRIEF_PARTS.join("|");
 
-export function usableBrief(dir: string, id: string): string {
-	const path = join(dir, "tasks", id, "brief.md");
-	if (!existsSync(path)) throw new Refusal(`task ${id} has no brief at ${path}`);
-	const brief = readFileSync(path, "utf8");
-	const missing = BRIEF_PARTS.filter((part) => !new RegExp(`^${part}:.*\\S`, "im").test(brief));
+export function validateBriefText(brief: string, id: string, path: string): string {
+	const missing = BRIEF_PARTS.filter(
+		(part) =>
+			!new RegExp(`^${part}:[^\\S\\r\\n]*\\S`, "im").test(brief) &&
+			!new RegExp(
+				`^${part}:[^\\S\\r\\n]*\\r?\\n(?:[^\\S\\r\\n]*\\r?\\n)*[^\\S\\r\\n]*(?!(?:${BRIEF_HEADINGS}):)\\S`,
+				"im",
+			).test(brief),
+	);
 	if (missing.length === 0) return brief;
 	const labels = missing.map((part) => `\`${part}: …\``).join(", ");
 	throw new Refusal(
 		`the brief of task ${id} (${path}) is missing ${labels}; each is a line that starts with its name and says something`,
 	);
+}
+
+export function usableBrief(dir: string, id: string): string {
+	const path = join(dir, "tasks", id, "brief.md");
+	if (!existsSync(path)) throw new Refusal(`task ${id} has no brief at ${path}`);
+	return validateBriefText(readFileSync(path, "utf8"), id, path);
 }
 
 const LANDING_REQUIRES: Record<Exclude<Landing, "pr">, (task: Task) => string> = {
@@ -196,14 +207,21 @@ export function contract(
 		"",
 		"## Rules",
 		"",
-		`- Write only in your checkout, \`${task.checkout}\`, your report, and your task scratch directory \`${scratch}\`. Put temporary files there, such as a diff for a reviewer, so the worktree is left clean.`,
-		...(prepared
+		...(task.landing === "none"
 			? [
-					"- The worktree's dependencies were prepared by the repo's setup command and may be shared with other checkouts. Do not install, upgrade or remove dependencies through what it prepared. If the task changes a dependency manifest or lockfile, first replace what it prepared with a real, private copy and say so in the report.",
+					`- Write only your report and temporary files in your task scratch directory \`${scratch}\`. Do not edit repository files.`,
+					"- This is a read-only `none` landing: no code review, git inspection, or repo test check is required unless the brief explicitly asks for one.",
 				]
-			: []),
-		"- When you changed files, get an independent review of the change before you report: a read-only reviewer that is not you.",
-		"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
+			: [
+					`- Write only in your checkout, \`${task.checkout}\`, your report, and your task scratch directory \`${scratch}\`. Put temporary files there, such as a diff for a reviewer, so the worktree is left clean.`,
+					...(prepared
+						? [
+								"- The worktree's dependencies were prepared by the repo's setup command and may be shared with other checkouts. Do not install, upgrade or remove dependencies through what it prepared. If the task changes a dependency manifest or lockfile, first replace what it prepared with a real, private copy and say so in the report.",
+							]
+						: []),
+					"- When you changed files, get an independent review of the change before you report: a read-only reviewer that is not you.",
+					"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
+				]),
 		"- Collect the result of everything you started before your final reply: the run ends there.",
 		"- `guard` may block a command of yours, and says so, with its reason, where the command's output would be. An approval above does not lift that. Do not run the command another way (another tool, a script, a worker, other wording): stop and report `BLOCKED` with the command and guard's reason, with any secret in them replaced by its variable name.",
 		...notesLines(notes),
