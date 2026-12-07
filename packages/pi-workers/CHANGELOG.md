@@ -2,12 +2,11 @@
 
 Pi shows new entries here after an update. Versions follow [semver](https://semver.org); before 1.0.0, a minor bump may change behavior.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-07
 
 - Delegate progress is quieter and more informative: redundant `Workers`, `general`, and `default` labels are omitted, running rows include live elapsed time, and the activity widget is reserved for background jobs so foreground workers appear only inline.
-- `delegate.json` now supports backward-compatible custom worker `profiles` with validated model, budget, tool, prompt, answer, and skill defaults, including opt-in MCP and enforced `mcp__*` allowlists. Successful worker handbacks return `wN` handles for single-run multi-turn `resume` follow-ups with cached role, model, and context; coordinator session roots are removed on shutdown, and rebuttals continue to reuse Round-1 sessions. Workers still cannot edit the checkout or run shell commands.
+- `delegate.json` now supports backward-compatible custom worker `profiles` with validated model, budget, tool, prompt, answer, and skill defaults, including opt-in MCP (`mcp: true` forwards `mcp__*` for direct MCP servers, and string arrays enforce `mcp__<server>__<tool>` allowlists). Successful worker handbacks return `wN` handles for single-run multi-turn `resume` follow-ups with cached role, model, and context; coordinator session roots are removed on shutdown, and rebuttals continue to reuse Round-1 sessions. Workers still cannot edit the checkout or run shell commands.
 - Rebuttal rounds now resume each worker's Round-1 session via a temporary `--session-dir`/`--session-id` so Round 2 reuses cached context instead of cold re-reading files, and `runs[].thinking` instructs coordinators to omit it unless overridden.
-
 - Worker rows show one-cell status glyphs (`●` running, `✓` done, `✗` failed) instead of a random skin-tone farmer or elf emoji and a flavor phrase. Those emoji split into several glyphs and pushed neighbouring columns out of place in some terminals; sessions saved with them still render.
 - Delegate now preserves retry provenance for multi-slash providers, treats web reads as retry-safe, resolves pool thinking by canonical model and role, enforces aggregate retry and rebuttal budgets, counts only active workers toward concurrency, and stops removed policy sections at either heading level.
 - Workers drop a `GLOBAL_AGENTS.md` section whose heading contains `(not workers)`, now the preferred marker for policy that stays out of read-only workers. `(coordinator only)` still drops a section, for existing installs. See [Roles and tools](docs/delegate.md#roles-and-tools).

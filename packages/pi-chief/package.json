@@ -1,6 +1,6 @@
 {
   "name": "@agmxyz/pi-chief",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Coordinate repository tasks and track their delivery in Pi",
   "type": "module",
   "license": "MIT",
