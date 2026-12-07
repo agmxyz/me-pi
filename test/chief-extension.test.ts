@@ -1578,7 +1578,7 @@ test("multiple waiting requests notify once each and never open a box", async (t
 		);
 	await tick(t, 4);
 	assert.equal(a.boxes.length, 0);
-	assert.match(a.status()!, /^👨‍🍳 chief · 2 approvals waiting \(ctrl\+alt\+a\) · /);
+	assert.match(a.status()!, /^● chief · 2 approvals waiting \(ctrl\+alt\+a\) · /);
 	assert.equal(a.notes.filter((note) => note.text.includes("requests approval")).length, 2);
 	await a.shutdown();
 });
@@ -2535,22 +2535,20 @@ test("the chief's widget shows one row per unfinished task, a live one with its 
 	stream(r, "beta");
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"chief",
 		"  ⠿ alpha  run 1 · 0s · bash npm test",
-		"  ⠿ beta   run 1 · 0s · no tool yet",
+		"  ⠿ beta   run 1 · 0s · starting",
 		"  · f1     failed",
 		"  · f2     failed",
 		"  · q      queued",
-		"you: nothing now",
 	]);
 
 	alpha.add('{"type":"message_update"}\n');
 	await tick(t);
-	assert.match(a.widget()![1], / · bash npm test$/);
+	assert.match(a.widget()![0], / · bash npm test$/);
 	alpha.add(toolLine("edit", { path: "src/b.ts" }));
 	stream(r, "beta").add(toolLine("write", { path: "\u001b[31mred\u0007.md" }));
 	await tick(t);
-	assert.deepEqual(a.widget()!.slice(1, 3), [
+	assert.deepEqual(a.widget()!.slice(0, 2), [
 		"  ⠿ alpha  run 1 · 0s · edit src/b.ts",
 		"  ⠿ beta   run 1 · 0s · write red .md",
 	]);
@@ -2563,17 +2561,17 @@ test("the chief's widget shows one row per unfinished task, a live one with its 
 	const old = new Date(Date.now() - 150_000);
 	utimesSync(alpha.path, old, old);
 	await tick(t);
-	assert.match(a.widget()![1], /^ {2}⏵ alpha {2}run 1 · 0s · edit src\/b\.ts · quiet 2m$/);
-	assert.doesNotMatch(a.widget()![2], /quiet/);
+	assert.match(a.widget()![0], /^ {2}⏵ alpha {2}run 1 · 0s · edit src\/b\.ts · quiet 2m$/);
+	assert.doesNotMatch(a.widget()![1], /quiet/);
 
 	for (const line of a.widget(16)!) assert.ok(visibleWidth(line) <= 16, line);
 
 	r.seed({ type: "launch-failed", task: "alpha", run: 1, detail: "x" });
 	await tick(t);
-	assert.deepEqual(a.widget()!.slice(1, 3), ["  ⠿ beta   run 1 · 0s · write red .md", "  · alpha  failed"]);
+	assert.deepEqual(a.widget()!.slice(0, 2), ["  ⠿ beta   run 1 · 0s · write red .md", "  · alpha  failed"]);
 	r.seed({ type: "launch-failed", task: "beta", run: 1, detail: "x" });
 	await tick(t);
-	assert.equal(a.widget()![2], "  · beta   failed", "a failed task is unfinished, so the pipeline stays");
+	assert.equal(a.widget()![1], "  · beta   failed", "a failed task is unfinished, so the pipeline stays");
 	assert.equal(a.wakes().length, 3, "f1 and f2 at one look, then alpha, then beta");
 	for (const task of ["alpha", "beta", "q", "f1", "f2"]) r.seed({ type: "drop", task });
 	await tick(t);
@@ -2596,27 +2594,25 @@ test("the widget never cuts a live run, and a run it reads again starts from not
 	}
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"chief",
-		"  ⠿ t5  run 1 · no tool yet",
-		"  ⠿ t6  run 1 · no tool yet",
-		"  ⠿ t1  run 1 · no tool yet",
-		"  ⠿ t2  run 1 · no tool yet",
-		"  ⠿ t3  run 1 · no tool yet",
-		"  ⠿ t4  run 1 · no tool yet",
-		"you: nothing now",
+		"  ⠿ t5  run 1 · starting",
+		"  ⠿ t6  run 1 · starting",
+		"  ⠿ t1  run 1 · starting",
+		"  ⠿ t2  run 1 · starting",
+		"  ⠿ t3  run 1 · starting",
+		"  ⠿ t4  run 1 · starting",
 	]);
 	const s = stream(r, "t5");
 	s.add(toolLine("bash", { command: "a long command that is longer" }));
 	await tick(t);
-	assert.match(a.widget()![1], /^ {2}⠿ t5 {2}run 1 · \d+s · bash a long command that is longer$/);
+	assert.match(a.widget()![0], /^ {2}⠿ t5 {2}run 1 · \d+s · bash a long command that is longer$/);
 	writeFileSync(s.path, '{"type":"message_update"}\n');
 	await tick(t);
-	assert.match(a.widget()![1], / · no tool yet$/);
+	assert.match(a.widget()![0], / · starting$/);
 	mkdirSync(join(r.state, "tasks", "t6", "runs"), { recursive: true });
 	writeFileSync(join(r.state, "tasks", "t6", "runs", "1"), "");
 	r.seed({ type: "launch-failed", task: "t1", run: 1, detail: "x" });
 	await tick(t);
-	assert.match(a.widget()![2], /^ {2}⏵ t6 {2}run 1 · \d+s · \? stream: ENOTDIR: not a directory/);
+	assert.match(a.widget()![1], /^ {2}⏵ t6 {2}run 1 · \d+s · \? stream: ENOTDIR: not a directory/);
 	assert.equal(a.wakes().length, 1);
 	await a.shutdown();
 	assert.equal(a.widget(), undefined, "shutdown removes the widget");
@@ -2633,18 +2629,18 @@ test("the widget reads a bounded tail of a stream, and no half-written line", as
 	const filler = `${JSON.stringify({ type: "message_update", text: "x".repeat(1 << 20) })}\n`;
 	for (let i = 0; i < 9; i++) s.add(filler);
 	await tick(t);
-	assert.match(a.widget()![1], /^ {2}⏵ t {2}run 1 · \d+s · \?$/);
+	assert.match(a.widget()![0], /^ {2}⏵ t {2}run 1 · \d+s · \?$/);
 
 	s.add(toolLine("read", { path: "x.ts" }).slice(0, 40));
 	await tick(t);
-	assert.match(a.widget()![1], / · \?$/);
+	assert.match(a.widget()![0], / · \?$/);
 	s.add(toolLine("read", { path: "x.ts" }).slice(40));
 	await tick(t);
-	assert.match(a.widget()![1], / · read x\.ts$/);
+	assert.match(a.widget()![0], / · read x\.ts$/);
 
 	for (let i = 0; i < 9; i++) s.add(filler);
 	await tick(t);
-	assert.match(a.widget()![1], / · \? read x\.ts$/);
+	assert.match(a.widget()![0], / · \? read x\.ts$/);
 	await a.shutdown();
 });
 
@@ -2680,7 +2676,7 @@ test("the widget goes when the lease is lost, and comes at the first look of a c
 	await a.chief();
 	assert.equal(a.widget(), undefined);
 	await tick(t);
-	assert.match(a.widget()![1], /^ {2}⠿ t {2}run 1 · \d+s · bash npm run check$/);
+	assert.match(a.widget()![0], /^ {2}⠿ t {2}run 1 · \d+s · bash npm run check$/);
 
 	r.seed({ type: "lease-claimed", session: "b", generation: 3, holder: LIVE, takeover: true });
 	await tick(t);
@@ -2724,14 +2720,14 @@ test("the pipeline is drawn while a task is gated and no run is live, and remove
 	const a = session("a", r.repo);
 	await a.chief();
 	await tick(t);
-	assert.deepEqual(a.widget(), ["chief · main", "  · gat  gated #42", "you: nothing now"]);
+	assert.deepEqual(a.widget(), ["chief · main", "  · gat  gated #42"]);
 	r.seed({ type: "drop", task: "gat" });
 	await tick(t);
 	assert.equal(a.widget(), undefined);
 	await a.shutdown();
 });
 
-test("the pipeline draws a queued task with what it waits for, a running one with its run, age and last tool, a reported one and a gated one, under one heading, and the you line says nothing now", async (t) => {
+test("the pipeline draws a queued task with what it waits for, a running one with its run, age and last tool, a reported one and a gated one, under one heading, and omits the you line when nothing waits on the user", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed(
@@ -2749,7 +2745,7 @@ test("the pipeline draws a queued task with what it waits for, a running one wit
 	assert.match(drawn[1], /^ {2}⠿ dep {2}run 1 · \d+s · bash npm run check$/);
 	assert.deepEqual(
 		[drawn[0], ...drawn.slice(2)],
-		["chief · main", "  · rep  reported", "  · gat  gated #42", "  · q    waits for dep", "you: nothing now"],
+		["chief · main", "  · rep  reported", "  · gat  gated #42", "  · q    waits for dep"],
 	);
 	await a.shutdown();
 });
@@ -2810,7 +2806,6 @@ test("with more tasks than the cap, the pipeline cuts only queued rows, into one
 	await a.chief();
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"chief",
 		"  ● t9   queued · approval waiting (ctrl+alt+a)",
 		"  ● ask  asks you a question",
 		"  · t1   queued",
@@ -2849,7 +2844,6 @@ test("on two bases, the pipeline groups its rows under a heading per base, draws
 	await a.chief();
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"chief",
 		"  ● ask  asks you a question",
 		"  · t1   queued",
 		"  · t2   queued",
@@ -2901,7 +2895,7 @@ test("with more finished tasks than the cap, the pipeline draws the approval, th
 	for (const task of done) r.seed(...merged(r, task));
 	await tick(t);
 	const drawn = a.widget()!;
-	assert.match(drawn[2], /^ {2}⠿ live {2}run 1 · \d+s · no tool yet$/);
+	assert.match(drawn[2], /^ {2}⠿ live {2}run 1 · \d+s · starting$/);
 	assert.deepEqual(
 		[...drawn.slice(0, 2), ...drawn.slice(3)],
 		[
@@ -2934,9 +2928,8 @@ test("the pipeline orders what waits on the user, then live runs, then reported 
 	r.seed({ type: "accept", task: "acc", found: { branch: "acc", commit: "c", tree: "" } }, ...merged(r, "mrg"));
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"chief",
 		"  ● ask   asks you a question",
-		"  ⠿ live  run 1 · 0s · no tool yet",
+		"  ⠿ live  run 1 · 0s · starting",
 		"  · rep   reported",
 		"  · q     queued",
 		"  ✓ 2 done",
@@ -2960,9 +2953,8 @@ test("when live runs and tasks that wait on the user fill the cap, the pipeline 
 	await a.chief();
 	await tick(t);
 	assert.deepEqual(a.widget(), [
-		"chief",
 		"  ● ask  asks you a question",
-		...live.map((task) => `  ⠿ ${task}   run 1 · no tool yet`),
+		...live.map((task) => `  ⠿ ${task}   run 1 · starting`),
 		"  · 2 more queued",
 		"you: ask asks you a question",
 	]);
@@ -3006,7 +2998,7 @@ test("no text of a coordinator's stream or report reaches the pipeline but the l
 	await a.chief();
 	await tick(t, 2);
 	const drawn = a.widget()!;
-	assert.match(drawn[1], / · bash npm test$/);
+	assert.match(drawn[0], / · bash npm test$/);
 	assert.doesNotMatch(drawn.join("\n"), new RegExp(MARKER));
 	await a.shutdown();
 });
@@ -3060,7 +3052,7 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	);
 	editor.setWorkingStatusIndicator(undefined);
 	assert.equal(editor.render(60)[0], lines[0]);
-	assert.equal(a.status(), "👨‍🍳 chief · nothing unfinished");
+	assert.equal(a.status(), "● chief · nothing unfinished");
 
 	r.seed(...r.launch("alpha", r.repo, "main", LIVE), ...r.launch("beta", r.worktree, "wt", LIVE));
 	r.seed({ type: "run-started", task: "alpha", run: 1, wrapper: LIVE, pi: LIVE });
@@ -3068,10 +3060,10 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	r.seed({ type: "task-added", task: "q", landing: "none" });
 	await tick(t);
 	assert.equal(a.drawEditor(60)![0], lines[0], "the border shows no counts: the footer does");
-	assert.equal(a.status(), "👨‍🍳 chief · 2 running · 1 queued");
+	assert.equal(a.status(), "● chief · 2 running · 1 queued");
 	r.seed({ type: "cancel", task: "beta" });
 	await tick(t);
-	assert.equal(a.status(), "👨‍🍳 chief · 1 running · 1 stopping · 1 queued");
+	assert.equal(a.status(), "● chief · 1 running · 1 stopping · 1 queued");
 
 	a.colors = true;
 	const painted = a.drawEditor(40)![0];
@@ -3079,11 +3071,11 @@ test("while it holds the lease, the editor's top border names the chief, its rep
 	assert.equal(visibleWidth(painted), 40);
 	assert.equal(
 		visibleWidth(a.status()!),
-		2 + visibleWidth(" chief · 1 running · 1 stopping · 1 queued"),
-		"the chef is two columns wide",
+		1 + visibleWidth(" chief · 1 running · 1 stopping · 1 queued"),
+		"the status glyph is one column wide",
 	);
-	assert.equal(visibleWidth("\u{1F468}\u200D\u{1F373}"), 2);
-	assert.ok(a.status()!.startsWith("\u{1F468}\u200D\u{1F373} chief · "), "a man cook, no skin tone");
+	assert.equal(visibleWidth("●"), 1);
+	assert.ok(a.status()!.startsWith("● chief · "), "single-cell status glyph");
 	await a.shutdown();
 });
 
@@ -3128,19 +3120,19 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 	await tick(t);
 	assert.equal(
 		a.status(),
-		"👨‍🍳 chief · 1 approval waiting (ctrl+alt+a) · 1 running · 1 waiting on you · 1 reported · 1 failed · 1 queued",
+		"● chief · 1 approval waiting (ctrl+alt+a) · 1 running · 1 waiting on you · 1 reported · 1 failed · 1 queued",
 	);
-	assert.deepEqual(a.widget()!.slice(1), [
+	assert.deepEqual(a.widget(), [
 		"  ● rep   reported · approval waiting (ctrl+alt+a)",
 		"  ● ask   asks you a question",
-		"  ⠿ live  run 1 · 0s · no tool yet",
+		"  ⠿ live  run 1 · 0s · starting",
 		"  · bad   failed",
 		"  · q     queued",
 		"you: approve rep (ctrl+alt+a)",
 	]);
 	a.colors = true;
 	await tick(t);
-	assert.match(a.status()!, /^👨‍🍳 chief · <warning>\*\*1 approval waiting \(ctrl\+alt\+a\)\*\*<\/> · 1 running · /);
+	assert.match(a.status()!, /^● chief · <warning>\*\*1 approval waiting \(ctrl\+alt\+a\)\*\*<\/> · 1 running · /);
 	await a.shutdown();
 
 	const b = session("b", r.repo);
@@ -3157,7 +3149,7 @@ test("the footer counts only what is unfinished, a waiting approval first and hi
 		{ type: "drop", task: "live" },
 	);
 	await b.chief();
-	assert.equal(b.status(), "👨‍🍳 chief · nothing unfinished");
+	assert.equal(b.status(), "● chief · nothing unfinished");
 	await b.shutdown();
 });
 
@@ -3200,11 +3192,11 @@ test("the footer and the widget take finished and waiting on you from the script
 	const a = session("a", r.repo);
 	await a.chief();
 	await tick(t);
-	assert.equal(a.status(), "👨‍🍳 chief · 1 running · 1 waiting on you · 1 gated");
+	assert.equal(a.status(), "● chief · 1 running · 1 waiting on you · 1 gated");
 	assert.deepEqual(a.widget(), [
 		"chief · main",
 		"  ● cap   failed at the retry cap",
-		"  ⠿ live  run 1 · 0s · no tool yet",
+		"  ⠿ live  run 1 · 0s · starting",
 		"  · gat   gated #42",
 		"you: cap failed at the retry cap",
 	]);
@@ -3330,7 +3322,7 @@ test("the editor and the footer go back to what they were on release, on the lea
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.notEqual(a.editor(), undefined);
-	assert.equal(a.status(), "👨‍🍳 chief · nothing unfinished");
+	assert.equal(a.status(), "● chief · nothing unfinished");
 	await a.shutdown();
 	assert.equal(a.editor(), undefined, "Pi's own editor again");
 	assert.equal(a.status(), undefined);
@@ -4010,7 +4002,7 @@ test("the widget reads a live run's stream under the state directory the view na
 	await a.chief();
 	r.seed(...r.launch("t", r.repo, "main", LIVE));
 	await tick(t);
-	assert.match(a.widget()![1], /^ {2}⠿ t {2}run 1 · \d+s · read real\.ts$/);
+	assert.match(a.widget()![0], /^ {2}⠿ t {2}run 1 · \d+s · read real\.ts$/);
 	await a.shutdown();
 });
 
@@ -4126,5 +4118,54 @@ test("the chief tool's output shows its first lines, and all of them expanded", 
 		failed.map((line: string) => line.trimEnd()),
 		["<error>refused: x"],
 	);
+	await a.shutdown();
+});
+
+test("dropped tasks are excluded from the pipeline done count", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(
+		{ type: "task-added", task: "q", landing: "none" },
+		{ type: "task-added", task: "drp1", landing: "none" },
+		{ type: "task-added", task: "drp2", landing: "none" },
+	);
+	const a = session("a", r.repo);
+	await a.chief();
+	r.seed({ type: "drop", task: "drp1" }, { type: "drop", task: "drp2" });
+	await tick(t);
+	assert.deepEqual(a.widget(), ["  · q  queued"]);
+	await a.shutdown();
+});
+
+test("live tool previews strip leading cd boilerplate and worktree path prefixes", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...r.launch("alpha", r.repo, "main", LIVE));
+	const s = stream(r, "alpha");
+	s.add(toolLine("bash", { command: "cd /Users/mmo/fun/agm/me-pi.worktrees/alpha && npm test" }));
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	assert.match(a.widget()![0], / · bash npm test$/);
+	s.add(
+		toolLine("edit", { path: "/Users/mmo/fun/agm/me-pi.worktrees/alpha/packages/pi-chief/extensions/chief-ui.ts" }),
+	);
+	await tick(t);
+	assert.match(a.widget()![0], / · edit packages\/pi-chief\/extensions\/chief-ui\.ts$/);
+	await a.shutdown();
+});
+
+test("calling the chief tool refreshes the status line and widget immediately without waiting for the poll tick", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.equal(a.widget(), undefined);
+	assert.equal(a.status(), "● chief · nothing unfinished");
+	mkdirSync(r.notes, { recursive: true });
+	writeFileSync(join(r.notes, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
+	await a.chiefTool(["add", "q", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
+	assert.equal(a.status(), "● chief · 1 queued");
+	assert.deepEqual(a.widget(), ["  · q  queued"]);
 	await a.shutdown();
 });

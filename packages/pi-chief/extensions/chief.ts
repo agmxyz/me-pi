@@ -274,6 +274,13 @@ export function createChief({
 					}
 					const done = await runScript([...asChief(chief), ...args], chief.places.repo, signal, guardCheck);
 					if (done.code !== 0) throw new Error(done.out);
+					if (held === chief) {
+						const current = heldBy(chief);
+						if (current) {
+							showBadge(chief, current.tasks);
+							showActivity(current);
+						}
+					}
 					return { content: [{ type: "text", text: done.out }], details: undefined };
 				},
 				renderResult: renderToolResult,

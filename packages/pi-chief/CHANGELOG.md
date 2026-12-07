@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Chief uses a width-safe single-cell `●` status glyph instead of the `👨‍🍳` ZWJ emoji, omits `you: nothing now` and redundant ungrouped `chief` headings, excludes dropped tasks from `✓ N done`, trims leading `cd <worktree> &&` and worktree path prefixes from live tool previews, and refreshes the status/widget immediately after `chief` tool calls.
+
 ## [0.1.0] - 2026-12-04
 
 - Chief can load independently of pi-workers. When guard is loaded alongside
