@@ -174,11 +174,6 @@ export function renderPipeline(
 	);
 }
 
-export interface Badge {
-	name: string;
-	generation: number;
-}
-
 export interface Paint {
 	border: (text: string) => string;
 	label: (text: string) => string;
@@ -188,23 +183,20 @@ const unpainted = (text: string) => text;
 const plain: Paint = { border: unpainted, label: unpainted };
 
 const neonGreen = (text: string) => `\x1b[38;2;57;255;20m${text}\x1b[39m`;
+const BORDER_LABEL = "chief";
 
-export function borderLabel({ name, generation }: Badge, room: number, paint = plain): string | undefined {
-	const words = (shown: string) => `chief · ${shown} · gen ${generation}`;
-	const gap = (shown: string) => room - 4 - visibleWidth(words(shown));
-	let shown = name;
-	for (let max = [...name].length - 1; gap(shown) < 1 && max >= 1; max--) shown = sanitize(name, max);
-	const rest = gap(shown);
+export function borderLabel(room: number, paint = plain): string | undefined {
+	const rest = room - 4 - visibleWidth(BORDER_LABEL);
 	if (rest < 1) return undefined;
-	return `${paint.border(`─${"─".repeat(rest)} `)}${paint.label(words(shown))}${paint.border(" ─")}`;
+	return `${paint.border(`─${"─".repeat(rest)} `)}${paint.label(BORDER_LABEL)}${paint.border(" ─")}`;
 }
 
-export function labelBorder(line: string, badge: Badge, paint = plain): string {
+export function labelBorder(line: string, paint = plain): string {
 	const shown = stripTerminalSequences(line);
 	const width = visibleWidth(shown);
 	const trailing = /─*$/.exec(shown)![0].length;
 	const room = trailing === width ? width : trailing - 1;
-	const label = room > 0 ? borderLabel(badge, room, paint) : undefined;
+	const label = room > 0 ? borderLabel(room, paint) : undefined;
 	return label ? sliceByColumn(line, 0, width - room) + label : line;
 }
 
@@ -226,14 +218,8 @@ class ChiefEditor extends CustomEditor {
 	}
 }
 
-export function createBadgedEditorFactory(
-	badge: Badge,
-	isActive: () => boolean,
-	previous?: EditorFactory,
-): EditorFactory {
-	const safeBadge: Badge = { name: sanitize(badge.name, MAX_NAME), generation: badge.generation };
-	const label: Relabel = (line, border) =>
-		isActive() ? labelBorder(line, safeBadge, { border, label: neonGreen }) : line;
+export function createBadgedEditorFactory(isActive: () => boolean, previous?: EditorFactory): EditorFactory {
+	const label: Relabel = (line, border) => (isActive() ? labelBorder(line, { border, label: neonGreen }) : line);
 	return (tui, editorTheme, keybindings) => {
 		if (!previous) return new ChiefEditor(tui, editorTheme, keybindings, label);
 		const editor = previous(tui, editorTheme, keybindings);

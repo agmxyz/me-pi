@@ -171,16 +171,12 @@ export function createChief({
 			if (ui?.getEditorComponent() === factory) ui.setEditorComponent(previous);
 		};
 
-		const showBadge = (chief: Held) => {
+		const showBadge = () => {
 			if (!ui || badge) return;
 			const previous = ui.getEditorComponent();
 			const drawn: Badged = {
 				previous,
-				factory: createBadgedEditorFactory(
-					{ name: basename(chief.places.repo), generation: chief.generation },
-					() => badge === drawn,
-					previous,
-				),
+				factory: createBadgedEditorFactory(() => badge === drawn, previous),
 			};
 			badge = drawn;
 			ui.setEditorComponent(drawn.factory);
@@ -278,7 +274,7 @@ export function createChief({
 					if (held === chief) {
 						const current = heldBy(chief);
 						if (current) {
-							showBadge(chief);
+							showBadge();
 							showActivity(current);
 						}
 					}
@@ -363,7 +359,7 @@ export function createChief({
 			shown = undefined;
 			wake(chief, view);
 			showActivity(view);
-			showBadge(chief);
+			showBadge();
 			for (const task of view.tasks) {
 				if (task.request && !notified.has(task.request.id)) {
 					notified.add(task.request.id);
@@ -653,7 +649,7 @@ export function createChief({
 				}, interval);
 				timer.unref();
 				tell(held);
-				showBadge(held);
+				showBadge();
 				ctx.ui.notify(claimed.out, "info");
 			},
 		});
