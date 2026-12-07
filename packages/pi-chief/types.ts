@@ -209,6 +209,7 @@ export interface HandMerge {
 export type LifecycleEvent = { at: string; task: string } & (
 	| {
 			type: "launch";
+			workspace?: WorkspaceKind;
 			run: number;
 			session: string;
 			model: string;
@@ -318,6 +319,7 @@ export interface Task {
 	opened?: string;
 	model?: string;
 	checkout?: string;
+	workspace?: WorkspaceKind;
 	branch?: string;
 	base?: string;
 	worktree?: "made" | "removed";
@@ -352,6 +354,10 @@ export interface Task {
 	prior?: Pick<Task, "state" | "reason" | "detail">;
 	attached?: { holder: Identity; group: number };
 }
+
+export const isPlainTask = (task: Pick<Task, "workspace" | "branch" | "base">) =>
+	task.workspace === "plain" ||
+	(task.workspace === undefined && task.branch === PLAIN_BRANCH && task.base === PLAIN_COMMIT);
 
 export interface Lease {
 	session: string;

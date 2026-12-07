@@ -27,6 +27,7 @@ import {
 	GREEN_ACTION,
 	GREEN_ACTION_NAME,
 	type GreenVoid,
+	isPlainTask,
 	LIVE,
 	LIVE_CAP,
 	type PrFields,
@@ -224,7 +225,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 			.filter(({ task }) => taskId === undefined || task.id === taskId)
 			.sort((a, b) => Number(waitsOnUser(b.task)) - Number(waitsOnUser(a.task)))
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
-				`${task.id}: ${stateLabel(task, now)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${task.accepted || (task.state === "GATED" && task.gated) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
+				`${task.id}: ${stateLabel(task, now)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${!isPlainTask(task) && (task.accepted || (task.state === "GATED" && task.gated)) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
 				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
 				...(task.mergeCommit

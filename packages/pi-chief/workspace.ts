@@ -34,7 +34,9 @@ export function holds(path: string): string {
 }
 
 function hashDirectory(root: string, current: string, seen: ReturnType<typeof createHash>): void {
-	const entries = readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+	const entries = readdirSync(current, { withFileTypes: true }).sort((a, b) =>
+		a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+	);
 	for (const entry of entries) {
 		if (entry.name === ".git") continue;
 		const path = join(current, entry.name);

@@ -12,7 +12,7 @@ Chief also works in an existing plain non-Git directory with `none` and `in-plac
 ## Two actors (+ optional companions)
 
 - **Chief** (`@agmxyz/pi-chief`, `/chief`): the state machine and interactive Pi session. It splits work into tasks, writes briefs, watches runs, holds approvals, gates PRs, and merges them.
-- **Executors** (headless `pi` sessions): single-task headless `pi` sessions that Chief starts in isolated Git worktrees to edit, test, commit, and open PRs.
+- **Executors** (headless `pi` sessions): single-task headless `pi` sessions that Chief starts in isolated Git worktrees, an existing checkout, or a plain directory to perform their assigned work.
 
 Optional companions:
 
@@ -22,7 +22,7 @@ Optional companions:
 ## How a run goes
 
 1. **Start Chief:** Open an interactive Pi session in your Git repository or plain directory and run `/chief`.
-2. **Assign work:** Describe tasks or issues. Chief writes briefs and launches headless `pi` executors in isolated worktrees.
+2. **Assign work:** Describe tasks or issues. Chief writes briefs and launches headless `pi` executors in the landing's checkout or plain directory.
 3. **Monitor runs:** Watch live executor tool calls above the editor. Chief answers grounded questions from named sources and escalates user questions (`/chief answer <task> <words>`).
 4. **Approve and gate:** Review approval requests with `/chief approve` (or `ctrl+alt+a`). Chief runs PR gate checks, watches CI, and launches bounded fix rounds on failure.
 5. **Merge and clean up:** Chief merges green PRs in per-base order and removes finished worktrees.
@@ -62,7 +62,7 @@ To track `main` from Git instead of npm, load `"extensions/chief.ts"` from `git:
 
 ## Commands
 
-Run `/chief` in an interactive Pi session inside the target repository. Run `/chief` again after `/reload`.
+Run `/chief` in an interactive Pi session inside the target Git repository or plain directory. Run `/chief` again after `/reload`.
 
 User-only commands in the Chief session:
 
@@ -75,7 +75,7 @@ User-only commands in the Chief session:
 
 ## Configuration (`config.json`)
 
-Create `<repo>.worktrees/.chief/config.json` to override defaults. Chief never writes this file.
+Create `<repo>.worktrees/.chief/config.json` to override defaults. In a plain directory, create `config.json` in the external state directory shown by `chief state`. Chief never writes this file.
 
 ```json
 {

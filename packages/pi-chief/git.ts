@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { commit as commitStore, config, writePrivate } from "./store.ts";
 import {
 	type Checkout,
 	type Chief,
 	type ChiefEvent,
+	isPlainTask,
 	LIVE,
 	type Looked,
-	PLAIN_BRANCH,
 	type Places,
 	type PrFields,
 	REMOTE,
@@ -26,10 +26,20 @@ import { holds, lookPlain, plainPlaces } from "./workspace.ts";
 const sameCheckout = (a: Checkout | undefined, b: Checkout | undefined) =>
 	a === b || (!!a && !!b && a.branch === b.branch && a.commit === b.commit && a.tree === b.tree);
 
+function hasGitMarker(cwd: string): boolean {
+	let current = resolve(cwd);
+	for (;;) {
+		if (lstatSync(join(current, ".git"), { throwIfNoEntry: false })) return true;
+		const parent = dirname(current);
+		if (parent === current) return false;
+		current = parent;
+	}
+}
+
 export function places(runner: Runner, cwd: string): Places {
 	const out = runner.exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
 	if (out.code !== 0) {
-		if (/not a git repository/i.test(out.stderr)) return plainPlaces(cwd);
+		if (out.code === 128 && !hasGitMarker(cwd)) return plainPlaces(cwd);
 		throw new Refusal(`${cwd} is not in a git checkout: ${out.stderr.trim()}`);
 	}
 	const repo = dirname(out.stdout.trim());
@@ -48,11 +58,11 @@ export const topOf = (out: Result) => out.stdout.replace(/\n$/, "");
 export function look(runner: Runner, checkout: string): Looked {
 	const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd: checkout });
 	if (top.code !== 0) {
-		if (existsSync(checkout) && /not a git repository/i.test(top.stderr)) {
+		if (existsSync(checkout)) {
 			const common = runner.exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
 				cwd: checkout,
 			});
-			if (common.code !== 0 && /not a git repository/i.test(common.stderr)) return lookPlain(checkout);
+			if (common.code === 128 && !hasGitMarker(checkout)) return lookPlain(checkout);
 		}
 		return existsSync(checkout) ? `git finds no working tree there: ${top.stderr.trim()}` : "the directory is gone";
 	}
@@ -111,7 +121,7 @@ export function changed(task: Task, now: Looked): string | undefined {
 function mismatch(task: Task, { at, changes }: Exclude<Looked, string>, where: string): string | undefined {
 	const { left } = task;
 	const run = `run ${task.endedRun}`;
-	if (task.branch === PLAIN_BRANCH) {
+	if (isPlainTask(task)) {
 		if (!left)
 			return `what ${run} left in plain directory ${task.checkout} is not known: the directory could not be read when the run's end was recorded; ${UNTOUCHED}`;
 		if (at.tree !== left.tree)

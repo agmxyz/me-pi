@@ -70,11 +70,11 @@ import {
 	type CiRead,
 	FINISHED,
 	Held,
+	isPlainTask,
 	LANDINGS,
 	type Lease,
 	type Looked,
 	ownWorktree,
-	PLAIN_BRANCH,
 	type Places,
 	REMOTE,
 	Refusal,
@@ -335,7 +335,15 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			throw new Refusal(
 				`branch changed from ${checkedBranch} to ${now.at.branch} after the forge check; no run started`,
 			);
-		const reserved = { type: "launch" as const, task: id, run: task.run + 1, session, model: values.model, launcher };
+		const reserved = {
+			type: "launch" as const,
+			task: id,
+			run: task.run + 1,
+			session,
+			model: values.model,
+			launcher,
+			workspace: at.kind,
+		};
 		if (!ownWorktree(task.landing)) return { ...reserved, checkout: here, as: now.at };
 		const checkout = join(realpathSync(at.worktrees), id);
 		const branch = task.pr?.head ?? id;
@@ -625,7 +633,7 @@ function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		if (moved !== undefined) return checkoutChanged(id, moved, now);
 		const { at } = now as Exclude<Looked, string>;
 		const { base, checkout } = task;
-		if (task.branch !== PLAIN_BRANCH && task.landing !== "none" && at.commit !== base && base !== UNBORN) {
+		if (!isPlainTask(task) && task.landing !== "none" && at.commit !== base && base !== UNBORN) {
 			const behind = runner.exec("git", ["merge-base", "--is-ancestor", base!, at.commit], { cwd: checkout });
 			if (behind.code !== 0)
 				throw new Refusal(
@@ -635,7 +643,7 @@ function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		return { type: "accept", task: id, found: at };
 	}).get(id)!;
 	if (moved !== undefined) throw new Refusal(`task ${id} is now ASKED(user), and was not accepted: ${moved}`);
-	return task.branch === PLAIN_BRANCH ? `task ${id}: ACCEPTED` : `task ${id}: ACCEPTED at commit ${task.accepted}`;
+	return isPlainTask(task) ? `task ${id}: ACCEPTED` : `task ${id}: ACCEPTED at commit ${task.accepted}`;
 }
 
 function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {

@@ -6,8 +6,8 @@ import {
 	type Approval,
 	type Brought,
 	CARRIED,
+	isPlainTask,
 	type Landing,
-	PLAIN_BRANCH,
 	type PrFields,
 	REMOTE,
 	Refusal,
@@ -41,11 +41,11 @@ export function usableBrief(dir: string, id: string): string {
 
 const LANDING_REQUIRES: Record<Exclude<Landing, "pr">, (task: Task) => string> = {
 	none: (task) =>
-		task.branch === PLAIN_BRANCH
+		isPlainTask(task)
 			? "there is nothing to integrate, and the result is your report. Leave the plain directory's contents as you found them."
 			: "there is nothing to integrate, and the result is your report. Leave the checkout as you found it: the same branch and commit, and a clean tree.",
 	"in-place": (task) =>
-		task.branch === PLAIN_BRANCH
+		isPlainTask(task)
 			? "your work is changes to this plain directory, which has no Git branch or commit. Keep every change you mean to keep in the directory: the task is accepted with those changes, provided nothing outside the run changed them afterwards."
 			: `your work is one or more commits on \`${task.branch}\`, the branch this checkout is on. Stay on that branch, commit everything you mean to keep, and leave a clean tree: the task is accepted only with a clean tree and a commit on that branch that was not there at launch (\`${task.base}\`).`,
 	branch: (task) =>
@@ -218,7 +218,7 @@ export function contract(
 					"- This is a read-only `none` landing: no code review, git inspection, or repo test check is required unless the brief explicitly asks for one.",
 				]
 			: [
-					`- Write only in your checkout, \`${task.checkout}\`, your report, and your task scratch directory \`${scratch}\`. Put temporary files there, such as a diff for a reviewer, so ${task.branch === PLAIN_BRANCH ? "no temporary files are left in the directory" : "the worktree is left clean"}.`,
+					`- Write only in your checkout, \`${task.checkout}\`, your report, and your task scratch directory \`${scratch}\`. Put temporary files there, such as a diff for a reviewer, so ${isPlainTask(task) ? "no temporary files are left in the directory" : "the worktree is left clean"}.`,
 					...(prepared
 						? [
 								"- The worktree's dependencies were prepared by the repo's setup command and may be shared with other checkouts. Do not install, upgrade or remove dependencies through what it prepared. If the task changes a dependency manifest or lockfile, first replace what it prepared with a real, private copy and say so in the report.",

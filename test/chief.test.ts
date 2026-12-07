@@ -713,6 +713,7 @@ function fixture({ plain = false }: { plain?: boolean } = {}) {
 		exit?: number;
 		signal?: string;
 		bash?: string;
+		sh?: string;
 		waitFor?: string;
 	}) => {
 		process.env.FAKE_PI = fake;
@@ -789,10 +790,10 @@ test("plain places live outside the directory and plain looks hash files and sym
 	writeFileSync(join(f.repo, "nested", "b.txt"), "bravo\n");
 	writeFileSync(join(f.repo, "a.txt"), "alpha\n");
 	symlinkSync("a.txt", join(f.repo, "link"));
-	mkdirSync(join(f.repo, ".git"));
-	writeFileSync(join(f.repo, ".git", "ignored"), "one\n");
 	const before = lookPlain(f.repo);
 	assert.deepEqual(look(f.runner, f.repo), before);
+	mkdirSync(join(f.repo, ".git"));
+	writeFileSync(join(f.repo, ".git", "ignored"), "one\n");
 	assert.deepEqual(lookPlain(f.repo), before);
 	if (typeof before === "string") assert.fail(before);
 	assert.equal(before.at.branch, PLAIN_BRANCH);
@@ -839,6 +840,46 @@ test("plain state dirs honor CHIEF_STATE_DIR and otherwise use the XDG or defaul
 	}
 });
 
+test("broken Git markers are not plain directories, and plain detection does not depend on English stderr", () => {
+	const broken = fixture({ plain: true });
+	writeFileSync(join(broken.repo, ".git"), "gitdir: /missing/chief-gitdir\n");
+	assert.throws(() => places(systemRunner, broken.repo), /is not in a git checkout/);
+	const found = look(systemRunner, broken.repo);
+	assert.equal(typeof found, "string");
+	assert.match(found, /^git finds no working tree there:/);
+
+	const localized = fixture({ plain: true });
+	const exec = localized.runner.exec;
+	localized.runner.exec = (cmd, args, options) => {
+		const result = exec(cmd, args, options);
+		return cmd === "git" && args[0] === "rev-parse" ? { ...result, stderr: "lokalisiert" } : result;
+	};
+	assert.equal(places(localized.runner, localized.repo).kind, "plain");
+	assert.notEqual(typeof look(localized.runner, localized.repo), "string");
+});
+
+test("a Git branch named (plain) retains clean-tree, new-commit, and accept-output rules", async () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "in-place", "--brief", f.brief).code, 0);
+	f.checkout({ branch: PLAIN_BRANCH, changes: ["? notes.txt"] });
+	assert.match(f.run("launch", "t", "--model", "m").out, /needs a clean tree at launch/);
+	f.checkout({ branch: PLAIN_BRANCH });
+	f.script({});
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	assert.equal(f.events().find((event) => event.type === "launch").workspace, "git");
+	await f.runWrapper();
+	assert.match(f.run("accept", "t").out, /accept needs a new commit on branch \(plain\)/);
+
+	const accepted = fixture();
+	assert.equal(accepted.run("add", "t", "--landing", "in-place", "--brief", accepted.brief).code, 0);
+	accepted.checkout({ branch: PLAIN_BRANCH });
+	accepted.script({});
+	assert.equal(accepted.run("launch", "t", "--model", "m").code, 0);
+	accepted.checkout({ branch: PLAIN_BRANCH, commit: "c1" });
+	await accepted.runWrapper();
+	assert.deepEqual(accepted.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c1" });
+});
+
 test("plain directories support the lifecycle, refuse Git-only commands, and detect external edits", async () => {
 	const f = fixture({ plain: true });
 	writeFileSync(join(f.repo, "seed.txt"), "seed\n");
@@ -859,6 +900,7 @@ test("plain directories support the lifecycle, refuse Git-only commands, and det
 	await f.runWrapper();
 	assert.deepEqual(f.run("accept", "read-a"), { code: 0, out: "task read-a: ACCEPTED" });
 	assert.deepEqual(f.run("accept", "read-b"), { code: 0, out: "task read-b: ACCEPTED" });
+	assert.doesNotMatch(f.run("status", "--all").out, /read-a:.*commit/);
 	assert.deepEqual(f.run("reconcile"), { code: 0, out: "nothing to reconcile" });
 
 	f.add("dropped");
