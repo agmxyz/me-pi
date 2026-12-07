@@ -579,9 +579,16 @@ test("a due quota cooldown wakes once per task and run, but a cooldown already d
 	writeFileSync(join(r.state, "events.jsonl"), log);
 	await tick(t, 3);
 	assert.equal(a.wakes().length, 1, "the newly due run wakes once");
-	r.seed({ type: "round", task: "t", session: "t-2", launcher: GONE }, startRun("t", 2), quota("t", 2, past));
+	const nextFuture = new Date(Date.now() + 120_000).toISOString();
+	r.seed({ type: "round", task: "t", session: "t-2", launcher: GONE }, startRun("t", 2), quota("t", 2, nextFuture));
 	await tick(t, 3);
-	assert.equal(a.wakes().length, 2, "a new run has its own one wake");
+	assert.equal(a.wakes().length, 2, "the new run's end wakes once before its cooldown is due");
+	writeFileSync(
+		join(r.state, "events.jsonl"),
+		readFileSync(join(r.state, "events.jsonl"), "utf8").replaceAll(nextFuture, past),
+	);
+	await tick(t, 3);
+	assert.equal(a.wakes().length, 3, "the new run's due cooldown has its own one wake");
 	await a.shutdown();
 });
 

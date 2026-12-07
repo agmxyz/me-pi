@@ -11061,6 +11061,8 @@ test("quotaResetAt parses provider reset durations and Retry-After, with a fifte
 		["Retry-After: Fri, 27 Nov 2026 10:30:00 GMT", "2026-11-27T10:31:00.000Z"],
 		["GoUsageLimitError: try again later", "2026-11-27T10:15:00.000Z"],
 		["quota exceeded", "2026-11-27T10:15:00.000Z"],
+		["quota exceeded; resets in 999999999999999999999h", "2026-11-27T10:15:00.000Z"],
+		["quota exceeded\nRetry-After: 999999999999999999999", "2026-11-27T10:15:00.000Z"],
 		["529 overloaded", undefined],
 	];
 	for (const [detail, expected] of cases) assert.equal(quotaResetAt(detail, now), expected, detail);

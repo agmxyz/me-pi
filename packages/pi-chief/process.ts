@@ -68,6 +68,12 @@ const QUOTA_BUFFER_MS = 60_000;
 const QUOTA_FALLBACK_MS = 15 * 60_000;
 
 export function quotaResetAt(detail: string, now: Date): string | undefined {
+	const isoOrFallback = (milliseconds: number) => {
+		const at = new Date(milliseconds);
+		return Number.isFinite(at.getTime())
+			? at.toISOString()
+			: new Date(now.getTime() + QUOTA_FALLBACK_MS).toISOString();
+	};
 	const reset =
 		/\bresets?\s+in\s+(?:(\d+)\s*(?:hours?|hrs?|h))?\s*(?:(\d+)\s*(?:minutes?|mins?|m))?\s*(?:(\d+)\s*(?:seconds?|secs?|s))?\b/i.exec(
 			detail,
@@ -77,13 +83,13 @@ export function quotaResetAt(detail: string, now: Date): string | undefined {
 	if (reset?.slice(1).some((part) => part !== undefined)) {
 		const [hours = "0", minutes = "0", seconds = "0"] = reset.slice(1);
 		const duration = (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000;
-		return new Date(now.getTime() + duration + QUOTA_BUFFER_MS).toISOString();
+		return isoOrFallback(now.getTime() + duration + QUOTA_BUFFER_MS);
 	}
 	if (retry !== undefined) {
 		const seconds = /^\d+(?:\.\d+)?$/.test(retry) ? Number(retry) : undefined;
-		if (seconds !== undefined) return new Date(now.getTime() + seconds * 1000 + QUOTA_BUFFER_MS).toISOString();
+		if (seconds !== undefined) return isoOrFallback(now.getTime() + seconds * 1000 + QUOTA_BUFFER_MS);
 		const at = Date.parse(retry);
-		if (Number.isFinite(at)) return new Date(at + QUOTA_BUFFER_MS).toISOString();
+		if (Number.isFinite(at)) return isoOrFallback(at + QUOTA_BUFFER_MS);
 	}
 	return new Date(now.getTime() + QUOTA_FALLBACK_MS).toISOString();
 }
