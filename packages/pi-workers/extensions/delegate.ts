@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -48,6 +57,7 @@ import {
 	ROLE_NAMES,
 	ROLES,
 	registerWorker,
+	type WorkerSession,
 	workerLaunch,
 } from "./delegate-worker.ts";
 
@@ -117,15 +127,18 @@ function runWorkerAttempt(
 	outDir: string | undefined,
 	budget: AttemptBudget,
 	attemptIndex: number,
+	session?: WorkerSession,
 ): Promise<RunResult> {
 	const start = Date.now();
 	const ledger = createAttemptLedger({ job, run, outDir, budget, attemptIndex, onProgress });
 	const { result, provenance } = ledger;
+	if (session) result.sessionId = session.id;
 	const launch = workerLaunch(job, {
 		run,
 		outDir: result.outDir,
 		attemptIndex,
 		budget: { tools: budget.toolCalls, deadline: budget.toolDeadline, cost: budget.toolCostCapUsd },
+		session,
 	});
 	const timeoutMs = Math.max(0, budget.hardDeadline - start);
 
@@ -237,6 +250,7 @@ async function runWorker(
 	signal: AbortSignal,
 	budget: AttemptBudget,
 	onProgress: (r: RunResult) => void,
+	session?: WorkerSession & { resume?: boolean },
 ): Promise<RunResult> {
 	const start = Date.now();
 	let outDir: string | undefined;
@@ -259,15 +273,33 @@ async function runWorker(
 	}
 
 	const selected = Object.freeze({ model: run.model, thinking: run.thinking });
+	const attemptSession = (index: number): WorkerSession | undefined => {
+		if (!session) return undefined;
+		if (session.resume || index === 1) return { dir: session.dir, id: session.id };
+		return { dir: session.dir, id: `${session.id}-a${index}` };
+	};
 	const runAttempt = (index: number, attemptBudget: AttemptBudget) =>
-		runWorkerAttempt(job, prompt, selected, cwd, signal, onProgress, outDir, attemptBudget, index);
+		runWorkerAttempt(
+			job,
+			prompt,
+			selected,
+			cwd,
+			signal,
+			onProgress,
+			outDir,
+			attemptBudget,
+			index,
+			attemptSession(index),
+		);
 	let attempt = await runAttempt(1, budget);
 	for (const delayMs of LIMITS.infraRetryDelaysMs) {
 		const spent = costOf(attempt.usage);
 		if (!infraRetryable(attempt, budget.hardCostCapUsd) || Date.now() + delayMs >= budget.toolDeadline) break;
 		if (!(await sleepUnlessAborted(delayMs, signal))) break;
 		const next = await runAttempt((attempt.provenance?.length ?? 0) + 1, remainingBudget(budget, spent));
+		const nextSessionId = next.sessionId;
 		attempt = mergeAttempts(attempt, next);
+		if (nextSessionId) attempt.sessionId = nextSessionId;
 	}
 	return attempt;
 }
@@ -368,7 +400,7 @@ function rebuttalPrompt(task: string, own: RunResult, others: RunResult[]): stri
 	const answers = others
 		.map((o) => `### ${modelName(o)}\n${cap(o.output.trim(), ANSWER_CAP)}${filesLine(o)}`)
 		.join("\n\n");
-	return `Task:\n${task}\n\n## Round 2 (rebuttal)\nYou already answered this task in round 1. Your round-1 answer:\n\n${cap(own.output.trim(), ANSWER_CAP)}${filesLine(own)}\n\nOther workers answered the same task independently:\n\n${answers}\n\nCheck their evidence against yours with your tools where needed. Keep, revise, or retract each of your claims and point out errors in theirs. Carry forward every objection, yours or theirs, that is still open. Final answer in the format your system prompt or the task sets, then \`Changed: yes|no\` with the reason and, for each change, what changed and why.`;
+	return `Task:\n${task}\n\n## Round 2 (rebuttal)\nYou already answered this task in round 1. Your round-1 answer:\n\n${cap(own.output.trim(), ANSWER_CAP)}${filesLine(own)}\n\nOther workers answered the same task independently:\n\n${answers}\n\nReuse files already in this session before re-reading; check their evidence against yours with your tools only where needed. Keep, revise, or retract each of your claims and point out errors in theirs. Carry forward every objection, yours or theirs, that is still open. Final answer in the format your system prompt or the task sets, then \`Changed: yes|no\` with the reason and, for each change, what changed and why.`;
 }
 
 function buildSchema() {
@@ -410,7 +442,14 @@ function buildSchema() {
 				items: {
 					type: "object",
 					additionalProperties: false,
-					properties: { model, thinking: { type: "string", enum: THINKING_LEVELS } },
+					properties: {
+						model,
+						thinking: {
+							type: "string",
+							enum: THINKING_LEVELS,
+							description: "Omit unless asked; defaults to delegate.json or session thinking.",
+						},
+					},
 				},
 			},
 			output: {
@@ -699,6 +738,7 @@ export default function (pi: ExtensionAPI) {
 					workers: initialActivity(resolved, session, start),
 					stage: "Workers",
 				});
+				const sessionDir = rebuttal ? mkdtempSync(join(tmpdir(), "me-pi-delegate-sessions-")) : undefined;
 				try {
 					updateActivityWidget(ctx, ended);
 					const cwd = ctx?.cwd ?? process.cwd();
@@ -707,6 +747,7 @@ export default function (pi: ExtensionAPI) {
 						prompts: string[],
 						runs: typeof resolved,
 						runBudgets: AttemptBudget[],
+						runSessions: (WorkerSession & { resume?: boolean })[] = [],
 					) => {
 						const states: (RunResult | undefined)[] = runs.map(() => undefined);
 						const finished = runs.map(() => false);
@@ -745,10 +786,19 @@ export default function (pi: ExtensionAPI) {
 						progress(false);
 						return Promise.all(
 							runs.map(async (r, i) => {
-								const p = runWorker(job, prompts[i], r, cwd, signal, runBudgets[i], (s) => {
-									states[i] = s;
-									progress();
-								});
+								const p = runWorker(
+									job,
+									prompts[i],
+									r,
+									cwd,
+									signal,
+									runBudgets[i],
+									(s) => {
+										states[i] = s;
+										progress();
+									},
+									runSessions[i],
+								);
 								running.add(p);
 								try {
 									states[i] = await p;
@@ -762,11 +812,13 @@ export default function (pi: ExtensionAPI) {
 						);
 					};
 
+					const r1Sessions = sessionDir ? resolved.map((_, i) => ({ dir: sessionDir, id: `r1-${i}` })) : [];
 					const round1 = await round(
 						"Workers",
 						resolved.map(() => prompt),
 						resolved,
 						budgets,
+						r1Sessions,
 					);
 					let shown: { run: RunResult; failedRound2?: RunResult }[] = round1.map((run) => ({ run }));
 					let round2: RunResult[] = [];
@@ -785,11 +837,19 @@ export default function (pi: ExtensionAPI) {
 									ok.filter((o) => o !== r),
 								),
 							);
+							const r2Sessions = sessionDir
+								? ok.map((r) => ({
+										dir: sessionDir,
+										id: r.sessionId ?? `r1-${round1.indexOf(r)}`,
+										resume: true,
+									}))
+								: [];
 							round2 = await round(
 								"Rebuttal",
 								prompts,
 								ok.map((r) => resolved[round1.indexOf(r)]),
 								ok.map((r) => remainingBudget(budgets[round1.indexOf(r)], costOf(r.usage))),
+								r2Sessions,
 							);
 							shown = round1.map((run) => {
 								const r2 = round2[ok.indexOf(run)];
@@ -846,6 +906,7 @@ export default function (pi: ExtensionAPI) {
 						isError: failed,
 					};
 				} finally {
+					if (sessionDir) rmSync(sessionDir, { recursive: true, force: true });
 					active.delete(key);
 					updateActivityWidget(ctx, ended);
 				}

@@ -35,6 +35,7 @@ const WORKER_TOOL_LABELS = new Set([
 export interface RunResult {
 	requested: { model?: string; thinking: string };
 	web: boolean;
+	sessionId?: string;
 	outDir?: string;
 	files?: string[];
 	model?: string;
