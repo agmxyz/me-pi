@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-chief/types.ts";
+import { lookPlain, plainPlaces } from "../packages/pi-chief/workspace.ts";
+import { main as tickMain, tickWorkspace } from "../scripts/chief-quota-tick.ts";
+import { TEST_HOME } from "./helpers/test-home.ts";
+
+const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const CHIEF_CLI = join(REPO_ROOT, "packages/pi-chief/chief-cli.mjs");
+const TICK_SCRIPT = join(REPO_ROOT, "scripts/chief-quota-tick.ts");
+
+function makeWorkspace(t: test.TestContext, kind: "git" | "plain") {
+	const root = mkdtempSync(join(TEST_HOME, `quota-tick-${kind}-`));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const workspaceDir = join(root, "workspace");
+	const binDir = join(root, "bin");
+	mkdirSync(workspaceDir, { recursive: true });
+	mkdirSync(binDir, { recursive: true });
+	const workspace = realpathSync(workspaceDir);
+	const fakePi = join(binDir, "pi");
+	writeFileSync(
+		fakePi,
+		`${[
+			"#!/usr/bin/env node",
+			'console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "REPORT:\\nResumed after quota cooldown." }] } }));',
+			'console.log(JSON.stringify({ type: "agent_settled", aborted: false }));',
+		].join("\n")}\n`,
+	);
+	chmodSync(fakePi, 0o755);
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		PATH: `${binDir}:${process.env.PATH ?? ""}`,
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_CONFIG_NOSYSTEM: "1",
+	};
+	for (const key of Object.keys(env)) {
+		if (key.startsWith("GIT_") && key !== "GIT_CONFIG_GLOBAL" && key !== "GIT_CONFIG_NOSYSTEM") delete env[key];
+	}
+	if (kind === "git") {
+		assert.equal(spawnSync("git", ["init", "-q", "-b", "main", workspace], { env }).status, 0);
+		assert.equal(spawnSync("git", ["config", "user.name", "Test"], { cwd: workspace, env }).status, 0);
+		assert.equal(spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: workspace, env }).status, 0);
+		writeFileSync(join(workspace, "README.md"), "hello\n");
+		assert.equal(spawnSync("git", ["add", "README.md"], { cwd: workspace, env }).status, 0);
+		assert.equal(spawnSync("git", ["commit", "-q", "-m", "init"], { cwd: workspace, env }).status, 0);
+	}
+	const stateDir = kind === "git" ? join(`${workspace}.worktrees`, ".chief") : plainPlaces(workspace).dir;
+	const runChief = (...args: string[]) =>
+		spawnSync(process.execPath, [CHIEF_CLI, ...args], { cwd: workspace, env, encoding: "utf8" });
+	return { root, workspace, stateDir, env, runChief };
+}
+
+function seedQuotaTask(
+	ws: ReturnType<typeof makeWorkspace>,
+	kind: "git" | "plain",
+	options: { taskId?: string; resumeAfter: string; holdLiveLease?: boolean },
+) {
+	const taskId = options.taskId ?? "t1";
+	const briefPath = join(ws.root, `${taskId}.md`);
+	const landing = kind === "git" ? "in-place" : "none";
+	writeFileSync(
+		briefPath,
+		`# Brief\n\nGoal: finish task.\n\nDone when: check passes.\n\nLanding: ${landing}\n\nScope: workspace\n`,
+	);
+	const claimed = ws.runChief("--session", "seed", "claim", "--pid", String(process.pid));
+	assert.equal(claimed.status, 0, claimed.stdout + claimed.stderr);
+	const added = ws.runChief(
+		"--session",
+		"seed",
+		"--generation",
+		"1",
+		"add",
+		taskId,
+		"--brief",
+		briefPath,
+		"--landing",
+		landing,
+	);
+	assert.equal(added.status, 0, added.stdout + added.stderr);
+	const eventsPath = join(ws.stateDir, "events.jsonl");
+	const head =
+		kind === "git"
+			? spawnSync("git", ["rev-parse", "HEAD"], { cwd: ws.workspace, env: ws.env, encoding: "utf8" }).stdout.trim()
+			: PLAIN_COMMIT;
+	const lookedPlain = kind === "plain" ? lookPlain(ws.workspace) : undefined;
+	const checkout =
+		kind === "git"
+			? { branch: "main", commit: head, tree: "" }
+			: typeof lookedPlain === "object" && lookedPlain
+				? lookedPlain.at
+				: { branch: PLAIN_BRANCH, commit: PLAIN_COMMIT, tree: "" };
+	const baseEvents = [
+		{
+			type: "launch",
+			task: taskId,
+			workspace: kind,
+			run: 1,
+			checkout: ws.workspace,
+			as: checkout,
+			session: `${taskId}-1`,
+			launcher: { pid: 999991, pgid: 999991, start: "Mon Jan  1 00:00:00 2024" },
+			model: "test/model",
+			at: "2026-12-08T00:00:00.000Z",
+		},
+		{
+			type: "run-started",
+			task: taskId,
+			run: 1,
+			wrapper: { pid: 999991, pgid: 999991, start: "Mon Jan  1 00:00:00 2024" },
+			pi: { pid: 999992, pgid: 999991, start: "Mon Jan  1 00:00:00 2024" },
+			at: "2026-12-08T00:00:01.000Z",
+		},
+		{
+			type: "run-ended",
+			task: taskId,
+			run: 1,
+			exit: 1,
+			outcome: "failed",
+			reason: "provider",
+			detail: "quota exceeded",
+			resumeAfter: options.resumeAfter,
+			found: checkout,
+			at: "2026-12-08T00:00:02.000Z",
+		},
+	];
+	writeFileSync(
+		eventsPath,
+		`${readFileSync(eventsPath, "utf8") + baseEvents.map((e) => JSON.stringify(e)).join("\n")}\n`,
+	);
+	if (!options.holdLiveLease) {
+		const released = ws.runChief("--session", "seed", "--generation", "1", "release");
+		assert.equal(released.status, 0, released.stdout + released.stderr);
+	}
+}
+
+test("wakes due FAILED(provider) tasks in a Git repository and releases the Chief lease", (t) => {
+	const ws = makeWorkspace(t, "git");
+	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z" });
+
+	const outcome = tickWorkspace(ws.workspace, { env: ws.env, now: () => Date.parse("2026-12-08T00:10:00.000Z") });
+	assert.equal(outcome.status, "woke");
+	assert.deepEqual(outcome.woke, ["t1"]);
+	assert.deepEqual(outcome.errors, []);
+
+	const state = JSON.parse(ws.runChief("state").stdout);
+	assert.equal(state.lease, undefined);
+	assert.equal(state.tasks[0].run, 2);
+	assert.equal(state.tasks[0].resumeAfter, undefined);
+});
+
+test("wakes due FAILED(provider) tasks in a plain non-Git directory and releases the Chief lease", (t) => {
+	const ws = makeWorkspace(t, "plain");
+	seedQuotaTask(ws, "plain", { resumeAfter: "2026-12-08T00:05:00.000Z" });
+
+	const outcome = tickWorkspace(ws.workspace, { env: ws.env, now: () => Date.parse("2026-12-08T00:10:00.000Z") });
+	assert.equal(outcome.status, "woke");
+	assert.deepEqual(outcome.woke, ["t1"]);
+	assert.deepEqual(outcome.errors, []);
+
+	const state = JSON.parse(ws.runChief("state").stdout);
+	assert.equal(state.lease, undefined);
+	assert.equal(state.tasks[0].run, 2);
+	assert.equal(state.tasks[0].resumeAfter, undefined);
+});
+
+test("skips a workspace with a live Chief lease without taking over", (t) => {
+	const ws = makeWorkspace(t, "git");
+	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z", holdLiveLease: true });
+	const before = readFileSync(join(ws.stateDir, "events.jsonl"), "utf8");
+
+	const outcome = tickWorkspace(ws.workspace, { env: ws.env, now: () => Date.parse("2026-12-08T00:10:00.000Z") });
+	assert.equal(outcome.status, "skipped-live-lease");
+	assert.deepEqual(outcome.woke, []);
+	assert.deepEqual(outcome.errors, []);
+
+	const after = readFileSync(join(ws.stateDir, "events.jsonl"), "utf8");
+	assert.equal(after, before);
+	const state = JSON.parse(ws.runChief("state").stdout);
+	assert.equal(state.lease.session, "seed");
+	assert.equal(state.lease.generation, 1);
+	assert.equal(state.tasks[0].state, "FAILED(provider)");
+});
+
+test("does not claim a lease and writes nothing when no quota task is due", (t) => {
+	const futureWs = makeWorkspace(t, "git");
+	seedQuotaTask(futureWs, "git", { resumeAfter: "2026-12-08T01:00:00.000Z" });
+	const before = readFileSync(join(futureWs.stateDir, "events.jsonl"), "utf8");
+
+	const futureOutcome = tickWorkspace(futureWs.workspace, {
+		env: futureWs.env,
+		now: () => Date.parse("2026-12-08T00:10:00.000Z"),
+	});
+	assert.equal(futureOutcome.status, "idle");
+	assert.equal(readFileSync(join(futureWs.stateDir, "events.jsonl"), "utf8"), before);
+
+	const emptyWs = makeWorkspace(t, "plain");
+	const emptyOutcome = tickWorkspace(emptyWs.workspace, {
+		env: emptyWs.env,
+		now: () => Date.parse("2026-12-08T00:10:00.000Z"),
+	});
+	assert.equal(emptyOutcome.status, "idle");
+	assert.equal(existsSync(emptyWs.stateDir), false);
+});
+
+test("always releases the Chief lease even when starting a round fails", (t) => {
+	const ws = makeWorkspace(t, "git");
+	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z" });
+	const calls: string[][] = [];
+	const realRun = (args: string[], cwd: string) => {
+		calls.push(args);
+		if (args.includes("round")) return { code: 1, stdout: "refused: injected round error\n", stderr: "" };
+		const res = spawnSync(process.execPath, [CHIEF_CLI, ...args], { cwd, env: ws.env, encoding: "utf8" });
+		return { code: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+	};
+
+	const outcome = tickWorkspace(ws.workspace, {
+		env: ws.env,
+		now: () => Date.parse("2026-12-08T00:10:00.000Z"),
+		execChief: realRun,
+	});
+	assert.equal(outcome.status, "error");
+	assert.equal(outcome.errors.length, 1);
+	assert.match(outcome.errors[0], /injected round error/);
+	assert.ok(calls.some((argv) => argv.includes("release")));
+	const state = JSON.parse(ws.runChief("state").stdout);
+	assert.equal(state.lease, undefined);
+});
+
+test("CLI accepts multiple workspaces (Git and plain) and exits 0 when inspected cleanly", (t) => {
+	const gitWs = makeWorkspace(t, "git");
+	const plainWs = makeWorkspace(t, "plain");
+	seedQuotaTask(gitWs, "git", { resumeAfter: "2020-01-01T00:00:00.000Z" });
+	seedQuotaTask(plainWs, "plain", { resumeAfter: "2020-01-01T00:00:00.000Z" });
+
+	const cli = spawnSync(process.execPath, [TICK_SCRIPT, gitWs.workspace, plainWs.workspace], {
+		env: gitWs.env,
+		encoding: "utf8",
+	});
+	assert.equal(cli.status, 0, cli.stdout + cli.stderr);
+	assert.equal(JSON.parse(gitWs.runChief("state").stdout).lease, undefined);
+	assert.equal(JSON.parse(gitWs.runChief("state").stdout).tasks[0].run, 2);
+	assert.equal(JSON.parse(plainWs.runChief("state").stdout).lease, undefined);
+	assert.equal(JSON.parse(plainWs.runChief("state").stdout).tasks[0].run, 2);
+
+	const emptyCode = tickMain([], { env: gitWs.env });
+	assert.equal(emptyCode, 2);
+});
+
+test("reports release failure after idle reconcile and reports partial wakes distinctly", (t) => {
+	const ws = makeWorkspace(t, "git");
+	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z" });
+	let stateCalls = 0;
+	const releaseFailExec = (args: string[], cwd: string) => {
+		if (args[0] === "state") {
+			stateCalls++;
+			if (stateCalls === 2) return { code: 0, stdout: JSON.stringify({ tasks: [] }), stderr: "" };
+		}
+		if (args.includes("release")) return { code: 1, stdout: "", stderr: "release refused" };
+		const res = spawnSync(process.execPath, [CHIEF_CLI, ...args], { cwd, env: ws.env, encoding: "utf8" });
+		return { code: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+	};
+	const releaseFail = tickWorkspace(ws.workspace, {
+		env: ws.env,
+		now: () => Date.parse("2026-12-08T00:10:00.000Z"),
+		execChief: releaseFailExec,
+	});
+	assert.equal(releaseFail.status, "error");
+	assert.match(releaseFail.errors.join("; "), /release failed: release refused/);
+
+	const partialWs = makeWorkspace(t, "git");
+	seedQuotaTask(partialWs, "git", { taskId: "t1", resumeAfter: "2026-12-08T00:05:00.000Z" });
+	const partialExec = (args: string[], cwd: string) => {
+		if (args.includes("release")) return { code: 1, stdout: "", stderr: "release refused" };
+		const res = spawnSync(process.execPath, [CHIEF_CLI, ...args], { cwd, env: partialWs.env, encoding: "utf8" });
+		return { code: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+	};
+	const partial = tickWorkspace(partialWs.workspace, {
+		env: partialWs.env,
+		now: () => Date.parse("2026-12-08T00:10:00.000Z"),
+		execChief: partialExec,
+	});
+	assert.equal(partial.status, "partial");
+	assert.deepEqual(partial.woke, ["t1"]);
+	assert.match(partial.errors.join("; "), /release failed: release refused/);
+});
