@@ -322,6 +322,210 @@ test("resume rejects unknown handles and non-single-run follow-ups before launch
 	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 1, "only the initial worker launched");
 });
 
+test("forkFrom branches single and parallel workers from an existing handle without mutating it", async (t) => {
+	const marker = scratch("fork-from-marker");
+	const config = {
+		...modelSet([HAIKU, SONNET, OPUS]),
+		profiles: {
+			general: { thinking: "medium", prompt: "Retain the original context." },
+			scout: { thinking: "high" },
+		},
+	};
+	const { tool } = setup(t, { config, env: { FAKE_PI_MARKER: marker } });
+	const base = await run(tool, { task: "explore repo", runs: [{ model: SONNET }] });
+	assert.equal(base.isError, false, text(base));
+	const source = base.details.sessions.w1;
+	assert.equal(source.sessionId, "w1");
+
+	const single = await run(tool, { task: "single fork check", forkFrom: "w1" });
+	assert.equal(single.isError, false, text(single));
+	assert.match(text(single), /\nResume: w2\n\[/);
+	assert.equal(single.details.sessions.w1, undefined);
+	assert.deepEqual(single.details.sessions.w2, {
+		role: "general",
+		model: SONNET,
+		thinking: "medium",
+		sessionDir: source.sessionDir,
+		sessionId: "w2",
+	});
+
+	const panel = await run(tool, {
+		task: "parallel review panel",
+		forkFrom: "w1",
+		role: "scout",
+		runs: [{}, { model: OPUS, thinking: "off" }],
+	});
+	assert.equal(panel.isError, false, text(panel));
+	assert.deepEqual(Object.keys(panel.details.sessions), ["w3", "w4"]);
+	assert.equal(panel.details.sessions.w3.role, "scout");
+	assert.equal(panel.details.sessions.w3.model, SONNET);
+	assert.equal(panel.details.sessions.w3.thinking, "low");
+	assert.equal(panel.details.sessions.w3.sessionId, "w3");
+	assert.equal(panel.details.sessions.w4.role, "scout");
+	assert.equal(panel.details.sessions.w4.model, OPUS);
+	assert.equal(panel.details.sessions.w4.thinking, "off");
+	assert.equal(panel.details.sessions.w4.sessionId, "w4");
+
+	const resumedSource = await run(tool, { task: "continue source", resume: "w1" });
+	assert.equal(resumedSource.isError, false, text(resumedSource));
+	assert.deepEqual(resumedSource.details.sessions.w1, source);
+
+	const resumedFork = await run(tool, { task: "continue fork", resume: "w3" });
+	assert.equal(resumedFork.isError, false, text(resumedFork));
+	assert.equal(resumedFork.details.sessions.w3.sessionId, "w3");
+
+	const nestedFork = await run(tool, { task: "fork from fork", forkFrom: "w2" });
+	assert.equal(nestedFork.isError, false, text(nestedFork));
+	assert.equal(nestedFork.details.sessions.w5.sessionId, "w5");
+
+	const launches = readFileSync(marker, "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	assert.equal(launches.length, 7);
+	assert.equal(launches[0].fork, undefined);
+	assert.equal(launches[1].sessionDir, source.sessionDir);
+	assert.equal(launches[1].fork, "w1");
+	assert.equal(launches[1].sessionId, "w2");
+	const parallelLaunches = launches.slice(2, 4).sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+	assert.deepEqual(
+		parallelLaunches.map((entry) => ({ sessionDir: entry.sessionDir, fork: entry.fork, sessionId: entry.sessionId })),
+		[
+			{ sessionDir: source.sessionDir, fork: "w1", sessionId: "w3" },
+			{ sessionDir: source.sessionDir, fork: "w1", sessionId: "w4" },
+		],
+	);
+	assert.equal(launches[4].fork, undefined);
+	assert.equal(launches[4].sessionId, "w1");
+	assert.equal(launches[5].fork, undefined);
+	assert.equal(launches[5].sessionId, "w3");
+	assert.equal(launches[6].fork, "w2");
+	assert.equal(launches[6].sessionId, "w5");
+});
+
+test("forkFrom rejects invalid inputs before launching a worker", async (t) => {
+	const marker = scratch("fork-from-errors-marker");
+	const { tool } = setup(t, { env: { FAKE_PI_MARKER: marker } });
+	assert.equal((await run(tool, { task: "initial" })).isError, false);
+	for (const [params, error] of [
+		[{ task: "x", forkFrom: "missing" }, /unknown worker session "missing"/],
+		[{ task: "x", forkFrom: "" }, /forkFrom must be a non-empty worker session handle/],
+		[{ task: "x", forkFrom: "   " }, /forkFrom must be a non-empty worker session handle/],
+		[{ task: "x", forkFrom: 123 }, /forkFrom must be a non-empty worker session handle/],
+		[{ task: "x", forkFrom: "w1", resume: "w1" }, /forkFrom cannot be combined with resume/],
+	] as const) {
+		const res = await run(tool, params);
+		assert.equal(res.isError, true, JSON.stringify(params));
+		assert.match(text(res), error);
+	}
+	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 1, "only the initial worker launched");
+});
+
+test("failed forkFrom preserves the source handle and does not publish failed handles", async (t) => {
+	const { tool } = setup(t);
+	const first = await run(tool, { task: "initial success" });
+	assert.equal(first.isError, false, text(first));
+	process.env.FAKE_PI_MODE = "silent";
+	let failed: Awaited<ReturnType<typeof run>>;
+	try {
+		failed = await run(tool, { task: "failed fork", forkFrom: "w1" });
+	} finally {
+		process.env.FAKE_PI_MODE = "";
+	}
+	assert.equal(failed.isError, true);
+	assert.deepEqual(failed.details.sessions, {});
+	const unknownFork = await run(tool, { task: "not published", resume: "w2" });
+	assert.equal(unknownFork.isError, true);
+	assert.match(text(unknownFork), /unknown worker session "w2"/);
+	const sourceStillWorks = await run(tool, { task: "source still alive", resume: "w1" });
+	assert.equal(sourceStillWorks.isError, false, text(sourceStillWorks));
+	assert.equal(sourceStillWorks.details.sessions.w1.sessionId, first.details.sessions.w1.sessionId);
+});
+
+test("forkFrom works with rebuttal panels, partial panel failure, and infra retries", async (t) => {
+	const marker = scratch("fork-lifecycle-marker");
+	const counter = scratch("fork-retry-counter");
+	const { tool } = setup(t, {
+		config: modelSet([HAIKU, SONNET, OPUS]),
+		limits: { infraRetryDelaysMs: [10] },
+		env: { FAKE_PI_MARKER: marker },
+	});
+	const base = await run(tool, { task: "gather context", runs: [{ model: SONNET }] });
+	assert.equal(base.isError, false, text(base));
+
+	const rebuttalPanel = await run(tool, {
+		task: "forked rebuttal",
+		forkFrom: "w1",
+		runs: [{ model: SONNET }, { model: OPUS }],
+		rebuttal: true,
+	});
+	assert.equal(rebuttalPanel.isError, false, text(rebuttalPanel));
+	assert.deepEqual(Object.keys(rebuttalPanel.details.sessions), ["w2", "w3"]);
+
+	process.env.FAKE_PI_MODE = "fail-model";
+	process.env.FAKE_PI_FAIL_MODEL = HAIKU;
+	let partial: Awaited<ReturnType<typeof run>>;
+	try {
+		partial = await run(tool, {
+			task: "partial forked panel",
+			forkFrom: "w1",
+			runs: [{ model: HAIKU }, { model: OPUS }],
+		});
+	} finally {
+		process.env.FAKE_PI_MODE = "";
+		delete process.env.FAKE_PI_FAIL_MODEL;
+	}
+	assert.equal(partial.isError, true);
+	assert.deepEqual(partial.details.sessions, {});
+	assert.equal((await run(tool, { task: "w4 unpublished", resume: "w4" })).isError, true);
+	assert.equal((await run(tool, { task: "w5 unpublished", resume: "w5" })).isError, true);
+
+	process.env.FAKE_PI_MODE = "infra-flaky";
+	process.env.FAKE_PI_COUNTER = counter;
+	process.env.FAKE_PI_INFRA_FAILS = "1";
+	process.env.FAKE_PI_ERROR = "429 rate_limit_error";
+	let retried: Awaited<ReturnType<typeof run>>;
+	try {
+		retried = await run(tool, { task: "flaky fork", forkFrom: "w1" });
+	} finally {
+		process.env.FAKE_PI_MODE = "";
+		delete process.env.FAKE_PI_COUNTER;
+		delete process.env.FAKE_PI_INFRA_FAILS;
+		delete process.env.FAKE_PI_ERROR;
+	}
+	assert.equal(retried.isError, false, text(retried));
+	assert.equal(retried.details.sessions.w6.sessionId, "w6-a2");
+
+	const launches = readFileSync(marker, "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	const rebuttalR1 = launches.slice(1, 3).sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+	const rebuttalR2 = launches.slice(3, 5).sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+	assert.deepEqual(
+		rebuttalR1.map((entry) => ({ fork: entry.fork, sessionId: entry.sessionId })),
+		[
+			{ fork: "w1", sessionId: "w2" },
+			{ fork: "w1", sessionId: "w3" },
+		],
+	);
+	assert.deepEqual(
+		rebuttalR2.map((entry) => ({ fork: entry.fork, sessionId: entry.sessionId })),
+		[
+			{ fork: undefined, sessionId: "w2" },
+			{ fork: undefined, sessionId: "w3" },
+		],
+	);
+	const retryLaunches = launches.slice(-2);
+	assert.deepEqual(
+		retryLaunches.map((entry) => ({ fork: entry.fork, sessionId: entry.sessionId })),
+		[
+			{ fork: "w1", sessionId: "w6" },
+			{ fork: "w1", sessionId: "w6-a2" },
+		],
+	);
+});
+
 test("failed resume hides the prior session record without destroying it for a later retry", async (t) => {
 	const { tool } = setup(t);
 	const first = await run(tool, { task: "initial success" });

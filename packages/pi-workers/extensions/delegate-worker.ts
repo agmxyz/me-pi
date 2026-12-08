@@ -66,12 +66,16 @@ export interface WorkerSession {
 	id: string;
 }
 
+export interface WorkerLaunchSession extends WorkerSession {
+	forkFrom?: string;
+}
+
 export interface WorkerAttempt {
 	run: { model?: string; thinking: string };
 	outDir: string | undefined;
 	attemptIndex: number;
 	budget: Budget;
-	session?: WorkerSession;
+	session?: WorkerLaunchSession;
 }
 
 const COORDINATOR_ONLY_ENV = ["ME_PI_STATUS_LOG", "ME_PI_SPEND_BUDGET_USD"];
@@ -83,7 +87,15 @@ export function workerLaunch(
 ): { args: string[]; env: NodeJS.ProcessEnv } {
 	const mcp = job.mcp === true ? ["mcp__*"] : Array.isArray(job.mcp) ? job.mcp : [];
 	const tools = `${job.web ? WEB_TOOLS : LOCAL_TOOLS}${outDir ? ",write" : ""}${mcp.length ? `,${mcp.join(",")}` : ""}`;
-	const sessionArgs = session ? ["--session-dir", session.dir, "--session-id", session.id] : ["--no-session"];
+	const sessionArgs = session
+		? [
+				"--session-dir",
+				session.dir,
+				...(session.forkFrom ? ["--fork", session.forkFrom] : []),
+				"--session-id",
+				session.id,
+			]
+		: ["--no-session"];
 	const args = ["--mode", "json", "-p", ...sessionArgs];
 	if (job.mcp === undefined || job.mcp === false || (Array.isArray(job.mcp) && job.mcp.length === 0))
 		args.push("--no-mcp");
