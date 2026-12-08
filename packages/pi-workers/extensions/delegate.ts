@@ -58,6 +58,7 @@ import {
 	ROLE_NAMES,
 	ROLES,
 	registerWorker,
+	type WorkerLaunchSession,
 	type WorkerSession,
 	workerLaunch,
 } from "./delegate-worker.ts";
@@ -128,7 +129,7 @@ function runWorkerAttempt(
 	outDir: string | undefined,
 	budget: AttemptBudget,
 	attemptIndex: number,
-	session?: WorkerSession,
+	session?: WorkerLaunchSession,
 ): Promise<RunResult> {
 	const start = Date.now();
 	const ledger = createAttemptLedger({ job, run, outDir, budget, attemptIndex, onProgress });
@@ -252,7 +253,7 @@ async function runWorker(
 	signal: AbortSignal,
 	budget: AttemptBudget,
 	onProgress: (r: RunResult) => void,
-	session?: WorkerSession & { resume?: boolean },
+	session?: WorkerLaunchSession & { resume?: boolean },
 ): Promise<RunResult> {
 	const start = Date.now();
 	let outDir: string | undefined;
@@ -275,10 +276,10 @@ async function runWorker(
 	}
 
 	const selected = Object.freeze({ model: run.model, thinking: run.thinking });
-	const attemptSession = (index: number): WorkerSession | undefined => {
+	const attemptSession = (index: number): WorkerLaunchSession | undefined => {
 		if (!session) return undefined;
-		if (session.resume || index === 1) return { dir: session.dir, id: session.id };
-		return { dir: session.dir, id: `${session.id}-a${index}` };
+		const id = session.resume || index === 1 ? session.id : `${session.id}-a${index}`;
+		return { dir: session.dir, id, ...(session.forkFrom ? { forkFrom: session.forkFrom } : {}) };
 	};
 	const runAttempt = (index: number, attemptBudget: AttemptBudget) =>
 		runWorkerAttempt(
@@ -473,6 +474,12 @@ function buildSchema(roleNames = ROLE_NAMES) {
 				description:
 					"Continue one completed worker session by its wN handle, with its cached context; defaults to its role and model.",
 			},
+			forkFrom: {
+				type: "string",
+				minLength: 1,
+				description:
+					"Fork one or more new workers from a completed worker session by its wN handle without mutating it; defaults to its role and model.",
+			},
 			rebuttal: {
 				type: "boolean",
 				description:
@@ -559,7 +566,7 @@ function schemaRoleNames(): string[] {
 }
 
 type WorkerSessionRecord = WorkerSession & { handle: string; role: string; job: Job; run: ResolvedRun };
-type PendingWorkerSession = Omit<WorkerSessionRecord, "dir"> & { dir?: string };
+type PendingWorkerSession = Omit<WorkerSessionRecord, "dir"> & { dir?: string; forkFrom?: string };
 
 export default function (pi: ExtensionAPI) {
 	if (isWorkerProcess()) {
@@ -574,6 +581,16 @@ export default function (pi: ExtensionAPI) {
 	let sessionRoot: string | undefined;
 	let nextWorker = 1;
 	const workerSessions = new Map<string, WorkerSessionRecord>();
+	const lookupSession = (
+		param: "resume" | "forkFrom",
+		value: unknown,
+	): { record?: WorkerSessionRecord; error?: string } => {
+		if (value === undefined) return {};
+		if (typeof value !== "string" || !value.trim())
+			return { error: `${param} must be a non-empty worker session handle` };
+		const record = workerSessions.get(value);
+		return record ? { record } : { error: `unknown worker session ${JSON.stringify(value)}` };
+	};
 	const completeSession = (
 		session: PendingWorkerSession,
 		result: RunResult,
@@ -581,7 +598,8 @@ export default function (pi: ExtensionAPI) {
 	) => {
 		if (result.failure || !session.dir) return;
 		session.id = result.sessionId ?? session.id;
-		staged.set(session.handle, { ...session, dir: session.dir });
+		const { forkFrom: _forkFrom, ...stored } = session;
+		staged.set(session.handle, { ...stored, dir: session.dir });
 	};
 	const ACTIVITY_WIDGET_KEY = "delegate-activity";
 	let activityUi: Pick<ExtensionContext["ui"], "setWidget"> | undefined;
@@ -695,9 +713,21 @@ export default function (pi: ExtensionAPI) {
 				details,
 				isError: true,
 			});
-			const { task, web, answer, output, resume, rebuttal, background } = params ?? {};
+			const { task, web, answer, output, resume, forkFrom, rebuttal, background } = params ?? {};
 			const unknown = Object.keys(params ?? {}).filter(
-				(k) => !["role", "task", "web", "answer", "output", "runs", "resume", "rebuttal", "background"].includes(k),
+				(k) =>
+					![
+						"role",
+						"task",
+						"web",
+						"answer",
+						"output",
+						"runs",
+						"resume",
+						"forkFrom",
+						"rebuttal",
+						"background",
+					].includes(k),
 			);
 			if (unknown.length)
 				return fail(
@@ -714,11 +744,14 @@ export default function (pi: ExtensionAPI) {
 				return fail(
 					`background: true is refused in ${ctx.mode} mode: the run exits when its reply ends, so the job's answer would be lost. Run it in the foreground: call delegate again without background and wait for the answer.`,
 				);
-			if (resume !== undefined && (typeof resume !== "string" || !resume.trim()))
-				return fail("resume must be a non-empty worker session handle");
-			if (resume && rebuttal) return fail("resume cannot be combined with rebuttal: true");
-			const resumed = resume ? workerSessions.get(resume) : undefined;
-			if (resume && !resumed) return fail(`unknown worker session ${JSON.stringify(resume)}`);
+			if (resume !== undefined && forkFrom !== undefined) return fail("forkFrom cannot be combined with resume");
+			if (resume !== undefined && rebuttal) return fail("resume cannot be combined with rebuttal: true");
+			const resumeLookup = lookupSession("resume", resume);
+			if (resumeLookup.error) return fail(resumeLookup.error);
+			const forkLookup = lookupSession("forkFrom", forkFrom);
+			if (forkLookup.error) return fail(forkLookup.error);
+			const resumed = resumeLookup.record;
+			const forked = forkLookup.record;
 			const specs: RunSpec[] = params.runs ?? [{}];
 			if (!Array.isArray(specs) || specs.length < 1 || specs.length > MAX_RUNS)
 				return fail(`runs must have 1-${MAX_RUNS} entries`);
@@ -740,11 +773,12 @@ export default function (pi: ExtensionAPI) {
 			let job: Job;
 			try {
 				set = loadModelSet();
-				role = params.role ?? resumed?.role ?? "general";
+				const baseSession = resumed ?? forked;
+				role = params.role ?? baseSession?.role ?? "general";
 				const roleNames = delegateRoleNames(set);
 				if (typeof role !== "string" || !roleNames.includes(role))
 					return fail(`role must be one of ${roleNames.join(", ")}`);
-				const cached = resumed?.role === role ? resumed : undefined;
+				const cached = baseSession?.role === role ? baseSession : undefined;
 				const profile = set.profiles?.[role];
 				job = {
 					role,
@@ -760,23 +794,20 @@ export default function (pi: ExtensionAPI) {
 					prompt: cached ? cached.job.prompt : profile?.prompt,
 				};
 				session = ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-				const reuseResolved = cached && !specs[0].model && !specs[0].thinking;
-				const effectiveSpecs = resumed
-					? [
-							{
-								...specs[0],
-								model: specs[0].model ?? resumed.run.model,
-								thinking:
-									specs[0].thinking ?? (cached && !specs[0].model ? cached.run.thinking : profile?.thinking),
-							},
-						]
+				const reuseResolved = Boolean(cached && specs.every((spec) => !spec.model && !spec.thinking));
+				const effectiveSpecs = baseSession
+					? specs.map((spec) => ({
+							...spec,
+							model: spec.model ?? baseSession.run.model,
+							thinking: spec.thinking ?? (cached && !spec.model ? cached.run.thinking : profile?.thinking),
+						}))
 					: profileSpecs(specs, profile);
 				const configured = new Set(configuredModels(set));
 				if (!reuseResolved)
 					for (const spec of effectiveSpecs)
 						if (spec.model && !configured.has(spec.model)) validateOneOffModel(spec.model, ctx?.modelRegistry);
 				resolved = reuseResolved
-					? [cached.run]
+					? specs.map(() => cached!.run)
 					: resolveRuns(role, effectiveSpecs, set, {
 							sessionModel: session,
 							sessionThinking: ctx?.thinkingLevel,
@@ -812,7 +843,7 @@ export default function (pi: ExtensionAPI) {
 					sessionRoot = undefined;
 					sessionError = `could not create the worker session directory: ${err?.message ?? err}`;
 				}
-				if (sessionError && resumed) return fail(sessionError);
+				if (sessionError && (resumed || forked)) return fail(sessionError);
 				active.set(key, {
 					role,
 					models,
@@ -823,9 +854,9 @@ export default function (pi: ExtensionAPI) {
 				});
 				const dir = sessionRoot;
 				const callSessions = resolved.map((run, index) => {
-					const cached = index === 0 ? resumed : undefined;
-					const handle = cached?.handle ?? `w${nextWorker++}`;
-					return { dir, id: cached?.id ?? handle, handle, role, job, run };
+					const reused = index === 0 ? resumed : undefined;
+					const handle = reused?.handle ?? `w${nextWorker++}`;
+					return { dir, id: reused?.id ?? handle, handle, role, job, run, forkFrom: forked?.id };
 				});
 				try {
 					updateActivityWidget(ctx, ended);
@@ -835,7 +866,7 @@ export default function (pi: ExtensionAPI) {
 						prompts: string[],
 						runs: typeof resolved,
 						runBudgets: AttemptBudget[],
-						runSessions: ((WorkerSession & { resume?: boolean }) | undefined)[] = [],
+						runSessions: ((WorkerLaunchSession & { resume?: boolean }) | undefined)[] = [],
 					) => {
 						const states: (RunResult | undefined)[] = runs.map(() => undefined);
 						const finished = runs.map(() => false);
@@ -937,7 +968,7 @@ export default function (pi: ExtensionAPI) {
 							const r2Sessions = ok.map((r) => {
 								const session = callSessions[round1.indexOf(r)];
 								return session.dir
-									? { ...session, dir: session.dir, id: r.sessionId ?? session.id, resume: true }
+									? { dir: session.dir, id: r.sessionId ?? session.id, resume: true }
 									: undefined;
 							});
 							round2 = await round(
