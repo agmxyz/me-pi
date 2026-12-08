@@ -253,4 +253,26 @@ test("workerLaunch uses --session-dir and --session-id when a session is provide
 	assert.ok(!resumable.args.includes("--no-session"));
 	assert.equal(resumable.args[resumable.args.indexOf("--session-dir") + 1], "/tmp/sdir");
 	assert.equal(resumable.args[resumable.args.indexOf("--session-id") + 1], "r1-0");
+	assert.ok(!resumable.args.includes("--fork"));
+
+	const forked = workerLaunch(
+		job,
+		{
+			run: { thinking: "high" },
+			outDir: undefined,
+			attemptIndex: 1,
+			budget,
+			session: { dir: "/tmp/sdir", id: "w2", forkFrom: "w1" },
+		},
+		{},
+	);
+	assert.ok(!forked.args.includes("--no-session"));
+	assert.deepEqual(forked.args.slice(forked.args.indexOf("--session-dir"), forked.args.indexOf("--session-dir") + 6), [
+		"--session-dir",
+		"/tmp/sdir",
+		"--fork",
+		"w1",
+		"--session-id",
+		"w2",
+	]);
 });

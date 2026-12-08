@@ -57,6 +57,48 @@ For this repo's personal rig setup, put the following in `<repo>.worktrees/.chie
 
 `setupCommand` must be safe to run twice. This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
 
+### Scheduled quota cooldown wakes (`launchd` / `cron`)
+
+When an executor stops on a provider quota cooldown (`FAILED(provider)` with `resumeAfter`), an interactive `/chief` session wakes it automatically. To wake due quota cooldowns while no interactive Chief session is open (0 MB idle RAM), schedule `scripts/chief-quota-tick.ts` with one or more Git repositories or plain-directory workspaces. On each tick it inspects `state`, skips any workspace with a live Chief lease, leaves idle workspaces untouched with zero writes, and for workspaces with due `FAILED(provider)` tasks (`resumeAfter <= now`) claims a short-lived Chief lease, runs `reconcile`, starts a new `round` per due task, and always releases the lease in `finally`.
+
+**macOS (`launchd`)** — save as `~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist` and load with `launchctl load -w ~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agmxyz.chief-quota-tick</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/path/to/me-pi/scripts/chief-quota-tick.ts</string>
+    <string>/path/to/repo-a</string>
+    <string>/path/to/plain-workspace</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/chief-quota-tick.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/chief-quota-tick.err</string>
+</dict>
+</plist>
+```
+
+**Linux / POSIX (`cron`)** — add to `crontab -e`:
+
+```cron
+PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+*/5 * * * * node /path/to/me-pi/scripts/chief-quota-tick.ts /path/to/repo-a /path/to/plain-workspace >> /tmp/chief-quota-tick.log 2>&1
+```
+
 ## Undo
 
 ```sh

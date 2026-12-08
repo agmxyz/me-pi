@@ -32,7 +32,7 @@ Switching from a Git install? Run `pi remove git:github.com/agmxyz/me-pi` (or `g
 
 ## What's in the package
 
-- **`delegate`** runs read-only workers: `scout` for a short search with `path:line` evidence, `general` for any investigation, and optional custom profiles for research, writing, operations, or code. Workers load your own `AGENTS.md` and skills. Successful calls return `wN` handles for multi-turn `resume` follow-ups with cached context. `/delegate status` shows jobs and model resolution; `/delegate cancel <id>` requests cancellation.
+- **`delegate`** runs read-only workers: `scout` for a short search with `path:line` evidence, `general` for any investigation, and optional custom profiles for research, writing, operations, or code. Workers load your own `AGENTS.md` and skills. Successful calls return `wN` handles for multi-turn `resume` follow-ups or parallel `forkFrom` branches with cached context. `/delegate status` shows jobs and model resolution; `/delegate cancel <id>` requests cancellation.
 - **`Skill`** loads an already-discovered skill by name.
 
 For risky-bash protection (`guard`), install the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension from `me-pi` (`"extensions/guard.ts"`).
@@ -79,7 +79,7 @@ Model pools live in `~/.pi/agent/delegate.json` (set `ME_PI_DELEGATE_CONFIG` to 
 
 `scout` serves scouts and `worker` serves `general` and custom profiles. Profiles can set `thinking`, `timeoutSecs`, `costCapUsd`, `toolCalls`, `web`, `output`, `mcp`, `prompt`, `answer`, and `skills`; explicit call parameters take precedence. They never grant `edit`, `bash`, or repository `write`. MCP stays off unless a profile opts in, and an `mcp__*` allowlist is enforced in the worker. All keys and validation rules are in [Configure model pools](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md#configure-model-pools).
 
-After a successful call, use `resume: "w1"` with a new `task` to continue that worker with its cached role, model, and context. Resume takes one run and cannot be combined with `rebuttal: true`; panel rebuttals reuse their Round-1 sessions automatically. See [Roles and tools](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md#roles-and-tools).
+After a successful call, use `resume: "w1"` with a new `task` to continue that worker with its cached role, model, and context, or `forkFrom: "w1"` to branch one or more parallel workers from that completed session without mutating `w1` (each successful fork mints its own `wN` handle). `resume` takes one run and cannot be combined with `forkFrom` or `rebuttal: true`; `forkFrom` supports single runs and panels (including `rebuttal: true`), and panel rebuttals reuse their Round-1 sessions automatically. See [Roles and tools](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md#roles-and-tools).
 
 Calls with `web: true` need web tools: `pi install npm:pi-web-access`.
 

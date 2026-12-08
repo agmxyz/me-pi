@@ -2,6 +2,10 @@
 
 Pi shows new entries here after an update. Versions follow [semver](https://semver.org); before 1.0.0, a minor bump may change behavior.
 
+## [Unreleased]
+
+- `delegate` now accepts `forkFrom: "wN"` to branch one or more parallel read-only workers from a completed worker session via Pi's `--fork`, minting a fresh `wN` handle for each forked worker without mutating the source handle.
+
 ## [0.5.0] - 2026-12-07
 
 - Delegate progress is quieter and more informative: redundant `Workers`, `general`, and `default` labels are omitted, running rows include live elapsed time, and the activity widget is reserved for background jobs so foreground workers appear only inline.
