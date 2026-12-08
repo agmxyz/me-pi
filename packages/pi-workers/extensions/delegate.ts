@@ -49,6 +49,12 @@ import {
 	renderResult,
 } from "./delegate-render.ts";
 import {
+	loadSessionManifest,
+	removeSessionManifest,
+	saveSessionManifest,
+	type WorkerSessionRecord,
+} from "./delegate-sessions.ts";
+import {
 	blockedLines,
 	costOf,
 	formatCutBlocked,
@@ -59,7 +65,6 @@ import {
 	ROLES,
 	registerWorker,
 	type WorkerLaunchSession,
-	type WorkerSession,
 	workerLaunch,
 } from "./delegate-worker.ts";
 
@@ -565,8 +570,12 @@ function schemaRoleNames(): string[] {
 	}
 }
 
-type WorkerSessionRecord = WorkerSession & { handle: string; role: string; job: Job; run: ResolvedRun };
 type PendingWorkerSession = Omit<WorkerSessionRecord, "dir"> & { dir?: string; forkFrom?: string };
+
+function sessionIdOf(ctx: ExtensionContext | undefined): string | undefined {
+	const id = ctx?.sessionManager?.getSessionId?.();
+	return typeof id === "string" && id.trim() ? id : undefined;
+}
 
 export default function (pi: ExtensionAPI) {
 	if (isWorkerProcess()) {
@@ -580,7 +589,21 @@ export default function (pi: ExtensionAPI) {
 	let activeCallCount = 0;
 	let sessionRoot: string | undefined;
 	let nextWorker = 1;
+	let piSessionId: string | undefined;
+	let restoredSessionId: string | undefined;
 	const workerSessions = new Map<string, WorkerSessionRecord>();
+	const restoreSessions = (ctx: ExtensionContext | undefined) => {
+		const id = sessionIdOf(ctx);
+		if (!id) return;
+		piSessionId = id;
+		if (restoredSessionId === id || sessionRoot || workerSessions.size > 0) return;
+		restoredSessionId = id;
+		const manifest = loadSessionManifest(id);
+		if (!manifest) return;
+		sessionRoot = manifest.sessionRoot;
+		nextWorker = manifest.nextWorker;
+		for (const record of manifest.sessions) workerSessions.set(record.handle, record);
+	};
 	const lookupSession = (
 		param: "resume" | "forkFrom",
 		value: unknown,
@@ -673,17 +696,35 @@ export default function (pi: ExtensionAPI) {
 		);
 		return choice === end ? undefined : { cancel: true };
 	};
+	pi.on("session_start", (_event, ctx) => {
+		restoreSessions(ctx);
+	});
 	pi.on("session_before_switch", (_event, ctx) => confirmEndingJobs(ctx));
 	pi.on("session_before_fork", (_event, ctx) => confirmEndingJobs(ctx));
-	pi.on("session_shutdown", async () => {
+	pi.on("session_shutdown", async (event, ctx) => {
 		clearActivityWidget();
 		shutdown.abort(SESSION_ENDED);
 		shutdown = new AbortController();
 		await Promise.allSettled([...running]);
-		if (sessionRoot) rmSync(sessionRoot, { recursive: true, force: true });
+		const currentSessionId = sessionIdOf(ctx) ?? piSessionId;
+		const saved =
+			event?.reason === "reload" && currentSessionId && sessionRoot && workerSessions.size > 0
+				? saveSessionManifest({
+						piSessionId: currentSessionId,
+						sessionRoot,
+						nextWorker,
+						sessions: [...workerSessions.values()],
+					})
+				: false;
+		if (!saved) {
+			if (sessionRoot) rmSync(sessionRoot, { recursive: true, force: true });
+			if (currentSessionId) removeSessionManifest(currentSessionId);
+		}
 		sessionRoot = undefined;
 		workerSessions.clear();
 		nextWorker = 1;
+		piSessionId = undefined;
+		restoredSessionId = undefined;
 	});
 	pi.registerMessageRenderer("delegate", (message, options, theme) => {
 		const text =
@@ -708,6 +749,7 @@ export default function (pi: ExtensionAPI) {
 		},
 
 		async execute(_id, params: any, toolSignal, onUpdate, ctx) {
+			restoreSessions(ctx);
 			const fail = (text: string, details: Record<string, unknown> = {}) => ({
 				content: [{ type: "text" as const, text }],
 				details,

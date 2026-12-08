@@ -4,6 +4,7 @@ Pi shows new entries here after an update. Versions follow [semver](https://semv
 
 ## [Unreleased]
 
+- Completed worker session handles (`wN`) now survive `/reload` within the same Pi session via a private (`0600`) per-session manifest, so `resume` and `forkFrom` keep working after reload; non-reload shutdown removes both the temporary session directory and the manifest.
 - `delegate` now accepts `forkFrom: "wN"` to branch one or more parallel read-only workers from a completed worker session via Pi's `--fork`, minting a fresh `wN` handle for each forked worker without mutating the source handle.
 
 ## [0.5.0] - 2026-12-07
