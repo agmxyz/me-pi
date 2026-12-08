@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { sessionManifestPath } from "../packages/pi-workers/extensions/delegate-sessions.ts";
 import {
 	CTX,
 	FAKE_BIN,
@@ -590,6 +591,159 @@ test("session_shutdown removes the coordinator's worker session root and invalid
 	assert.notEqual(fresh.details.sessions.w1.sessionDir, dir);
 	await handlers.session_shutdown();
 	assert.equal(existsSync(fresh.details.sessions.w1.sessionDir), false);
+});
+
+test("reload preserves worker session handles for resume and forkFrom and non-reload exit cleans both up", async (t) => {
+	const marker = scratch("reload-handles-marker");
+	const config = modelSet([HAIKU, SONNET, OPUS]);
+	const sessionA = { ...CTX, sessionManager: { getSessionId: () => "pi-session-alpha" } };
+	const sessionB = { ...CTX, sessionManager: { getSessionId: () => "pi-session-beta" } };
+
+	const first = setup(t, { config, env: { FAKE_PI_MARKER: marker } });
+	await first.handlers.session_start({ type: "session_start", reason: "startup" }, sessionA);
+	const initial = await run(
+		first.tool,
+		{ task: "initial explore", runs: [{ model: SONNET }] },
+		undefined,
+		undefined,
+		sessionA,
+	);
+	assert.equal(initial.isError, false, text(initial));
+	const dir = initial.details.sessions.w1.sessionDir;
+	assert.equal(existsSync(dir), true);
+
+	await first.handlers.session_shutdown({ type: "session_shutdown", reason: "reload" }, sessionA);
+	assert.equal(existsSync(dir), true);
+	const manifestPath = sessionManifestPath("pi-session-alpha");
+	assert.equal(existsSync(manifestPath), true);
+	assert.equal(statSync(manifestPath).mode & 0o777, 0o600);
+
+	const other = setup(t, { config, env: { FAKE_PI_MARKER: marker } });
+	await other.handlers.session_start({ type: "session_start", reason: "startup" }, sessionB);
+	const isolated = await run(other.tool, { task: "cannot see alpha", resume: "w1" }, undefined, undefined, sessionB);
+	assert.equal(isolated.isError, true);
+	assert.match(text(isolated), /unknown worker session "w1"/);
+	await other.handlers.session_shutdown({ type: "session_shutdown", reason: "quit" }, sessionB);
+	assert.equal(existsSync(dir), true);
+	assert.equal(existsSync(manifestPath), true);
+
+	const reloaded = setup(t, { config, env: { FAKE_PI_MARKER: marker } });
+	await reloaded.handlers.session_start({ type: "session_start", reason: "reload" }, sessionA);
+
+	const resumed = await run(
+		reloaded.tool,
+		{ task: "follow up after reload", resume: "w1" },
+		undefined,
+		undefined,
+		sessionA,
+	);
+	assert.equal(resumed.isError, false, text(resumed));
+	assert.equal(resumed.details.sessions.w1.sessionDir, dir);
+	assert.equal(resumed.details.sessions.w1.sessionId, "w1");
+	assert.equal(resumed.details.sessions.w1.model, SONNET);
+
+	const forked = await run(
+		reloaded.tool,
+		{ task: "parallel fork after reload", forkFrom: "w1", runs: [{}, { model: OPUS }] },
+		undefined,
+		undefined,
+		sessionA,
+	);
+	assert.equal(forked.isError, false, text(forked));
+	assert.deepEqual(Object.keys(forked.details.sessions), ["w2", "w3"]);
+	assert.equal(forked.details.sessions.w2.sessionDir, dir);
+	assert.equal(forked.details.sessions.w3.sessionDir, dir);
+
+	await reloaded.handlers.session_shutdown({ type: "session_shutdown", reason: "reload" }, sessionA);
+	assert.equal(existsSync(dir), true);
+	assert.equal(existsSync(manifestPath), true);
+
+	const reloadedTwice = setup(t, { config, env: { FAKE_PI_MARKER: marker } });
+	await reloadedTwice.handlers.session_start({ type: "session_start", reason: "reload" }, sessionA);
+	const nextFresh = await run(reloadedTwice.tool, { task: "fresh after two reloads" }, undefined, undefined, sessionA);
+	assert.equal(nextFresh.isError, false, text(nextFresh));
+	assert.deepEqual(Object.keys(nextFresh.details.sessions), ["w4"]);
+	assert.equal(nextFresh.details.sessions.w4.sessionDir, dir);
+
+	await reloadedTwice.handlers.session_shutdown({ type: "session_shutdown", reason: "quit" }, sessionA);
+	assert.equal(existsSync(dir), false);
+	assert.equal(existsSync(manifestPath), false);
+});
+
+test("stale or corrupt session manifests degrade cleanly to an empty registry without failing startup", async (t) => {
+	const staleCtx = { ...CTX, sessionManager: { getSessionId: () => "pi-session-stale" } };
+	const corruptCtx = { ...CTX, sessionManager: { getSessionId: () => "pi-session-corrupt" } };
+
+	const first = setup(t);
+	await first.handlers.session_start({ type: "session_start", reason: "startup" }, staleCtx);
+	const initial = await run(first.tool, { task: "initial" }, undefined, undefined, staleCtx);
+	const staleDir = initial.details.sessions.w1.sessionDir;
+	await first.handlers.session_shutdown({ type: "session_shutdown", reason: "reload" }, staleCtx);
+	const staleManifest = sessionManifestPath("pi-session-stale");
+	assert.equal(existsSync(staleManifest), true);
+	rmSync(staleDir, { recursive: true, force: true });
+
+	const afterStale = setup(t);
+	await afterStale.handlers.session_start({ type: "session_start", reason: "reload" }, staleCtx);
+	const missing = await run(afterStale.tool, { task: "stale gone", resume: "w1" }, undefined, undefined, staleCtx);
+	assert.equal(missing.isError, true);
+	assert.match(text(missing), /unknown worker session "w1"/);
+	assert.equal(existsSync(staleManifest), false);
+
+	const corruptManifest = sessionManifestPath("pi-session-corrupt");
+	mkdirSync(join(corruptManifest, ".."), { recursive: true, mode: 0o700 });
+	writeFileSync(corruptManifest, "{not-valid-json", { mode: 0o600 });
+
+	const afterCorrupt = setup(t);
+	await afterCorrupt.handlers.session_start({ type: "session_start", reason: "reload" }, corruptCtx);
+	assert.equal(existsSync(corruptManifest), false);
+	const fresh = await run(afterCorrupt.tool, { task: "still works" }, undefined, undefined, corruptCtx);
+	assert.equal(fresh.isError, false, text(fresh));
+	assert.ok(fresh.details.sessions.w1);
+	await afterCorrupt.handlers.session_shutdown({ type: "session_shutdown", reason: "quit" }, corruptCtx);
+});
+
+test("reload cancels in-flight work without persisting it while keeping completed handles, and drops empty roots", async (t) => {
+	const pidFile = scratch("reload-inflight-pid");
+	const sessionCtx = { ...CTX, sessionManager: { getSessionId: () => "pi-session-inflight" } };
+	const first = setup(t, { env: { FAKE_PI_PIDFILE: pidFile } });
+	await first.handlers.session_start({ type: "session_start", reason: "startup" }, sessionCtx);
+	const completed = await run(first.tool, { task: "done before reload" }, undefined, undefined, sessionCtx);
+	assert.equal(completed.isError, false, text(completed));
+	const dir = completed.details.sessions.w1.sessionDir;
+
+	process.env.FAKE_PI_MODE = "hang";
+	const inFlight = run(first.tool, { task: "still running" }, undefined, undefined, sessionCtx);
+	await waitFor(() => existsSync(pidFile));
+	await first.handlers.session_shutdown({ type: "session_shutdown", reason: "reload" }, sessionCtx);
+	process.env.FAKE_PI_MODE = "";
+	const cancelled = await inFlight;
+	assert.equal(cancelled.isError, true);
+
+	const reloaded = setup(t);
+	await reloaded.handlers.session_start({ type: "session_start", reason: "reload" }, sessionCtx);
+	const resumed = await run(reloaded.tool, { task: "resume w1", resume: "w1" }, undefined, undefined, sessionCtx);
+	assert.equal(resumed.isError, false, text(resumed));
+	assert.equal(resumed.details.sessions.w1.sessionDir, dir);
+	const unminted = await run(
+		reloaded.tool,
+		{ task: "w2 never saved", resume: "w2" },
+		undefined,
+		undefined,
+		sessionCtx,
+	);
+	assert.equal(unminted.isError, true);
+	assert.match(text(unminted), /unknown worker session "w2"/);
+	await reloaded.handlers.session_shutdown({ type: "session_shutdown", reason: "quit" }, sessionCtx);
+	assert.equal(existsSync(dir), false);
+
+	const emptyCtx = { ...CTX, sessionManager: { getSessionId: () => "pi-session-empty-reload" } };
+	const emptyInst = setup(t, { env: { FAKE_PI_MODE: "silent" } });
+	await emptyInst.handlers.session_start({ type: "session_start", reason: "startup" }, emptyCtx);
+	const failedOnly = await run(emptyInst.tool, { task: "fails" }, undefined, undefined, emptyCtx);
+	assert.equal(failedOnly.isError, true);
+	await emptyInst.handlers.session_shutdown({ type: "session_shutdown", reason: "reload" }, emptyCtx);
+	assert.equal(existsSync(sessionManifestPath("pi-session-empty-reload")), false);
 });
 
 test("details carry a view for the TUI: progress per round, then the reported runs and the footer", async (t) => {

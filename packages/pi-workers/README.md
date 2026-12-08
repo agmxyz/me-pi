@@ -49,7 +49,7 @@ Roles, limits, environment variables and recovery are in the [delegation guide](
 ## Where it's weaker
 
 - **Delegated writing.** Workers don't edit the checkout, even with a custom profile. For a second feature at the same time, add a Git worktree and start a Pi session there; `delegate` does not create or clean up worktrees for you.
-- **Long-lived jobs.** Background jobs end on `/reload`, a session switch, or Pi exit. Resume handles live only for the current coordinator session; their temporary worker sessions are removed on shutdown.
+- **Long-lived jobs.** Background jobs end on `/reload`, a session switch, or Pi exit. Completed `wN` handles survive `/reload` within the same Pi session, and their temporary worker sessions and manifest are removed on session exit or switch.
 - **A live view or built-in chains.** You see progress and the final answer, not the worker's conversation; workflows beyond that depend on your own skills.
 
 Packages such as [`pi-subagents`](https://www.npmjs.com/package/pi-subagents) and [`pi-side-agents`](https://www.npmjs.com/package/pi-side-agents) aim at some of these; compare before choosing.
