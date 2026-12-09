@@ -13,7 +13,7 @@ import {
 } from "./approvals.ts";
 import { validateBriefText } from "./contract.ts";
 import { automaticCleanup, cleanupTask, gateTask, mergeTask } from "./delivery.ts";
-import { type Forge, ForgeUnavailable, readBranchRules, remoteForge } from "./forge.ts";
+import { type Forge, ForgeUnavailable, readBranchRules, remoteForge, shellWord } from "./forge.ts";
 import {
 	branchName,
 	changed,
@@ -41,7 +41,7 @@ import {
 	startRun,
 	wrap,
 } from "./process.ts";
-import { systemRunner } from "./runner.ts";
+import { CHIEF_CLI, systemRunner } from "./runner.ts";
 import { readCi, renderStatus, type StatusView, stateView } from "./status.ts";
 import {
 	acquire,
@@ -772,36 +772,46 @@ function attach(argv: string[], runner: Runner, cwd: string): string {
 
 type Command = (argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief) => string;
 
-const COMMAND_USAGE: Record<string, string> = {
-	claim: `cli.ts --session <id> claim [--pid <pid>] [--takeover <generation>]`,
-	add: `cli.ts ${CALLER} add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...`,
-	brief: `cli.ts ${CALLER} brief <task> --brief <file>`,
-	status: `cli.ts ${CALLER} status [--all | --short | <task>]`,
-	reconcile: `cli.ts ${CALLER} reconcile`,
-	launch: `cli.ts ${CALLER} launch <task> --model <provider/id>`,
-	cancel: `cli.ts ${CALLER} cancel <task>`,
-	round: `cli.ts ${CALLER} round <task> [--message <file>]`,
-	answer: `cli.ts ${CALLER} answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`,
-	escalate: `cli.ts ${CALLER} escalate <task>`,
-	accept: `cli.ts ${CALLER} accept <task>`,
-	gate: `cli.ts ${CALLER} gate <task> --review <line>`,
-	merge: `cli.ts ${CALLER} merge <task>`,
-	base: `cli.ts ${CALLER} base <name>`,
-	request: `cli.ts ${CALLER} request <task> --merge --reason <reason> | request <task>[,<task>...] --merge-when-green --words <the user's sentence> | request <task> --action <action> --target <target> --reason <reason> [--command <the exact command>]`,
-	hold: `cli.ts ${CALLER} hold <task> --reason <why>`,
-	resolve: `cli.ts ${CALLER} resolve <task> --id <id> --choice <approve|deny> [--words <note>]`,
-	approve: `cli.ts ${CALLER} approve <task> --action <action> --target <target> --words <the user's words>`,
-	withdraw: `cli.ts ${CALLER} withdraw <task> --action <action> --target <target>`,
-	drop: `cli.ts ${CALLER} drop <task>`,
-	lift: `cli.ts ${CALLER} lift <task>`,
-	cleanup: `cli.ts ${CALLER} cleanup <task>`,
-	release: `cli.ts ${CALLER} release`,
-	guard: `cli.ts ${CALLER} guard <${GUARD_STATES.join("|")}>`,
-	state: "cli.ts state",
-	ci: "cli.ts ci",
-	attach: "cli.ts attach <task>",
-	help: "cli.ts help [command]",
+const SYNTAX: Record<string, string> = {
+	claim: "claim [--pid <pid>] [--takeover <generation>]",
+	add: "add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...",
+	brief: "brief <task> --brief <file>",
+	status: "status [--all | --short | <task>]",
+	reconcile: "reconcile",
+	launch: "launch <task> --model <provider/id>",
+	cancel: "cancel <task>",
+	round: "round <task> [--message <file>]",
+	answer: `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`,
+	escalate: "escalate <task>",
+	accept: "accept <task>",
+	gate: "gate <task> --review <line>",
+	merge: "merge <task>",
+	base: "base <name>",
+	request:
+		"request <task> --merge --reason <reason> | request <task>[,<task>...] --merge-when-green --words <the user's sentence> | request <task> --action <action> --target <target> --reason <reason> [--command <the exact command>]",
+	hold: "hold <task> --reason <why>",
+	resolve: "resolve <task> --id <id> --choice <approve|deny> [--words <note>]",
+	approve: "approve <task> --action <action> --target <target> --words <the user's words>",
+	withdraw: "withdraw <task> --action <action> --target <target>",
+	drop: "drop <task>",
+	lift: "lift <task>",
+	cleanup: "cleanup <task>",
+	release: "release",
+	guard: `guard <${GUARD_STATES.join("|")}>`,
+	state: "state",
+	ci: "ci",
+	attach: "attach <task>",
+	help: "help [command]",
 };
+
+const CALLER_OF: Record<string, string> = { claim: "--session <id>", state: "", ci: "", attach: "", help: "" };
+
+const COMMAND_USAGE: Record<string, string> = Object.fromEntries(
+	Object.entries(SYNTAX).map(([command, syntax]) => [
+		command,
+		["cli.ts", CALLER_OF[command] ?? CALLER, syntax].filter(Boolean).join(" "),
+	]),
+);
 
 function help(command?: string): string {
 	if (command === undefined)
@@ -812,6 +822,63 @@ function help(command?: string): string {
 	const usage = COMMAND_USAGE[command];
 	if (!usage) throw new Refusal(`unknown command ${JSON.stringify(command)}; usage: cli.ts help [command]`);
 	return `usage: ${usage}`;
+}
+
+export const CHIEF_COMMANDS = {
+	core: ["status", "add", "launch", "round", "gate", "merge", "request", "accept", "answer", "escalate", "cancel"],
+	situational: ["base", "brief", "hold", "reconcile", "withdraw", "help"],
+} as const;
+
+const CHIEF_CALLABLE: readonly string[] = [...CHIEF_COMMANDS.core, ...CHIEF_COMMANDS.situational];
+
+const CHIEF_SYNTAX: Record<string, string> = {
+	...SYNTAX,
+	status: "status [--short | --full | --all | <task>]",
+	help: "help [command] | <command> --help",
+};
+
+const HELP_FLAGS = ["--help", "-h"];
+
+function notChiefs(command: string): string {
+	if (command === "state" || command === "ci")
+		return `${command} is the extension's own read; call ["status", "--short"] or ["status", "<task>"]`;
+	if (command === "drop" || command === "lift" || command === "cleanup" || command === "approve")
+		return `${command} is the user's: the user types \`/chief ${command} <task>\``;
+	if (command === "attach")
+		return `attach is the user's, typed at a terminal of their own: \`node ${shellWord(CHIEF_CLI)} attach <task>\``;
+	if (command === "claim" || command === "release" || command === "guard" || command === "resolve")
+		return `${command} is managed automatically by /chief or /guard`;
+	return `unknown chief command ${command}; call ["help"] for chief commands`;
+}
+
+function chiefHelp(command?: string): string {
+	if (command === undefined)
+		return [
+			"chief commands, given as the chief tool's args (the tool adds the session and generation):",
+			"core:",
+			...CHIEF_COMMANDS.core.map((name) => `  ${CHIEF_SYNTAX[name]}`),
+			"situational:",
+			...CHIEF_COMMANDS.situational.map((name) => `  ${CHIEF_SYNTAX[name]}`),
+		].join("\n");
+	if (!CHIEF_CALLABLE.includes(command)) throw new Refusal(notChiefs(command));
+	return `usage: ${CHIEF_SYNTAX[command]}`;
+}
+
+export function chiefFacade(argv: string[]): { code: number; out: string } | undefined {
+	const [command = "", ...rest] = argv;
+	try {
+		if (command === "help" || HELP_FLAGS.includes(command)) {
+			if (rest.length === 0) return { code: 0, out: chiefHelp() };
+			if (command !== "help" || rest.length > 1) throw new Refusal(`usage: ${CHIEF_SYNTAX.help}`);
+			return { code: 0, out: chiefHelp(HELP_FLAGS.includes(rest[0]) ? "help" : rest[0]) };
+		}
+		if (!CHIEF_CALLABLE.includes(command)) throw new Refusal(notChiefs(command));
+		if (rest.length === 1 && HELP_FLAGS.includes(rest[0])) return { code: 0, out: chiefHelp(command) };
+		return undefined;
+	} catch (error) {
+		if (error instanceof Refusal) return { code: 1, out: `refused: ${error.message}` };
+		throw error;
+	}
 }
 
 const COMMANDS: Record<string, Command> = {

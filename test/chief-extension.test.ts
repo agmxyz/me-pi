@@ -112,6 +112,7 @@ function session(
 	const statuses = new Map<string, string>();
 	const renderers: Record<string, (message: any, options: any, theme: any) => any> = {};
 	const dialogs: { kind: string; title: string; message?: string }[] = [];
+	const scripts: string[][] = [];
 	const self = {
 		idle: true,
 		fail: undefined as string | undefined,
@@ -173,6 +174,10 @@ function session(
 			calls.push("reconcile (child)");
 			self.beforeReconcile();
 			return failing(argv) ?? reconcile(argv, cwd);
+		},
+		runScript: (argv, cwd, signal, guardCheck) => {
+			scripts.push(argv);
+			return reconcileInChild(argv, cwd, 0, signal, guardCheck);
 		},
 	})(pi);
 	const ctx = {
@@ -262,6 +267,7 @@ function session(
 		sent,
 		notes,
 		calls,
+		scripts,
 		entries,
 		widget: (width = 200) =>
 			widget?.({ requestRender: () => redraws++ }, { fg: (_color: string, text: string) => text })
@@ -4061,9 +4067,112 @@ test("the chief tool runs a script command as the session that holds the lease, 
 	writeFileSync(join(r.notes, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
 	await a.chiefTool(["add", "t", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
 	assert.match((await a.chiefTool(["status", "--full"])).content[0].text, /^t: QUEUED/);
-	await assert.rejects(a.chiefTool(["attach", "t"]), /^Error: refused: attach takes no --session/);
-	await assert.rejects(a.chiefTool(["drop", "t"]), /^Error: refused: .*the user types `\/chief drop <task>`/);
+	await assert.rejects(a.chiefTool(["attach", "t"]), /^Error: refused: attach is the user's, typed at a terminal/);
+	await assert.rejects(
+		a.chiefTool(["drop", "t"]),
+		/^Error: refused: drop is the user's: the user types `\/chief drop <task>`$/,
+	);
 	assert.match((await a.chiefTool(["status", "--full"])).content[0].text, /^t: QUEUED/);
+	await a.shutdown();
+});
+
+const NOT_CHIEFS = [
+	"claim",
+	"release",
+	"guard",
+	"resolve",
+	"drop",
+	"lift",
+	"cleanup",
+	"approve",
+	"state",
+	"ci",
+	"attach",
+];
+const CHIEF_CALLABLE = [
+	"status",
+	"add",
+	"launch",
+	"round",
+	"gate",
+	"merge",
+	"request",
+	"accept",
+	"answer",
+	"escalate",
+	"cancel",
+	"base",
+	"brief",
+	"hold",
+	"reconcile",
+	"withdraw",
+	"help",
+];
+
+test("the chief tool's help lists only the chief's commands, in tool-arg syntax, without running the script", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const text = async (args: string[]) => (await a.chiefTool(args)).content[0].text as string;
+	for (const args of [["help"], ["--help"], ["-h"]]) {
+		const out = await text(args);
+		for (const command of CHIEF_CALLABLE) assert.match(out, new RegExp(`^ {2}${command}\\b`, "m"), command);
+		for (const command of NOT_CHIEFS) assert.doesNotMatch(out, new RegExp(`^ {2}${command}\\b`, "m"), command);
+		assert.doesNotMatch(out, /--session|--generation|cli\.ts/);
+		assert.match(out, /^ {2}status \[--short \| --full \| --all \| <task>\]$/m);
+		assert.match(out, /^ {2}gate <task> --review <line>$/m);
+	}
+	const add = await text(["add", "--help"]);
+	assert.match(add, /^usage: add <task> --landing <landing> --brief <file>/);
+	assert.equal(await text(["help", "add"]), add);
+	assert.equal(await text(["add", "-h"]), add);
+	for (const command of CHIEF_CALLABLE) {
+		const usage = await text(["help", command]);
+		assert.match(usage, new RegExp(`^usage: ${command}\\b`), command);
+		assert.doesNotMatch(usage, /--session|--generation|cli\.ts/, command);
+	}
+	assert.equal(await text(["help", "--help"]), await text(["help", "help"]));
+	await assert.rejects(a.chiefTool(["help", "claim"]), /^Error: refused: claim is managed automatically/);
+	await assert.rejects(a.chiefTool(["help", "add", "x"]), /^Error: refused: usage: help \[command\]/);
+	assert.deepEqual(a.scripts, []);
+	await a.shutdown();
+});
+
+test("the chief tool refuses a command that is not the chief's with a one-line redirect, without running the script", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	const cases: [string[], RegExp][] = [
+		[
+			["state"],
+			/^Error: refused: state is the extension's own read; call \["status", "--short"\] or \["status", "<task>"\]$/,
+		],
+		[["ci"], /^Error: refused: ci is the extension's own read; call \["status", "--short"\]/],
+		[["drop", "t"], /^Error: refused: drop is the user's: the user types `\/chief drop <task>`$/],
+		[["lift", "t"], /^Error: refused: lift is the user's: the user types `\/chief lift <task>`$/],
+		[["cleanup", "t"], /^Error: refused: cleanup is the user's: the user types `\/chief cleanup <task>`$/],
+		[["approve", "t"], /^Error: refused: approve is the user's: the user types `\/chief approve <task>`$/],
+		[
+			["attach", "t"],
+			/^Error: refused: attach is the user's, typed at a terminal of their own: `node .*chief-cli\.mjs attach <task>`$/,
+		],
+		[["claim"], /^Error: refused: claim is managed automatically by \/chief or \/guard$/],
+		[["release"], /^Error: refused: release is managed automatically by \/chief or \/guard$/],
+		[["guard", "on"], /^Error: refused: guard is managed automatically by \/chief or \/guard$/],
+		[["resolve", "t"], /^Error: refused: resolve is managed automatically by \/chief or \/guard$/],
+		[["report"], /^Error: refused: unknown chief command report; call \["help"\] for chief commands$/],
+		[["--session", "x", "status"], /^Error: refused: unknown chief command --session; call \["help"\]/],
+	];
+	for (const [args, expected] of cases) {
+		const call = a.chiefTool(args);
+		await assert.rejects(call, expected, args.join(" "));
+		await call.catch((error: Error) => assert.doesNotMatch(error.message, /\n/, args.join(" ")));
+	}
+	assert.deepEqual(a.scripts, []);
+	assert.deepEqual((await a.chiefTool(["status"])).content, [{ type: "text", text: "no tasks" }]);
+	assert.equal(a.scripts.length, 1);
 	await a.shutdown();
 });
 
