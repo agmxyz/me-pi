@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Chief passes `CHIEF_TASK` and `CHIEF_WORKTREE` alongside `CHIEF_MAIN_CHECKOUT` to `setupCommand`, and runs an optional `teardownCommand` from the main checkout on manual and automatic cleanup: after the dirty-tree check, before the attached-checkout ignored-file check, logging to the task's `teardown.log` and keeping the worktree when it fails. Automatic cleanup runs it at most once and then leaves removal to `/chief cleanup`.
 - Chief delivers, gates and merges merge requests on a gitlab.com `origin` through `glab`: a protected branch (explicit, wildcard or inherited) reads as PR-only, unreadable protection refuses rather than counting as unprotected, the head pipeline is the one required check when the project requires a passing pipeline, and merges are pinned to the gated head. GitLab has no branch update, so a project that requires fast-forward or semi-linear merges refuses `merge` on a behind MR until a round merges the base in. Self-hosted GitLab remotes have no adapter.
 
 ## [0.2.0] - 2026-12-07

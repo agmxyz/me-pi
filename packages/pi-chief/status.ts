@@ -190,6 +190,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 		...(settings.ciFixCap === CI_FIX_CAP ? [] : [`ciFixCap: ${settings.ciFixCap}`]),
 		...(settings.answerCap === ANSWER_CAP ? [] : [`answerCap: ${settings.answerCap}`]),
 		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
+		...(settings.teardownCommand === undefined ? [] : [`teardownCommand: ${settings.teardownCommand}`]),
 		...(settings.titlePattern === undefined ? [] : [`titlePattern: ${settings.titlePattern.source}`]),
 		...Object.entries(MERGE_DEFAULTS).flatMap(([key, value]) => {
 			const method = settings[key as keyof typeof MERGE_DEFAULTS];
