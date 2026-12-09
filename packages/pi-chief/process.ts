@@ -208,9 +208,15 @@ export function processes(runner: Runner): Map<number, { pgid: number; ppid: num
 
 type ProcessTable = NonNullable<ReturnType<typeof processes>>;
 
+const NO_SUCH_PID = /^(?:ps: )?(?:process id too large|no such process)\b/i;
+
 export function processStatus(runner: Runner, target: Identity): "live" | "gone" | "unclear" {
 	const out = runner.exec("ps", ["-o", "stat=", "-o", "lstart=", "-p", String(target.pid)], { env: PS_ENV });
-	if (out.code !== 0) return out.code === 1 && !out.stdout.trim() ? "gone" : "unclear";
+	if (out.code !== 0) {
+		const stderr = out.stderr.trim();
+		const missing = out.code === 1 && !out.stdout.trim() && (!stderr || NO_SUCH_PID.test(stderr));
+		return missing ? "gone" : "unclear";
+	}
 	const row = /^\s*(\S+)\s+(\S.*?)\s*$/.exec(out.stdout);
 	if (!row) return "unclear";
 	if (row[1].startsWith("Z")) return "gone";

@@ -1192,10 +1192,15 @@ test("a look and a chief tool return by the chief reuse its places and read only
 	await a.chiefTool(["status"]);
 	assert.deepEqual(spawned, [holder], "the tool's in-process read after the script is one single-pid read");
 	assert.equal(a.wakes().length, 0);
+	r.seed(...r.launch("t", r.worktree, "wt", LIVE));
+	spawned.length = 0;
+	await tick(t);
+	assert.deepEqual(a.calls.slice(-3), ["state", "reconcile (child)", "state"]);
+	assert.deepEqual(spawned, [holder, holder], "a look around a reconcile reads the holder twice and runs no git");
 	await a.shutdown();
 });
 
-test("state read with the chief's cached places is the cold read, from the main checkout and from a worktree", () => {
+test("state read with the chief's cached places is the cold read, from the main checkout, a worktree and a plain directory", () => {
 	const r = repository();
 	r.seed({ type: "lease-claimed", session: "b", generation: 1, holder: LIVE }, ...r.launch("t", r.worktree, "wt"));
 	const at = whereOf(systemRunner, r.repo);
@@ -1209,6 +1214,13 @@ test("state read with the chief's cached places is the cold read, from the main 
 		cold,
 	);
 	assert.equal(JSON.parse(main(["state"], systemRunner, r.repo, "chief", at).out).tasks[0].writing, false);
+
+	const plain = join(ROOT, `plain${repos++}`);
+	mkdirSync(plain);
+	assert.equal(main(["--session", "p", "claim", "--pid", String(process.pid)], systemRunner, plain).code, 0);
+	const plainAt = whereOf(systemRunner, plain);
+	assert.equal(plainAt.kind, "plain");
+	assert.deepEqual(main(["state"], systemRunner, plain, "chief", plainAt), main(["state"], systemRunner, plain));
 });
 
 test("a look reconciles in a process of its own, and only while a run is live", async (t) => {

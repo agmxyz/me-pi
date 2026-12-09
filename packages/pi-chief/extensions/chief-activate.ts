@@ -17,7 +17,7 @@ const guardLine = (now: GuardState | undefined) => {
 	return `Guard is ${now.enabled ? "on" : "off"} in this session: the runs you start now are ${now.enabled ? "guarded" : "unguarded"}, and a live run keeps the state it started with.`;
 };
 
-export function tell(session: ChiefSession, guard: Guard, chief: Held) {
+function tell(session: ChiefSession, guard: Guard, chief: Held) {
 	const { repo, worktrees, notes } = chief.places;
 	const model = chief.model();
 	const now = guard.now();

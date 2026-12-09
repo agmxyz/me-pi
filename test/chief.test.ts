@@ -4208,7 +4208,10 @@ test("processStatus reads one pid: live on a matching start, gone when missing, 
 	assert.equal(processStatus(answering(1, ""), target), "gone");
 	assert.equal(processStatus(answering(1, "", "ps: process id too large: 4194301\n"), target), "gone");
 	assert.equal(processStatus(answering(1, ""), { pid: 42, start: null }), "gone");
+	assert.equal(processStatus(answering(1, "", "spawnSync ps EAGAIN"), target), "unclear");
+	assert.equal(processStatus(answering(1, "", "ps: unknown option -- o"), target), "unclear");
 	assert.equal(processStatus(answering(127, "", "spawnSync ps ENOENT"), target), "unclear");
+	assert.equal(processStatus(answering(0, ""), target), "unclear");
 	assert.equal(processStatus(answering(2, ""), target), "unclear");
 	assert.equal(processStatus(answering(0, "garbage\n"), target), "unclear");
 
