@@ -932,14 +932,14 @@ export function main(
 	try {
 		const { session, generation, rest: said } = callerOf(argv);
 		const [command, ...rest] = said;
-		if (command === "help" && rest.length === 1 && ["--help", "-h"].includes(rest[0]))
+		if (command === "help" && rest.length === 1 && HELP_FLAGS.includes(rest[0]))
 			return { code: 0, out: help("help") };
 		if (command === "help" || command === "--help" || command === "-h") {
 			if ((command === "help" && rest.length > 1) || (command !== "help" && rest.length > 0))
 				throw new Refusal("usage: cli.ts help [command], cli.ts --help, or cli.ts -h");
 			return { code: 0, out: help(command === "help" ? rest[0] : undefined) };
 		}
-		if (command && Object.hasOwn(COMMAND_USAGE, command) && rest.length === 1 && ["--help", "-h"].includes(rest[0]))
+		if (command && Object.hasOwn(COMMAND_USAGE, command) && rest.length === 1 && HELP_FLAGS.includes(rest[0]))
 			return { code: 0, out: help(command) };
 		if (command === "claim") {
 			if (session === undefined || generation !== undefined)
