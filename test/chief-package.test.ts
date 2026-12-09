@@ -23,7 +23,7 @@ const repo = resolve(import.meta.dirname, "..");
 const root = join(repo, "packages/pi-chief");
 const harness = join(repo, "test/fixtures/pi-package-resource-harness.ts");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const requiredDocs = ["CHANGELOG.md", "LICENSE", "README.md", "SKILL.md"];
+const requiredDocs = ["CHANGELOG.md", "LICENSE", "README.md", "SKILL.md", "docs/edge-cases.md", "docs/spec-flow.md"];
 const requiredEntries = ["chief-cli.mjs", "cli.ts", "extensions/chief.ts"];
 const declaredPeers = Object.keys(manifest.peerDependencies ?? {});
 
