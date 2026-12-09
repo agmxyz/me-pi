@@ -8087,6 +8087,15 @@ for (const [name, config, specHead, method, source] of [
 	});
 }
 
+test("status shows a configured merge method equal to its default without the default note", { timeout: 5000 }, () => {
+	const r = readyToMerge();
+	writeFileSync(join(r.state, "config.json"), JSON.stringify({ taskMergeMethod: "squash" }));
+	const status = r.run("status").out;
+	assert.match(status, /^taskMergeMethod: squash$/m);
+	assert.match(status, /^specMergeMethod: merge \(built-in default; config.json does not set it\)$/m);
+	assert.match(status, /^ {2}merge method: squash \(taskMergeMethod\)$/m);
+});
+
 test("merge refuses a disallowed configured method and prints the allowed methods", { timeout: 5000 }, (t) => {
 	const r = readyToMerge();
 	writeFileSync(join(r.state, "config.json"), JSON.stringify({ taskMergeMethod: "rebase" }));

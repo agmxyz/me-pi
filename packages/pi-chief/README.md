@@ -94,7 +94,7 @@ Supported keys:
 - `setupCommand`: shell command run in each new worktree with `CHIEF_MAIN_CHECKOUT` set. Runs with Chief's environment outside `guard` and must be idempotent.
 - `titlePattern`: JavaScript regex (no delimiters or flags) for PR titles. Omit to skip.
 - `contractNotes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval.
-- `taskMergeMethod` (default `squash`) and `specMergeMethod` (default `merge`, for PRs whose head is another task's base): `merge`, `squash`, or `rebase`. `gate` and `status` name the method `merge` will use, and say when it is the built-in default because `config.json` does not set it.
+- `taskMergeMethod` (default `squash`) and `specMergeMethod` (default `merge`, for PRs whose head is another task's base): `merge`, `squash`, or `rebase`. `gate` names the method `merge` would use at gate time, `status` names the one it would use now, and both say when it is the built-in default because `config.json` does not set it.
 
 See [docs/setup.md](https://github.com/agmxyz/me-pi/blob/main/docs/setup.md#using-chief) for an example `me-pi` config.
 
