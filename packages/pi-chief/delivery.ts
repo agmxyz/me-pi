@@ -27,6 +27,7 @@ import {
 	greenInForce,
 	guard,
 	label,
+	mergeMethodOf,
 	noWorktree,
 	releasesBaseTurn,
 	replay,
@@ -173,13 +174,14 @@ export function gateTask(
 	const origin = originUrl(runner, repo);
 	const link = remote && readForge(() => forge.pullRequestUrl(repo, remote.number));
 	const defaultBranch = issues.length > 0 ? readForge(() => forge.defaultBranch(repo)) : undefined;
+	const settings = config(dir);
 	const facts: string[] = [];
 	let passed = true;
 	const fact = (ok: boolean, text: string) => {
 		facts.push(`${ok ? "PASS" : "FAIL"} ${text}`);
 		passed &&= ok;
 	};
-	const task = commitEvent(dir, runner, by, (tasks) => {
+	const tasks = commitEvent(dir, runner, by, (tasks) => {
 		const current = tasks.get(id)!;
 		guard(current, "gate");
 		if (current.run !== initial.run || current.worktree !== initial.worktree)
@@ -204,7 +206,7 @@ export function gateTask(
 			`PR head branch: ${JSON.stringify(pr?.headBranch ?? "unknown")}${pr?.isCrossRepository ? " (fork)" : ""}, expected ${JSON.stringify(head)}`,
 		);
 		fact(pr?.mergeable === "MERGEABLE", `PR mergeable: ${pr?.mergeable ?? "unknown"}`);
-		const { titlePattern } = config(dir);
+		const { titlePattern } = settings;
 		if (titlePattern)
 			fact(
 				!!pr && titlePattern.test(pr.title),
@@ -256,12 +258,14 @@ export function gateTask(
 					},
 				}
 			: undefined;
-	}).get(id)!;
+	});
+	const task = tasks.get(id)!;
 	if (!passed) {
 		const failed = task.state === "FAILED" ? `; task is now ${label(task)}` : "";
 		throw new Refusal(`gate for task ${id} did not pass${failed}\n${facts.join("\n")}`);
 	}
-	return [`task ${id}: GATED at ${task.gated!.head}`, ...facts].join("\n");
+	const { method, source } = mergeMethodOf(tasks, task, settings);
+	return [`task ${id}: GATED at ${task.gated!.head}; merge will use ${method} (${source})`, ...facts].join("\n");
 }
 
 function recordMerge(
@@ -476,9 +480,7 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 					throw new Refusal(
 						`PR #${gate.pr} retry requires a mergeable PR with passing CI on the gated commit; intent pending`,
 					);
-				const settings = config(dir);
-				const specHead = [...tasks.values()].some((task) => task.pr?.base === head);
-				const method = intent?.method ?? (specHead ? settings.specMergeMethod : settings.taskMergeMethod);
+				const { method } = mergeMethodOf(tasks, current, config(dir));
 				if (!methods.includes(method))
 					throw new Refusal(
 						`base ${base} does not allow ${method}; allowed merge methods: ${methods.join(", ") || "none"}`,
