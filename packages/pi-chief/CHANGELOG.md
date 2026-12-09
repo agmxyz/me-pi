@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The `chief` tool reads bare `status` as `status --short` and takes `status --full` for the full multi-task view, so the chief's routine status reads stay small; `status --short` no longer lists finished tasks merged without a box. Typed `/chief status` and the script's own `status` are unchanged.
 - Chief delivers, gates and merges merge requests on a gitlab.com `origin` through `glab`: a protected branch (explicit, wildcard or inherited) reads as PR-only, unreadable protection refuses rather than counting as unprotected, the head pipeline is the one required check when the project requires a passing pipeline, and merges are pinned to the gated head. GitLab has no branch update, so a project that requires fast-forward or semi-linear merges refuses `merge` on a behind MR until a round merges the base in. Self-hosted GitLab remotes have no adapter.
 
 ## [0.2.0] - 2026-12-07

@@ -503,7 +503,10 @@ test("when a run ends the chief receives one short status wake", async (t) => {
 	assert.deepEqual([customType, display], ["chief", true]);
 	assert.equal(content, "chief: status changed — call the `chief` tool with `status --short`.");
 	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
-	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: FAILED\(launch\) \(landing none, run 1\)/);
+	assert.match(
+		(await a.chiefTool(["status", "--full"])).content[0].text,
+		/^t: FAILED\(launch\) \(landing none, run 1\)/,
+	);
 
 	await tick(t, 5);
 	assert.equal(a.wakes().length, 1);
@@ -4057,10 +4060,33 @@ test("the chief tool runs a script command as the session that holds the lease, 
 	mkdirSync(r.notes, { recursive: true });
 	writeFileSync(join(r.notes, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
 	await a.chiefTool(["add", "t", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
-	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: QUEUED/);
+	assert.match((await a.chiefTool(["status", "--full"])).content[0].text, /^t: QUEUED/);
 	await assert.rejects(a.chiefTool(["attach", "t"]), /^Error: refused: attach takes no --session/);
 	await assert.rejects(a.chiefTool(["drop", "t"]), /^Error: refused: .*the user types `\/chief drop <task>`/);
-	assert.match((await a.chiefTool(["status"])).content[0].text, /^t: QUEUED/);
+	assert.match((await a.chiefTool(["status", "--full"])).content[0].text, /^t: QUEUED/);
+	await a.shutdown();
+});
+
+test("the chief tool reads bare status as status --short, and status --full as the full status", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	mkdirSync(r.notes, { recursive: true });
+	writeFileSync(join(r.notes, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
+	await a.chiefTool(["add", "t", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
+	await a.chiefTool(["add", "u", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
+	const text = async (args: string[]) => (await a.chiefTool(args)).content[0].text;
+	const short = await text(["status", "--short"]);
+	assert.match(short, /^needs the chief:\n {2}t: QUEUED \| next: launch t/);
+	assert.equal(await text(["status"]), short);
+	const full = await text(["status", "--full"]);
+	assert.match(full, /^t: QUEUED \(landing none\)$/m);
+	assert.match(full, /^u: QUEUED \(landing none\)$/m);
+	const one = await text(["status", "t"]);
+	assert.match(one, /^t: QUEUED \(landing none\)/);
+	assert.doesNotMatch(one, /^u: /m);
+	assert.match(await text(["status", "--all"]), /^u: QUEUED/m);
 	await a.shutdown();
 });
 
