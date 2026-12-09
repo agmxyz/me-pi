@@ -21,7 +21,16 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { classify } from "../extensions/guard.ts";
-import { CHIEF_CLI, main, type Result, type Runner, systemRunner, wrap } from "../packages/pi-chief/cli.ts";
+import {
+	CHIEF_CLI,
+	CHIEF_COMMANDS,
+	chiefFacade,
+	main,
+	type Result,
+	type Runner,
+	systemRunner,
+	wrap,
+} from "../packages/pi-chief/cli.ts";
 import { ForgeUnavailable, githubForge, type PullRequest } from "../packages/pi-chief/forge.ts";
 import { look, places } from "../packages/pi-chief/git.ts";
 import { quotaResetAt } from "../packages/pi-chief/process.ts";
@@ -11380,6 +11389,18 @@ test("help works globally and per command without a lease, while bare invocation
 	assert.match(f.raw().out, /^usage:.*attach <task>$/);
 	assert.equal(f.raw("help", "nonsense").code, 1);
 	assert.equal(existsSync(f.state), false, "help reads no repository state");
+});
+
+test("chiefFacade passes the chief's own commands through to the script, each of which the script knows", () => {
+	const f = fixture();
+	const chiefs = [...CHIEF_COMMANDS.core, ...CHIEF_COMMANDS.situational];
+	assert.equal(new Set(chiefs).size, 17);
+	for (const command of chiefs.filter((name) => name !== "help")) {
+		assert.equal(chiefFacade([command, "t"]), undefined, command);
+		assert.equal(f.raw("help", command).code, 0, command);
+	}
+	assert.equal(chiefFacade(["status", "--short"]), undefined);
+	assert.equal(chiefFacade(["help"])?.code, 0);
 });
 
 test("quotaResetAt parses provider reset durations and Retry-After, with a fifteen-minute quota fallback", () => {
