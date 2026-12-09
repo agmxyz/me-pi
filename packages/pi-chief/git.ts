@@ -219,7 +219,10 @@ export function fetchCut(runner: Runner, repo: string, pr: PrFields): string {
 }
 
 function setupFailure(message: string, output: string | undefined, fallback = ""): Error {
-	if (output === undefined) return new Error(message);
+	return new Error(output === undefined ? message : withOutput(message, output, fallback));
+}
+
+function withOutput(message: string, output: string, fallback: string): string {
 	const fd = openSync(output, "r");
 	let tail: string;
 	try {
@@ -230,7 +233,7 @@ function setupFailure(message: string, output: string | undefined, fallback = ""
 	} finally {
 		closeSync(fd);
 	}
-	return new Error(`${message}; output ${output}: ${tail || fallback.trim().slice(-2000)}`);
+	return `${message}; output ${output}: ${tail || fallback.trim().slice(-2000)}`;
 }
 
 function makeWorktree(runner: Runner, repo: string, task: Task, setupPending: boolean): void {
@@ -249,6 +252,14 @@ function makeWorktree(runner: Runner, repo: string, task: Task, setupPending: bo
 	const out = runner.exec("git", ["worktree", "add", ...args], { cwd: repo });
 	if (out.code !== 0) throw new Error(`git made no worktree ${checkout} on branch ${branch}: ${out.stderr.trim()}`);
 }
+
+const COMMAND_TIMEOUT_MS = 900_000;
+
+const taskEnv = (repo: string, task: Task) => ({
+	CHIEF_MAIN_CHECKOUT: repo,
+	CHIEF_TASK: task.id,
+	CHIEF_WORKTREE: task.checkout!,
+});
 
 export function worktreePrepared(dir: string, id: string): boolean {
 	const marker = join(dir, "tasks", id, "setup-pending");
@@ -273,8 +284,8 @@ export function prepareWorktree(dir: string, runner: Runner, repo: string, by: C
 		writePrivate(output, "");
 		const result = runner.exec("sh", ["-c", setup], {
 			cwd: task.checkout,
-			env: { CHIEF_MAIN_CHECKOUT: repo },
-			timeout: 900_000,
+			env: taskEnv(repo, task),
+			timeout: COMMAND_TIMEOUT_MS,
 			output,
 		});
 		if (result.code !== 0) throw setupFailure(`setup command failed (exit ${result.code})`, output, result.stderr);
@@ -307,7 +318,7 @@ const IGNORED = [
 
 export const NOTHING_REMOVED = "nothing was removed";
 
-export function removableCheckout(runner: Runner, checkout: string, branch: string, attachedCheckouts: Set<string>) {
+export function removableCheckout(runner: Runner, checkout: string, branch: string, attached: boolean) {
 	const kept = NOTHING_REMOVED;
 	const now = look(runner, checkout);
 	if (typeof now === "string") throw new Refusal(`worktree ${checkout} cannot be read: ${now}; ${kept}`);
@@ -316,7 +327,7 @@ export function removableCheckout(runner: Runner, checkout: string, branch: stri
 			`worktree ${checkout} is on branch ${now.at.branch}, not on ${branch}, the task's branch: commits made there may be on no branch that is kept; ${kept}`,
 		);
 	const lost = [...now.changes];
-	if (attachedCheckouts.has(checkout)) {
+	if (attached) {
 		const ignored = runner.exec("git", IGNORED, { cwd: checkout });
 		if (ignored.code !== 0)
 			throw new Refusal(
@@ -335,6 +346,25 @@ export function removableCheckout(runner: Runner, checkout: string, branch: stri
 			].join("\n"),
 		);
 	return now;
+}
+
+export function runTeardown(dir: string, runner: Runner, repo: string, task: Task, teardown: string): void {
+	const output = join(dir, "tasks", task.id, "teardown.log");
+	writePrivate(output, "");
+	const result = runner.exec("sh", ["-c", teardown], {
+		cwd: repo,
+		env: taskEnv(repo, task),
+		timeout: COMMAND_TIMEOUT_MS,
+		output,
+	});
+	if (result.code !== 0)
+		throw new Refusal(
+			withOutput(
+				`teardown command failed (exit ${result.code}), so worktree ${task.checkout} is kept; ${NOTHING_REMOVED}`,
+				output,
+				result.stderr,
+			),
+		);
 }
 
 export function removeWorktree(runner: Runner, repo: string, checkout: string, before?: Checkout): void {
