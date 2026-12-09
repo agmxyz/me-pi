@@ -21,7 +21,16 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { classify } from "../extensions/guard.ts";
-import { CHIEF_CLI, main, type Result, type Runner, systemRunner, wrap } from "../packages/pi-chief/cli.ts";
+import {
+	CHIEF_CLI,
+	CHIEF_COMMANDS,
+	chiefFacade,
+	main,
+	type Result,
+	type Runner,
+	systemRunner,
+	wrap,
+} from "../packages/pi-chief/cli.ts";
 import { ForgeUnavailable, githubForge, type PullRequest } from "../packages/pi-chief/forge.ts";
 import { look, places } from "../packages/pi-chief/git.ts";
 import { quotaResetAt } from "../packages/pi-chief/process.ts";
@@ -11382,6 +11391,18 @@ test("help works globally and per command without a lease, while bare invocation
 	assert.equal(existsSync(f.state), false, "help reads no repository state");
 });
 
+test("chiefFacade passes the chief's own commands through to the script, each of which the script knows", () => {
+	const f = fixture();
+	const chiefs = [...CHIEF_COMMANDS.core, ...CHIEF_COMMANDS.situational];
+	assert.equal(new Set(chiefs).size, 17);
+	for (const command of chiefs.filter((name) => name !== "help")) {
+		assert.equal(chiefFacade([command, "t"]), undefined, command);
+		assert.equal(f.raw("help", command).code, 0, command);
+	}
+	assert.equal(chiefFacade(["status", "--short"]), undefined);
+	assert.equal(chiefFacade(["help"])?.code, 0);
+});
+
 test("quotaResetAt parses provider reset durations and Retry-After, with a fifteen-minute quota fallback", () => {
 	const now = new Date("2026-11-27T10:00:00.000Z");
 	const cases: [detail: string, expected: string | undefined][] = [
@@ -11479,10 +11500,11 @@ test("the Chief CLI suppresses Node's type-stripping and SQLite experimental war
 	assert.equal(state.stderr, "");
 });
 
-test("the chief skill documents parallel read-only none runs, brief replacement, and help", () => {
+test("the chief skill and its edge cases document parallel read-only none runs, brief replacement, and help", () => {
 	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
-	assert.match(skill, /Read-only `none` tasks may run there in parallel/);
-	assert.doesNotMatch(skill, /a `none` or `in-place` task runs there alone/);
+	const edges = readFileSync(join(import.meta.dirname, "../packages/pi-chief/docs/edge-cases.md"), "utf8");
+	assert.match(edges, /read-only `none` tasks may run there in parallel/);
+	assert.doesNotMatch(`${skill}${edges}`, /a `none` or `in-place` task runs there alone/);
 	assert.match(skill, /`brief <task> --brief <file>`/);
-	assert.match(skill, /`help`, `help <command>`, or `<command> --help`/);
+	assert.match(skill, /`help <command>`/);
 });

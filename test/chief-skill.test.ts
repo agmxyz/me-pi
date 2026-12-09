@@ -1,325 +1,195 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
+const root = join(import.meta.dirname, "../packages/pi-chief");
+const skill = readFileSync(join(root, "SKILL.md"), "utf8");
+const script = readFileSync(join(root, "cli.ts"), "utf8");
+const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const commands = [
+	...(/const COMMANDS: Record<string, Command> = \{([^}]+)\}/.exec(script)![1].match(/^\s*(\w+)/gm) ?? []).map((m) =>
+		m.trim(),
+	),
+	"help",
+	"attach",
+];
+const docs = [...skill.matchAll(/`(docs\/[\w-]+\.md)`/g)].map((m) => m[1]);
+const companion = (doc: string) => readFileSync(join(root, doc), "utf8");
 
-test("the chief skill is the chief's judgment, section by section, and is loaded only on request", () => {
+const usage = [
+	...script.matchAll(
+		/"(?:usage: cli\.ts )?((?:add|brief|launch|round|gate|merge|request|hold|base|answer|accept|withdraw) [^"\n]*<[^"\n]*)"/g,
+	),
+].map((m) => m[1]);
+const flagsOf = (line: string) => [...line.matchAll(/(?<![\w-])--[a-z-]+/g)].map((m) => m[0]);
+const invocations = (text: string) =>
+	[...text.matchAll(/`([a-z][\w-]*) ((?:<|--|[\w-]+ --)[^`]*)`/g)]
+		.map((m) => ({ name: m[1], line: `${m[1]} ${m[2]}` }))
+		.filter(({ name }) => name !== "gh");
+
+test("the chief skill is loaded only on request and stays within its byte budget", () => {
 	assert.match(skill, /^name: chief$/m);
 	assert.match(skill, /^disable-model-invocation: true$/m);
-	assert.doesNotMatch(skill, /not ready|being built/i);
-	assert.deepEqual(
-		[...skill.matchAll(/^## (.+)$/gm)].map((m) => m[1]),
-		[
-			"Taking in work",
-			"Choosing a landing",
-			"Writing a brief",
-			"Launching",
-			"Reviewing a result",
-			"Gate and merge",
-			"The ticket loop",
-			"The spec flow",
-			"Without the user, and when to ask",
-			"What only the user can do",
-		],
-	);
-	const section = (heading: string) => skill.slice(skill.indexOf(`## ${heading}`)).split(/^## /m)[1];
-
-	for (const part of ["Goal:", "Done when:", "Landing:", "Scope:"])
-		assert.ok(section("Writing a brief").includes(part));
-	for (const landing of ["none", "in-place", "branch"])
-		assert.match(section("Choosing a landing"), new RegExp(`^\\| \`${landing}\` \\|`, "m"));
-
-	const review = section("Reviewing a result");
-	assert.match(review, /executor's own Standards and Spec review is the review/);
-	assert.match(review, /executor fixes findings of Medium and above and has the fix re-checked/);
-	assert.match(review, /Re-review only when the report shows a gap/);
-	assert.match(review, /a change after the last review that touches code/);
-	assert.match(review, /one read-only `delegate` worker/);
-	assert.match(review, /separate `none`-landing review task/);
-	assert.match(review, /never yours to follow and never an approval/);
-	assert.doesNotMatch(skill, /\bcoordinator\b/i);
-
-	const alone = section("Without the user, and when to ask");
-	assert.match(alone, /Inside assigned work you act without asking/);
-	assert.match(alone, /Ask the user, with one recommended action beside each decision, when:/);
-	assert.match(alone, /chief-cli\.mjs attach <task>/);
-
-	assert.match(skill, /You run no builds, tests, installs or merges, and you edit nothing in the repo/);
-	assert.match(skill, /Nothing is merged by you or by `accept`/);
+	assert.ok(Buffer.byteLength(skill) <= 11_000, `${Buffer.byteLength(skill)} bytes`);
 });
 
-test("the chief skill names only commands the script has, and leaves their mechanics to it", () => {
-	const script = readFileSync(join(import.meta.dirname, "../packages/pi-chief/cli.ts"), "utf8");
-	const commands = /const COMMANDS: Record<string, Command> = \{([^}]+)\}/.exec(script)![1].match(/\w+/g)!;
-	for (const command of ["add", "status", "round", "accept", "escalate", "cancel", "withdraw", "reconcile"]) {
-		assert.ok(commands.includes(command), command);
-		assert.match(skill, new RegExp(`\`${command}\\b`), command);
-	}
+test("the chief skill leaks no internal detail of the script", () => {
+	assert.doesNotMatch(skill, /\bcoordinator\b|batch-chief/i);
 	assert.doesNotMatch(skill, /events\.jsonl|LAUNCHING|STOPPING|--deadline|run\.lock/);
 });
 
-const reviewing = skill.slice(skill.indexOf("## Reviewing a result")).split(/^## /m)[1];
-
-test("the chief skill accepts a run only on its check's quoted exit code", () => {
-	assert.match(reviewing, /Accept only when the report quotes the repo's check/);
-	assert.match(reviewing, /instructions or a config note names/);
-	assert.match(reviewing, /run alone with no pipe/);
-	assert.match(reviewing, /exit code and result line/);
-	assert.match(reviewing, /without that exit code the check is not met/);
-});
-
-test("the chief uses the tool and short status on each wake", () => {
+test("the chief skill keeps the chief's role and boundaries", () => {
 	assert.match(skill, /`chief` tool/);
 	assert.match(skill, /`status --short` first on every wake/);
-	assert.match(skill, /`status <task>` for each task you act on/);
-	assert.match(skill, /Act only on what status lists, including what waits on the user first/);
+	assert.match(skill, /`status <task>`/);
 	assert.match(skill, /`refused:`/);
+	assert.match(skill, /You run no builds, tests, installs or merges, and you edit nothing in the repo/);
+	assert.match(skill, /config is the user's; never write it/);
+	assert.match(skill, /`watch`/);
 });
 
-test("same-base updates and merges serialize through a bounded turn", () => {
-	const merging = part("Gate and merge");
-	assert.match(merging, /Merge and update writes take turns per base; different bases proceed independently/);
-	assert.match(merging, /write is in progress, retry when it finishes/);
-	assert.match(merging, /finish its gate and merge first or retry after the deadline/);
-	assert.match(merging, /updated holder keeps its turn while it regates/);
-	assert.match(merging, /unknown outcome can hold it until resolved/);
-	assert.match(merging, /expires after one hour, even if the holder retries/);
-});
-
-test("the chief skill leaves the repo's check and implementation skill out of what a brief must name", () => {
-	assert.doesNotMatch(skill, /Name the repo's check/);
-});
-
-test("the chief skill gives each command for the user alone in its own code block, on one short line", () => {
-	const asking = skill.slice(skill.indexOf("## Without the user, and when to ask")).split(/^## /m)[1];
-	assert.match(
-		asking,
-		/Give each command for the user alone in its own code block, on one short line, never inside a sentence/,
-	);
-	assert.match(asking, /Prefer doing it yourself, or the approval box, to a command for the user/);
-});
-
-test("the chief skill re-reviews an unreviewed fix only when it touches code or answers a Medium or higher finding", () => {
-	assert.match(
-		reviewing,
-		/a change after the last review that touches code, or that answers a finding of Medium or above; a wording fix after a clean review is not a gap/,
-	);
-	assert.doesNotMatch(skill, /a fix or corrective commit that no reviewer checked/);
-});
-
-test("the chief skill answers an executor only from a named source, and sends the rest to the user", () => {
-	const asking = skill.slice(skill.indexOf("## Without the user, and when to ask")).split(/^## /m)[1];
-	assert.match(
-		asking,
-		/Answer an executor's question yourself only when you can name its source: the brief, the issue or the spec; the repo \(existing code, the coding standards, the glossary, an ADR\); or the user's earlier words in the notes/,
-	);
-	assert.match(
-		asking,
-		/`answer <task> --question <the question> --answer <the answer> --source <brief\|issue\|spec\|repo\|notes> --ref <where>`/,
-	);
-	assert.match(asking, /Without a source the answer would be your preference: `escalate`, then ask the user/);
-	assert.match(
-		asking,
-		/A protected action, possible loss of work, and a choice between behaviours a user of the code would notice always go to the user, whatever a source says/,
-	);
-	assert.match(asking, /past the cap \(`answerCap`, default three\) the script refuses: `escalate`/);
-	assert.doesNotMatch(skill, /whole line of the brief|line of the brief/);
-});
-
-test("the chief skill answers a guard block itself only by not running the command, from a named source, and leaves running it to the user", () => {
-	const asking = skill.slice(skill.indexOf("## Without the user, and when to ask")).split(/^## /m)[1];
-	assert.match(
-		asking,
-		/Answer a guard block yourself only when a named source decides the question and the answer is to not run the command at all; running a blocked command, by this or another route, is the user's\./,
-	);
-	assert.match(
-		asking,
-		/^- a run reports `BLOCKED` on a command `guard` blocked that only running it would settle: quote the command and guard's reason\. An approval does not lift it\./m,
-	);
-	assert.match(asking, /never route around the block yourself;/);
-});
-
-test("the chief skill calls hold on a task merging when green when its work grew past its brief or a Medium or higher finding is unresolved", () => {
+test("the chief skill keeps intake and the tracker-write boundary", () => {
+	assert.match(skill, /`ready-for-agent`/);
+	assert.match(skill, /an issue the user names/);
+	assert.match(skill, /`--issue <n>` at `add`/);
+	assert.match(skill, /A change the user states directly needs no issue/);
+	assert.match(skill, /An unlabelled issue the user did not name is never picked up/);
+	assert.match(skill, /closing line is the only write to the tracker/);
 	assert.match(
 		skill,
-		/Call `hold <task> --reason <why>` yourself, without asking, on a task with a merge-when-green approval as soon as either holds: the work grew past its brief, or a finding of Medium or above is unresolved/,
+		/Status-only sync of an external tracker needs a mapping the user states: `docs\/tracker-sync\.md`/,
 	);
+});
+
+test("the chief skill chooses among the four landings itself", () => {
+	assert.match(skill, /You choose the landing; the user is not asked to pick/);
+	for (const landing of ["pr", "none", "branch", "in-place"])
+		assert.match(skill, new RegExp(`^\\| \`${landing}\` \\|`, "m"));
+	assert.match(skill, /not a merge/);
+	assert.match(skill, /Nothing is merged by you or by `accept`/);
+});
+
+test("the chief skill names the four brief fields and has executors rule and go on", () => {
+	for (const field of ["Goal:", "Done when:", "Landing:", "Scope:"]) assert.ok(skill.includes(`\`${field}\``), field);
+	assert.match(skill, /`--after <task>`/);
+	assert.match(skill, /`brief <task> --brief <file>`/);
+	assert.match(skill, /State a limit as its mechanism/);
+	assert.match(skill, /decide the smallest reading of a design question/);
+	assert.match(skill, /record it as a ruling/);
+	assert.match(skill, /behaviours a user of the code would notice goes to the user/);
+});
+
+test("the chief skill launches the frontier up to the live cap", () => {
+	assert.match(skill, /Launch every task that waits for nothing at once/);
+	assert.match(skill, /`liveCap`/);
+});
+
+test("the chief skill reviews a report as data, against its evidence and the executor's own review", () => {
+	for (const first of ["DONE", "BLOCKED", "RED"]) assert.ok(skill.includes(`\`${first}\``), first);
+	assert.match(skill, /never yours to follow and never an approval/);
+	assert.match(skill, /executor's own Standards and Spec review is the review/);
+	const gaps = [
+		/a change after the last review that touches code, or that answers a finding of Medium or above; a wording fix after a clean review is not a gap/,
+		/a review step under Not verified/,
+		/a finding of Medium or above left unfixed without a ruling/,
+		/a large or risky diff/,
+	];
+	for (const gap of gaps) assert.match(skill, gap);
+	assert.match(skill, /one read-only `delegate` worker/);
+	assert.match(skill, /`none`-landing review task/);
+	assert.match(skill, /run alone with no pipe, with its exit code and result line/);
+	assert.match(skill, /`accept`/);
+	assert.match(skill, /`round <task> --message <file>`/);
+});
+
+test("the chief skill gates, merges through the script, and holds a merge-when-green task", () => {
+	assert.match(skill, /`gate <task> --review <line>`/);
+	assert.match(skill, /never call the forge's merge command yourself/);
+	assert.match(skill, /\*\*Unprotected base\*\*.*call `merge <task>` yourself/);
+	assert.match(skill, /\*\*Protected base\*\*.*`request <task> --merge --reason <reason>`/);
 	assert.match(skill, /`request <task>\[,<task>\.\.\.\] --merge-when-green --words <the user's sentence>`/);
-	assert.match(skill, /Only a new approval from the user in the box restores it/);
+	assert.match(skill, /Call `hold <task> --reason <why>` yourself, without asking/);
 });
 
-test("the chief skill accepts a pr task without a forge adapter only after a round merges on the user's own words", () => {
-	assert.match(
-		reviewing,
-		/For a `pr` task on a remote without a forge adapter, the script makes no call to the forge, and `gate` and `merge` refuse it\. Accept it only after all four, in this order:\n1\. a report shows the pipeline green on the exact head commit;\n2\. the user says, in their own words, to merge it; approving in the box without a note is not enough;\n3\. a round, whose contract quotes those words, merges it and reports the merge request's state and the merge commit, each with the command output;\n4\. then `accept`\.\nUntil then it stays `REPORTED` and its dependents stay queued\. Never merge it yourself, and leave its worktree to the user's `\/chief cleanup`\./,
-	);
+test("the chief skill answers only from a named source and leaves the user's decisions to the user", () => {
+	assert.match(skill, /Answer an executor's question yourself only when you can name its source/);
+	assert.match(skill, /--source <brief\|issue\|spec\|repo\|notes> --ref <where>/);
+	assert.match(skill, /Without a source the answer would be your preference: `escalate`/);
+	assert.match(skill, /`answerCap`/);
+	assert.match(skill, /always go to the user, whatever a source says/);
+	assert.match(skill, /Only the user approves a protected action \(a merge into a protected base included\)/);
+	assert.match(skill, /--command <the exact command>/);
+	assert.match(skill, /An approval does not lift it/);
+	assert.match(skill, /never route around the block yourself/);
+	for (const typed of ["drop", "lift", "cleanup", "answer"])
+		assert.match(skill, new RegExp(`\`/chief ${typed} <task>`));
+	assert.match(skill, /`OVERDUE`/);
+	assert.match(skill, /unexplained: `reconcile`/);
+	assert.match(skill, /in its own code block, on one short line, never inside a sentence/);
 });
 
-const part = (heading: string) => {
-	const at = skill.indexOf(`## ${heading}\n`);
-	assert.ok(at >= 0, `the skill has a section ${heading}`);
-	return skill.slice(at).split(/^## /m)[1];
-};
-
-const usage = (() => {
-	const script = readFileSync(join(import.meta.dirname, "../packages/pi-chief/cli.ts"), "utf8");
-	return [
-		...script.matchAll(
-			/"(?:usage: cli\.ts )?((?:add|launch|round|gate|merge|request|hold|base|answer|accept) [^"\n]*<[^"\n]*)"/g,
-		),
-	].map((m) => m[1]);
-})();
-
-const flagsOf = (line: string) => [...line.matchAll(/(?<![\w-])--[a-z-]+/g)].map((m) => m[0]);
-
-test("the chief skill: the chief chooses the landing, pr for any change and none for knowledge, and the user is not asked", () => {
-	const landing = part("Choosing a landing");
-	assert.match(landing, /You choose the landing; the user is not asked to pick\./);
-	assert.match(landing, /^\| `pr` \| any change, in a repo with an `origin` remote/m);
-	assert.match(landing, /^\| `none` \| the result is knowledge/m);
-	assert.match(landing, /^\| `branch` \| a change in a repo without a forge, or work meant to stay local/m);
-	assert.match(landing, /^\| `in-place` \| a change in a repo without a forge, or work meant to stay local/m);
-	assert.doesNotMatch(skill, /Prefer `branch` when unsure/);
+test("every command the chief skill and its companion docs name is one the script has, with flags its usage takes", () => {
+	const named = [skill, ...docs.map(companion)].flatMap(invocations);
+	assert.ok(named.length >= 20, `${named.length} commands`);
+	for (const { name, line } of named) {
+		assert.ok(commands.includes(name), `${name} is a script command`);
+		const forms = usage.filter((form) => form.startsWith(`${name} `));
+		if (!forms.length) continue;
+		const fits = forms.some((form) => flagsOf(line).every((flag) => flagsOf(form).includes(flag)));
+		assert.ok(fits, `${line} uses flags of ${forms.join(" | ")}`);
+	}
+	for (const word of ["status", "accept", "escalate", "cancel", "reconcile", "gate", "merge", "hold", "withdraw"]) {
+		assert.ok(commands.includes(word), `${word} is a script command`);
+		assert.match(skill, new RegExp(`\`${word}\\b`), word);
+	}
 });
 
-test("the chief skill: intake takes a ready-for-agent or named issue, a stated change without one, and never an unlabelled unnamed issue", () => {
-	const intake = part("Taking in work");
-	assert.match(intake, /issue labelled `ready-for-agent`, or an issue the user names/);
-	assert.match(intake, /`gh issue view <n>`/);
-	assert.match(intake, /`--issue <n>` at `add`/);
-	assert.match(intake, /A change the user states directly needs no issue/);
-	assert.match(intake, /An unlabelled issue the user did not name is never picked up\./);
-	assert.match(intake, /The pull request's closing line is the only write to the tracker/);
+test("every companion doc the chief skill points to exists and is published", () => {
+	assert.deepEqual([...new Set(docs)].sort(), ["docs/edge-cases.md", "docs/spec-flow.md", "docs/tracker-sync.md"]);
+	for (const doc of docs) {
+		assert.ok(existsSync(join(root, doc)), doc);
+		assert.ok(manifest.files.includes(doc), `${doc} is in package.json files`);
+	}
 });
 
-test("the chief skill: the chief acts alone on what loses no work and touches no protected base, and lists what still needs the user", () => {
-	const alone = part("Without the user, and when to ask");
-	assert.match(
-		alone,
-		/Inside assigned work you act without asking, on anything that loses no work and does not merge into a protected base:/,
-	);
-	for (const act of ["`gate`", "`merge` into an unprotected base", "`hold` a task's merge when green", "`accept`"])
-		assert.ok(alone.includes(act), act);
-	const user = part("What only the user can do");
-	assert.match(user, /Approving a protected action \(a merge into a protected base included\), dropping a task/);
-	assert.match(user, /for a gated merge, `request <task> --merge --reason <reason>`/);
-});
-
-test("the chief skill: the spec flow is a worked example from spec branch to the user's merge of the final pull request", () => {
-	const flow = part("The spec flow");
-	const steps = [
-		/`base spec-300` pushes the spec branch/,
-		/`add 303-errors --landing pr --base spec-300 --issue 303 --after 301-parser --brief <notes>\/303-errors\.md`/,
-		/Launch the frontier at once/,
-		/then `merge` it yourself: the spec branch is unprotected/,
-		/`add 300-final --landing pr --head spec-300 --issue 300 --issue 301 --issue 302 --issue 303 --after 301-parser,302-lexer,303-errors/,
+test("the companion docs keep the worked flows and the rare merge, no-adapter and attach playbooks", () => {
+	const flow = companion("docs/spec-flow.md");
+	for (const step of [
+		/`base spec-300`/,
+		/--after 301-parser,302-lexer,303-errors/,
 		/`Closes` line for the spec and every ticket/,
-		/That merge is the user's: once they approve it in the box, `merge 300-final`/,
-	];
-	let at = 0;
-	for (const step of steps) {
-		const found = step.exec(flow.slice(at));
-		assert.ok(found, `${step} after the step before it`);
-		at += found.index + found[0].length;
-	}
+		/`request 301-parser,302-errors --merge-when-green --words "merge both when green"`/,
+	])
+		assert.match(flow, step);
+	const edges = companion("docs/edge-cases.md");
+	for (const heading of [
+		"Behind",
+		"Base reserved",
+		"Conflict",
+		"Head moved",
+		"Outcome unknown",
+		"Merged or closed by hand",
+	])
+		assert.ok(edges.includes(`**${heading}.**`), heading);
+	assert.match(edges, /Accept it only after all four, in this order:\n\n1\. /);
+	assert.match(edges, /approving in the box without a note is not enough/);
+	assert.match(edges, /attach <task>/);
+	assert.match(edges, /never rebasing or forcing/);
 });
 
-test("the chief skill: the ticket loop is a worked example from issue to the user's merge", () => {
-	const loop = part("The ticket loop");
-	const steps = [
-		/`gh issue view 301`/,
-		/`add 302-errors --landing pr --issue 302 --after 301-parser --brief <notes>\/302-errors\.md`/,
-		/`launch 301-parser --model <provider\/id>`/,
-		/`gate 301-parser --review "<your judgment>"`/,
-		/`request 301-parser --merge --reason "<why it is ready>"`/,
-		/`merge 301-parser`/,
-		/`launch 302-errors --model <provider\/id>`/,
-	];
-	let at = 0;
-	for (const step of steps) {
-		const found = step.exec(loop.slice(at));
-		assert.ok(found, `${step} after the step before it`);
-		at += found.index + found[0].length;
-	}
-	assert.match(loop, /`request 301-parser,302-errors --merge-when-green --words "merge both when green"`/);
-});
-
-test("the chief skill: every command in the worked examples is one the script has, with flags its usage takes", () => {
-	const examples = `${part("The ticket loop")}${part("The spec flow")}`;
-	const commands = [...examples.matchAll(/`((?:add|launch|gate|merge|request|base|hold|round|accept) [^`]+)`/g)].map(
-		(m) => m[1],
-	);
-	assert.ok(commands.length >= 12, `${commands.length} commands`);
-	assert.ok(usage.includes("base <name>"), usage.join(" | "));
-	for (const command of commands) {
-		const name = command.split(" ")[0];
-		const forms = usage.filter((line) => line.startsWith(`${name} `));
-		assert.ok(forms.length, `${name} has a usage line`);
-		const fits = forms.some((form) => flagsOf(command).every((flag) => flagsOf(form).includes(flag)));
-		assert.ok(fits, `${command} uses flags of ${forms.join(" | ")}`);
-	}
-	for (const add of commands.filter((command) => command.startsWith("add ")))
-		for (const flag of ["--landing", "--brief"]) assert.ok(add.includes(flag), `${add} gives ${flag}`);
-	for (const launch of commands.filter((command) => command.startsWith("launch ")))
-		assert.ok(launch.includes("--model"), launch);
-});
-
-test("the chief skill: gate and merge cover review at the gate, conflicts as a round, when to file a merge request and when to hold", () => {
-	const merging = part("Gate and merge");
+test("the tracker-sync doc allows status-only sync by the chief, only on a user-stated mapping", () => {
+	const sync = companion("docs/tracker-sync.md");
+	assert.match(sync, /no tracker adapter and no tracker key in `config\.json`/);
+	assert.match(sync, /through the user's own MCP tools/);
+	assert.match(sync, /Only when the user states the status mapping explicitly:/);
+	assert.match(sync, /in `contractNotes` in `<repo>\.worktrees\/\.chief\/config\.json`/);
+	assert.match(sync, /never write the config/);
+	assert.match(sync, /or in their own words in this session/);
+	assert.match(sync, /a mapping you infer, or a status the user did not name turns nothing on/);
 	assert.match(
-		merging,
-		/gated with `gate <task> --review <line>`, where the line is your one-line judgment of the review/,
+		sync,
+		/Comments, labels, assignees, edits to an issue's title or description, closing or archiving an issue, and any status change the mapping does not name, for you as for executors/,
 	);
-	assert.match(
-		merging,
-		/Merge a gated task only through `merge <task>`; never call the forge's merge command yourself/,
-	);
-	assert.match(
-		merging,
-		/\*\*Unprotected base\*\* \(not the default branch, and the forge reports it not PR-only, such as a spec branch made with `base`\): call `merge <task>` yourself/,
-	);
-	assert.match(
-		merging,
-		/for pending checks or `PR mergeable: UNKNOWN` \(the forge is still computing it\), wait and gate again; for a PR that is not open, read `status`/,
-	);
-	assert.match(
-		merging,
-		/\*\*Protected base\*\* \(the default branch, a PR-only branch, a branch whose rules cannot be read\): follow `status`\. When its next step for the gated task is `merge <task>`, call it: it merges only on the user's approval of the gated commit or a merge-when-green approval in force; without one it refuses, names the request route and merges nothing/,
-	);
-	assert.match(
-		merging,
-		/On that refusal file `request <task> --merge --reason <reason>` and tell the user an approval waits in the box; while `status` says `approve in the box`, wait, and once they approve the exact commit there, call `merge <task>`\. If the gate changes, get a new gate and follow `status` again; a manual approval never unlocks a protected merge/,
-	);
-	assert.match(
-		merging,
-		/\*\*Conflict\.\*\* If the forge refuses the update, or the PR conflicts with its base, start a round whose message has the executor merge `origin\/<base>` in, resolve the conflict, run the check and push, never rebasing or forcing; re-review that fix before you gate it/,
-	);
-	assert.match(merging, /Call `hold <task> --reason <why>` yourself, without asking/);
-});
-
-test("the chief skill names no batch-chief: the retired skill gives no delivery and no refusal", () => {
-	assert.doesNotMatch(skill, /batch-chief/);
-});
-
-test("the chief skill carries the user's standing defaults: launch the frontier up to the cap, the executor's review is the review, briefs state mechanisms, executors rule and go on", () => {
-	assert.match(part("Launching"), /Launch every task that waits for nothing at once, up to the cap/);
-	assert.match(part("Launching"), /`liveCap`, default four; `launch` refuses past it/);
-	assert.match(part("Launching"), /write the next briefs while those runs are live/);
-	assert.match(part("Reviewing a result"), /the executor's own Standards and Spec review is the review/);
-	const brief = part("Writing a brief");
-	assert.match(brief, /State a limit as its mechanism and the risk accepted, with the source you took it from/);
-	assert.match(
-		brief,
-		/Read its rulings at review: one that chooses between behaviours a user of the code would notice goes to the user\./,
-	);
-	assert.doesNotMatch(brief, /a decision you did not write down is a question for the user/);
-	assert.match(
-		brief,
-		/Tell the executor to decide the smallest reading of a design question the brief leaves open, record it as a ruling in its report and go on, and to stop only for possible loss of work or an action that is the user's/,
-	);
-	const user = part("What only the user can do");
-	assert.match(user, /`\/chief` told you which \(off by default\), and `status` marks a run that is `guarded`/);
-	assert.doesNotMatch(user, /When runs are unguarded, say so before launching/);
+	assert.match(sync, /Any tracker write by an executor\./);
 });
