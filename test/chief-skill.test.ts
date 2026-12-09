@@ -135,8 +135,10 @@ test("every command the chief skill and its companion docs name is one the scrip
 		const fits = forms.some((form) => flagsOf(line).every((flag) => flagsOf(form).includes(flag)));
 		assert.ok(fits, `${line} uses flags of ${forms.join(" | ")}`);
 	}
-	for (const word of ["status", "accept", "escalate", "cancel", "reconcile", "gate", "merge", "hold", "withdraw"])
+	for (const word of ["status", "accept", "escalate", "cancel", "reconcile", "gate", "merge", "hold", "withdraw"]) {
+		assert.ok(commands.includes(word), `${word} is a script command`);
 		assert.match(skill, new RegExp(`\`${word}\\b`), word);
+	}
 });
 
 test("every companion doc the chief skill points to exists and is published", () => {

@@ -1,10 +1,14 @@
 # Chief: edge cases
 
-Rare paths for the chief. `SKILL.md` holds the rules and says when to read each section here.
+Rare paths and details for the chief. `SKILL.md` holds the rules and points here for the no-adapter, merge-failure and attach paths.
 
 ## Landing details
 
-`pr` takes `--base <branch>` (default the remote's default branch, which must be on the remote), `--head <branch>` (default the task's name) and `--issue <n>` per issue; `base <name>` pushes a new spec branch. The worktree is cut from the remote's head branch if it exists, else its base. For a PR-only branch use `pr`: `add` and `launch` refuse `in-place` on one, or when the forge's rules for it cannot be read. An `in-place` task runs in the main checkout alone; read-only `none` tasks may run there in parallel. For other landings, `accept` refuses when the checkout is not as the run left it, and that goes to the user.
+`pr` takes `--base <branch>` (default the remote's default branch, which must be on the remote), `--head <branch>` (default the task's name) and `--issue <n>` per issue; `base <name>` pushes a new spec branch. The worktree is cut from the remote's head branch if it exists, else its base. For a PR-only branch use `pr`: `add` and `launch` refuse `in-place` on one, or when the forge's rules for it cannot be read. An `in-place` task runs in the main checkout alone; read-only `none` tasks may run there in parallel. For other landings, `accept` refuses when the checkout is not as the run left it, and that goes to the user. Direct pushes to protected branches need the PR route: the script refuses a request to push directly to a PR-only branch.
+
+## Answer references
+
+`answer --ref` is the brief's line, `#<n>` for an issue, a repo path with its line, or a note's file under the notes area. The script checks that the source is named and that a file it names exists.
 
 ## A `pr` task without a forge adapter
 
