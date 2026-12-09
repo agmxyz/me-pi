@@ -6,12 +6,13 @@ import { behindCount, landedLine, places, topOf } from "./git.ts";
 import { blocked, processes, seenIn, settle, stillOpen } from "./process.ts";
 import {
 	config,
+	DEFAULTED_METHOD,
 	finished,
 	greenRequestHolder,
 	heldBack,
 	label,
-	MERGE_DEFAULTS,
 	mergedElsewhere,
+	mergeMethodOf,
 	namesTasks,
 	replay,
 	usableMergeApproval,
@@ -21,6 +22,7 @@ import {
 	ANSWER_CAP,
 	type Chief,
 	type ChiefAnswer,
+	type ChiefConfig,
 	CI_FIX_CAP,
 	type CiRead,
 	FAILURE_CAP,
@@ -83,6 +85,13 @@ const shortPrFact = (line: string) =>
 		.replace("; mergeability ", "; ")
 		.replace(/\b([a-f0-9]{7})(?:[a-f0-9]{33}|[a-f0-9]{57})\b/g, "$1");
 
+const mergesNext = (task: Task) => task.state === "GATED" && task.mergeIntent === undefined;
+
+function methodLine(tasks: Map<string, Task>, task: Task, settings: ChiefConfig): string {
+	const { method, source } = mergeMethodOf(tasks, task, settings);
+	return `merge method: ${method} (${source})`;
+}
+
 const waitsForCi = (task: Task) => task.state === "REPORTED" && task.updated !== undefined;
 
 const attachedLine = (task: Task) =>
@@ -131,6 +140,7 @@ function shortStatus(
 	unexplained: Map<string, string>,
 	now: Date,
 	behindMain: (task: Task) => boolean,
+	settings: ChiefConfig,
 ): string {
 	const rows = listed.flatMap(({ task, line, unknown, worktreeGone }) => {
 		const step = nextStep(tasks, task, unexplained.has(task.id), now, behindMain, worktreeGone);
@@ -138,6 +148,7 @@ function shortStatus(
 		const facts = [
 			stateLabel(task, now),
 			...(task.run ? [`run ${task.run}`] : []),
+			...(mergesNext(task) ? [`merge method ${mergeMethodOf(tasks, task, settings).method}`] : []),
 			...(line === undefined || unknown || task.noAdapter ? [] : [shortPrFact(line)]),
 		].join(", ");
 		const tail = ` | next: ${step.next}`;
@@ -192,10 +203,13 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
 		...(settings.teardownCommand === undefined ? [] : [`teardownCommand: ${settings.teardownCommand}`]),
 		...(settings.titlePattern === undefined ? [] : [`titlePattern: ${settings.titlePattern.source}`]),
-		...Object.entries(MERGE_DEFAULTS).flatMap(([key, value]) => {
-			const method = settings[key as keyof typeof MERGE_DEFAULTS];
-			return method === value ? [] : [`${key}: ${method}`];
-		}),
+		...([...tasks.values()].some((task) => task.landing === "pr" && !finished(task))
+			? (["taskMergeMethod", "specMergeMethod"] as const)
+			: []
+		).map(
+			(key) =>
+				`${key}: ${settings[key]}${settings.defaultedMergeMethods.includes(key) ? ` (${DEFAULTED_METHOD})` : ""}`,
+		),
 	];
 	if (taskId !== undefined && !tasks.has(taskId)) throw new Refusal(`there is no task ${taskId}; add it first`);
 	if (tasks.size === 0) return [...(short ? [] : settingsLines), "no tasks"].join("\n");
@@ -221,7 +235,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 		)
 		.map(({ task, line, pr, unknown }) => ({ line, unknown, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
-	if (short) return shortStatus(current, listed, unexplained, now, behindMain);
+	if (short) return shortStatus(current, listed, unexplained, now, behindMain, settings);
 	if (listed.length === 0)
 		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
@@ -232,6 +246,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
 				`${task.id}: ${stateLabel(task, now)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${!isPlainTask(task) && (task.accepted || (task.state === "GATED" && task.gated)) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
+				...(mergesNext(task) ? [`  ${methodLine(current, task, settings)}`] : []),
 				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
 				...(task.mergeCommit
 					? [
