@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 
 const { default: registerSkill } = await import("../packages/pi-workers/extensions/skill.ts");
 
@@ -74,6 +76,17 @@ test("user-invoked skills are refused with the /skill command to use", async () 
 	const res = await call("implement");
 	assert.equal(res.isError, true);
 	assert.match(res.content[0].text, /user-invoked only; the user starts it with \/skill:implement$/);
+});
+
+test("implement-me-pi loads through the Skill tool with its body", async () => {
+	const dir = fileURLToPath(new URL("../skills/implement-me-pi", import.meta.url));
+	const { skills } = loadSkillsFromDir({ dir, source: "test" });
+	const { start, call } = setup();
+	await start(skills);
+	const res = await call("implement-me-pi");
+	assert.equal(res.isError, undefined);
+	assert.match(res.content[0].text, /^<skill name="implement-me-pi" location=/);
+	assert.match(res.content[0].text, /User entry: `\/skill:implement-me-pi`/);
 });
 
 test("before any run, no skills are available", async () => {
