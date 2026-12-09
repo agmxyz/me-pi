@@ -31,6 +31,7 @@
     "SKILL.md",
     "docs/edge-cases.md",
     "docs/spec-flow.md",
+    "docs/tracker-sync.md",
     "approvals.ts",
     "chief-cli.mjs",
     "cli.ts",
