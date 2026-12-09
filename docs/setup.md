@@ -46,7 +46,7 @@ After I confirm, create the backup, clear the collisions, run `./install.sh`, an
 
 ## Using `/chief`
 
-Generic `/chief` usage, `config.json` keys, user-only commands, `attach`, and safety live in [`@agmxyz/pi-chief`](../packages/pi-chief/README.md).
+Generic `/chief` usage, `config.json` keys, user-only commands, `attach`, and safety live in [`@agmxyz/pi-chief`](../packages/pi-chief/README.md); per-repo recipes for merge methods, `.env` files, dependencies, Git hooks, per-task resources and teardown live in its [Setup recipes](../packages/pi-chief/README.md#setup-recipes).
 
 For this repo's personal rig setup, put the following in `<repo>.worktrees/.chief/config.json` (do not commit it) to share the main checkout's dependencies without installing in each worktree:
 

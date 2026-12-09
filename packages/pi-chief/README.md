@@ -97,7 +97,122 @@ Supported keys:
 - `contractNotes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval.
 - `taskMergeMethod` (default `squash`) and `specMergeMethod` (default `merge`, for PRs whose head is another task's base): `merge`, `squash`, or `rebase`.
 
-See [docs/setup.md](https://github.com/agmxyz/me-pi/blob/main/docs/setup.md#using-chief) for an example `me-pi` config.
+See [Setup recipes](#setup-recipes) for per-repo patterns, and [docs/setup.md](https://github.com/agmxyz/me-pi/blob/main/docs/setup.md#using-chief) for an example `me-pi` config.
+
+## Setup recipes
+
+These recipes work on any stack and forge. Combine the ones a repo needs into one `config.json`; each command is a single shell string, so join the steps of several recipes with `&&`. `setupCommand` runs in the new worktree; `teardownCommand` runs in the main checkout, so it reaches worktree files through `"$CHIEF_WORKTREE/..."`. Chief refuses a setup that leaves the worktree dirty or moves its branch or commit, so everything setup creates must be ignored by Git.
+
+### Merge methods
+
+Set both methods to what the forge allows (GitHub: the repository's `allow_merge_commit`, `allow_squash_merge` and `allow_rebase_merge`; GitLab: the project's `merge_method` and `squash_option`). Without them Chief uses `squash` for task PRs and `merge` for spec PRs, and `merge` refuses a method the base does not allow.
+
+```json
+{ "taskMergeMethod": "squash", "specMergeMethod": "merge" }
+```
+
+### Gitignored `.env` files
+
+Copy secrets from the main checkout, and tell executors not to touch them:
+
+```json
+{
+  "setupCommand": "test -f .env || cp \"$CHIEF_MAIN_CHECKOUT/.env\" .env",
+  "teardownCommand": "rm -f \"${CHIEF_WORKTREE:?}/.env\"",
+  "contractNotes": ["Never read, print, or edit .env* files."]
+}
+```
+
+- `.env` must be in `.gitignore`; otherwise the copy is an untracked file and setup fails on a dirty worktree.
+- The `contractNotes` line is instruction-only: `guard` does not block `.env` reads or writes, and Chief is not a sandbox. Do not copy in a secret an executor must not be able to read.
+- The `teardownCommand` removes the copy so cleanup of an attached checkout is not refused for an ignored file.
+
+### Dependencies
+
+Install per worktree when installs are fast or the tool writes into the dependency directory:
+
+```json
+{ "setupCommand": "uv sync --frozen", "teardownCommand": "rm -rf \"${CHIEF_WORKTREE:?}/.venv\"" }
+```
+
+```json
+{ "setupCommand": "test -d node_modules || npm ci", "teardownCommand": "rm -rf \"${CHIEF_WORKTREE:?}/node_modules\"" }
+```
+
+Or share the main checkout's dependencies read-only through a symlink:
+
+```json
+{
+  "setupCommand": "test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules",
+  "teardownCommand": "rm -f \"${CHIEF_WORKTREE:?}/node_modules\"",
+  "contractNotes": ["Treat a linked node_modules as read-only: never run npm ci or npm install in this worktree. Report BLOCKED with any missing dependency."]
+}
+```
+
+- Ignore the link with a pattern without a trailing slash (`node_modules`, not `node_modules/`): a slash pattern matches only directories, so the link shows as untracked and setup fails.
+- An install through the link writes into the main checkout's dependencies, and `npm ci` empties them; use the link only where the `contractNotes` rule holds.
+
+### Git hooks
+
+Linked worktrees run the main checkout's `.git/hooks/` (or an absolute `core.hooksPath`) without any setup. A relative `core.hooksPath` resolves inside each worktree, so a generated, ignored hooks directory (such as husky's `.husky/_`) is missing there and hooks do not run. Install hooks once in the main checkout, and keep hook installers out of worktrees:
+
+```json
+{ "contractNotes": ["Never run pre-commit install or another hook installer: hooks are installed in the main checkout."] }
+```
+
+In a worktree, `pre-commit install` overwrites the main checkout's shared `.git/hooks/pre-commit`, or exits 1 when `core.hooksPath` is set.
+
+To turn hooks off in Chief's worktrees while the main checkout keeps them, enable per-worktree config once in the main checkout:
+
+```sh
+git config extensions.worktreeConfig true
+```
+
+Then set the path per worktree in `setupCommand`:
+
+```json
+{ "setupCommand": "git config --worktree core.hooksPath /dev/null" }
+```
+
+If the main `.git/config` sets `core.worktree` or `core.bare`, move them to the main checkout's `config.worktree` first (see `git help worktree`). Without `extensions.worktreeConfig`, `git config --worktree` exits 128 in a repo with linked worktrees and setup fails. The setting is written to that worktree's `config.worktree` under the main `.git` directory, so it leaves the worktree clean and goes away with it.
+
+### Per-task resources and teardown
+
+Derive per-task names and ports from `CHIEF_TASK`. Task IDs may start with a digit and contain hyphens, so prefix and sanitize them before using them as SQL identifiers or hostnames. This Postgres example writes the task's database into the copied `.env` and drops it on cleanup:
+
+```json
+{
+  "setupCommand": "db=test_$(printf '%s' \"$CHIEF_TASK\" | tr -c 'a-z0-9' '_'); cp \"$CHIEF_MAIN_CHECKOUT/.env\" .env && printf 'DATABASE_URL=postgres:///%s\\nPORT=%s\\n' \"$db\" $((20000 + $(printf '%s' \"$CHIEF_TASK\" | cksum | cut -d' ' -f1) % 1000 * 10)) >> .env && { psql -lqt | cut -d'|' -f1 | grep -qw \"$db\" || createdb \"$db\"; }",
+  "teardownCommand": "db=test_$(printf '%s' \"$CHIEF_TASK\" | tr -c 'a-z0-9' '_'); dropdb --if-exists \"$db\" && rm -rf \"${CHIEF_WORKTREE:?}/.env\" \"${CHIEF_WORKTREE:?}/dist\""
+}
+```
+
+- For task `417-setup-recipes` the database is `test_417_setup_recipes` and the ports start at a block of ten derived from the ID; two IDs may share a block, so check that a port is free before binding when that matters.
+- Setup may run again on a retried launch, so create only what is missing.
+- Postgres truncates identifiers past 63 bytes; keep task IDs short or cut the name (`| cut -c1-58`) so a rerun finds the database it made.
+- A failing `teardownCommand` keeps the worktree and names `teardown.log`; fix the cause and run `/chief cleanup <task>` again.
+
+### Check command, test policy, and standing rules
+
+- Put the repo's check command and test policy in `contractNotes`, one rule per line, so every executor contract carries them:
+
+  ```json
+  { "contractNotes": ["A change is done when `make check` passes; quote its exit code.", "Run tests with `pytest -x`; never skip or weaken a test to pass."] }
+  ```
+
+- Choose the branch a task starts from and merges into with `add <task> --base <branch>`; without it, a `pr` task uses the remote's default branch.
+- Keep standing rules that are not one-liners for every executor (decisions, preferences, why a task was split) as files in Chief's notes area (`chief state` shows its path), and have the chief copy what applies into each brief.
+
+### Trusted script paths
+
+`setupCommand` and `teardownCommand` run outside `guard` with Chief's environment. Move a long recipe into a script in the main checkout and call it by absolute path, never by a path relative to the worktree: a relative path runs whatever the task branch contains.
+
+```json
+{
+  "setupCommand": "sh \"$CHIEF_MAIN_CHECKOUT/scripts/chief-setup.sh\"",
+  "teardownCommand": "sh \"$CHIEF_MAIN_CHECKOUT/scripts/chief-teardown.sh\""
+}
+```
 
 ## Attaching (`attach`)
 
