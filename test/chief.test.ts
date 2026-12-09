@@ -10348,7 +10348,7 @@ test(
 );
 
 test(
-	"status --short leaves out a finished task merged without a box, reading no PR and its base once",
+	"status --short has nothing to act on for a finished task merged without a box, and reads no PR and its base once",
 	{ timeout: 5000 },
 	(t) => {
 		const r = readyToMerge("main");
