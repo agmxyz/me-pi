@@ -109,7 +109,7 @@ To inspect or continue an idle executor session interactively, run the `node ...
 
 ## Architecture
 
-`@agmxyz/pi-chief` has zero runtime dependencies, zero imports outside the package root, and no build step (`chief-cli.mjs` strips TypeScript natively on Node ≥22.19). Chief loads `SKILL.md` dynamically on `/chief` activation and does not expose it in Pi's `/skill:` list (`pi.skills: []`); it reads `docs/spec-flow.md` and `docs/edge-cases.md` only when `SKILL.md` points it there.
+`@agmxyz/pi-chief` has zero runtime dependencies, zero imports outside the package root, and no build step (`chief-cli.mjs` strips TypeScript natively on Node ≥22.19). Chief loads `SKILL.md` dynamically on `/chief` activation and does not expose it in Pi's `/skill:` list (`pi.skills: []`); it reads `docs/spec-flow.md`, `docs/edge-cases.md` and `docs/tracker-sync.md` only when `SKILL.md` points it there.
 
 Modules form a strict acyclic graph with one owning module per invariant:
 

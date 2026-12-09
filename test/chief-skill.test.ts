@@ -56,6 +56,10 @@ test("the chief skill keeps intake and the tracker-write boundary", () => {
 	assert.match(skill, /A change the user states directly needs no issue/);
 	assert.match(skill, /An unlabelled issue the user did not name is never picked up/);
 	assert.match(skill, /closing line is the only write to the tracker/);
+	assert.match(
+		skill,
+		/Status-only sync of an external tracker needs a mapping the user states: `docs\/tracker-sync\.md`/,
+	);
 });
 
 test("the chief skill chooses among the four landings itself", () => {
@@ -142,7 +146,7 @@ test("every command the chief skill and its companion docs name is one the scrip
 });
 
 test("every companion doc the chief skill points to exists and is published", () => {
-	assert.deepEqual([...new Set(docs)].sort(), ["docs/edge-cases.md", "docs/spec-flow.md"]);
+	assert.deepEqual([...new Set(docs)].sort(), ["docs/edge-cases.md", "docs/spec-flow.md", "docs/tracker-sync.md"]);
 	for (const doc of docs) {
 		assert.ok(existsSync(join(root, doc)), doc);
 		assert.ok(manifest.files.includes(doc), `${doc} is in package.json files`);
@@ -172,4 +176,20 @@ test("the companion docs keep the worked flows and the rare merge, no-adapter an
 	assert.match(edges, /approving in the box without a note is not enough/);
 	assert.match(edges, /attach <task>/);
 	assert.match(edges, /never rebasing or forcing/);
+});
+
+test("the tracker-sync doc allows status-only sync by the chief, only on a user-stated mapping", () => {
+	const sync = companion("docs/tracker-sync.md");
+	assert.match(sync, /no tracker adapter and no tracker key in `config\.json`/);
+	assert.match(sync, /through the user's own MCP tools/);
+	assert.match(sync, /Only when the user states the status mapping explicitly:/);
+	assert.match(sync, /in `contractNotes` in `config\.json`/);
+	assert.match(sync, /never write the config/);
+	assert.match(sync, /or in their own words in this session/);
+	assert.match(sync, /a mapping you infer, or a status the user did not name turns nothing on/);
+	assert.match(
+		sync,
+		/Comments, labels, assignees, edits to an issue's title or description, closing or archiving an issue, and any status change the mapping does not name, for you as for executors/,
+	);
+	assert.match(sync, /Any tracker write by an executor\./);
 });
