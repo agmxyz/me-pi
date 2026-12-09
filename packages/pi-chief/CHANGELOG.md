@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Chief may sync status alone on an external tracker (such as Linear or Jira) through the user's MCP tools, only when the user states the status mapping in `contractNotes` or in their own words; comments, labels, edits, closes and executor tracker writes stay forbidden. See `docs/tracker-sync.md`; no tracker adapter or config key is added.
 - The `chief` tool takes and lists only the chief's own commands: `help`, `help <command>` and `<command> --help` show the 17 chief commands in tool-arg syntax with no `--session`/`--generation`, and an extension-internal, user-only or terminal-only command (`state`, `ci`, `claim`, `release`, `guard`, `resolve`, `drop`, `lift`, `cleanup`, `approve`, `attach`) or an unknown one is refused with a one-line redirect before the script runs. Direct `cli.ts help` is unchanged.
 - Chief's activation prompt is about half as large: `SKILL.md` keeps the chief's judgment in under 10.5 KB, the spec flow, ticket loop, merge-failure recovery, no-adapter merge and `attach` playbooks move to `docs/spec-flow.md` and `docs/edge-cases.md` (read on demand), and the `/chief` activation message keeps only session facts.
 - `gate` and `status` name the merge method `merge` will use for a gated PR (`taskMergeMethod`, or `specMergeMethod` on a spec-head PR), and say when it is the built-in default because `config.json` does not set it. `status` shows both methods whenever a `pr` task is unfinished, including when they equal the defaults.
