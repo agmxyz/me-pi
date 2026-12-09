@@ -57,6 +57,12 @@ const ANSWERED = { triggerTurn: true, deliverAs: "followUp" } as const;
 
 const ACTIVITY = "chief-activity";
 
+const statusArgs = (args: string[]): string[] => {
+	if (args.length === 1 && args[0] === "status") return ["status", "--short"];
+	if (args.length === 2 && args[0] === "status" && args[1] === "--full") return ["status"];
+	return args;
+};
+
 const USAGE =
 	"usage: /chief, or as the chief: /chief approve <task> | drop <task> | lift <task> | cleanup <task> [task ...] | answer <task> <words>";
 
@@ -249,7 +255,7 @@ export function createChief({
 				name: KEY,
 				label: "Chief",
 				description:
-					'Run one command of the chief\'s script as this session, which holds the chief lease: `args` are the command and its options, one word each, such as `["status"]` or `["gate", "<task>", "--review", "<line>"]`. The tool adds the session and generation itself.',
+					'Run one command of the chief\'s script as this session, which holds the chief lease: `args` are the command and its options, one word each, such as `["status", "--short"]`, `["status", "<task>"]` or `["gate", "<task>", "--review", "<line>"]`. The tool adds the session and generation itself.',
 				parameters: Type.Object({ args: Type.Array(Type.String(), { minItems: 1 }) }),
 				async execute(_id, { args }, signal) {
 					if (!held) throw new Error("this session is not the chief: the user types /chief first");
@@ -269,7 +275,12 @@ export function createChief({
 							} satisfies GuardClassifyQuery);
 						}
 					}
-					const done = await runScript([...asChief(chief), ...args], chief.places.repo, signal, guardCheck);
+					const done = await runScript(
+						[...asChief(chief), ...statusArgs(args)],
+						chief.places.repo,
+						signal,
+						guardCheck,
+					);
 					if (done.code !== 0) throw new Error(done.out);
 					if (held === chief) {
 						const current = heldBy(chief);

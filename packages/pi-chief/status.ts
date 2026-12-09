@@ -208,7 +208,11 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 	const listed = [...tasks.values()]
 		.filter(
 			(task) =>
-				all || !finished(task) || task.worktree === "made" || task.boxlessWords !== undefined || behindMain(task),
+				all ||
+				!finished(task) ||
+				task.worktree === "made" ||
+				(!short && task.boxlessWords !== undefined) ||
+				behindMain(task),
 		)
 		.map((task) =>
 			task.pr

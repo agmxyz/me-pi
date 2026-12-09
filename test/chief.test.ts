@@ -10568,6 +10568,35 @@ test(
 	},
 );
 
+test(
+	"status --short has nothing to act on for a finished task merged without a box, and reads no PR and its base once",
+	{ timeout: 5000 },
+	(t) => {
+		const r = readyToMerge("main");
+		r.forge.mergePullRequest = () => {
+			r.pr.state = "MERGED";
+			r.pr.mergeCommit = mergeSha;
+		};
+		greenOn(r);
+		assert.equal(r.run("merge", "t").code, 0);
+		const full = r.run("status").out;
+		t.diagnostic(full);
+		assert.ok(taskBlock(full, "t").some((line) => line.includes("merged without a box")));
+		Object.assign(r.forge, {
+			pullRequest: () => assert.fail("status --short read the PR of a finished task"),
+			branchRules: () => assert.fail("status --short read the branch rules of a finished task"),
+		});
+		const calls: string[] = [];
+		const exec = r.runner.exec;
+		r.runner.exec = (cmd, args, opts) => {
+			calls.push([cmd, ...args].join(" "));
+			return exec(cmd, args, opts);
+		};
+		assert.deepEqual(r.run("status", "--short"), { code: 0, out: "nothing to act on; status --all lists 1 task" });
+		assert.equal(calls.filter((call) => call.includes(" rev-list ")).length, 1);
+	},
+);
+
 test("merge when green: it merges no head the gate did not see", { timeout: 5000 }, () => {
 	const r = readyToMerge("main");
 	greenOn(r);
@@ -11112,7 +11141,14 @@ test("status --short omits a finished task with nothing to do, and says so when 
 	};
 	assert.equal(r.run("merge", "t").code, 0);
 	assert.match(r.run("status").out, /^t: MERGED/m);
+	const calls: string[] = [];
+	const exec = r.runner.exec;
+	r.runner.exec = (cmd, args, opts) => {
+		calls.push([cmd, ...args].join(" "));
+		return exec(cmd, args, opts);
+	};
 	assert.deepEqual(r.run("status", "--short"), { code: 0, out: "nothing to act on; status --all lists 1 task" });
+	assert.equal(calls.filter((call) => call.includes(" rev-list ")).length, 1);
 	assert.equal(r.run("add", "next", "--landing", "pr", "--brief", r.brief).code, 0);
 	r.forge.findPullRequest = (_cwd, head) => (head === "t" ? 42 : null);
 	assert.deepEqual(r.run("status", "--short").out.split("\n"), [
