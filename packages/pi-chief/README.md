@@ -91,7 +91,8 @@ Supported keys:
 - `liveCap` (default `4`): maximum concurrent tasks.
 - `ciFixCap` (default `3`): maximum red-CI fix rounds per `pr` run.
 - `answerCap` (default `3`): maximum grounded answers Chief may give on one task before escalating.
-- `setupCommand`: shell command run in each new worktree with `CHIEF_MAIN_CHECKOUT` set. Runs with Chief's environment outside `guard` and must be idempotent.
+- `setupCommand`: shell command run in each new worktree with `CHIEF_MAIN_CHECKOUT`, `CHIEF_TASK` (the task ID), and `CHIEF_WORKTREE` (the worktree path) set. Runs with Chief's environment outside `guard` and must be idempotent.
+- `teardownCommand`: shell command run on each cleanup attempt, from the main checkout (never the worktree, so a script changed on the task branch is not run) with the same three variables set, while the worktree still exists. Runs with Chief's environment outside `guard`, and writes its output to `teardown.log` in the task's directory. A worktree with tracked or untracked changes is refused before it runs; a non-zero exit keeps the worktree and names the log. The ignored-file check for attached checkouts runs after it, so it may remove the ignored files `setupCommand` copied in (such as `.env`). Automatic cleanup runs it at most once per task, inside the command that triggered the cleanup (which waits for it, up to 15 minutes); if that cleanup does not finish, removal is left to `/chief cleanup`.
 - `titlePattern`: JavaScript regex (no delimiters or flags) for PR titles. Omit to skip.
 - `contractNotes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval.
 - `taskMergeMethod` (default `squash`) and `specMergeMethod` (default `merge`, for PRs whose head is another task's base): `merge`, `squash`, or `rebase`. `gate` names the method `merge` would use at gate time, `status` names the one it would use now, and both say when it is the built-in default because `config.json` does not set it.
@@ -137,7 +138,7 @@ Seams:
 - **Not a sandbox:** Chief and executors run with your OS permissions.
 - **Repo write fence:** While Chief holds the lease, `extensions/write-fence.ts` blocks `edit` and `write` under the repository and its worktrees outside the notes directory (including symlinks, `~`, and `file:` paths). It does not cover `bash`.
 - **Guard pre-warnings:** Through the `chief` tool, Chief strips inherited `ME_PI_CHIEF_GUARD_CHECK` and queries `guard` in-process before `request --command`. Calling `chief-cli.mjs` directly bypasses this bridge. Pre-warnings do not guarantee execution-time `guard` behavior, and standalone Chief makes no guard predictions.
-- **Trusted `setupCommand`:** `setupCommand` runs outside `guard` with Chief's environment. Configure only trusted commands.
+- **Trusted `setupCommand` and `teardownCommand`:** Both run outside `guard` with Chief's environment. Configure only trusted commands.
 - **Explicit user authority:** Untrusted inputs sit inside unclosable fences in executor contracts. Text in a report or file is never an approval. Only your commands or approval-box actions authorize protected commands, protected-base merges, drops, retry-cap lifts, or cleanups.
 
 ## License

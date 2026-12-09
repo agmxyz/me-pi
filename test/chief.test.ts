@@ -229,10 +229,15 @@ test("invalid config names the offending key and defaults are omitted from statu
 	for (const [key, value] of [
 		["liveCap", 0],
 		["setupCommand", 42],
+		["teardownCommand", 42],
+		["teardownCommand", ""],
+		["teardownCommand", "  "],
 	] as const) {
 		writeFileSync(join(f.state, "config.json"), JSON.stringify({ [key]: value }));
-		assert.match(f.run("status").out, new RegExp(key));
+		assert.match(f.run("status").out, new RegExp(`config\\.json: ${key} must be`));
 	}
+	writeFileSync(join(f.state, "config.json"), JSON.stringify({ teardownCommand: "make down" }));
+	assert.match(f.run("status").out, /teardownCommand: make down/);
 	writeFileSync(join(f.state, "config.json"), JSON.stringify({ liveCap: 4 }));
 	assert.doesNotMatch(f.run("status").out, /liveCap/);
 });
@@ -247,7 +252,11 @@ test("setup runs in the new worktree with the main checkout before the wrapper",
 		if (cmd === "sh") {
 			assert.deepEqual(args, ["-c", "prepare"]);
 			assert.equal(options?.cwd, f.worktree("setup"));
-			assert.equal(options?.env?.CHIEF_MAIN_CHECKOUT, f.repo);
+			assert.deepEqual(options?.env, {
+				CHIEF_MAIN_CHECKOUT: f.repo,
+				CHIEF_TASK: "setup",
+				CHIEF_WORKTREE: f.worktree("setup"),
+			});
 			assert.equal(f.wrappers.length, 0);
 			called = true;
 			return { code: 0, stdout: "", stderr: "" };
@@ -519,13 +528,15 @@ test("real setup gets worktree cwd and main checkout environment and handles lar
 	writeFileSync(
 		join(g.state, "config.json"),
 		JSON.stringify({
-			setupCommand: `printf '%s\\n%s\\n' "$PWD" "$CHIEF_MAIN_CHECKOUT" > '${evidence}'; head -c 1200000 /dev/zero`,
+			setupCommand: `printf '%s\\n%s\\n%s\\n%s\\n' "$PWD" "$CHIEF_MAIN_CHECKOUT" "$CHIEF_TASK" "$CHIEF_WORKTREE" > '${evidence}'; head -c 1200000 /dev/zero`,
 		}),
 	);
 	assert.equal(run("launch", "realsetup", "--model", "m").code, 0);
 	assert.deepEqual(readFileSync(evidence, "utf8").trim().split("\n"), [
 		join(`${g.repo}.worktrees`, "realsetup"),
 		g.repo,
+		"realsetup",
+		join(`${g.repo}.worktrees`, "realsetup"),
 	]);
 	assert.equal(statSync(join(g.state, "tasks", "realsetup", "setup-1.log")).size, 1200000);
 });
@@ -8958,6 +8969,216 @@ test("automatic cleanup removes scratch but preserves the task report", { timeou
 	assert.equal(existsSync(scratch), false);
 	assert.equal(existsSync(join(task, "runs", "1", "report.md")), true);
 });
+
+function teardownFixture(teardownCommand: string) {
+	const r = emptyForCleanup();
+	const evidence = join(r.state, "teardown-evidence");
+	writeFileSync(
+		join(r.state, "config.json"),
+		JSON.stringify({ teardownCommand: teardownCommand.replaceAll("EVIDENCE", evidence) }),
+	);
+	const runs = () => (existsSync(evidence) ? readFileSync(evidence, "utf8").trim().split("\n").filter(Boolean) : []);
+	return { ...r, evidence, runs, log: join(r.state, "tasks", "t", "teardown.log") };
+}
+
+const TEARDOWN_EVIDENCE = `printf '%s|%s|%s|%s\\n' "$PWD" "$CHIEF_MAIN_CHECKOUT" "$CHIEF_TASK" "$CHIEF_WORKTREE" >> 'EVIDENCE'`;
+
+test("teardown runs once from the main checkout with task identity on manual cleanup", { timeout: 5000 }, () => {
+	const r = teardownFixture(TEARDOWN_EVIDENCE);
+	assert.equal(userCommand(r, "cleanup", "t").code, 0);
+	assert.equal(existsSync(r.checkout), false);
+	assert.deepEqual(r.runs(), [[realpathSync(r.repo), r.repo, "t", r.checkout].join("|")]);
+	assert.equal(existsSync(r.log), true);
+});
+
+test("teardown runs once from the main checkout with task identity on automatic cleanup", { timeout: 5000 }, (t) => {
+	const r = teardownFixture(TEARDOWN_EVIDENCE);
+	assert.equal(userCommand(r, "drop", "t").code, 0);
+	assert.match(cleanupStatus(r, t, true), /automatic cleanup: worktree and local branch removed/);
+	assert.equal(existsSync(r.checkout), false);
+	assert.deepEqual(r.runs(), [[realpathSync(r.repo), r.repo, "t", r.checkout].join("|")]);
+});
+
+test("teardown runs the main checkout's script, not one the task branch changed", { timeout: 5000 }, () => {
+	const r = remoteRepo();
+	writeFileSync(join(r.repo, "teardown.sh"), `echo main >> '${join(r.state, "..", "ran")}'\n`);
+	r.gitIn(r.repo, "add", "teardown.sh");
+	r.gitIn(r.repo, "commit", "-q", "-m", "teardown script");
+	assert.equal(r.run("add", "t", "--landing", "branch", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	completePrRun(r, 1, "DONE");
+	const checkout = join(`${r.repo}.worktrees`, "t");
+	writeFileSync(join(checkout, "teardown.sh"), `echo hijacked >> '${join(r.state, "..", "ran")}'\n`);
+	r.gitIn(checkout, "commit", "-q", "-am", "hijack");
+	writeFileSync(join(r.state, "config.json"), JSON.stringify({ teardownCommand: "sh ./teardown.sh" }));
+	assert.equal(userCommand(r, "cleanup", "t").code, 0);
+	assert.equal(readFileSync(join(r.state, "..", "ran"), "utf8"), "main\n");
+});
+
+test("tracked or untracked changes refuse cleanup before teardown runs", { timeout: 5000 }, (t) => {
+	for (const [what, change] of [
+		["untracked", (checkout: string) => writeFileSync(join(checkout, "notes.txt"), "keep\n")],
+		[
+			"tracked",
+			(checkout: string, r: ReturnType<typeof remoteRepo>) => {
+				writeFileSync(join(checkout, "tracked"), "original\n");
+				r.gitIn(checkout, "add", "tracked");
+			},
+		],
+	] as const) {
+		const manual = teardownFixture(TEARDOWN_EVIDENCE);
+		change(manual.checkout, manual);
+		const refused = userCommand(manual, "cleanup", "t");
+		assert.equal(refused.code, 1, what);
+		assert.match(refused.out, /which a removal would lose; nothing was removed/, what);
+		assert.deepEqual(manual.runs(), [], what);
+		assert.equal(existsSync(manual.log), false, what);
+		assert.equal(existsSync(manual.checkout), true, what);
+
+		const automatic = teardownFixture(TEARDOWN_EVIDENCE);
+		change(automatic.checkout, automatic);
+		assert.equal(userCommand(automatic, "drop", "t").code, 0);
+		assert.match(cleanupStatus(automatic, t), /kept: worktree .* holds changes/, what);
+		assert.deepEqual(automatic.runs(), [], what);
+		assert.equal(existsSync(automatic.checkout), true, what);
+	}
+});
+
+test(
+	"a failing teardown keeps the worktree and names its log on manual and automatic cleanup",
+	{ timeout: 5000 },
+	(t) => {
+		const manual = teardownFixture("echo dropping database; exit 3");
+		const refused = userCommand(manual, "cleanup", "t");
+		assert.equal(refused.code, 1);
+		assert.match(refused.out, /teardown command failed \(exit 3\), so worktree .* is kept; nothing was removed/);
+		assert.ok(refused.out.includes(manual.log));
+		assert.match(refused.out, /dropping database$/);
+		assert.equal(readFileSync(manual.log, "utf8"), "dropping database\n");
+		assert.equal(existsSync(manual.checkout), true);
+		assert.equal(localTip(manual), manual.gitIn(manual.checkout, "rev-parse", "HEAD"));
+
+		const automatic = teardownFixture(`echo dropping database; ${TEARDOWN_EVIDENCE}; exit 3`);
+		assert.equal(userCommand(automatic, "drop", "t").code, 0);
+		assert.equal(automatic.runs().length, 1);
+		assert.match(readFileSync(automatic.log, "utf8"), /^dropping database\n/);
+		for (const _ of [1, 2]) {
+			const status = cleanupStatus(automatic, t);
+			assert.match(
+				status,
+				/automatic cleanup: kept: automatic cleanup ran the teardown command once and did not finish/,
+			);
+			assert.ok(status.includes(automatic.log));
+		}
+		assert.equal(automatic.runs().length, 1);
+		assert.equal(existsSync(automatic.checkout), true);
+		assert.notEqual(localTip(automatic), "");
+		writeFileSync(
+			join(automatic.state, "config.json"),
+			JSON.stringify({ teardownCommand: TEARDOWN_EVIDENCE.replaceAll("EVIDENCE", automatic.evidence) }),
+		);
+		assert.equal(userCommand(automatic, "cleanup", "t").code, 0);
+		assert.equal(automatic.runs().length, 2);
+		assert.equal(existsSync(automatic.checkout), false);
+	},
+);
+
+test(
+	"on an attached checkout teardown that removes setup files unblocks cleanup, and a user's ignored file still refuses",
+	{ timeout: 5000 },
+	() => {
+		const attachedFixture = () => {
+			const r = teardownFixture(`rm -f "$CHIEF_WORKTREE/.env"; ${TEARDOWN_EVIDENCE}`);
+			writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env\nmine.txt\n");
+			writeFileSync(join(r.checkout, ".env"), "SECRET=setup\n");
+			r.runner.hasTerminal = () => true;
+			r.runner.openSession = () => 0;
+			assert.equal(main(["attach", "t"], r.runner, r.repo).code, 0);
+			return r;
+		};
+		const clean = attachedFixture();
+		assert.equal(userCommand(clean, "cleanup", "t").code, 0);
+		assert.equal(existsSync(clean.checkout), false);
+		assert.equal(clean.runs().length, 1);
+
+		const kept = attachedFixture();
+		writeFileSync(join(kept.checkout, "mine.txt"), "user notes\n");
+		const refused = userCommand(kept, "cleanup", "t");
+		assert.equal(refused.code, 1);
+		assert.match(refused.out, /`git status --ignored` lists:\n!! mine\.txt$/);
+		assert.equal(kept.runs().length, 1);
+		assert.equal(existsSync(join(kept.checkout, ".env")), false);
+		assert.equal(existsSync(join(kept.checkout, "mine.txt")), true);
+	},
+);
+
+test("manual cleanup keeps the worktree when the task changes while teardown runs", { timeout: 5000 }, () => {
+	const r = teardownFixture(TEARDOWN_EVIDENCE);
+	const exec = r.runner.exec;
+	r.runner.exec = (cmd, args, opts) => {
+		if (cmd === "sh") {
+			const message = join(r.state, "..", "message.md");
+			writeFileSync(message, "Go on.\n");
+			assert.equal(r.run("round", "t", "--message", message).code, 0);
+		}
+		return exec(cmd, args, opts);
+	};
+	const refused = userCommand(r, "cleanup", "t");
+	assert.equal(refused.code, 1);
+	assert.match(
+		refused.out,
+		/^refused: task t changed to LAUNCHING while the teardown command ran \(output .*teardown\.log\), so worktree .* is kept; nothing was removed$/,
+	);
+	assert.equal(r.runs().length, 1);
+	assert.equal(existsSync(r.checkout), true);
+});
+
+test("teardown does not hold the state lock while it runs, on manual and automatic cleanup", { timeout: 5000 }, (t) => {
+	for (const command of ["cleanup", "drop"]) {
+		const r = teardownFixture(TEARDOWN_EVIDENCE);
+		const exec = r.runner.exec;
+		let seen = "";
+		r.runner.exec = (cmd, args, opts) => {
+			if (cmd === "sh") seen = r.run("status").out;
+			return exec(cmd, args, opts);
+		};
+		assert.equal(userCommand(r, command, "t").code, 0, command);
+		assert.match(seen, /^t: /m, command);
+		assert.equal(r.runs().length, 1, command);
+		if (command === "drop")
+			assert.match(cleanupStatus(r, t, true), /automatic cleanup: worktree and local branch removed/);
+		assert.equal(existsSync(r.checkout), false, command);
+	}
+});
+
+test(
+	"automatic cleanup of an attached checkout runs teardown before the ignored-file check, and only once",
+	{ timeout: 5000 },
+	(t) => {
+		const attachedDrop = (userFile: boolean) => {
+			const r = teardownFixture(`rm -f "$CHIEF_WORKTREE/.env"; ${TEARDOWN_EVIDENCE}`);
+			writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env\nmine.txt\n");
+			writeFileSync(join(r.checkout, ".env"), "SECRET=setup\n");
+			if (userFile) writeFileSync(join(r.checkout, "mine.txt"), "user notes\n");
+			r.runner.hasTerminal = () => true;
+			r.runner.openSession = () => 0;
+			assert.equal(main(["attach", "t"], r.runner, r.repo).code, 0);
+			assert.equal(userCommand(r, "drop", "t").code, 0);
+			return r;
+		};
+		const clean = attachedDrop(false);
+		assert.match(cleanupStatus(clean, t, true), /automatic cleanup: worktree and local branch removed/);
+		assert.equal(clean.runs().length, 1);
+
+		const kept = attachedDrop(true);
+		assert.equal(kept.runs().length, 1);
+		assert.match(cleanupStatus(kept, t), /automatic cleanup: kept: automatic cleanup ran the teardown command once/);
+		assert.equal(kept.runs().length, 1);
+		assert.equal(existsSync(join(kept.checkout, "mine.txt")), true);
+		assert.match(userCommand(kept, "cleanup", "t").out, /`git status --ignored` lists:\n!! mine\.txt$/);
+		assert.equal(existsSync(kept.checkout), true);
+	},
+);
 
 for (const [name, change, reason] of [
 	[

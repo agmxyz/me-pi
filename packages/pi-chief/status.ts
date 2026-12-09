@@ -201,6 +201,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 		...(settings.ciFixCap === CI_FIX_CAP ? [] : [`ciFixCap: ${settings.ciFixCap}`]),
 		...(settings.answerCap === ANSWER_CAP ? [] : [`answerCap: ${settings.answerCap}`]),
 		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
+		...(settings.teardownCommand === undefined ? [] : [`teardownCommand: ${settings.teardownCommand}`]),
 		...(settings.titlePattern === undefined ? [] : [`titlePattern: ${settings.titlePattern.source}`]),
 		...([...tasks.values()].some((task) => task.landing === "pr" && !finished(task))
 			? (["taskMergeMethod", "specMergeMethod"] as const)

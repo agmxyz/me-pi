@@ -1015,15 +1015,24 @@ export function config(dir: string): ChiefConfig {
 	const entries = value as Record<string, unknown>;
 	for (const key of Object.keys(entries))
 		if (
-			!["liveCap", "ciFixCap", "answerCap", "setupCommand", "titlePattern", "contractNotes"].includes(key) &&
+			![
+				"liveCap",
+				"ciFixCap",
+				"answerCap",
+				"setupCommand",
+				"teardownCommand",
+				"titlePattern",
+				"contractNotes",
+			].includes(key) &&
 			!Object.hasOwn(MERGE_DEFAULTS, key)
 		)
 			throw new Refusal(`config.json: unknown key ${key}`);
 	for (const key of ["liveCap", "ciFixCap", "answerCap"])
 		if (entries[key] !== undefined && (!Number.isSafeInteger(entries[key]) || Number(entries[key]) < 1))
 			throw new Refusal(`config.json: ${key} must be a positive integer`);
-	if (entries.setupCommand !== undefined && (typeof entries.setupCommand !== "string" || !entries.setupCommand.trim()))
-		throw new Refusal("config.json: setupCommand must be a non-empty string");
+	for (const key of ["setupCommand", "teardownCommand"])
+		if (entries[key] !== undefined && (typeof entries[key] !== "string" || !entries[key].trim()))
+			throw new Refusal(`config.json: ${key} must be a non-empty string`);
 	let titlePattern: RegExp | undefined;
 	if (entries.titlePattern !== undefined) {
 		if (typeof entries.titlePattern !== "string" || !entries.titlePattern.trim())
@@ -1066,6 +1075,7 @@ export function config(dir: string): ChiefConfig {
 		ciFixCap: (entries.ciFixCap as number | undefined) ?? CI_FIX_CAP,
 		answerCap: (entries.answerCap as number | undefined) ?? ANSWER_CAP,
 		setupCommand: entries.setupCommand as string | undefined,
+		teardownCommand: entries.teardownCommand as string | undefined,
 		contractNotes,
 	};
 }

@@ -386,6 +386,7 @@ export interface ChiefConfig {
 	ciFixCap: number;
 	answerCap: number;
 	setupCommand?: string;
+	teardownCommand?: string;
 	titlePattern?: RegExp;
 	contractNotes: string[];
 	taskMergeMethod: MergeMethod;
