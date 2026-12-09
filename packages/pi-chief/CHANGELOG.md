@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Chief delivers, gates and merges merge requests on a gitlab.com `origin` through `glab`: a protected branch (explicit, wildcard or inherited) reads as PR-only, unreadable protection refuses rather than counting as unprotected, the head pipeline is the one required check when the project requires a passing pipeline, and merges are pinned to the gated head. GitLab has no branch update, so a project that requires fast-forward or semi-linear merges refuses `merge` on a behind MR until a round merges the base in. Self-hosted GitLab remotes have no adapter.
+
 ## [0.2.0] - 2026-12-07
 
 - Chief suppresses spurious post-acceptance `status changed` wakes when a finished task was already acted on during the chief's turn, and tightens read-only `none` contracts to avoid unnecessary checkout/report verification shell calls.

@@ -29,7 +29,7 @@ Optional companions:
 
 ## Install
 
-Requires Node ≥22.19.0 with `git`, `ps`, and `pi` on `PATH`. GitHub PR delivery also requires `gh`.
+Requires Node ≥22.19.0 with `git`, `ps`, and `pi` on `PATH`. GitHub PR delivery also requires `gh`; GitLab merge request delivery on gitlab.com requires `glab`.
 
 ```sh
 pi install npm:@agmxyz/pi-chief
@@ -113,7 +113,7 @@ To inspect or continue an idle executor session interactively, run the `node ...
 Modules form a strict acyclic graph with one owning module per invariant:
 
 - **Core engine (Layers 0-8, no Pi TUI imports):**
-  - **Layer 0:** `types.ts` (domain types, refusal errors), `guard-protocol.ts` (`pi.events`/env constants), `forge.ts` (`Forge` seam and GitHub adapter).
+  - **Layer 0:** `types.ts` (domain types, refusal errors), `guard-protocol.ts` (`pi.events`/env constants), `forge.ts` (`Forge` seam, GitHub and gitlab.com adapters, chosen by the `origin` URL).
   - **Layer 1:** `store.ts` (SQLite lock, event log, `config.json`), `workspace.ts` (plain-directory places and content hashing).
   - **Layer 2:** `git.ts` (Git and plain checkout inspection, worktrees), `contract.ts` (brief validation, fenced contracts).
   - **Layer 3:** `process.ts` (process ownership, reconcile, headless `pi` launch).
