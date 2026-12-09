@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { githubForge } from "../packages/pi-chief/forge.ts";
+import {
+	ForgeUnavailable,
+	githubForge,
+	gitlabForge,
+	gitlabProject,
+	readBranchRules,
+	remoteForge,
+} from "../packages/pi-chief/forge.ts";
 
 const ok = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
 const rules = [
@@ -378,20 +385,14 @@ test("GitHub brings a branch up to date by merging its base in, pinned to the ex
 	assert.throws(() => forge.updateBranch!("/repo", 42, "abc"), { message: "timed out" });
 });
 
-test("chief names GitHub only through the githubForge adapter", () => {
+test("chief names a forge only inside forge.ts", () => {
 	const pkg = join(import.meta.dirname, "../packages/pi-chief");
 	const files = readdirSync(pkg, { recursive: true, encoding: "utf8" }).filter(
 		(file) => /\.(?:[mc]?ts|mjs)$/.test(file) && file !== "forge.ts",
 	);
 	assert.ok(files.includes("delivery.ts") && files.includes("cli.ts"));
-	const lines = files.flatMap((file) =>
-		readFileSync(join(pkg, file), "utf8")
-			.split("\n")
-			.filter((line) => /github/i.test(line))
-			.map((line) => ({ file, line })),
-	);
-	assert.ok(lines.length > 0);
-	for (const { file, line } of lines) assert.doesNotMatch(line.replaceAll("githubForge", ""), /github/i, file);
+	for (const file of files)
+		assert.doesNotMatch(readFileSync(join(pkg, file), "utf8"), /github|gitlab|\bgh\b|\bglab\b/i, file);
 });
 
 test("GitHub links a pull request on the forge's remote and none for another host", () => {
@@ -417,4 +418,317 @@ test("GitHub finds a pull request on the forge's remote", () => {
 		return ok([{ number: 5, state: "OPEN", isCrossRepository: false }]);
 	}, "upstream");
 	assert.equal(forge.findPullRequest("/repo", "task"), 5);
+});
+
+const gitlabRemote = "git@gitlab.com:nestersoftware/backend/backend-monorepo.git\n";
+const gitlabProjectPath = "projects/nestersoftware%2Fbackend%2Fbackend-monorepo";
+const gitlabSettings = {
+	default_branch: "main",
+	merge_method: "merge",
+	squash_option: "default_on",
+	only_allow_merge_if_pipeline_succeeds: true,
+};
+const gitlabMain = {
+	id: 157044941,
+	name: "main",
+	push_access_levels: [{ access_level: 40, access_level_description: "Maintainers" }],
+	merge_access_levels: [{ access_level: 40, access_level_description: "Maintainers" }],
+	allow_force_push: false,
+	inherited: false,
+};
+const gitlabMr = {
+	iid: 495,
+	title: "TEC-2969: feat: suggested reconciliation flag, suggestions endpoint and reconcile source",
+	state: "opened",
+	sha: "4c9517dee5634f8d27480fa5931dd358c49c12eb",
+	source_branch: "tec-2969",
+	target_branch: "main",
+	detailed_merge_status: "conflict",
+	merge_commit_sha: null,
+	squash_commit_sha: null,
+	merged_at: null,
+	description: "## Summary",
+	source_project_id: 70446885,
+	target_project_id: 70446885,
+	head_pipeline: { id: 3174765511, sha: "4c9517dee5634f8d27480fa5931dd358c49c12eb", status: "running" },
+};
+const ndjson = (rows: unknown[]) => ({
+	code: 0,
+	stdout: rows.map((row) => JSON.stringify(row)).join("\n"),
+	stderr: "",
+});
+const notFound = (message: string) => ({ code: 1, stdout: "", stderr: `glab: ${message} (HTTP 404)` });
+
+function gitlab(routes: Record<string, () => { code: number; stdout: string; stderr: string }>) {
+	const calls: string[][] = [];
+	const forge = gitlabForge((cmd, args) => {
+		calls.push([cmd, ...args]);
+		if (cmd === "git") {
+			assert.deepEqual(args, ["config", "--get", "remote.origin.url"]);
+			return { code: 0, stdout: gitlabRemote, stderr: "" };
+		}
+		assert.equal(cmd, "glab");
+		assert.deepEqual(args.slice(-2), ["--hostname", "gitlab.com"]);
+		const path = args.find((arg) => arg.startsWith("projects/"));
+		const route = path && routes[path];
+		if (!route) throw new Error(args.join(" "));
+		return route();
+	});
+	return { forge, calls };
+}
+
+const gitlabRules = (branch: string, protectedBranches: unknown[], found: () => ReturnType<typeof ok>) =>
+	gitlab({
+		[gitlabProjectPath]: () => ok(gitlabSettings),
+		[`${gitlabProjectPath}/protected_branches?per_page=100`]: () => ndjson(protectedBranches),
+		[`${gitlabProjectPath}/repository/branches/${branch}`]: found,
+	}).forge;
+
+test("GitLab reads protected main as PR-only with the required pipeline", () => {
+	const forge = gitlabRules("main", [gitlabMain], () => {
+		throw new Error("an explicit protection needs no branch read");
+	});
+	assert.deepEqual(forge.branchRules("/repo", "main"), { prOnly: true, checks: ["pipeline"], upToDate: false });
+	assert.equal(forge.defaultBranch("/repo"), "main");
+	assert.equal(
+		gitlab({ [gitlabProjectPath]: () => ok({ default_branch: "trunk" }) }).forge.defaultBranch("/repo"),
+		"trunk",
+	);
+	assert.deepEqual(forge.mergeMethods?.("/repo"), ["merge", "squash"]);
+});
+
+test("GitLab reads an unprotected existing or missing branch as not PR-only", () => {
+	const existing = gitlabRules("tec-2969", [gitlabMain], () => ok({ name: "tec-2969", protected: false }));
+	assert.deepEqual(existing.branchRules("/repo", "tec-2969"), {
+		prOnly: false,
+		checks: ["pipeline"],
+		upToDate: false,
+	});
+	const missing = gitlabRules("spec", [gitlabMain], () => notFound("404 Branch Not Found"));
+	assert.equal(missing.branchRules("/repo", "spec")?.prOnly, false);
+});
+
+test("GitLab wildcard and inherited protections read as PR-only", () => {
+	const wildcard = gitlabRules("release/1.2", [gitlabMain, { name: "release/*" }], () => {
+		throw new Error("a matching wildcard needs no branch read");
+	});
+	assert.equal(wildcard.branchRules("/repo", "release/1.2")?.prOnly, true);
+	const inherited = gitlabRules("stable", [], () => ok({ name: "stable", protected: true }));
+	assert.equal(inherited.branchRules("/repo", "stable")?.prOnly, true);
+});
+
+test("unreadable GitLab branch rules are ForgeUnavailable, never unprotected", () => {
+	const failures: [string, () => ReturnType<typeof ok>, () => ReturnType<typeof ok>][] = [
+		["forbidden list", () => ({ code: 1, stdout: "", stderr: "glab: 403 Forbidden (HTTP 403)" }), () => ok({})],
+		["malformed list", () => ({ code: 0, stdout: "{not json", stderr: "" }), () => ok({})],
+		["nameless rule", () => ndjson([{ id: 1 }]), () => ok({})],
+		["project 404", () => ndjson([]), () => notFound("404 Project Not Found")],
+		["branch without flag", () => ndjson([]), () => ok({ name: "x" })],
+	];
+	for (const [label, protectedBranches, found] of failures) {
+		const { forge } = gitlab({
+			[gitlabProjectPath]: () => ok(gitlabSettings),
+			[`${gitlabProjectPath}/protected_branches?per_page=100`]: protectedBranches,
+			[`${gitlabProjectPath}/repository/branches/x`]: found,
+		});
+		assert.ok(readBranchRules(forge, "/repo", "x") instanceof ForgeUnavailable, label);
+	}
+	const { forge } = gitlab({ [gitlabProjectPath]: () => ok({ default_branch: "main" }) });
+	assert.ok(readBranchRules(forge, "/repo", "main") instanceof ForgeUnavailable, "settings without merge rules");
+});
+
+test("GitLab project merge settings decide up-to-date, checks and merge methods", () => {
+	const read = (settings: object) => {
+		const { forge } = gitlab({
+			[gitlabProjectPath]: () => ok({ ...gitlabSettings, ...settings }),
+			[`${gitlabProjectPath}/protected_branches?per_page=100`]: () => ndjson([gitlabMain]),
+		});
+		return { rules: forge.branchRules("/repo", "main"), methods: forge.mergeMethods?.("/repo") };
+	};
+	assert.deepEqual(
+		read({ merge_method: "ff", squash_option: "never", only_allow_merge_if_pipeline_succeeds: false }),
+		{
+			rules: { prOnly: true, checks: [], upToDate: true },
+			methods: ["rebase"],
+		},
+	);
+	assert.deepEqual(read({ merge_method: "rebase_merge", squash_option: "always" }), {
+		rules: { prOnly: true, checks: ["pipeline"], upToDate: true },
+		methods: ["squash"],
+	});
+	assert.equal(read({ merge_method: "something_new" }).methods, null);
+});
+
+test("GitLab reads MR states, mergeability and the head pipeline", () => {
+	const read = (mr: object) => {
+		const { forge } = gitlab({
+			[`${gitlabProjectPath}/merge_requests/495`]: () => ok({ ...gitlabMr, ...mr }),
+			[`${gitlabProjectPath}/merge_requests/495/diffs?per_page=100`]: () =>
+				ndjson([{ new_path: "a.py" }, { new_path: "b.py" }]),
+		});
+		return forge.pullRequest("/repo", 495);
+	};
+	assert.deepEqual(read({}), {
+		title: gitlabMr.title,
+		isCrossRepository: false,
+		state: "OPEN",
+		head: gitlabMr.sha,
+		headBranch: "tec-2969",
+		base: "main",
+		mergeable: "CONFLICTING",
+		body: "## Summary",
+		files: ["a.py", "b.py"],
+		mergeCommit: null,
+		checks: [{ name: "pipeline", status: "RUNNING", conclusion: null, attempt: null }],
+	});
+	const merged = read({
+		state: "merged",
+		detailed_merge_status: "not_open",
+		merge_commit_sha: "9f0c",
+		merged_at: "2026-12-09T00:00:00Z",
+		head_pipeline: { ...gitlabMr.head_pipeline, status: "success" },
+	});
+	assert.deepEqual(
+		[merged?.state, merged?.mergeable, merged?.mergeCommit, merged?.mergedAt, merged?.checks[0]],
+		[
+			"MERGED",
+			"NOT_OPEN",
+			"9f0c",
+			"2026-12-09T00:00:00Z",
+			{ name: "pipeline", status: "COMPLETED", conclusion: "SUCCESS", attempt: null },
+		],
+	);
+	assert.equal(read({ state: "merged", squash_commit_sha: "5a1e" })?.mergeCommit, "5a1e");
+	assert.equal(read({ state: "closed" })?.state, "CLOSED");
+	assert.equal(read({ state: "locked" })?.state, "LOCKED");
+	assert.equal(read({ state: "merged" })?.mergeCommit, gitlabMr.sha);
+	for (const [status, mergeable] of [
+		["mergeable", "MERGEABLE"],
+		["need_rebase", "CONFLICTING"],
+		["checking", "UNKNOWN"],
+		["unchecked", "UNKNOWN"],
+		["preparing", "UNKNOWN"],
+		["ci_still_running", "UNKNOWN"],
+		["draft_status", "DRAFT_STATUS"],
+	])
+		assert.equal(read({ detailed_merge_status: status })?.mergeable, mergeable, status);
+	for (const [status, conclusion] of [
+		["failed", "FAILURE"],
+		["canceled", "CANCELLED"],
+		["skipped", "SKIPPED"],
+	])
+		assert.deepEqual(read({ head_pipeline: { ...gitlabMr.head_pipeline, status } })?.checks[0], {
+			name: "pipeline",
+			status: "COMPLETED",
+			conclusion,
+			attempt: null,
+		});
+	for (const status of ["manual", "pending", "created"])
+		assert.equal(read({ head_pipeline: { ...gitlabMr.head_pipeline, status } })?.checks[0].conclusion, null);
+	assert.deepEqual(read({ head_pipeline: { ...gitlabMr.head_pipeline, sha: "0ld", status: "success" } })?.checks, []);
+	assert.deepEqual(read({ head_pipeline: null })?.checks, []);
+	assert.equal(read({ target_project_id: 1 })?.isCrossRepository, true);
+	assert.throws(() => read({ state: "weird" }), ForgeUnavailable);
+	assert.throws(() => read({ sha: null }), ForgeUnavailable);
+});
+
+test("GitLab finds the same-project MR by source branch and refuses ambiguity", () => {
+	const find = (rows: object[], unique = false) => {
+		const { forge } = gitlab({
+			[`${gitlabProjectPath}/merge_requests?source_branch=tec-2969&state=all&per_page=100`]: () => ndjson(rows),
+		});
+		return forge.findPullRequest("/repo", "tec-2969", { unique });
+	};
+	const mr = (iid: number, state: string, source = 1) => ({
+		iid,
+		state,
+		source_project_id: source,
+		target_project_id: 1,
+	});
+	assert.equal(find([mr(495, "opened")]), 495);
+	assert.equal(find([mr(400, "closed"), mr(495, "opened"), mr(7, "opened", 2)]), 495);
+	assert.equal(find([mr(400, "merged")]), 400);
+	assert.equal(find([]), null);
+	assert.throws(() => find([mr(1, "opened"), mr(2, "opened")]), ForgeUnavailable);
+	assert.throws(() => find([mr(1, "closed"), mr(2, "opened")], true), ForgeUnavailable);
+	assert.equal(find([mr(2, "opened"), mr(3, "opened", 2)], true), 2);
+	assert.throws(() => find([{ iid: 9, state: "opened" }]), ForgeUnavailable);
+});
+
+test("GitLab merges pinned to the head and tells rejection from an uncertain write", () => {
+	const merge = (result: ReturnType<typeof ok>, method: "merge" | "squash" = "squash") => {
+		const { forge, calls } = gitlab({ [`${gitlabProjectPath}/merge_requests/495/merge`]: () => result });
+		return { outcome: forge.mergePullRequest?.("/repo", 495, gitlabMr.sha, method), call: calls.at(-1) };
+	};
+	const done = merge(ok({ state: "merged" }));
+	assert.equal(done.outcome, undefined);
+	assert.deepEqual(done.call, [
+		"glab",
+		"api",
+		"--include",
+		"--method",
+		"PUT",
+		`${gitlabProjectPath}/merge_requests/495/merge`,
+		"-f",
+		`sha=${gitlabMr.sha}`,
+		"-F",
+		"squash=true",
+		"--hostname",
+		"gitlab.com",
+	]);
+	assert.ok(!done.call?.some((arg) => arg.includes("merge_when_pipeline_succeeds")));
+	assert.ok(merge(ok({}), "merge").call?.includes("squash=false"));
+	for (const status of [405, 406, 409, 422])
+		assert.equal(
+			merge({ code: 1, stdout: `HTTP/2.0 ${status} Refused\n\n{}`, stderr: `glab: (HTTP ${status})` }).outcome,
+			"rejected",
+		);
+	assert.throws(
+		() => merge({ code: 1, stdout: "HTTP/2.0 502 Bad Gateway\n\n", stderr: "glab: (HTTP 502)" }),
+		ForgeUnavailable,
+	);
+	assert.throws(() => merge({ code: 1, stdout: "", stderr: "timeout" }), ForgeUnavailable);
+	assert.equal(gitlab({}).forge.updateBranch, undefined);
+});
+
+test("GitLab delivery commands and links target the project explicitly", () => {
+	const { forge } = gitlab({});
+	const commands = forge.deliveryCommands("/repo", "origin", "main", "it's");
+	const target = "-R gitlab.com/nestersoftware/backend/backend-monorepo";
+	assert.ok(commands);
+	for (const command of Object.values(commands)) assert.ok(command.includes(target), command);
+	assert.equal(
+		commands.open,
+		`glab mr create ${target} --source-branch 'it'\\''s' --target-branch main --title "$title" --description-file "$body" --yes`,
+	);
+	assert.equal(commands.rerun, `glab ci retry "$job" ${target}`);
+	assert.match(
+		commands.wait,
+		/s=\$\(glab mr view "\$pr" .* --jq '"\\\(\.sha\) \\\(\.head_pipeline\.sha\) \\\(\.head_pipeline\.status\)"'\) \|\| \{ echo "cannot read the pipeline"; break; \}; set -- \$s; \[ "\$1" = "\$2" \]/,
+	);
+	assert.equal(
+		forge.pullRequestUrl("/repo", 495),
+		"https://gitlab.com/nestersoftware/backend/backend-monorepo/-/merge_requests/495",
+	);
+});
+
+test("the remote URL picks the forge, and self-hosted GitLab gets none", () => {
+	const pick = (url: string) => (cmd: string, args: string[]) => {
+		assert.equal(cmd, "git");
+		return args[0] === "remote" ? { code: 0, stdout: "origin\n", stderr: "" } : { code: 0, stdout: url, stderr: "" };
+	};
+	assert.equal(gitlabProject("https://gitlab.com/a/b/c.git"), "a/b/c");
+	assert.equal(gitlabProject("ssh://git@gitlab.com/a/b"), "a/b");
+	assert.equal(gitlabProject("git@gitlab.example.com:a/b.git"), null);
+	assert.equal(
+		remoteForge(pick(gitlabRemote), "/repo").pullRequestUrl("/repo", 1),
+		"https://gitlab.com/nestersoftware/backend/backend-monorepo/-/merge_requests/1",
+	);
+	assert.equal(
+		remoteForge(pick("git@github.com:agmxyz/me-pi.git"), "/repo").pullRequestUrl("/repo", 1),
+		"https://github.com/agmxyz/me-pi/pull/1",
+	);
+	const selfHosted = remoteForge(pick("git@gitlab.example.com:a/b.git"), "/repo");
+	assert.equal(selfHosted.deliveryCommands("/repo", "origin", "main", "x"), null);
+	assert.equal(selfHosted.branchRules("/repo", "main"), null);
 });

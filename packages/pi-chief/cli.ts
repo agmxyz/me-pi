@@ -13,7 +13,7 @@ import {
 } from "./approvals.ts";
 import { validateBriefText } from "./contract.ts";
 import { automaticCleanup, cleanupTask, gateTask, mergeTask } from "./delivery.ts";
-import { type Forge, ForgeUnavailable, githubForge, readBranchRules } from "./forge.ts";
+import { type Forge, ForgeUnavailable, readBranchRules, remoteForge } from "./forge.ts";
 import {
 	branchName,
 	changed,
@@ -204,7 +204,7 @@ function parse(
 }
 
 function checkInPlace(runner: Runner, cwd: string, branch: string): void {
-	const rules = readBranchRules(forgeOf(runner), cwd, branch);
+	const rules = readBranchRules(forgeOf(runner, cwd), cwd, branch);
 	if (rules instanceof ForgeUnavailable)
 		throw new Refusal(
 			`cannot read branch rules for ${branch}: ${rules.message}; the token may lack permission to read branch protection`,
@@ -236,7 +236,7 @@ function prTask(
 		throw new Refusal(
 			`base ${base} is not a branch on remote ${REMOTE}; create a spec branch with \`base <name>\` first`,
 		);
-	const noAdapter = forgeOf(runner).deliveryCommands(cwd, REMOTE, base, head) === null;
+	const noAdapter = forgeOf(runner, cwd).deliveryCommands(cwd, REMOTE, base, head) === null;
 	return { base, head, issues: issues.map(Number), ...(noAdapter && { noAdapter: true as const }) };
 }
 
@@ -327,7 +327,8 @@ function brief(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 	return `task ${id}: brief replaced; still QUEUED`;
 }
 
-const forgeOf = (runner: Runner): Forge => runner.forge ?? githubForge(runner.exec.bind(runner), REMOTE);
+const forgeOf = (runner: Runner, cwd: string): Forge =>
+	runner.forge ?? remoteForge(runner.exec.bind(runner), cwd, REMOTE);
 
 function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id, values } = parse(argv, { model: "string" }, "launch <task> --model <provider/id>");
@@ -348,7 +349,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		if (at.kind === "git") checkInPlace(runner, here, checkedBranch);
 	}
 	const cut = requested.pr && fetchCut(runner, at.repo, requested.pr);
-	return startRun(at, runner, forgeOf(runner), by, id, "launch", ({ task, tasks, session, launcher }) => {
+	return startRun(at, runner, forgeOf(runner, cwd), by, id, "launch", ({ task, tasks, session, launcher }) => {
 		const now = look(runner, here);
 		if (typeof now === "string") throw new Refusal(`checkout ${here} cannot be read: ${now}`);
 		if (task.landing === "in-place" && now.at.branch !== checkedBranch)
@@ -404,7 +405,7 @@ function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 		if (!message.trim()) throw new Refusal(`the message at ${given.message} says nothing`);
 		carriable(message, `the message at ${given.message}`);
 	}
-	return startRun(at, runner, forgeOf(runner), by, id, "round", ({ task, session, launcher }) => {
+	return startRun(at, runner, forgeOf(runner, cwd), by, id, "round", ({ task, session, launcher }) => {
 		if ((task.state === "REPORTED" || task.state === "GATED") && message === undefined)
 			throw new Refusal(
 				`task ${id} is ${task.state}: a round on it needs --message <file> saying what the run is to do`,
@@ -432,7 +433,7 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 		);
 		const text = words.trim();
 		carriable(text, "the user's answer");
-		return startRun(at, runner, forgeOf(runner), by, id, "answer", ({ session, launcher, found }) => ({
+		return startRun(at, runner, forgeOf(runner, cwd), by, id, "answer", ({ session, launcher, found }) => ({
 			type: "answer",
 			task: id,
 			session,
@@ -456,7 +457,7 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 			? `${process.env.PI_PROVIDER}/${process.env.PI_MODEL}`
 			: "unknown";
 	const cap = config(at.dir).answerCap;
-	return startRun(at, runner, forgeOf(runner), by, id, "answer", ({ task, session, launcher }) => {
+	return startRun(at, runner, forgeOf(runner, cwd), by, id, "answer", ({ task, session, launcher }) => {
 		const count = task.answers.length;
 		if (task.state === "ASKED(chief)" && count >= cap)
 			throw new Refusal(
@@ -559,7 +560,7 @@ function fileRequest(argv: string[], runner: Runner, cwd: string, _caller: Calle
 	const green = argv.indexOf("--merge-when-green");
 	if (green !== -1) return fileGreenRequest(argv.toSpliced(green, 1), runner, cwd, by);
 	const { task, ...input } = commandRequest(argv);
-	return requestApproval(runner, cwd, forgeOf(runner), by, task, input);
+	return requestApproval(runner, cwd, forgeOf(runner, cwd), by, task, input);
 }
 
 function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
@@ -570,7 +571,7 @@ function resolveRequest(argv: string[], runner: Runner, cwd: string, caller: Cal
 		"resolve <task> --id <id> --choice <approve|deny> [--words <note>]",
 		["words"],
 	);
-	return resolveApprovalRequest(runner, cwd, forgeOf(runner), by, {
+	return resolveApprovalRequest(runner, cwd, forgeOf(runner, cwd), by, {
 		task,
 		id: values.id,
 		choice: values.choice,
@@ -631,12 +632,12 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 
 function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id, given } = parse(argv, {}, "gate <task> --review <line>", ["review"]);
-	return gateTask(runner, cwd, forgeOf(runner), by, id, given.review);
+	return gateTask(runner, cwd, forgeOf(runner, cwd), by, id, given.review);
 }
 
 function merge(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id } = parse(argv, {}, "merge <task>");
-	return mergeTask(runner, cwd, forgeOf(runner), by, id);
+	return mergeTask(runner, cwd, forgeOf(runner, cwd), by, id);
 }
 
 function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -680,7 +681,7 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 				: argv.length === 1
 					? { mode: "task", taskId: argv[0] }
 					: { mode: "default" };
-	return renderStatus(runner, cwd, forgeOf(runner), by, view);
+	return renderStatus(runner, cwd, forgeOf(runner, cwd), by, view);
 }
 
 function state(argv: string[], runner: Runner, cwd: string): string {
@@ -690,7 +691,7 @@ function state(argv: string[], runner: Runner, cwd: string): string {
 
 function ciRead(argv: string[], runner: Runner, cwd: string): string {
 	if (argv.length > 0) throw new Refusal("ci takes nothing; usage: cli.ts ci");
-	return JSON.stringify(readCi(runner, cwd, forgeOf(runner)));
+	return JSON.stringify(readCi(runner, cwd, forgeOf(runner, cwd)));
 }
 
 function reconcile(_argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {

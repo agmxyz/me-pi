@@ -425,3 +425,293 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 		},
 	};
 }
+
+export const gitlabProject = (url: string): string | null =>
+	/^(?:https:\/\/(?:[^/@]+@)?gitlab\.com\/|ssh:\/\/git@gitlab\.com\/|git@gitlab\.com:)((?:[\w.-]+\/)+[\w.-]+?)(?:\.git)?\/?$/.exec(
+		url,
+	)?.[1] ?? null;
+
+export function remoteForge(run: Exec, cwd: string, taskRemote = "origin"): Forge {
+	const remote = run("git", ["config", "--get", `remote.${taskRemote}.url`], { cwd, timeout: 5000 });
+	return remote.code === 0 && gitlabProject(remote.stdout.trim())
+		? gitlabForge(run, taskRemote)
+		: githubForge(run, taskRemote);
+}
+
+const GITLAB_STATES: Record<string, string> = { opened: "OPEN", merged: "MERGED", closed: "CLOSED", locked: "LOCKED" };
+
+const GITLAB_MERGEABILITY: Record<string, string> = {
+	mergeable: "MERGEABLE",
+	conflict: "CONFLICTING",
+	need_rebase: "CONFLICTING",
+	checking: "UNKNOWN",
+	unchecked: "UNKNOWN",
+	preparing: "UNKNOWN",
+	approvals_syncing: "UNKNOWN",
+	ci_still_running: "UNKNOWN",
+	ci_must_pass: "UNKNOWN",
+};
+
+const GITLAB_CONCLUSIONS: Record<string, string> = {
+	success: "SUCCESS",
+	failed: "FAILURE",
+	canceled: "CANCELLED",
+	skipped: "SKIPPED",
+};
+
+const GITLAB_PIPELINE = "pipeline";
+
+const glob = (pattern: string) =>
+	new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`);
+
+export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
+	const exec: Exec = (cmd, args, options) => run(cmd, args, { timeout: 5000, ...options });
+	function project(cwd: string, name = taskRemote): string | null {
+		const remote = exec("git", ["config", "--get", `remote.${name}.url`], { cwd });
+		if (remote.code === 1 && !remote.stderr.trim()) return null;
+		if (remote.code !== 0) throw new ForgeUnavailable(remote.stderr.trim());
+		return gitlabProject(remote.stdout.trim());
+	}
+	function api(cwd: string, args: string[], timeout = 5000) {
+		return exec("glab", ["api", ...args, "--hostname", "gitlab.com"], { cwd, timeout });
+	}
+	function unavailable(result: { code: number; stderr: string }): never {
+		throw new ForgeUnavailable(result.stderr.trim() || `glab exited ${result.code}`);
+	}
+	function parse(stdout: string): unknown {
+		try {
+			return JSON.parse(stdout);
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+			throw new ForgeUnavailable("glab returned malformed JSON");
+		}
+	}
+	function object<T>(value: unknown, what: string): T {
+		if (typeof value !== "object" || value === null || Array.isArray(value))
+			throw new ForgeUnavailable(`glab returned invalid ${what}`);
+		return value as T;
+	}
+	function get<T>(cwd: string, path: string, what: string): T {
+		const result = api(cwd, [path]);
+		if (result.code !== 0) unavailable(result);
+		return object<T>(parse(result.stdout), what);
+	}
+	function list<T>(cwd: string, path: string, what: string): T[] {
+		const result = api(cwd, ["--paginate", "--output", "ndjson", path], 20000);
+		if (result.code !== 0) unavailable(result);
+		return result.stdout
+			.split("\n")
+			.filter((line) => line.trim())
+			.map((line) => object<T>(parse(line), what));
+	}
+	const encoded = (path: string) => `projects/${encodeURIComponent(path)}`;
+	function settings(cwd: string, path: string) {
+		const found = get<{
+			merge_method?: unknown;
+			squash_option?: unknown;
+			only_allow_merge_if_pipeline_succeeds?: unknown;
+		}>(cwd, encoded(path), "project");
+		if (
+			typeof found.merge_method !== "string" ||
+			typeof found.squash_option !== "string" ||
+			typeof found.only_allow_merge_if_pipeline_succeeds !== "boolean"
+		)
+			throw new ForgeUnavailable("glab returned invalid project settings");
+		return {
+			mergeMethod: found.merge_method,
+			squashOption: found.squash_option,
+			pipelineRequired: found.only_allow_merge_if_pipeline_succeeds,
+		};
+	}
+	function isProtected(cwd: string, path: string, branch: string): boolean {
+		const rules = list<{ name?: unknown }>(
+			cwd,
+			`${encoded(path)}/protected_branches?per_page=100`,
+			"protected branch",
+		);
+		if (rules.some((rule) => typeof rule.name !== "string"))
+			throw new ForgeUnavailable("glab returned invalid protected branches");
+		if (rules.some((rule) => glob(rule.name as string).test(branch))) return true;
+		const read = api(cwd, [`${encoded(path)}/repository/branches/${encodeURIComponent(branch)}`]);
+		if (read.code !== 0) {
+			if (read.stderr.includes("404 Branch Not Found")) return false;
+			unavailable(read);
+		}
+		const found = object<{ protected?: unknown }>(parse(read.stdout), "branch");
+		if (typeof found.protected !== "boolean") throw new ForgeUnavailable("glab returned invalid branch");
+		return found.protected;
+	}
+	return {
+		deliveryCommands(cwd, remote, base, head) {
+			const path = project(cwd, remote);
+			if (!path) return null;
+			const target = `-R ${shellWord(`gitlab.com/${path}`)}`;
+			const branches = `--source-branch ${shellWord(head)} --target-branch ${shellWord(base)}`;
+			const pipeline = `glab mr view "$pr" ${target} -F json --jq '"\\(.sha) \\(.head_pipeline.sha) \\(.head_pipeline.status)"'`;
+			return {
+				open: `glab mr create ${target} ${branches} --title "$title" --description-file "$body" --yes`,
+				find: `glab mr list ${target} ${branches} --all -F json`,
+				head: `glab mr view "$pr" ${target} -F json --jq .sha`,
+				checks: `glab mr view "$pr" ${target} -F json --jq .head_pipeline`,
+				wait: `for i in $(seq 360); do s=$(${pipeline}) || { echo "cannot read the pipeline"; break; }; set -- $s; [ "$1" = "$2" ] && case "$3" in success|failed|canceled|skipped|manual) echo "$3"; break;; esac; sleep 10; done`,
+				runs: `glab ci list ${target} --sha "$head" -F json`,
+				jobs: `glab ci get ${target} --pipeline-id "$run" --with-job-details -F json`,
+				rerun: `glab ci retry "$job" ${target}`,
+			};
+		},
+		defaultBranch(cwd) {
+			const path = project(cwd);
+			if (!path) return null;
+			const found = get<{ default_branch?: unknown }>(cwd, encoded(path), "project").default_branch;
+			return typeof found === "string" ? found : null;
+		},
+		branchRules(cwd, branch) {
+			const path = project(cwd);
+			if (!path) return null;
+			const { mergeMethod, pipelineRequired } = settings(cwd, path);
+			return {
+				prOnly: isProtected(cwd, path, branch),
+				checks: pipelineRequired ? [GITLAB_PIPELINE] : [],
+				upToDate: mergeMethod === "ff" || mergeMethod === "rebase_merge",
+			};
+		},
+		mergeMethods(cwd) {
+			const path = project(cwd);
+			if (!path) return null;
+			const { mergeMethod, squashOption } = settings(cwd, path);
+			const whole = { merge: "merge", rebase_merge: "merge", ff: "rebase" }[mergeMethod] as MergeMethod | undefined;
+			const squash = { always: [true], never: [false], default_on: [true, false], default_off: [true, false] }[
+				squashOption
+			];
+			if (!whole || !squash) return null;
+			return MERGE_METHODS.filter((method) =>
+				method === "squash" ? squash.includes(true) : method === whole && squash.includes(false),
+			);
+		},
+		mergePullRequest(cwd, number, head, method) {
+			const path = project(cwd);
+			if (!path) throw new ForgeUnavailable("repository unknown");
+			const result = api(cwd, [
+				"--include",
+				"--method",
+				"PUT",
+				`${encoded(path)}/merge_requests/${number}/merge`,
+				"-f",
+				`sha=${head}`,
+				"-F",
+				`squash=${method === "squash"}`,
+			]);
+			if (result.code !== 0 && /^HTTP\/\S+ (405|406|409|422)(?:\s|$)/.test(result.stdout)) return "rejected";
+			if (result.code !== 0) unavailable(result);
+			return undefined;
+		},
+		findPullRequest(cwd, head, { unique = false } = {}) {
+			const path = project(cwd);
+			if (!path) return null;
+			const listed = list<{
+				iid?: unknown;
+				state?: unknown;
+				source_project_id?: unknown;
+				target_project_id?: unknown;
+			}>(
+				cwd,
+				`${encoded(path)}/merge_requests?source_branch=${encodeURIComponent(head)}&state=all&per_page=100`,
+				"merge request",
+			);
+			if (
+				listed.some(
+					(mr) =>
+						typeof mr.iid !== "number" ||
+						typeof mr.state !== "string" ||
+						typeof mr.source_project_id !== "number" ||
+						typeof mr.target_project_id !== "number",
+				)
+			)
+				throw new ForgeUnavailable("glab returned invalid merge requests");
+			const candidates = listed.filter((mr) => mr.source_project_id === mr.target_project_id);
+			if (unique) {
+				if (candidates.length > 1) throw new ForgeUnavailable(`multiple merge requests for ${head}`);
+				return (candidates[0]?.iid as number | undefined) ?? null;
+			}
+			const open = candidates.filter((mr) => mr.state === "opened");
+			if (open.length > 1) throw new ForgeUnavailable(`multiple open merge requests for ${head}`);
+			return ((open[0] ?? candidates[0])?.iid as number | undefined) ?? null;
+		},
+		pullRequestUrl(cwd, number) {
+			const path = project(cwd);
+			return path ? `https://gitlab.com/${path}/-/merge_requests/${number}` : null;
+		},
+		pullRequest(cwd, number) {
+			const path = project(cwd);
+			if (!path) return null;
+			const mr = get<{
+				title?: unknown;
+				state?: unknown;
+				sha?: unknown;
+				source_branch?: unknown;
+				target_branch?: unknown;
+				detailed_merge_status?: unknown;
+				description?: unknown;
+				merge_commit_sha?: unknown;
+				squash_commit_sha?: unknown;
+				merged_at?: unknown;
+				source_project_id?: unknown;
+				target_project_id?: unknown;
+				head_pipeline?: { sha?: unknown; status?: unknown } | null;
+			}>(cwd, `${encoded(path)}/merge_requests/${number}`, "merge request");
+			const state = GITLAB_STATES[mr.state as string];
+			if (
+				!state ||
+				typeof mr.title !== "string" ||
+				![mr.sha, mr.source_branch, mr.target_branch, mr.detailed_merge_status].every(
+					(field) => typeof field === "string" && !!field,
+				) ||
+				typeof mr.source_project_id !== "number" ||
+				typeof mr.target_project_id !== "number" ||
+				(mr.description != null && typeof mr.description !== "string") ||
+				[mr.merge_commit_sha, mr.squash_commit_sha].some((sha) => sha != null && typeof sha !== "string")
+			)
+				throw new ForgeUnavailable("glab returned invalid merge request evidence");
+			const files = list<{ new_path?: unknown }>(
+				cwd,
+				`${encoded(path)}/merge_requests/${number}/diffs?per_page=100`,
+				"diff",
+			);
+			if (files.some((file) => typeof file.new_path !== "string"))
+				throw new ForgeUnavailable("glab returned invalid merge request diffs");
+			const pipeline = mr.head_pipeline;
+			const status = typeof pipeline?.status === "string" ? pipeline.status : undefined;
+			const conclusion = status && GITLAB_CONCLUSIONS[status];
+			const checks =
+				pipeline && pipeline.sha === mr.sha && status
+					? [
+							{
+								name: GITLAB_PIPELINE,
+								status: conclusion ? "COMPLETED" : status.toUpperCase(),
+								conclusion: conclusion ?? null,
+								attempt: null,
+							},
+						]
+					: [];
+			const mergeCommit = (mr.merge_commit_sha ?? mr.squash_commit_sha ?? (state === "MERGED" ? mr.sha : null)) as
+				| string
+				| null;
+			return {
+				title: mr.title,
+				isCrossRepository: mr.source_project_id !== mr.target_project_id,
+				state,
+				head: mr.sha as string,
+				headBranch: mr.source_branch as string,
+				base: mr.target_branch as string,
+				mergeable:
+					GITLAB_MERGEABILITY[mr.detailed_merge_status as string] ??
+					(mr.detailed_merge_status as string).toUpperCase(),
+				body: (mr.description as string | null | undefined) ?? "",
+				files: files.map((file) => file.new_path as string),
+				mergeCommit,
+				...(typeof mr.merged_at === "string" && { mergedAt: mr.merged_at }),
+				checks,
+			};
+		},
+	};
+}
