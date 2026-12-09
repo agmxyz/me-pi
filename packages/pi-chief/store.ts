@@ -966,6 +966,23 @@ export const MERGE_DEFAULTS = { taskMergeMethod: "squash", specMergeMethod: "mer
 	MergeMethod
 >;
 
+export const DEFAULTED_METHOD = "built-in default; config.json does not set it";
+
+export function mergeMethodOf(
+	tasks: Map<string, Task>,
+	task: Task,
+	settings: ChiefConfig,
+): { method: MergeMethod; source: string } {
+	if (task.mergeIntent) return { method: task.mergeIntent.method, source: "pending merge intent" };
+	const key = [...tasks.values()].some((other) => other.pr?.base === task.pr!.head)
+		? "specMergeMethod"
+		: "taskMergeMethod";
+	return {
+		method: settings[key],
+		source: settings.defaultedMergeMethods.includes(key) ? `${key}, ${DEFAULTED_METHOD}` : key,
+	};
+}
+
 export const notesLines = (notes: string[]) =>
 	notes.length === 0
 		? []
@@ -979,7 +996,14 @@ export const notesLines = (notes: string[]) =>
 export function config(dir: string): ChiefConfig {
 	const path = join(dir, "config.json");
 	if (!existsSync(path))
-		return { liveCap: LIVE_CAP, ciFixCap: CI_FIX_CAP, answerCap: ANSWER_CAP, contractNotes: [], ...MERGE_DEFAULTS };
+		return {
+			liveCap: LIVE_CAP,
+			ciFixCap: CI_FIX_CAP,
+			answerCap: ANSWER_CAP,
+			contractNotes: [],
+			...MERGE_DEFAULTS,
+			defaultedMergeMethods: ["taskMergeMethod", "specMergeMethod"],
+		};
 	let value: unknown;
 	try {
 		value = JSON.parse(readFileSync(path, "utf8"));
@@ -1043,6 +1067,9 @@ export function config(dir: string): ChiefConfig {
 	return {
 		taskMergeMethod: method("taskMergeMethod"),
 		specMergeMethod: method("specMergeMethod"),
+		defaultedMergeMethods: (["taskMergeMethod", "specMergeMethod"] as const).filter(
+			(key) => entries[key] === undefined,
+		),
 		titlePattern,
 		liveCap: (entries.liveCap as number | undefined) ?? LIVE_CAP,
 		ciFixCap: (entries.ciFixCap as number | undefined) ?? CI_FIX_CAP,

@@ -95,7 +95,7 @@ Supported keys:
 - `teardownCommand`: shell command run on each cleanup attempt, from the main checkout (never the worktree, so a script changed on the task branch is not run) with the same three variables set, while the worktree still exists. Runs with Chief's environment outside `guard`, and writes its output to `teardown.log` in the task's directory. A worktree with tracked or untracked changes is refused before it runs; a non-zero exit keeps the worktree and names the log. The ignored-file check for attached checkouts runs after it, so it may remove the ignored files `setupCommand` copied in (such as `.env`). Automatic cleanup runs it at most once per task, inside the command that triggered the cleanup (which waits for it, up to 15 minutes); if that cleanup does not finish, removal is left to `/chief cleanup`.
 - `titlePattern`: JavaScript regex (no delimiters or flags) for PR titles. Omit to skip.
 - `contractNotes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval.
-- `taskMergeMethod` (default `squash`) and `specMergeMethod` (default `merge`, for PRs whose head is another task's base): `merge`, `squash`, or `rebase`.
+- `taskMergeMethod` (default `squash`) and `specMergeMethod` (default `merge`, for PRs whose head is another task's base): `merge`, `squash`, or `rebase`. `gate` names the method `merge` would use at gate time, `status` names the one it would use now, and both say when it is the built-in default because `config.json` does not set it.
 
 See [Setup recipes](#setup-recipes) for per-repo patterns, and [docs/setup.md](https://github.com/agmxyz/me-pi/blob/main/docs/setup.md#using-chief) for an example `me-pi` config.
 

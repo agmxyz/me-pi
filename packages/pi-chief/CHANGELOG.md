@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `gate` and `status` name the merge method `merge` will use for a gated PR (`taskMergeMethod`, or `specMergeMethod` on a spec-head PR), and say when it is the built-in default because `config.json` does not set it. `status` shows both methods whenever a `pr` task is unfinished, including when they equal the defaults.
 - The README adds stack-agnostic setup recipes: explicit merge methods, copying a gitignored `.env`, per-worktree or symlinked dependencies, Git hooks across worktrees (with a per-worktree `core.hooksPath /dev/null` opt-out), per-task databases and ports with a matching `teardownCommand`, check and test policy in `contractNotes`, and calling helper scripts through `$CHIEF_MAIN_CHECKOUT`.
 - Chief passes `CHIEF_TASK` and `CHIEF_WORKTREE` alongside `CHIEF_MAIN_CHECKOUT` to `setupCommand`, and runs an optional `teardownCommand` from the main checkout on manual and automatic cleanup: after the dirty-tree check, before the attached-checkout ignored-file check, logging to the task's `teardown.log` and keeping the worktree when it fails. Automatic cleanup runs it at most once and then leaves removal to `/chief cleanup`.
 - The `chief` tool reads bare `status` as `status --short` and takes `status --full` for the full multi-task view, so the chief's routine status reads stay small; `status --short` no longer carries finished tasks merged without a box past its filter. Typed `/chief status` and the script's own `status` are unchanged.
