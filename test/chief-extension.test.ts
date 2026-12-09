@@ -334,7 +334,7 @@ test("/chief claims the lease for the session, by Pi's process, and tells it how
 	assert.doesNotMatch(a.sent[0].message.content, /--session|--generation/);
 	const skill = /^Read (\S+SKILL\.md) now, before anything else/m.exec(a.sent[0].message.content)![1];
 	assert.match(readFileSync(skill, "utf8"), /^name: chief$/m);
-	assert.ok(a.sent[0].message.content.includes(`\`node ${CHIEF_CLI} attach <task>\`, in a terminal of their own`));
+	assert.ok(a.sent[0].message.content.includes(`\`node ${CHIEF_CLI} attach <task>\`, in a terminal of their own.`));
 	assert.deepEqual(script(r.repo, "--session", "a", "--generation", "1", "status"), { code: 0, out: "no tasks" });
 
 	await a.chief();
@@ -1962,10 +1962,13 @@ test("activation and the skill tell the chief to file an approval request", asyn
 	const a = session("a", r.repo);
 	await a.chief();
 	const activation = a.sent[0].message.content;
-	assert.match(activation, /request <task> --action/);
-	assert.doesNotMatch(activation, /\/chief approve/);
+	assert.doesNotMatch(activation, /request <task>|\/chief approve/);
 	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
-	assert.equal(skill.match(/request <task> --action <action> --target <target> --reason <reason>/g)?.length, 2);
+	assert.match(
+		skill,
+		/`request <task> --action <action> --target <target> --reason <reason> --command <the exact command>`/,
+	);
+	assert.match(skill, /`request <task> --merge --reason <reason>`/);
 	assert.doesNotMatch(skill, /\/chief approve/);
 	await a.shutdown();
 });
@@ -2446,9 +2449,8 @@ test("the chief's lease records the guard state of its session: as it is at /chi
 	assert.equal(leaseOf(r.repo).guarded, undefined);
 	assert.match(
 		told(a),
-		/^Guard is off in this session, and a run starts with the guard state this session has then: /,
+		/^Guard is off in this session: the runs you start now are unguarded, and a live run keeps the state it started with\.$/,
 	);
-	assert.match(told(a), /an approval does not reach guard, and a run that is live keeps the state it started with\.$/);
 	assert.deepEqual(a.notes, [{ text: "chief lease: session a holds generation 1", type: "info" }]);
 
 	assert.match(script(r.repo, ...as, "guard", "on").out, /^refused: the guard state of the chief's session is taken/);
@@ -2463,7 +2465,7 @@ test("the chief's lease records the guard state of its session: as it is at /chi
 	);
 	assert.equal(a.sent.at(-1)!.options, undefined);
 	await a.chief();
-	assert.match(a.sent.at(-1)!.message.content, /^Guard is on in this session, .*the runs you start now are guarded/m);
+	assert.match(a.sent.at(-1)!.message.content, /^Guard is on in this session: the runs you start now are guarded,/m);
 	const calls = a.asUser.length;
 	await a.guard("");
 	await a.guard("maybe");
@@ -2482,7 +2484,7 @@ test("the chief's lease records the guard state of its session: as it is at /chi
 	assert.deepEqual(other.asUser, [["--session", "other", "--generation", "2", "guard", "on"]]);
 	assert.deepEqual(guards().at(-1), { session: "other", generation: 2, guard: "on" });
 	assert.equal(leaseOf(r.repo).guarded, true);
-	assert.match(told(other), /^Guard is on in this session, /);
+	assert.match(told(other), /^Guard is on in this session: /);
 	await other.shutdown();
 
 	process.env.ME_PI_GUARD = "on";
@@ -3429,7 +3431,7 @@ test("the message that makes a session the chief is drawn as one line, expands t
 		...content.split("\n"),
 	]);
 	assert.match(content, /^This session is the chief of \S+repo \(generation 1\)\.\nRead \S+SKILL\.md now/);
-	assert.equal(content.split("\n").length, 8);
+	assert.equal(content.split("\n").length, 7);
 	assert.equal(a.drawMessage(index, false, 20)!.length, 1);
 	assert.ok(visibleWidth(a.drawMessage(index, false, 20)![0]) <= 20);
 
@@ -3974,10 +3976,9 @@ test("the merge-when-green box lists each named task in full, escaped, before on
 });
 
 const chiefSkill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
-const skillPart = (heading: string) => chiefSkill.slice(chiefSkill.indexOf(`## ${heading}\n`)).split(/^## /m)[1];
 const quoted = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
 
-test("the activation text and the wake message match the skill: each request and user command they name is the skill's, and they restate none of its rules", async (t) => {
+test("the activation text and the wake message carry session facts and restate none of the skill's rules", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo, { guard: true });
@@ -3989,35 +3990,22 @@ test("the activation text and the wake message match the skill: each request and
 	t.diagnostic(`activation:\n${activation}`);
 	t.diagnostic(`wake:\n${wake}`);
 
-	const onlyUser = skillPart("What only the user can do");
-	const requests = quoted(activation).filter((said) => said.startsWith("request "));
-	assert.deepEqual(requests, [
-		"request <task> --merge --reason <reason>",
-		"request <task> --action <action> --target <target> --reason <reason>",
-	]);
-	for (const said of requests) assert.ok(onlyUser.includes(`\`${said}\``), said);
-	assert.match(activation, /Only the user approves a protected action, a merge into a protected base included/);
-	assert.match(onlyUser, /Approving a protected action \(a merge into a protected base included\)/);
 	for (const text of [activation, wake])
 		assert.doesNotMatch(
 			text,
-			/gate <task>|hold <task>|--merge-when-green|accept <task>|round <task>|\/chief approve/,
+			/request <task>|gate <task>|hold <task>|--merge-when-green|accept <task>|round <task>|\/chief |never an approval|protected action/,
 		);
+	assert.match(chiefSkill, /Only the user approves a protected action \(a merge into a protected base included\)/);
 	assert.deepEqual(quoted(wake), ["chief", "status --short"]);
 	assert.match(chiefSkill, /Run `status --short` first on every wake/);
-	const userCommands = quoted(activation).filter((said) => said.startsWith("/chief "));
-	assert.deepEqual(userCommands, [
+	for (const said of [
 		"/chief drop <task>",
 		"/chief lift <task>",
 		"/chief cleanup <task> [task ...]",
 		"/chief answer <task> <words>",
-	]);
-	for (const said of userCommands) assert.ok(onlyUser.includes(`\`${said}\``), said);
-
-	assert.match(
-		activation,
-		/it is how a chief takes in work, chooses a landing, writes a brief, launches, reviews, gates and merges, and decides when to ask the user\.$/m,
-	);
+	])
+		assert.ok(chiefSkill.includes(`\`${said}\``), said);
+	assert.match(activation, /^Read \S+SKILL\.md now, before anything else\.$/m);
 	assert.doesNotMatch(activation, /withdraw <task>/);
 	assert.equal(wake.split("\n").length, 1);
 	assert.ok(wake.length <= 80, `${wake.length} columns`);

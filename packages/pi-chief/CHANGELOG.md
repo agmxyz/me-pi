@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Chief's activation prompt is about half as large: `SKILL.md` keeps the chief's judgment in under 10.5 KB, the spec flow, ticket loop, merge-failure recovery, no-adapter merge and `attach` playbooks move to `docs/spec-flow.md` and `docs/edge-cases.md` (read on demand), and the `/chief` activation message keeps only session facts.
 - Chief delivers, gates and merges merge requests on a gitlab.com `origin` through `glab`: a protected branch (explicit, wildcard or inherited) reads as PR-only, unreadable protection refuses rather than counting as unprotected, the head pipeline is the one required check when the project requires a passing pipeline, and merges are pinned to the gated head. GitLab has no branch update, so a project that requires fast-forward or semi-linear merges refuses `merge` on a behind MR until a round merges the base in. Self-hosted GitLab remotes have no adapter.
 
 ## [0.2.0] - 2026-12-07

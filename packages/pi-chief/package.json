@@ -29,6 +29,8 @@
     "CHANGELOG.md",
     "LICENSE",
     "SKILL.md",
+    "docs/edge-cases.md",
+    "docs/spec-flow.md",
     "approvals.ts",
     "chief-cli.mjs",
     "cli.ts",
