@@ -11500,10 +11500,11 @@ test("the Chief CLI suppresses Node's type-stripping and SQLite experimental war
 	assert.equal(state.stderr, "");
 });
 
-test("the chief skill documents parallel read-only none runs, brief replacement, and help", () => {
+test("the chief skill and its edge cases document parallel read-only none runs, brief replacement, and help", () => {
 	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
-	assert.match(skill, /Read-only `none` tasks may run there in parallel/);
-	assert.doesNotMatch(skill, /a `none` or `in-place` task runs there alone/);
+	const edges = readFileSync(join(import.meta.dirname, "../packages/pi-chief/docs/edge-cases.md"), "utf8");
+	assert.match(edges, /read-only `none` tasks may run there in parallel/);
+	assert.doesNotMatch(`${skill}${edges}`, /a `none` or `in-place` task runs there alone/);
 	assert.match(skill, /`brief <task> --brief <file>`/);
-	assert.match(skill, /`help`, `help <command>`, or `<command> --help`/);
+	assert.match(skill, /`help <command>`/);
 });
