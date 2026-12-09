@@ -21,7 +21,7 @@ function sectionBetween(source, heading, nextHeading) {
 
 function assertCoordinatorSkill(source) {
 	assert.match(source, /^name: implement-me-pi$/m);
-	assert.match(source, /^disable-model-invocation: true$/m);
+	assert.doesNotMatch(source, /^disable-model-invocation:/m);
 	assert.doesNotMatch(source, /role="implement"|role: "implement"|implement worker/);
 	const steps = [...source.matchAll(/^## (\d)\. (.+)$/gm)].map((m) => m[2]);
 	assert.deepEqual(steps, [
