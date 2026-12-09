@@ -1,7 +1,6 @@
 ---
 name: implement-me-pi
 description: "Coordinator for one implementation task: writes and commits the change on a green check, then gets independent review; runs unattended under a contract."
-disable-model-invocation: true
 metadata:
   credits:
     - skill: implement

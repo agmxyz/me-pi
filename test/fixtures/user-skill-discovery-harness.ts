@@ -41,7 +41,7 @@ if (mode === "--renamed-pilot-collision") {
 
 const implement = byName.get("implement-me-pi");
 assert.equal(implement.filePath, join(resolvedAgentDir, "skills", "implement-me-pi", "SKILL.md"));
-assert.equal(implement.disableModelInvocation, true);
+assert.equal(implement.disableModelInvocation, false);
 const readiness = byName.get("ticket-readiness");
 assert.equal(readiness.filePath, join(resolvedAgentDir, "skills", "ticket-readiness", "SKILL.md"));
 assert.equal(readiness.disableModelInvocation, false);
