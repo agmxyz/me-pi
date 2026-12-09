@@ -391,6 +391,7 @@ export interface ChiefConfig {
 	contractNotes: string[];
 	taskMergeMethod: MergeMethod;
 	specMergeMethod: MergeMethod;
+	defaultedMergeMethods: ("taskMergeMethod" | "specMergeMethod")[];
 }
 
 export interface StateView {

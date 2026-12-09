@@ -7059,6 +7059,8 @@ test("pr landing: status shows the task's base, head branch and issues", () => {
 	r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--issue", "257", "--issue", "258");
 	r.run("add", "final", "--landing", "pr", "--brief", r.brief, "--head", "spec");
 	assert.deepEqual(r.run("status").out.split("\n"), [
+		"taskMergeMethod: squash (built-in default; config.json does not set it)",
+		"specMergeMethod: merge (built-in default; config.json does not set it)",
 		"t: QUEUED (landing pr)",
 		"  base main, head branch t, issues #257, #258",
 		"  PR unknown: CI unknown; mergeability unknown",
@@ -7565,7 +7567,13 @@ test(
 		const passed = r.gate();
 		assert.equal(passed.code, 0, passed.out);
 		assert.match(passed.out, /PASS check ci: passed on attempt 2/);
-		assert.match(passed.out, new RegExp(`GATED at ${r.head}`));
+		assert.match(
+			passed.out,
+			new RegExp(
+				`^task t: GATED at ${r.head}; merge will use squash \\(taskMergeMethod, built-in default; config.json does not set it\\)$`,
+				"m",
+			),
+		);
 		assert.equal(r.events().at(-1).gate.review, "No open findings.");
 		t.diagnostic(passed.out);
 		assert.equal(r.run("release").code, 0);
@@ -8030,8 +8038,17 @@ for (const [name, key, specHead, method] of [
 			writeFileSync(join(r.state, "config.json"), JSON.stringify({ [key]: method }));
 			assert.match(r.run("status").out, new RegExp(`^${key}: ${method}$`, "m"));
 		} else {
-			assert.doesNotMatch(r.run("status").out, /MergeMethod:/);
+			const status = r.run("status").out;
+			assert.match(status, /^taskMergeMethod: squash \(built-in default; config.json does not set it\)$/m);
+			assert.match(status, /^specMergeMethod: merge \(built-in default; config.json does not set it\)$/m);
 		}
+		assert.match(
+			r.run("status", "t").out,
+			new RegExp(
+				`^  merge method: ${method} \\(${specHead ? "spec" : "task"}MergeMethod${key ? "" : ", built-in default; config.json does not set it"}\\)$`,
+				"m",
+			),
+		);
 		Object.assign(r.forge, {
 			mergePullRequest: (...args: unknown[]) => {
 				assert.deepEqual(args, [r.repo, 42, r.head, method]);
@@ -8042,6 +8059,62 @@ for (const [name, key, specHead, method] of [
 		assert.equal(r.run("merge", "t").code, 0);
 	});
 }
+
+for (const [name, config, specHead, method, source] of [
+	[
+		"gate names a configured taskMergeMethod, and merge uses it",
+		{ taskMergeMethod: "merge" },
+		false,
+		"merge",
+		"taskMergeMethod",
+	],
+	[
+		"gate names a configured specMergeMethod on a spec-head PR, and merge uses it",
+		{ specMergeMethod: "rebase" },
+		true,
+		"rebase",
+		"specMergeMethod",
+	],
+	[
+		"gate names the default specMergeMethod on a spec-head PR without config.json, and merge uses it",
+		undefined,
+		true,
+		"merge",
+		"specMergeMethod, built-in default; config.json does not set it",
+	],
+] as const) {
+	test(name, { timeout: 5000 }, (t) => {
+		const r = reportedForGate("spec");
+		r.forge.branchRules = () => ({ prOnly: false, checks: [], upToDate: false });
+		Object.assign(r.forge, { mergeMethods: () => ["merge", "squash", "rebase"] });
+		if (config) writeFileSync(join(r.state, "config.json"), JSON.stringify(config));
+		if (specHead) {
+			r.gitIn(r.checkout, "push", "-q", "origin", "t");
+			assert.equal(r.run("add", "child", "--landing", "pr", "--base", "t", "--brief", r.brief).code, 0);
+		}
+		const gated = r.gate();
+		t.diagnostic(gated.out);
+		assert.equal(gated.code, 0, gated.out);
+		assert.equal(gated.out.split("\n")[0], `task t: GATED at ${r.head}; merge will use ${method} (${source})`);
+		Object.assign(r.forge, {
+			mergePullRequest: (...args: unknown[]) => {
+				assert.deepEqual(args, [r.repo, 42, r.head, method]);
+				r.pr.state = "MERGED";
+				r.pr.mergeCommit = mergeSha;
+			},
+		});
+		assert.equal(r.run("merge", "t").code, 0);
+	});
+}
+
+test("status shows a configured merge method equal to its default without the default note", { timeout: 5000 }, () => {
+	const r = readyToMerge();
+	writeFileSync(join(r.state, "config.json"), JSON.stringify({ taskMergeMethod: "squash" }));
+	const status = r.run("status").out;
+	assert.match(status, /^taskMergeMethod: squash$/m);
+	assert.match(status, /^specMergeMethod: merge \(built-in default; config.json does not set it\)$/m);
+	assert.match(status, /^ {2}merge method: squash \(taskMergeMethod\)$/m);
+});
 
 test("merge refuses a disallowed configured method and prints the allowed methods", { timeout: 5000 }, (t) => {
 	const r = readyToMerge();
@@ -11215,24 +11288,25 @@ test("status --short and status <task> on pr tasks: the PR line is a fact, and t
 	const short = r.run("status", "--short");
 	assert.deepEqual(short.out.split("\n"), [
 		"needs the chief:",
-		"  t: GATED, run 1, PR #42: CI passed | next: merge t",
+		"  t: GATED, run 1, merge method squash, PR #42: CI passed | next: merge t",
 		"waiting:",
 		"  next: QUEUED | next: launch next after t",
 	]);
 	const all = r.run("status", "--all").out.split("\n");
+	const first = all.findIndex((line) => line.startsWith("t: "));
 	const second = all.findIndex((line) => line.startsWith("next: "));
-	assert.deepEqual(r.run("status", "t"), { code: 0, out: all.slice(0, second).join("\n") });
+	assert.deepEqual(r.run("status", "t"), { code: 0, out: all.slice(first, second).join("\n") });
 	assert.deepEqual(r.run("status", "next"), { code: 0, out: all.slice(second).join("\n") });
 	const pullRequest = r.forge.pullRequest;
 	r.forge.pullRequest = () => {
 		throw new ForgeUnavailable("down");
 	};
-	assert.match(r.run("status", "--short").out, /^ {2}t: GATED, run 1 \| next: merge t$/m);
+	assert.match(r.run("status", "--short").out, /^ {2}t: GATED, run 1, merge method squash \| next: merge t$/m);
 	r.pr.mergeable = "CONFLICTING";
 	r.forge.pullRequest = pullRequest;
 	assert.match(
 		r.run("status", "--short").out,
-		/^ {2}t: GATED, run 1, PR #42: CI passed; CONFLICTING \| next: merge t$/m,
+		/^ {2}t: GATED, run 1, merge method squash, PR #42: CI passed; CONFLICTING \| next: merge t$/m,
 	);
 });
 
