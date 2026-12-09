@@ -7,7 +7,9 @@ import { Type } from "typebox";
 import {
 	type Caller,
 	CHIEF_CLI,
+	CHIEF_COMMANDS,
 	type CiRead,
+	chiefFacade,
 	guardRequest,
 	main,
 	runDirOf,
@@ -252,12 +254,14 @@ export function createChief({
 			pi.registerTool({
 				name: KEY,
 				label: "Chief",
-				description:
-					'Run one command of the chief\'s script as this session, which holds the chief lease: `args` are the command and its options, one word each, such as `["status", "--short"]`, `["status", "<task>"]` or `["gate", "<task>", "--review", "<line>"]`. The tool adds the session and generation itself.',
+				description: `Run one command of the chief's script as this session, which holds the chief lease: \`args\` are the command and its options, one word each, such as \`["status", "--short"]\`, \`["status", "<task>"]\` or \`["gate", "<task>", "--review", "<line>"]\`. The tool adds the session and generation itself. Core: ${CHIEF_COMMANDS.core.join(", ")}. Situational: ${CHIEF_COMMANDS.situational.join(", ")}. \`["help", "<command>"]\` gives a command's usage.`,
 				parameters: Type.Object({ args: Type.Array(Type.String(), { minItems: 1 }) }),
 				async execute(_id, { args }, signal) {
 					if (!held) throw new Error("this session is not the chief: the user types /chief first");
 					const chief = held;
+					const facade = chiefFacade(args);
+					if (facade?.code === 0) return { content: [{ type: "text", text: facade.out }], details: undefined };
+					if (facade) throw new Error(facade.out);
 					const check = guardRequest(args);
 					let guardCheck: GuardCheck | undefined;
 					if (check) {

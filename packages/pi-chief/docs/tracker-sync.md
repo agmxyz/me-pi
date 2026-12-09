@@ -6,7 +6,7 @@ For a repo whose issues live on a tracker outside the forge, such as Linear or J
 
 Only when the user states the status mapping explicitly:
 
-- in `contractNotes` in `config.json` (in `<repo>.worktrees/.chief/`, or the state directory `chief state` shows), for example `Tracker status sync (Linear), by the chief only; executors never write to the tracker: launch → In Progress, PR → In Review, merged → Done`. Read it from the config; never write the config;
+- in `contractNotes` in `<repo>.worktrees/.chief/config.json`, for example `Tracker status sync (Linear), by the chief only; executors never write to the tracker: launch → In Progress, PR → In Review, merged → Done`. Read it from the config; never write the config;
 - or in their own words in this session, which you keep in the notes area.
 
 A tracker named without a mapping, a mapping you infer, or a status the user did not name turns nothing on.
