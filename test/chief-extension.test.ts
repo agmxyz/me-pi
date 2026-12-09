@@ -33,7 +33,7 @@ const { createChief, reconcileInChild } = await import("../packages/pi-chief/ext
 const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
 	"../packages/pi-chief/extensions/chief-ui.ts"
 );
-const { CHIEF_CLI, main, systemRunner } = await import("../packages/pi-chief/cli.ts");
+const { CHIEF_CLI, main, systemRunner, whereOf } = await import("../packages/pi-chief/cli.ts");
 const { default: registerGuard } = await import("../extensions/guard.ts");
 
 const INTERVAL = 1000;
@@ -95,6 +95,7 @@ function session(
 	{
 		mode = "tui",
 		guard = false,
+		runner = systemRunner,
 		reconcile = async (argv: string[], cwd: string): Promise<Answer> => main(argv, systemRunner, cwd),
 	} = {},
 ) {
@@ -164,10 +165,10 @@ function session(
 	if (guard) registerGuard(pi);
 	createChief({
 		interval: INTERVAL,
-		call: (argv, cwd, caller) => {
+		call: (argv, cwd, caller, at) => {
 			calls.push(argv.at(-1) === String(process.pid) ? "claim" : argv.at(-1)!);
 			if (caller === "user") asUser.push(argv);
-			const answer = failing(argv) ?? main(argv, systemRunner, cwd, caller);
+			const answer = failing(argv) ?? main(argv, runner, cwd, caller, at);
 			return argv.at(-1) === "state" && answer.code === 0 ? { ...answer, out: self.view(answer.out) } : answer;
 		},
 		reconcile: async (argv, cwd) => {
@@ -175,6 +176,7 @@ function session(
 			self.beforeReconcile();
 			return failing(argv) ?? reconcile(argv, cwd);
 		},
+		where: (cwd) => whereOf(runner, cwd),
 		runScript: (argv, cwd, signal, guardCheck) => {
 			scripts.push(argv);
 			return reconcileInChild(argv, cwd, 0, signal, guardCheck);
@@ -1167,6 +1169,46 @@ test("a session displaced while a look reconciles is not woken", async (t) => {
 	assert.deepEqual(a.wakes(), []);
 	assert.equal(r.events().length, before + 1, "only the takeover: the displaced session's reconcile recorded nothing");
 	assert.match(a.notes.at(-1)!.text, /no longer holds the chief lease/);
+});
+
+test("a look and a chief tool return by the chief reuse its places and read only the lease holder's pid", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const spawned: string[] = [];
+	const runner = {
+		...systemRunner,
+		exec: (cmd: string, args: string[], options?: Parameters<typeof systemRunner.exec>[2]) => {
+			spawned.push([cmd, ...args].join(" "));
+			return systemRunner.exec(cmd, args, options);
+		},
+	};
+	const a = session("a", r.repo, { runner });
+	await a.chief();
+	spawned.length = 0;
+	await tick(t, 2);
+	const holder = `ps -o stat= -o lstart= -p ${process.pid}`;
+	assert.deepEqual(spawned, [holder, holder], "each look is one single-pid read and no git");
+	spawned.length = 0;
+	await a.chiefTool(["status"]);
+	assert.deepEqual(spawned, [holder], "the tool's in-process read after the script is one single-pid read");
+	assert.equal(a.wakes().length, 0);
+	await a.shutdown();
+});
+
+test("state read with the chief's cached places is the cold read, from the main checkout and from a worktree", () => {
+	const r = repository();
+	r.seed({ type: "lease-claimed", session: "b", generation: 1, holder: LIVE }, ...r.launch("t", r.worktree, "wt"));
+	const at = whereOf(systemRunner, r.repo);
+	assert.deepEqual(main(["state"], systemRunner, r.repo, "chief", at), main(["state"], systemRunner, r.repo));
+	const read = main(["state"], systemRunner, r.worktree);
+	assert.equal(read.code, 0, read.out);
+	const cold = JSON.parse(read.out);
+	assert.equal(cold.tasks[0].writing, true);
+	assert.deepEqual(
+		JSON.parse(main(["state"], systemRunner, r.worktree, "chief", whereOf(systemRunner, r.worktree)).out),
+		cold,
+	);
+	assert.equal(JSON.parse(main(["state"], systemRunner, r.repo, "chief", at).out).tasks[0].writing, false);
 });
 
 test("a look reconciles in a process of its own, and only while a run is live", async (t) => {

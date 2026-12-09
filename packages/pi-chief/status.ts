@@ -3,7 +3,7 @@ import { isMerge } from "./contract.ts";
 import { automaticCleanup, prStatus, readTaskCi } from "./delivery.ts";
 import type { Forge } from "./forge.ts";
 import { behindCount, landedLine, places, topOf } from "./git.ts";
-import { blocked, processes, seenIn, settle, stillOpen } from "./process.ts";
+import { blocked, processStatus, settle, stillOpen } from "./process.ts";
 import {
 	config,
 	DEFAULTED_METHOD,
@@ -32,6 +32,7 @@ import {
 	isPlainTask,
 	LIVE,
 	LIVE_CAP,
+	type Places,
 	type PrFields,
 	Refusal,
 	type Runner,
@@ -306,16 +307,21 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 	].join("\n");
 }
 
-export function stateView(runner: Runner, cwd: string): StateView {
-	const { kind, repo, worktrees, dir } = places(runner, cwd);
+export interface Where extends Places {
+	here: string | undefined;
+}
+
+export function whereOf(runner: Runner, cwd: string): Where {
+	const at = places(runner, cwd);
+	if (at.kind === "plain") return { ...at, here: at.repo };
+	const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
+	return { ...at, here: top.code === 0 ? topOf(top) : undefined };
+}
+
+export function stateView(runner: Runner, cwd: string, at: Where = whereOf(runner, cwd)): StateView {
+	const { kind, repo, worktrees, dir, here } = at;
 	const { tasks, lease } = replay(dir);
 	const held = lease?.held ? lease : undefined;
-	const table = held && processes(runner);
-	let here = kind === "plain" ? repo : undefined;
-	if (kind === "git") {
-		const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
-		here = top.code === 0 ? topOf(top) : undefined;
-	}
 	const now = runner.now();
 	return {
 		kind,
@@ -328,7 +334,7 @@ export function stateView(runner: Runner, cwd: string): StateView {
 				session: held.session,
 				generation: held.generation,
 				pid: held.holder.pid,
-				process: table ? seenIn(table, held.holder) : "unclear",
+				process: processStatus(runner, held.holder),
 				...(held.guarded && { guarded: true as const }),
 			},
 		}),

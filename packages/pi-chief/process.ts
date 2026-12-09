@@ -208,6 +208,16 @@ export function processes(runner: Runner): Map<number, { pgid: number; ppid: num
 
 type ProcessTable = NonNullable<ReturnType<typeof processes>>;
 
+export function processStatus(runner: Runner, target: Identity): "live" | "gone" | "unclear" {
+	const out = runner.exec("ps", ["-o", "stat=", "-o", "lstart=", "-p", String(target.pid)], { env: PS_ENV });
+	if (out.code !== 0) return out.code === 1 && !out.stdout.trim() ? "gone" : "unclear";
+	const row = /^\s*(\S+)\s+(\S.*?)\s*$/.exec(out.stdout);
+	if (!row) return "unclear";
+	if (row[1].startsWith("Z")) return "gone";
+	if (target.start === null) return "unclear";
+	return row[2] === target.start ? "live" : "gone";
+}
+
 export function seenIn(table: ProcessTable, process: Identity): "live" | "gone" | "unclear" {
 	const row = table.get(process.pid);
 	if (!row) return "gone";

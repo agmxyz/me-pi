@@ -1,0 +1,122 @@
+import { basename } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { CHIEF_CLI, type Where } from "../cli.ts";
+import { shellWord } from "../forge.ts";
+import type { GuardState } from "../guard-protocol.ts";
+import type { Display } from "./chief-display.ts";
+import { type Guard, onOff } from "./chief-guard.ts";
+import { type ChiefSession, type Held, KEY, quotaDue, readState, runOf } from "./chief-lease.ts";
+import type { Poll } from "./chief-poll.ts";
+import type { Activation } from "./chief-ui.ts";
+
+const SKILL = fileURLToPath(new URL("../SKILL.md", import.meta.url));
+
+const guardLine = (now: GuardState | undefined) => {
+	if (!now) return "No guard is loaded in this session, so none is recorded for a run: runs start unguarded.";
+	return `Guard is ${now.enabled ? "on" : "off"} in this session: the runs you start now are ${now.enabled ? "guarded" : "unguarded"}, and a live run keeps the state it started with.`;
+};
+
+export function tell(session: ChiefSession, guard: Guard, chief: Held) {
+	const { repo, worktrees, notes } = chief.places;
+	const model = chief.model();
+	const now = guard.now();
+	const content = [
+		`This session is the chief of ${repo} (generation ${chief.generation}).`,
+		`Read ${SKILL} now, before anything else.`,
+		"Run the chief's script through the `chief` tool, with the command and its options as `args`: it adds this session and generation itself; read `status --short` now, and again when a message wakes you.",
+		model
+			? `\`launch <task> --model <provider/id>\` names the executor's model: this session's is \`${model}\`, which an executor uses unless the brief or the user names another.`
+			: "`launch <task> --model <provider/id>` names the executor's model, and this session has none to give: ask the user which model to pass.",
+		`\`edit\` and \`write\` are blocked under ${repo} and ${worktrees}, except under ${notes}.`,
+		guardLine(now),
+		`The user attaches to an executor's session with \`node ${shellWord(CHIEF_CLI)} attach <task>\`, in a terminal of their own.`,
+	].join("\n");
+	const activation: Activation = {
+		repo: basename(repo),
+		generation: chief.generation,
+		guard: now && onOff(now),
+	};
+	session.pi.sendMessage({ customType: KEY, content, display: true, details: { activation } });
+}
+
+export async function activate(
+	session: ChiefSession,
+	ctx: ExtensionCommandContext,
+	{
+		display,
+		guard,
+		poll,
+		registerTool,
+		where,
+		pid,
+	}: {
+		display: Display;
+		guard: Guard;
+		poll: Poll;
+		registerTool: () => void;
+		where: (cwd: string) => Where;
+		pid: number;
+	},
+) {
+	const { call } = session;
+	if (session.held) {
+		tell(session, guard, session.held);
+		return ctx.ui.notify(
+			`this session is the chief of ${session.held.places.repo} (generation ${session.held.generation})`,
+			"info",
+		);
+	}
+	const id = ctx.sessionManager.getSessionId();
+	const view = readState(call, ctx.cwd);
+	if ("refused" in view) return ctx.ui.notify(`/chief: ${view.refused}`, "error");
+	const there = readState(call, view.repo);
+	if ("refused" in there || there.repo !== view.repo || there.kind !== view.kind)
+		return ctx.ui.notify(
+			`/chief: refused: ${view.repo} is not this repo's main checkout (a git directory kept apart from it, or a submodule), which the chief does not support`,
+			"error",
+		);
+	const { lease } = view;
+	const own = lease?.session === id && lease.pid === pid && lease.process === "live" ? lease : undefined;
+	const claim = ["--session", id, "claim", "--pid", String(pid)];
+	let claimed = own
+		? { code: 0, out: `chief lease: session ${id} holds generation ${own.generation} still` }
+		: call(claim, ctx.cwd);
+	const now = claimed.code === 1 ? readState(call, ctx.cwd) : undefined;
+	const holder = now && !("refused" in now) && now.lease?.process !== "gone" ? now.lease : undefined;
+	if (holder) {
+		const confirmed = await ctx.ui.confirm(
+			`Take over as the chief of ${view.repo}?`,
+			`Session ${holder.session} (generation ${holder.generation}, pid ${holder.pid}) holds the chief lease, and its process ${holder.process === "live" ? "is running" : "cannot be told to be gone"}. A takeover stops no run; that session's commands are refused from then on.`,
+		);
+		if (confirmed) claimed = call([...claim, "--takeover", String(holder.generation)], ctx.cwd, "user");
+	}
+	if (claimed.code !== 0) return ctx.ui.notify(`/chief: ${claimed.out}`, "error");
+	const generation = Number(/ holds generation (\d+)/.exec(claimed.out)?.[1]);
+	if (!generation) throw new Error(`/chief: the claim did not say its generation: ${claimed.out}`);
+	const { repo, worktrees, notes } = view;
+	const held: Held = {
+		session: id,
+		generation,
+		places: { repo, worktrees, notes },
+		at: where(repo),
+		ended: new Map(view.tasks.map((task) => [task.id, task.ended])),
+		overdue: new Set(view.tasks.filter((task) => task.overdue).map(runOf)),
+		resumed: new Set(view.tasks.filter(quotaDue).map(runOf)),
+		ciLooks: 0,
+		ciReading: false,
+		ciDone: new Map(),
+		ciWoken: new Set(),
+		isIdle: () => ctx.isIdle(),
+		model: () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
+	};
+	session.held = held;
+	session.ui = ctx.ui;
+	const current = guard.now();
+	if (current) guard.record(held, current);
+	registerTool();
+	poll.start();
+	tell(session, guard, held);
+	display.showBadge();
+	ctx.ui.notify(claimed.out, "info");
+}

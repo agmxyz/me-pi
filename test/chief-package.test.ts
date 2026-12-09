@@ -26,6 +26,15 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const requiredDocs = ["CHANGELOG.md", "LICENSE", "README.md", "SKILL.md", "docs/edge-cases.md", "docs/spec-flow.md"];
 const requiredEntries = ["chief-cli.mjs", "cli.ts", "extensions/chief.ts"];
 const declaredPeers = Object.keys(manifest.peerDependencies ?? {});
+const CHIEF_PARTS = [
+	"extensions/chief-activate.ts",
+	"extensions/chief-commands.ts",
+	"extensions/chief-display.ts",
+	"extensions/chief-guard.ts",
+	"extensions/chief-lease.ts",
+	"extensions/chief-poll.ts",
+	"extensions/chief-tool.ts",
+];
 
 function sandbox(t: TestContext, prefix: string, extraEnv?: Record<string, string>) {
 	const temp = mkdtempSync(join(tmpdir(), prefix));
@@ -199,6 +208,7 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		"extensions/pi-stream.ts",
 		"extensions/write-fence.ts",
 		"extensions/chief-ui.ts",
+		...CHIEF_PARTS,
 		"extensions/chief.ts",
 	])
 		assert.ok(known.has(required), `missing architectural module ${required}`);
@@ -223,6 +233,12 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		["cli.ts"],
 	);
 	assert.ok(!reachable("extensions/chief-ui.ts").has("extensions/chief.ts"), "chief-ui.ts reaches chief.ts");
+	for (const part of CHIEF_PARTS) {
+		assert.ok(!reachable(part).has("extensions/chief.ts"), `${part} reaches chief.ts`);
+		assert.ok(manifest.files.includes(part), `${part} is published`);
+	}
+	for (const leaf of ["extensions/chief-ui.ts", "extensions/pi-stream.ts", "extensions/write-fence.ts"])
+		for (const part of CHIEF_PARTS) assert.ok(!reachable(leaf).has(part), `${leaf} reaches ${part}`);
 
 	for (const [src, rank] of ranks) {
 		for (const dst of reachable(src)) {
