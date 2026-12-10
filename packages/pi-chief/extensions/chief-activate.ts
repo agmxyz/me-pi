@@ -81,7 +81,11 @@ export async function activate(
 	const at = where(view.repo);
 	const { lease } = view;
 	const own = ownLease(lease, id, pid);
-	if (!own && rebindOnly) return;
+	if (!own && rebindOnly)
+		return ctx.ui.notify(
+			`chief: this session no longer holds the chief lease of ${view.repo}; it was not taken up again after the reload, and this session may edit again`,
+			"warning",
+		);
 	const claim = ["--session", id, "claim", "--pid", String(pid)];
 	let claimed = own
 		? { code: 0, out: `chief lease: session ${id} holds generation ${own.generation} still` }

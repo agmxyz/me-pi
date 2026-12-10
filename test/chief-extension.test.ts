@@ -579,6 +579,12 @@ test("a reload start whose lease changes hands before the re-bind claims nothing
 	assert.deepEqual(reloaded.asUser, []);
 	assert.equal(reloaded.tools.chief, undefined);
 	assert.deepEqual(reloaded.sent, []);
+	assert.equal(reloaded.notes.length, 1);
+	assert.equal(reloaded.notes[0].type, "warning");
+	assert.match(
+		reloaded.notes[0].text,
+		/^chief: this session no longer holds the chief lease of .*repo; it was not taken up again after the reload, and this session may edit again$/,
+	);
 	assert.deepEqual(leaseOf(r.repo), { session: "b", generation: 2, pid: process.pid, process: "live" });
 });
 
