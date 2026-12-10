@@ -96,6 +96,7 @@ function session(
 		mode = "tui",
 		guard = false,
 		runner = systemRunner,
+		where = (cwd: string) => whereOf(runner, cwd),
 		reconcile = async (argv: string[], cwd: string): Promise<Answer> => main(argv, systemRunner, cwd),
 	} = {},
 ) {
@@ -176,7 +177,7 @@ function session(
 			self.beforeReconcile();
 			return failing(argv) ?? reconcile(argv, cwd);
 		},
-		where: (cwd) => whereOf(runner, cwd),
+		where,
 		runScript: (argv, cwd, signal, guardCheck) => {
 			scripts.push(argv);
 			return reconcileInChild(argv, cwd, 0, signal, guardCheck);
@@ -1169,6 +1170,24 @@ test("a session displaced while a look reconciles is not woken", async (t) => {
 	assert.deepEqual(a.wakes(), []);
 	assert.equal(r.events().length, before + 1, "only the takeover: the displaced session's reconcile recorded nothing");
 	assert.match(a.notes.at(-1)!.text, /no longer holds the chief lease/);
+});
+
+test("/chief whose places lookup throws claims no lease and leaves the session not the chief", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo, {
+		where: () => {
+			throw new Error("places unreadable");
+		},
+	});
+	await assert.rejects(a.chief(), /places unreadable/);
+	assert.equal(leaseOf(r.repo), undefined, "no lease is left claimed");
+	assert.equal(a.calls.includes("claim"), false);
+	assert.equal(a.tools.chief, undefined);
+	await tick(t, 2);
+	assert.deepEqual(a.wakes(), []);
+	await a.shutdown();
+	assert.equal(leaseOf(r.repo), undefined);
 });
 
 test("a look and a chief tool return by the chief reuse its places and read only the lease holder's pid", async (t) => {

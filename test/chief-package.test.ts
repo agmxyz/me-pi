@@ -247,6 +247,8 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 	}
 	for (const leaf of ["extensions/chief-ui.ts", "extensions/pi-stream.ts", "extensions/write-fence.ts"])
 		for (const part of CHIEF_PARTS) assert.ok(!reachable(leaf).has(part), `${leaf} reaches ${part}`);
+	for (const part of CHIEF_PARTS)
+		assert.ok(!reachable("extensions/chief-lease.ts").has(part), `extensions/chief-lease.ts reaches ${part}`);
 
 	for (const [src, rank] of ranks) {
 		for (const dst of reachable(src)) {

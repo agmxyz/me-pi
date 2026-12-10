@@ -76,6 +76,7 @@ export async function activate(
 			`/chief: refused: ${view.repo} is not this repo's main checkout (a git directory kept apart from it, or a submodule), which the chief does not support`,
 			"error",
 		);
+	const at = where(view.repo);
 	const { lease } = view;
 	const own = lease?.session === id && lease.pid === pid && lease.process === "live" ? lease : undefined;
 	const claim = ["--session", id, "claim", "--pid", String(pid)];
@@ -99,7 +100,7 @@ export async function activate(
 		session: id,
 		generation,
 		places: { repo, worktrees, notes },
-		at: where(repo),
+		at,
 		ended: new Map(view.tasks.map((task) => [task.id, task.ended])),
 		overdue: new Set(view.tasks.filter((task) => task.overdue).map(runOf)),
 		resumed: new Set(view.tasks.filter(quotaDue).map(runOf)),
