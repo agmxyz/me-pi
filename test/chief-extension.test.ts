@@ -549,6 +549,56 @@ test("new, resume, fork and quit release the lease, and only a reload start of t
 	assert.equal(leaseOf(r.repo), undefined);
 });
 
+test("a reload start whose lease changes hands before the re-bind claims nothing and opens no dialog", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.shutdown("reload");
+	const reloaded = session("a", r.repo);
+	let reads = 0;
+	reloaded.view = (out) => {
+		reads++;
+		if (reads === 1) return out;
+		const view = JSON.parse(out);
+		return JSON.stringify({ ...view, lease: { session: "b", generation: 2, pid: process.pid, process: "live" } });
+	};
+	await reloaded.start("reload");
+	assert.ok(reads > 1, "activate read the state again");
+	assert.equal(reloaded.calls.includes("claim"), false);
+	assert.deepEqual(reloaded.dialogs, []);
+	assert.deepEqual(reloaded.asUser, []);
+	assert.equal(reloaded.tools.chief, undefined);
+	assert.deepEqual(
+		r.events().map((e) => e.type),
+		["lease-claimed"],
+	);
+});
+
+test("a typed /guard on drifted pi-chief code records nothing and names the files", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	let changed: string[] = [];
+	const a = session("a", r.repo, { guard: true, drifted: () => changed });
+	await a.chief();
+	const recorded = a.asUser.length;
+	const events = r.events().length;
+	changed = ["extensions/chief-guard.ts"];
+	await a.guard("on");
+	assert.equal(a.asUser.length, recorded, "no guard call");
+	assert.equal(r.events().length, events);
+	assert.deepEqual(
+		a.notes.filter((note) => note.type === "error"),
+		[
+			{
+				text: "pi-chief changed on disk since this session loaded it (extensions/chief-guard.ts): guard on was not recorded for the runs this session starts; type /reload, then /guard on again",
+				type: "error",
+			},
+		],
+	);
+	await a.shutdown();
+});
+
 test("a typed /chief command on drifted pi-chief code runs nothing, reloads, keeps the lease and names the files", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();

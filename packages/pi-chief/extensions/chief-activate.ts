@@ -50,6 +50,7 @@ export async function activate(
 		registerTool,
 		where,
 		pid,
+		rebindOnly = false,
 	}: {
 		display: Display;
 		guard: Guard;
@@ -57,6 +58,7 @@ export async function activate(
 		registerTool: () => void;
 		where: (cwd: string) => Where;
 		pid: number;
+		rebindOnly?: boolean;
 	},
 ) {
 	const { call } = session;
@@ -79,6 +81,7 @@ export async function activate(
 	const at = where(view.repo);
 	const { lease } = view;
 	const own = ownLease(lease, id, pid);
+	if (!own && rebindOnly) return;
 	const claim = ["--session", id, "claim", "--pid", String(pid)];
 	let claimed = own
 		? { code: 0, out: `chief lease: session ${id} holds generation ${own.generation} still` }

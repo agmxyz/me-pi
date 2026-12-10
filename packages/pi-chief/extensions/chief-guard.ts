@@ -1,4 +1,5 @@
 import { GUARD_QUERY_EVENT, GUARD_STATE_EVENT, type GuardQuery, type GuardState } from "../guard-protocol.ts";
+import { driftNote } from "./chief-drift.ts";
 import { asChief, type ChiefSession, type Held, KEY } from "./chief-lease.ts";
 
 export const onOff = ({ enabled }: GuardState) => (enabled ? "on" : "off");
@@ -36,6 +37,12 @@ export function createGuard(session: ChiefSession): Guard {
 
 	pi.events.on(GUARD_STATE_EVENT, (state) => {
 		if (!session.held) return;
+		const changed = session.drifted();
+		if (changed.length > 0)
+			return session.ui?.notify(
+				`${driftNote(changed)}: guard ${onOff(state as GuardState)} was not recorded for the runs this session starts; type /reload, then /guard ${onOff(state as GuardState)} again`,
+				"error",
+			);
 		const recorded = record(session.held, state as GuardState);
 		if (recorded === undefined) return;
 		const content = `The user typed \`/guard ${onOff(state as GuardState)}\`: ${recorded}`;

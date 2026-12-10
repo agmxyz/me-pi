@@ -98,7 +98,7 @@ export function createChief({
 			if ("refused" in view) return;
 			const { lease } = view;
 			if (event?.reason === "reload" && ownLease(lease, ctx.sessionManager.getSessionId(), pid))
-				return activate(session, ctx, { display, guard, poll, registerTool, where, pid });
+				return activate(session, ctx, { display, guard, poll, registerTool, where, pid, rebindOnly: true });
 			const other = lease && lease.process !== "gone" && lease.session !== ctx.sessionManager.getSessionId();
 			const writing = view.tasks.filter((task) => task.writing).map((task) => task.id);
 			if (!other && writing.length === 0) return;
