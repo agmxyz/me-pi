@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { MERGE_METHODS, type MergeMethod } from "../forge.ts";
 import {
@@ -85,9 +84,7 @@ async function writer(session: ChiefSession, facts: SetupFacts, ui: ExtensionUIC
 	const text = starterConfig(methods, facts.envFiles);
 	const confirmed = await ui.confirm(`Write ${facts.path}?`, text);
 	if (!confirmed) return ui.notify("/chief setup: nothing was written", "info");
-	if (existed && !existsSync(facts.path))
-		return ui.notify(`/chief setup: ${facts.path} went away while you chose; nothing was written`, "warning");
-	writeStarter(facts.path, text, existed);
+	writeStarter(facts.path, text, facts.stamp);
 	const content = `The user typed \`/chief setup\` and wrote ${facts.path}:\n${text.trimEnd()}`;
 	session.pi.sendMessage({ customType: KEY, content, display: true });
 }

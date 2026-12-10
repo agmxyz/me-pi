@@ -9,12 +9,14 @@ import {
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -4707,7 +4709,7 @@ function setupRepo({ forge = setupForge(["merge", "squash"]) as object | undefin
 	const r = repository({ configured: false });
 	const config = join(r.state, "config.json");
 	if (env)
-		for (const name of [".env", ".env.local"]) {
+		for (const name of [".env", ".env.local", ".envrc", ".envelope"]) {
 			writeFileSync(join(r.repo, name), "SECRET=sentinel\n");
 			chmodSync(join(r.repo, name), 0o000);
 		}
@@ -4935,7 +4937,7 @@ test("setup is the user's typed /chief setup: the chief tool and the script refu
 	const a = session("a", r.repo, { runner: r.runner });
 	await a.chief();
 	const refusal =
-		"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi, and no script or tool writes config.json";
+		"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi; pi-chief writes config.json only from the typed `/chief setup`";
 	for (const args of [["setup"], ["setup", "--check"], ["help", "setup"]])
 		await assert.rejects(a.chiefTool(args), { message: `refused: ${refusal}` }, args.join(" "));
 	assert.deepEqual(a.scripts, []);
@@ -5107,9 +5109,58 @@ test("/chief setup writes nothing over a config.json that appeared, or in place 
 	await b.chief("setup");
 	assert.equal(existsSync(r.config), false);
 	assert.deepEqual(b.notes.at(-1), {
-		text: `/chief setup: ${r.config} went away while you chose; nothing was written`,
-		type: "warning",
+		text: `/chief setup: refused: ${r.config} went away while you chose, and was not overwritten; nothing was written`,
+		type: "error",
 	});
+});
+
+test("/chief setup refuses to overwrite a config.json that another writer replaced while the overwrite was being confirmed", async () => {
+	const r = setupRepo({ env: false });
+	mkdirSync(r.state, { recursive: true });
+	writeFileSync(r.config, `${JSON.stringify({ setupCommand: "true" })}\n`);
+	const theirs = `${JSON.stringify({ setupCommand: "make deps" })}\n`;
+	const a = session("a", r.repo, { runner: r.runner });
+	a.selects = ["merge", "merge"];
+	let confirms = 0;
+	a.confirm = () => {
+		if (++confirms === 2) {
+			writeFileSync(`${r.config}.theirs`, theirs);
+			renameSync(`${r.config}.theirs`, r.config);
+		}
+		return true;
+	};
+	await a.chief("setup");
+	assert.equal(confirms, 2);
+	assert.equal(readFileSync(r.config, "utf8"), theirs, "the other writer's file is kept");
+	assert.deepEqual(a.notes.at(-1), {
+		text: `/chief setup: refused: ${r.config} changed while you chose, and was not overwritten; nothing was written`,
+		type: "error",
+	});
+});
+
+test("/chief setup --check reports a config.json removed between its check and its read as absent", async (t) => {
+	const r = setupRepo({ env: false });
+	mkdirSync(r.state, { recursive: true });
+	writeFileSync(r.config, "{}\n");
+	const fs = (await import("node:fs")).default;
+	const read = fs.readFileSync;
+	let raced = 0;
+	fs.readFileSync = ((path: unknown, ...rest: unknown[]) => {
+		if (path === r.config && existsSync(r.config)) {
+			raced++;
+			rmSync(r.config);
+		}
+		return (read as (...args: unknown[]) => unknown)(path, ...rest);
+	}) as typeof read;
+	syncBuiltinESMExports();
+	t.after(() => {
+		fs.readFileSync = read;
+		syncBuiltinESMExports();
+	});
+	const a = session("a", r.repo, { runner: r.runner });
+	await a.chief("setup --check");
+	assert.match(latest(a), new RegExp(`\\nconfig\\.json: ${r.config}: absent\\n`));
+	assert.equal(raced, 1, "the file was there when inspected, and gone at its read");
 });
 
 test("/chief setup refuses while another chief dialog is open, and reports an unreadable config.json as invalid", async () => {

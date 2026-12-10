@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { ForgeUnavailable, type MergeMethod, readBranchRules, tryForge } from "./forge.ts";
 import { forgeOf, places } from "./git.ts";
-import { config, configPath, DEFAULTED_METHOD, MERGE_DEFAULTS, replacePrivate } from "./store.ts";
+import { configPath, DEFAULTED_METHOD, MERGE_DEFAULTS, parseConfig, replacePrivate } from "./store.ts";
 import { type ChiefConfig, REMOTE, Refusal, type Runner } from "./types.ts";
 
 export type MethodKey = keyof typeof MERGE_DEFAULTS;
@@ -11,6 +11,7 @@ export const METHOD_KEYS = Object.keys(MERGE_DEFAULTS) as MethodKey[];
 
 export interface SetupFacts {
 	path: string;
+	stamp: string | undefined;
 	config: { present: false } | { present: true; settings: ChiefConfig } | { present: true; invalid: string };
 	forge: string;
 	defaultBranch: string;
@@ -19,30 +20,39 @@ export interface SetupFacts {
 	envFiles: string[];
 }
 
-function readConfig(dir: string): SetupFacts["config"] {
-	if (!existsSync(configPath(dir))) return { present: false };
+const stampOf = (path: string) => {
+	const stat = lstatSync(path, { throwIfNoEntry: false });
+	return stat && `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+};
+
+function readConfig(path: string): SetupFacts["config"] {
+	let text: string;
 	try {
-		return { present: true, settings: config(dir) };
+		text = readFileSync(path, "utf8");
 	} catch (error) {
-		if (error instanceof Refusal) return { present: true, invalid: error.message };
 		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return { present: false };
 		if (code === "EACCES" || code === "EISDIR") return { present: true, invalid: (error as Error).message };
 		throw error;
 	}
+	try {
+		return { present: true, settings: parseConfig(text) };
+	} catch (error) {
+		if (error instanceof Refusal) return { present: true, invalid: error.message };
+		throw error;
+	}
 }
+
+const isEnvFile = (name: string) => name === ".env" || name.startsWith(".env.");
 
 const failed = (what: string, result: unknown) =>
 	`${what} could not be read${result instanceof ForgeUnavailable ? `: ${result.message}` : ""}`;
 
 export function inspectSetup(runner: Runner, cwd: string): SetupFacts {
 	const at = places(runner, cwd);
-	const base = {
-		path: configPath(at.dir),
-		config: readConfig(at.dir),
-		envFiles: readdirSync(at.repo)
-			.filter((name) => name.startsWith(".env"))
-			.sort(),
-	};
+	const path = configPath(at.dir);
+	const stamp = stampOf(path);
+	const base = { path, stamp, config: readConfig(path), envFiles: readdirSync(at.repo).filter(isEnvFile).sort() };
 	const forge = at.kind === "git" ? forgeOf(runner, at.repo) : undefined;
 	const commands = forge && tryForge(() => forge.deliveryCommands(at.repo, REMOTE, "HEAD", "HEAD"));
 	if (!forge || !commands || commands instanceof ForgeUnavailable) {
@@ -143,10 +153,15 @@ export function starterConfig(methods: Record<MethodKey, MergeMethod>, envFiles:
 	return `${JSON.stringify(starter, null, 2)}\n`;
 }
 
-export function writeStarter(path: string, text: string, overwrite: boolean): void {
+export function writeStarter(path: string, text: string, stamp: string | undefined): void {
 	mkdirSync(dirname(dirname(path)), { recursive: true });
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	if (overwrite) {
+	const now = stampOf(path);
+	if (now !== stamp) {
+		const what = now === undefined ? "went away" : stamp === undefined ? "appeared" : "changed";
+		throw new Refusal(`${path} ${what} while you chose, and was not overwritten; nothing was written`);
+	}
+	if (stamp !== undefined) {
 		if (!lstatSync(path, { throwIfNoEntry: false })?.isFile())
 			throw new Refusal(`${path} is not a file, and was not replaced; nothing was written`);
 		replacePrivate(path, text);

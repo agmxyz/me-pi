@@ -84,7 +84,7 @@ The `chief` tool and the script refuse `setup`. When `/chief` activates, or the 
 
 ## Configuration (`config.json`)
 
-Create `<repo>.worktrees/.chief/config.json` to override defaults. In a plain directory, create `config.json` in the external state directory shown by `chief state`. Only your typed `/chief setup` writes this file, after you confirm; the chief and the script never do.
+Create `<repo>.worktrees/.chief/config.json` to override defaults. In a plain directory, create `config.json` in the external state directory shown by `chief state`. pi-chief writes this file only from your typed `/chief setup` in the TUI, after you confirm; the `chief` tool and the script refuse `setup`.
 
 ```json
 {

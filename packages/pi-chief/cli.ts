@@ -838,7 +838,7 @@ const CHIEF_SYNTAX: Record<string, string> = {
 const HELP_FLAGS = ["--help", "-h"];
 
 const SETUP_ONLY_TYPED =
-	"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi, and no script or tool writes config.json";
+	"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi; pi-chief writes config.json only from the typed `/chief setup`";
 
 function notChiefs(command: string): string {
 	if (command === "state" || command === "ci")
