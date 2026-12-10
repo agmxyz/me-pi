@@ -33,7 +33,7 @@ import {
 } from "../packages/pi-chief/cli.ts";
 import { ForgeUnavailable, githubForge, type PullRequest } from "../packages/pi-chief/forge.ts";
 import { look, places } from "../packages/pi-chief/git.ts";
-import { quotaResetAt } from "../packages/pi-chief/process.ts";
+import { processStatus, quotaResetAt } from "../packages/pi-chief/process.ts";
 import { PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-chief/types.ts";
 import { lookPlain, plainPlaces, plainStateDir } from "../packages/pi-chief/workspace.ts";
 
@@ -698,6 +698,10 @@ function fixture({ plain = false }: { plain?: boolean } = {}) {
 						.map(([pid, p]) => `${pid} ${p.pgid} ${p.ppid ?? 0} ${p.stat ?? "S"} ${p.start}    \n`)
 						.join(""),
 				);
+			if (line.startsWith("ps -o stat= -o lstart= -p ")) {
+				const proc = procs.get(Number(args.at(-1)));
+				return proc ? ok(`${proc.stat ?? "S"} ${proc.start}    \n`) : { code: 1, stdout: "", stderr: "" };
+			}
 			if (cmd === "ps") return ok(`${procs.get(Number(args.at(-1)))?.start ?? START}\n`);
 			return { code: 1, stdout: "", stderr: `fake runner: unexpected ${line}` };
 		},
@@ -4182,6 +4186,41 @@ test("in a real repository: a clean run is accepted at its commit, and a branch 
 	);
 	assert.match((await g.chief("status")).out, /^two: ASKED\(user\) \(landing in-place, run 1\)\n/);
 	assert.equal(git(g, "branch", "--show-current"), "elsewhere");
+});
+
+test("processStatus reads one pid: live on a matching start, gone when missing, a zombie or restarted, unclear without a start or a readable ps", () => {
+	const reads: string[][] = [];
+	const answering = (code: number, stdout: string, stderr = ""): Runner => ({
+		...systemRunner,
+		exec: (cmd, args, options) => {
+			reads.push([cmd, ...args, JSON.stringify(options?.env)]);
+			return { code, stdout, stderr };
+		},
+	});
+	const start = "Wed Dec  9 21:18:01 2026";
+	const target = { pid: 42, start };
+	assert.equal(processStatus(answering(0, `Ss   ${start}    \n`), target), "live");
+	assert.deepEqual(reads, [["ps", "-o", "stat=", "-o", "lstart=", "-p", "42", '{"TZ":"UTC","LC_ALL":"C"}']]);
+	assert.equal(processStatus(answering(0, `S+ Thu Dec 10 08:00:00 2026\n`), target), "gone");
+	assert.equal(processStatus(answering(0, `Z ${start}\n`), target), "gone");
+	assert.equal(processStatus(answering(0, `Z ${start}\n`), { pid: 42, start: null }), "gone");
+	assert.equal(processStatus(answering(0, `S ${start}\n`), { pid: 42, start: null }), "unclear");
+	assert.equal(processStatus(answering(1, ""), target), "gone");
+	assert.equal(processStatus(answering(1, "", "ps: process id too large: 4194301\n"), target), "gone");
+	assert.equal(processStatus(answering(1, ""), { pid: 42, start: null }), "gone");
+	assert.equal(processStatus(answering(1, "", "spawnSync ps EAGAIN"), target), "unclear");
+	assert.equal(processStatus(answering(1, "", "ps: unknown option -- o"), target), "unclear");
+	assert.equal(processStatus(answering(127, "", "spawnSync ps ENOENT"), target), "unclear");
+	assert.equal(processStatus(answering(0, ""), target), "unclear");
+	assert.equal(processStatus(answering(2, ""), target), "unclear");
+	assert.equal(processStatus(answering(0, "garbage\n"), target), "unclear");
+
+	const own = spawnSync("ps", ["-o", "lstart=", "-p", String(process.pid)], {
+		env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+		encoding: "utf8",
+	}).stdout.trim();
+	assert.equal(processStatus(systemRunner, { pid: process.pid, start: own }), "live");
+	assert.equal(processStatus(systemRunner, { pid: 2 ** 22 - 3, start: own }), "gone");
 });
 
 test("a claim is refused while the holder's process runs, and takes the next generation once it is gone", () => {

@@ -238,7 +238,7 @@ Modules form a strict acyclic graph with one owning module per invariant:
   - **Layer 6:** `runner.ts` (`Runner` implementation).
   - **Layer 7:** `cli.ts` (CLI dispatch).
   - **Layer 8:** `chief-cli.mjs` (executable entrypoint).
-- **Extension layer (`extensions/`):** `extensions/chief.ts` (`/chief`, `chief` tool, wake/CI loop, write fence, `pi.events` guard bridge), `extensions/chief-ui.ts` (TUI views), `extensions/pi-stream.ts`, `extensions/write-fence.ts`.
+- **Extension layer (`extensions/`):** `extensions/chief.ts` (entrypoint: wires the modules below, the write fence, session start and shutdown), `extensions/chief-lease.ts` (the held lease and its cached places), `extensions/chief-activate.ts` (`/chief` claim and activation message), `extensions/chief-commands.ts` (typed `/chief` commands and the approval box), `extensions/chief-poll.ts` (look, wake and CI loop), `extensions/chief-tool.ts` (`chief` tool), `extensions/chief-guard.ts` (`pi.events` guard bridge), `extensions/chief-display.ts` (badge and activity widget), `extensions/chief-ui.ts` (TUI views), `extensions/pi-stream.ts`, `extensions/write-fence.ts`.
 
 Seams:
 

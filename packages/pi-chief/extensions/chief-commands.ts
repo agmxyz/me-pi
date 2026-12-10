@@ -1,0 +1,131 @@
+import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { Guard } from "./chief-guard.ts";
+import { ANSWERED, asChief, type ChiefSession, type Held, heldBy, KEY, type ViewTask } from "./chief-lease.ts";
+import { type ApprovalChoice, approvalOverlay, pendingApprovals } from "./chief-ui.ts";
+
+const FAILED = "the script failed, and may or may not have recorded it; read `status` before typing it again";
+
+const USAGE =
+	"usage: /chief, or as the chief: /chief approve <task> | drop <task> | lift <task> | cleanup <task> [task ...] | answer <task> <words>";
+
+async function typed(args: string, dialogs: ExtensionUIContext): Promise<string[] | string> {
+	const [verb, task, ...rest] = args.split(/\s+/);
+	if (!task) return USAGE;
+	if (verb === "answer") {
+		const words = args.replace(/^\S+\s+\S+\s*/, "");
+		return words ? ["answer", task, `--words=${words}`] : USAGE;
+	}
+	if (verb === "cleanup") return [verb, task, ...rest];
+	if (rest.length > 0) return USAGE;
+	if (verb === "drop" || verb === "lift") return [verb, task];
+	if (verb === "approve") {
+		const parts: string[] = [];
+		for (const [part, hint] of [
+			["action", "one command or operation, such as `git branch -D`"],
+			["target", "the one thing it acts on, such as `branch old-spike`"],
+			["words", "your approval, in your own words"],
+		]) {
+			const said = (await dialogs.input(`Approve for task ${task}: the ${part} (${hint})`))?.trim();
+			if (!said) return `/chief approve: no ${part} was given, and nothing was approved`;
+			parts.push(`--${part}=${said}`);
+		}
+		return ["approve", task, ...parts];
+	}
+	return USAGE;
+}
+
+export async function requestBox(session: ChiefSession, chief: Held, task: ViewTask, dialogs: ExtensionUIContext) {
+	const { pi, call } = session;
+	if (!task.request) return;
+	if (session.dialogOpen) return dialogs.notify("another chief dialog is open", "warning");
+	session.dialogOpen = true;
+	try {
+		let current: ViewTask | undefined = task;
+		while (current?.request && session.held === chief) {
+			const request = current.request;
+			const box = approvalOverlay(current, request);
+			const choice = await dialogs.custom<ApprovalChoice | undefined>(box.create, box.options);
+			if (!choice || session.held !== chief) return;
+			const note = choice === "note" ? (await dialogs.input("Approval note"))?.trim() : "";
+			if (note === undefined || session.held !== chief) return;
+			if (choice === "note" && !note) return dialogs.notify("an empty approval note approves nothing", "warning");
+			const done = call(
+				[
+					...asChief(chief),
+					"resolve",
+					current.id,
+					`--id=${request.id}`,
+					`--choice=${choice === "deny" ? "deny" : "approve"}`,
+					...(note ? [`--words=${note}`] : []),
+				],
+				chief.places.repo,
+				"user",
+			);
+			if (done.code === 0) {
+				const content = `The user answered the approval box of task ${current.id}: ${done.out}`;
+				pi.sendMessage({ customType: KEY, content, display: true }, ANSWERED);
+				return;
+			}
+			if (done.code !== 1) throw new Error(done.out);
+			const view = heldBy(session, chief);
+			current = view?.tasks.find((candidate) => candidate.id === current!.id);
+			if (!current?.request || current.request.id === request.id) {
+				dialogs.notify(done.out, "error");
+				return;
+			}
+		}
+	} finally {
+		session.dialogOpen = false;
+	}
+}
+
+export async function openOldest(session: ChiefSession, dialogs: ExtensionUIContext) {
+	if (!session.held) return dialogs.notify("this session is not the chief", "warning");
+	const chief = session.held;
+	const view = heldBy(session, chief);
+	const pending = view && pendingApprovals(view.tasks)[0];
+	if (!pending) return dialogs.notify("no approval request is waiting", "info");
+	return requestBox(session, chief, pending, dialogs);
+}
+
+export async function routeTyped(session: ChiefSession, guard: Guard, args: string, ctx: ExtensionCommandContext) {
+	const { pi, call } = session;
+	if (!session.held) return ctx.ui.notify(`this session is not the chief: type /chief first; ${USAGE}`, "warning");
+	const chief = session.held;
+	const [verb, id, ...rest] = args.split(/\s+/);
+	if (verb === "approve" && !id) return openOldest(session, ctx.ui);
+	const pending =
+		verb === "approve" && rest.length === 0
+			? heldBy(session, chief)?.tasks.find((task) => task.id === id && task.request)
+			: undefined;
+	if (pending) return requestBox(session, chief, pending, ctx.ui);
+	if (session.dialogOpen) return ctx.ui.notify("another chief dialog is open", "warning");
+	session.dialogOpen = true;
+	let argv: string[] | string;
+	try {
+		argv = await typed(args, ctx.ui);
+	} finally {
+		session.dialogOpen = false;
+	}
+	if (typeof argv === "string") return ctx.ui.notify(argv, "warning");
+	if (chief.unrecorded) guard.record(chief, chief.unrecorded, "again");
+	if (chief.unrecorded?.enabled && argv[0] === "answer")
+		return ctx.ui.notify(
+			"/chief answer: refused: the lease does not yet record that guard is on in this session, so the run this answer starts would be unguarded; nothing was recorded. Type it again once /guard on is recorded.",
+			"error",
+		);
+	const done = call([...asChief(chief), ...argv], chief.places.repo, "user");
+	if (argv[0] === "cleanup" && argv.length > 2 && done.code !== 0) {
+		const content = `The user typed \`/chief cleanup ${argv.slice(1).join(" ")}\`: ${done.out}`;
+		pi.sendMessage({ customType: KEY, content, display: true });
+		return ctx.ui.notify(
+			`/chief cleanup: ${done.code === 1 ? "refused for a task; the message above says which" : FAILED}`,
+			"error",
+		);
+	}
+	if (done.code === 1) return ctx.ui.notify(`/chief ${argv[0]}: ${done.out}`, "error");
+	if (done.code !== 0) return ctx.ui.notify(`/chief ${argv[0]}: ${FAILED}: ${done.out}`, "error");
+	const named = argv[0] === "cleanup" ? argv.slice(1).join(" ") : argv[1];
+	const content = `The user typed \`/chief ${argv[0]} ${named}\`: ${done.out}`;
+	pi.sendMessage({ customType: KEY, content, display: true }, argv[0] === "approve" ? ANSWERED : undefined);
+}

@@ -42,7 +42,7 @@ import {
 	wrap,
 } from "./process.ts";
 import { CHIEF_CLI, systemRunner } from "./runner.ts";
-import { readCi, renderStatus, type StatusView, stateView } from "./status.ts";
+import { readCi, renderStatus, type StatusView, stateView, type Where } from "./status.ts";
 import {
 	acquire,
 	carriable,
@@ -91,8 +91,8 @@ import {
 
 export { runDirOf, systemRunner, wrap };
 export { CHIEF_CLI } from "./runner.ts";
-export { answerLines } from "./status.ts";
-export type { Caller, CiRead, Result, Runner, StateView };
+export { answerLines, whereOf } from "./status.ts";
+export type { Caller, CiRead, Result, Runner, StateView, Where };
 
 const CALLER = "--session <id> --generation <n>";
 
@@ -684,9 +684,9 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	return renderStatus(runner, cwd, forgeOf(runner, cwd), by, view);
 }
 
-function state(argv: string[], runner: Runner, cwd: string): string {
+function state(argv: string[], runner: Runner, cwd: string, at?: Where): string {
 	if (argv.length > 0) throw new Refusal("state takes nothing; usage: cli.ts state");
-	return JSON.stringify(stateView(runner, cwd));
+	return JSON.stringify(stateView(runner, cwd, at));
 }
 
 function ciRead(argv: string[], runner: Runner, cwd: string): string {
@@ -928,6 +928,7 @@ export function main(
 	runner: Runner,
 	cwd: string,
 	caller: Caller = "chief",
+	at?: Where,
 ): { code: number; out: string } {
 	try {
 		const { session, generation, rest: said } = callerOf(argv);
@@ -946,7 +947,7 @@ export function main(
 				throw new Refusal("claim takes --session and no --generation: the claim is given its generation");
 			return { code: 0, out: claim(rest, runner, cwd, caller, session) };
 		}
-		if (command === "state") return { code: 0, out: state(rest, runner, cwd) };
+		if (command === "state") return { code: 0, out: state(rest, runner, cwd, at) };
 		if (command === "ci") return { code: 0, out: ciRead(rest, runner, cwd) };
 		if (command === "attach") {
 			if (session !== undefined || generation !== undefined)
