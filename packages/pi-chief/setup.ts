@@ -1,4 +1,16 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	fstatSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	type Stats,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { ForgeUnavailable, type MergeMethod, readBranchRules, tryForge } from "./forge.ts";
 import { forgeOf, places } from "./git.ts";
@@ -20,25 +32,42 @@ export interface SetupFacts {
 	envFiles: string[];
 }
 
-const stampOf = (path: string) => {
-	const stat = lstatSync(path, { throwIfNoEntry: false });
-	return stat && `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
-};
+const stamp = (stat: Stats | undefined) =>
+	stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 
-function readConfig(path: string): SetupFacts["config"] {
-	let text: string;
+const stampOf = (path: string) => stamp(statSync(path, { throwIfNoEntry: false }));
+
+const invalid = (path: string, error: Error): Pick<SetupFacts, "stamp" | "config"> => ({
+	stamp: stampOf(path),
+	config: { present: true, invalid: error.message },
+});
+
+function readConfig(path: string): Pick<SetupFacts, "stamp" | "config"> {
+	let fd: number;
 	try {
-		text = readFileSync(path, "utf8");
+		fd = openSync(path, "r");
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "ENOENT") return { present: false };
-		if (code === "EACCES" || code === "EISDIR") return { present: true, invalid: (error as Error).message };
+		if (code === "ENOENT") return { stamp: undefined, config: { present: false } };
+		if (code === "ENOTDIR") throw new Refusal(`${dirname(path)} is not a directory`);
+		if (code === "EACCES") return invalid(path, error as Error);
 		throw error;
 	}
+	let seen: string | undefined;
+	let text: string;
 	try {
-		return { present: true, settings: parseConfig(text) };
+		seen = stamp(fstatSync(fd));
+		text = readFileSync(fd, "utf8");
 	} catch (error) {
-		if (error instanceof Refusal) return { present: true, invalid: error.message };
+		if ((error as NodeJS.ErrnoException).code === "EISDIR") return invalid(path, error as Error);
+		throw error;
+	} finally {
+		closeSync(fd);
+	}
+	try {
+		return { stamp: seen, config: { present: true, settings: parseConfig(text) } };
+	} catch (error) {
+		if (error instanceof Refusal) return { stamp: seen, config: { present: true, invalid: error.message } };
 		throw error;
 	}
 }
@@ -51,8 +80,7 @@ const failed = (what: string, result: unknown) =>
 export function inspectSetup(runner: Runner, cwd: string): SetupFacts {
 	const at = places(runner, cwd);
 	const path = configPath(at.dir);
-	const stamp = stampOf(path);
-	const base = { path, stamp, config: readConfig(path), envFiles: readdirSync(at.repo).filter(isEnvFile).sort() };
+	const base = { path, ...readConfig(path), envFiles: readdirSync(at.repo).filter(isEnvFile).sort() };
 	const forge = at.kind === "git" ? forgeOf(runner, at.repo) : undefined;
 	const commands = forge && tryForge(() => forge.deliveryCommands(at.repo, REMOTE, "HEAD", "HEAD"));
 	if (!forge || !commands || commands instanceof ForgeUnavailable) {
@@ -153,15 +181,15 @@ export function starterConfig(methods: Record<MethodKey, MergeMethod>, envFiles:
 	return `${JSON.stringify(starter, null, 2)}\n`;
 }
 
-export function writeStarter(path: string, text: string, stamp: string | undefined): void {
+export function writeStarter(path: string, text: string, seen: string | undefined): void {
 	mkdirSync(dirname(dirname(path)), { recursive: true });
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 	const now = stampOf(path);
-	if (now !== stamp) {
-		const what = now === undefined ? "went away" : stamp === undefined ? "appeared" : "changed";
+	if (now !== seen) {
+		const what = now === undefined ? "went away" : seen === undefined ? "appeared" : "changed";
 		throw new Refusal(`${path} ${what} while you chose, and was not overwritten; nothing was written`);
 	}
-	if (stamp !== undefined) {
+	if (seen !== undefined) {
 		if (!lstatSync(path, { throwIfNoEntry: false })?.isFile())
 			throw new Refusal(`${path} is not a file, and was not replaced; nothing was written`);
 		replacePrivate(path, text);

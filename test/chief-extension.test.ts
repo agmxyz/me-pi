@@ -5138,23 +5138,47 @@ test("/chief setup refuses to overwrite a config.json that another writer replac
 	});
 });
 
+test("/chief setup refuses to overwrite a config.json edited in place to the same size while the user chose", async () => {
+	const r = setupRepo({ env: false });
+	mkdirSync(r.state, { recursive: true });
+	writeFileSync(r.config, `${JSON.stringify({ setupCommand: "aaaa" })}\n`);
+	utimesSync(r.config, 1_000_000, 1_000_000);
+	const theirs = `${JSON.stringify({ setupCommand: "bbbb" })}\n`;
+	const a = session("a", r.repo, { runner: r.runner });
+	a.selects = ["merge", "merge"];
+	let confirms = 0;
+	a.confirm = () => {
+		if (++confirms === 2) {
+			writeFileSync(r.config, theirs);
+			utimesSync(r.config, 1_000_000, 1_000_000);
+		}
+		return true;
+	};
+	await a.chief("setup");
+	assert.equal(readFileSync(r.config, "utf8"), theirs, "the edit kept its inode, size and mtime, and is still kept");
+	assert.deepEqual(a.notes.at(-1), {
+		text: `/chief setup: refused: ${r.config} changed while you chose, and was not overwritten; nothing was written`,
+		type: "error",
+	});
+});
+
 test("/chief setup --check reports a config.json removed between its check and its read as absent", async (t) => {
 	const r = setupRepo({ env: false });
 	mkdirSync(r.state, { recursive: true });
 	writeFileSync(r.config, "{}\n");
 	const fs = (await import("node:fs")).default;
-	const read = fs.readFileSync;
+	const open = fs.openSync;
 	let raced = 0;
-	fs.readFileSync = ((path: unknown, ...rest: unknown[]) => {
+	fs.openSync = ((path: unknown, ...rest: unknown[]) => {
 		if (path === r.config && existsSync(r.config)) {
 			raced++;
 			rmSync(r.config);
 		}
-		return (read as (...args: unknown[]) => unknown)(path, ...rest);
-	}) as typeof read;
+		return (open as (...args: unknown[]) => unknown)(path, ...rest);
+	}) as typeof open;
 	syncBuiltinESMExports();
 	t.after(() => {
-		fs.readFileSync = read;
+		fs.openSync = open;
 		syncBuiltinESMExports();
 	});
 	const a = session("a", r.repo, { runner: r.runner });
