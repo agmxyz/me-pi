@@ -559,20 +559,27 @@ test("a reload start whose lease changes hands before the re-bind claims nothing
 	let reads = 0;
 	reloaded.view = (out) => {
 		reads++;
-		if (reads === 1) return out;
-		const view = JSON.parse(out);
-		return JSON.stringify({ ...view, lease: { session: "b", generation: 2, pid: process.pid, process: "live" } });
+		if (reads === 1)
+			assert.equal(
+				main(
+					["--session", "b", "claim", "--pid", String(process.pid), "--takeover", "1"],
+					systemRunner,
+					r.repo,
+					"user",
+				).code,
+				0,
+			);
+		return out;
 	};
+	reloaded.confirm = () => true;
 	await reloaded.start("reload");
 	assert.ok(reads > 1, "activate read the state again");
 	assert.equal(reloaded.calls.includes("claim"), false);
 	assert.deepEqual(reloaded.dialogs, []);
 	assert.deepEqual(reloaded.asUser, []);
 	assert.equal(reloaded.tools.chief, undefined);
-	assert.deepEqual(
-		r.events().map((e) => e.type),
-		["lease-claimed"],
-	);
+	assert.deepEqual(reloaded.sent, []);
+	assert.deepEqual(leaseOf(r.repo), { session: "b", generation: 2, pid: process.pid, process: "live" });
 });
 
 test("a typed /guard on drifted pi-chief code records nothing and names the files", async (t) => {
@@ -587,11 +594,14 @@ test("a typed /guard on drifted pi-chief code records nothing and names the file
 	await a.guard("on");
 	assert.equal(a.asUser.length, recorded, "no guard call");
 	assert.equal(r.events().length, events);
+	assert.equal((await a.tool("bash", undefined)).block, true, "an unrecorded guard on blocks bash");
+	await tick(t, 2);
+	assert.equal(a.asUser.length, recorded, "the poll's retry records nothing on drifted code either");
 	assert.deepEqual(
 		a.notes.filter((note) => note.type === "error"),
 		[
 			{
-				text: "pi-chief changed on disk since this session loaded it (extensions/chief-guard.ts): guard on was not recorded for the runs this session starts; type /reload, then /guard on again",
+				text: "pi-chief changed on disk since this session loaded it (extensions/chief-guard.ts): guard on was not recorded for the runs this session starts; until it is, this session runs no bash and no chief tool and takes no /chief answer, so it starts no run unguarded; type /reload, then /guard on again",
 				type: "error",
 			},
 		],
