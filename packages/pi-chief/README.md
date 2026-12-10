@@ -75,9 +75,16 @@ User-only commands in the Chief session:
 - `/chief cleanup <task> [task ...]`: removes each named worktree and keeps its branch.
 - `/guard on` or `/guard off` (with `guard` loaded): sets guard for future executor runs. Live runs keep their initial state.
 
+Setup, in any Pi session in the repo (no lease needed):
+
+- `/chief setup --check`: read-only report of the resolved `config.json` path and whether it is valid, the forge adapter (`gh`, `glab` or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), whether `taskMergeMethod` and `specMergeMethod` are allowed or fall back to the built-in defaults, and the top-level `.env*` file names. It never opens a `.env*` file, runs no `setupCommand` or `teardownCommand`, and writes nothing. It also runs outside an interactive session: in print mode it writes the report to standard output, and in JSON and RPC modes it sends it as a `chief` message.
+- `/chief setup`: shows the same report, then asks you to choose `taskMergeMethod` and `specMergeMethod` from the methods the forge allows (without a forge adapter, only after you confirm a warning that they cannot be checked), shows the starter `config.json`, and writes it only when you confirm. When the default branch or its rules cannot be read, it warns that the offered methods are not fully checked before asking. An existing `config.json` is replaced only after you confirm the overwrite. The starter holds the two methods, plus the `.env` copy `setupCommand` and the `.env*` `contractNotes` line of [Gitignored `.env` files](#gitignored-env-files) when a top-level `.env` exists; add the rest by hand. It needs an interactive (TUI) session; print, JSON and RPC modes refuse it, since a process could answer RPC dialogs.
+
+The `chief` tool and the script refuse `setup`. When `/chief` activates, or the chief's first `add` runs, without a `config.json`, Chief names its path and `/chief setup` once for that activation.
+
 ## Configuration (`config.json`)
 
-Create `<repo>.worktrees/.chief/config.json` to override defaults. In a plain directory, create `config.json` in the external state directory shown by `chief state`. Chief never writes this file.
+Create `<repo>.worktrees/.chief/config.json` to override defaults. In a plain directory, create `config.json` in the external state directory shown by `chief state`. Only your typed `/chief setup` writes this file, after you confirm; the chief and the script never do.
 
 ```json
 {
@@ -234,13 +241,13 @@ Modules form a strict acyclic graph with one owning module per invariant:
   - **Layer 0:** `types.ts` (domain types, refusal errors), `guard-protocol.ts` (`pi.events`/env constants), `forge.ts` (`Forge` seam, GitHub and gitlab.com adapters, chosen by the `origin` URL).
   - **Layer 1:** `store.ts` (SQLite lock, event log, `config.json`), `workspace.ts` (plain-directory places and content hashing).
   - **Layer 2:** `git.ts` (Git and plain checkout inspection, worktrees), `contract.ts` (brief validation, fenced contracts).
-  - **Layer 3:** `process.ts` (process ownership, reconcile, headless `pi` launch).
+  - **Layer 3:** `process.ts` (process ownership, reconcile, headless `pi` launch), `setup.ts` (`/chief setup` inspection, report and starter `config.json`).
   - **Layer 4:** `delivery.ts` (PR gate, per-base merges, cleanup).
   - **Layer 5:** `approvals.ts` (approval requests, merge-when-green), `status.ts` (status views).
   - **Layer 6:** `runner.ts` (`Runner` implementation).
   - **Layer 7:** `cli.ts` (CLI dispatch).
   - **Layer 8:** `chief-cli.mjs` (executable entrypoint).
-- **Extension layer (`extensions/`):** `extensions/chief.ts` (entrypoint: wires the modules below, the write fence, session start and shutdown), `extensions/chief-lease.ts` (the held lease and its cached places), `extensions/chief-activate.ts` (`/chief` claim and activation message), `extensions/chief-commands.ts` (typed `/chief` commands and the approval box), `extensions/chief-poll.ts` (look, wake and CI loop), `extensions/chief-tool.ts` (`chief` tool), `extensions/chief-guard.ts` (`pi.events` guard bridge), `extensions/chief-display.ts` (badge and activity widget), `extensions/chief-ui.ts` (TUI views), `extensions/pi-stream.ts`, `extensions/write-fence.ts`.
+- **Extension layer (`extensions/`):** `extensions/chief.ts` (entrypoint: wires the modules below, the write fence, session start and shutdown), `extensions/chief-lease.ts` (the held lease and its cached places), `extensions/chief-activate.ts` (`/chief` claim and activation message), `extensions/chief-commands.ts` (typed `/chief` commands and the approval box), `extensions/chief-setup.ts` (`/chief setup` dialogs and the `config.json` hint), `extensions/chief-poll.ts` (look, wake and CI loop), `extensions/chief-tool.ts` (`chief` tool), `extensions/chief-guard.ts` (`pi.events` guard bridge), `extensions/chief-display.ts` (badge and activity widget), `extensions/chief-ui.ts` (TUI views), `extensions/pi-stream.ts`, `extensions/write-fence.ts`.
 
 Seams:
 

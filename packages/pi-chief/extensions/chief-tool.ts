@@ -3,6 +3,7 @@ import { CHIEF_COMMANDS, chiefFacade, guardRequest } from "../cli.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardCheck, type GuardClassifyQuery } from "../guard-protocol.ts";
 import type { Display } from "./chief-display.ts";
 import { type Answer, asChief, type ChiefSession, heldBy, KEY } from "./chief-lease.ts";
+import { hintOnce } from "./chief-setup.ts";
 import { renderToolResult } from "./chief-ui.ts";
 
 export type RunScript = (argv: string[], cwd: string, signal?: AbortSignal, guardCheck?: GuardCheck) => Promise<Answer>;
@@ -56,6 +57,7 @@ export function chiefToolRegistrar(
 				);
 				if (done.code !== 0) throw new Error(done.out);
 				if (session.held === chief) {
+					if (args[0] === "add") hintOnce(chief, session.ui);
 					const current = heldBy(session, chief);
 					if (current) {
 						for (const task of current.tasks)

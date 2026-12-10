@@ -42,6 +42,7 @@ const CHIEF_PARTS = [
 	"extensions/chief-guard.ts",
 	"extensions/chief-lease.ts",
 	"extensions/chief-poll.ts",
+	"extensions/chief-setup.ts",
 	"extensions/chief-tool.ts",
 ];
 
@@ -205,6 +206,7 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		["git.ts", 2],
 		["contract.ts", 2],
 		["process.ts", 3],
+		["setup.ts", 3],
 		["delivery.ts", 4],
 		["approvals.ts", 5],
 		["status.ts", 5],

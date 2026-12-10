@@ -7,3 +7,4 @@ A live holder is displaced only by the user, who is shown the holder and confirm
 ## Consequences
 
 - Runs belong to the repo, not the lease: a run goes on across a takeover, and the new chief sees it end.
+- `config.json` is written only by the user's typed `/chief setup`, in Pi's process, after the user confirms the file: the `chief` tool and the script refuse `setup`, so no model and no process writes it.

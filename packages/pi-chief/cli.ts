@@ -13,7 +13,7 @@ import {
 } from "./approvals.ts";
 import { validateBriefText } from "./contract.ts";
 import { automaticCleanup, cleanupTask, gateTask, mergeTask } from "./delivery.ts";
-import { type Forge, ForgeUnavailable, readBranchRules, remoteForge, shellWord } from "./forge.ts";
+import { ForgeUnavailable, readBranchRules, shellWord } from "./forge.ts";
 import {
 	branchName,
 	changed,
@@ -21,6 +21,7 @@ import {
 	commitEvent,
 	detached,
 	fetchCut,
+	forgeOf,
 	look,
 	onRemote,
 	places,
@@ -326,9 +327,6 @@ function brief(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 	});
 	return `task ${id}: brief replaced; still QUEUED`;
 }
-
-const forgeOf = (runner: Runner, cwd: string): Forge =>
-	runner.forge ?? remoteForge(runner.exec.bind(runner), cwd, REMOTE);
 
 function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id, values } = parse(argv, { model: "string" }, "launch <task> --model <provider/id>");
@@ -839,11 +837,15 @@ const CHIEF_SYNTAX: Record<string, string> = {
 
 const HELP_FLAGS = ["--help", "-h"];
 
+const SETUP_ONLY_TYPED =
+	"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi, and no script or tool writes config.json";
+
 function notChiefs(command: string): string {
 	if (command === "state" || command === "ci")
 		return `${command} is the extension's own read; call ["status", "--short"] or ["status", "<task>"]`;
 	if (command === "drop" || command === "lift" || command === "cleanup" || command === "approve")
 		return `${command} is the user's: the user types \`/chief ${command} <task>\``;
+	if (command === "setup") return SETUP_ONLY_TYPED;
 	if (command === "attach")
 		return `attach is the user's, typed at a terminal of their own: \`node ${shellWord(CHIEF_CLI)} attach <task>\``;
 	if (command === "claim" || command === "release" || command === "guard" || command === "resolve")
@@ -947,6 +949,7 @@ export function main(
 				throw new Refusal("claim takes --session and no --generation: the claim is given its generation");
 			return { code: 0, out: claim(rest, runner, cwd, caller, session) };
 		}
+		if (command === "setup") throw new Refusal(SETUP_ONLY_TYPED);
 		if (command === "state") return { code: 0, out: state(rest, runner, cwd, at) };
 		if (command === "ci") return { code: 0, out: ciRead(rest, runner, cwd) };
 		if (command === "attach") {

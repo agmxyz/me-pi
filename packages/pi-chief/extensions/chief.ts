@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { CHIEF_CLI, main, systemRunner, type Where, whereOf } from "../cli.ts";
+import { CHIEF_CLI, main, type Runner, systemRunner, type Where, whereOf } from "../cli.ts";
 import { type GuardCheck, ME_PI_CHIEF_GUARD_CHECK } from "../guard-protocol.ts";
 import { activate } from "./chief-activate.ts";
 import { openOldest, routeTyped, stoppedOnDrift } from "./chief-commands.ts";
@@ -9,6 +9,7 @@ import { watchDrift } from "./chief-drift.ts";
 import { createGuard } from "./chief-guard.ts";
 import { type Answer, asChief, type Call, type ChiefSession, KEY, ownLease, readState } from "./chief-lease.ts";
 import { createPoll, type Reconcile } from "./chief-poll.ts";
+import { routeSetup, setupVerb } from "./chief-setup.ts";
 import { chiefToolRegistrar, type RunScript } from "./chief-tool.ts";
 import { type Activation, APPROVE_KEY, renderChiefMessage } from "./chief-ui.ts";
 import { blocked } from "./write-fence.ts";
@@ -43,6 +44,7 @@ export function createChief({
 	interval = INTERVAL,
 	pid = process.pid,
 	drifted = watchDrift(),
+	runner = systemRunner,
 }: {
 	call?: Call;
 	reconcile?: Reconcile;
@@ -51,6 +53,7 @@ export function createChief({
 	interval?: number;
 	pid?: number;
 	drifted?: () => string[];
+	runner?: Runner;
 } = {}) {
 	return (pi: ExtensionAPI) => {
 		const session: ChiefSession = { pi, call, dialogOpen: false, drifted };
@@ -67,10 +70,14 @@ export function createChief({
 		});
 
 		pi.registerCommand(KEY, {
-			description: "Make this session the chief of this repo; as the chief: approve, drop, lift, cleanup, answer",
+			description:
+				"Make this session the chief of this repo; setup [--check] writes or checks config.json; as the chief: approve, drop, lift, cleanup, answer",
 			handler: async (args, ctx) => {
-				if (ctx.mode !== "tui") throw new Error("/chief is refused: only an interactive session can be the chief");
+				const setup = setupVerb(args.trim());
+				if (!setup && ctx.mode !== "tui")
+					throw new Error("/chief is refused: only an interactive session can be the chief");
 				if (await stoppedOnDrift(session, args.trim(), ctx)) return;
+				if (setup) return routeSetup(session, runner, args.trim(), ctx);
 				if (args.trim()) return routeTyped(session, guard, args.trim(), ctx);
 				return activate(session, ctx, { display, guard, poll, registerTool, where, pid });
 			},

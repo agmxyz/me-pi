@@ -993,8 +993,10 @@ export const notesLines = (notes: string[]) =>
 				...notes.map((note) => `- ${note}`),
 			];
 
+export const configPath = (dir: string) => join(dir, "config.json");
+
 export function config(dir: string): ChiefConfig {
-	const path = join(dir, "config.json");
+	const path = configPath(dir);
 	if (!existsSync(path))
 		return {
 			liveCap: LIVE_CAP,

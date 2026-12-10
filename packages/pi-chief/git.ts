@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { type Forge, remoteForge } from "./forge.ts";
 import { commit as commitStore, config, writePrivate } from "./store.ts";
 import {
 	type Checkout,
@@ -48,6 +49,9 @@ export function places(runner: Runner, cwd: string): Places {
 }
 
 export const stateDir = (runner: Runner, cwd: string) => places(runner, cwd).dir;
+
+export const forgeOf = (runner: Runner, cwd: string): Forge =>
+	runner.forge ?? remoteForge(runner.exec.bind(runner), cwd, REMOTE);
 
 const STATUS = ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"];
 
