@@ -993,8 +993,10 @@ export const notesLines = (notes: string[]) =>
 				...notes.map((note) => `- ${note}`),
 			];
 
+export const configPath = (dir: string) => join(dir, "config.json");
+
 export function config(dir: string): ChiefConfig {
-	const path = join(dir, "config.json");
+	const path = configPath(dir);
 	if (!existsSync(path))
 		return {
 			liveCap: LIVE_CAP,
@@ -1004,9 +1006,13 @@ export function config(dir: string): ChiefConfig {
 			...MERGE_DEFAULTS,
 			defaultedMergeMethods: ["taskMergeMethod", "specMergeMethod"],
 		};
+	return parseConfig(readFileSync(path, "utf8"));
+}
+
+export function parseConfig(text: string): ChiefConfig {
 	let value: unknown;
 	try {
-		value = JSON.parse(readFileSync(path, "utf8"));
+		value = JSON.parse(text);
 	} catch (error) {
 		if (error instanceof SyntaxError) throw new Refusal(`config.json: invalid JSON: ${error.message}`);
 		throw error;

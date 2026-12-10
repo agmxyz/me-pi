@@ -7,7 +7,7 @@ import { type ApprovalChoice, approvalOverlay, pendingApprovals } from "./chief-
 const FAILED = "the script failed, and may or may not have recorded it; read `status` before typing it again";
 
 const USAGE =
-	"usage: /chief, or as the chief: /chief approve <task> | drop <task> | lift <task> | cleanup <task> [task ...] | answer <task> <words>";
+	"usage: /chief, /chief setup [--check], or as the chief: /chief approve <task> | drop <task> | lift <task> | cleanup <task> [task ...] | answer <task> <words>";
 
 async function typed(args: string, dialogs: ExtensionUIContext): Promise<string[] | string> {
 	const [verb, task, ...rest] = args.split(/\s+/);

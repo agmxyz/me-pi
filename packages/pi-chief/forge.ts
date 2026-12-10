@@ -40,6 +40,7 @@ export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
 export type MergeMethod = (typeof MERGE_METHODS)[number];
 
 export interface Forge {
+	name: string;
 	mergeMethods?(checkout: string): MergeMethod[] | null;
 	mergePullRequest?(checkout: string, number: number, head: string, method: MergeMethod): "rejected" | undefined;
 	updateBranch?(checkout: string, number: number, head: string): "rejected" | undefined;
@@ -57,14 +58,17 @@ export interface Forge {
 
 export class ForgeUnavailable extends Error {}
 
-export function readBranchRules(forge: Forge, cwd: string, branch: string): BranchRules | null | ForgeUnavailable {
+export function tryForge<T>(read: () => T): T | ForgeUnavailable {
 	try {
-		return forge.branchRules(cwd, branch);
+		return read();
 	} catch (error) {
 		if (error instanceof ForgeUnavailable) return error;
 		throw error;
 	}
 }
+
+export const readBranchRules = (forge: Forge, cwd: string, branch: string): BranchRules | null | ForgeUnavailable =>
+	tryForge(() => forge.branchRules(cwd, branch));
 
 export const githubRepo = (url: string): string | null =>
 	/^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
@@ -141,6 +145,7 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 		return undefined;
 	}
 	return {
+		name: "GitHub, read with gh",
 		deliveryCommands(cwd, remote, base, head) {
 			const name = remoteRepo(cwd, remote);
 			if (!name) return null;
@@ -542,6 +547,7 @@ export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
 		return found.protected;
 	}
 	return {
+		name: "GitLab, read with glab",
 		deliveryCommands(cwd, remote, base, head) {
 			const path = project(cwd, remote);
 			if (!path) return null;

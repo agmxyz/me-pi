@@ -8,6 +8,7 @@ import type { Display } from "./chief-display.ts";
 import { type Guard, onOff } from "./chief-guard.ts";
 import { type ChiefSession, type Held, KEY, ownLease, quotaDue, readState, runOf } from "./chief-lease.ts";
 import type { Poll } from "./chief-poll.ts";
+import { hintOnce } from "./chief-setup.ts";
 import type { Activation } from "./chief-ui.ts";
 
 const SKILL = fileURLToPath(new URL("../SKILL.md", import.meta.url));
@@ -102,11 +103,11 @@ export async function activate(
 	if (claimed.code !== 0) return ctx.ui.notify(`/chief: ${claimed.out}`, "error");
 	const generation = Number(/ holds generation (\d+)/.exec(claimed.out)?.[1]);
 	if (!generation) throw new Error(`/chief: the claim did not say its generation: ${claimed.out}`);
-	const { repo, worktrees, notes } = view;
+	const { repo, worktrees, notes, stateDir } = view;
 	const held: Held = {
 		session: id,
 		generation,
-		places: { repo, worktrees, notes },
+		places: { repo, worktrees, notes, stateDir },
 		at,
 		ended: new Map(view.tasks.map((task) => [task.id, task.ended])),
 		overdue: new Set(view.tasks.filter((task) => task.overdue).map(runOf)),
@@ -127,4 +128,6 @@ export async function activate(
 	tell(session, guard, held);
 	display.showBadge();
 	ctx.ui.notify(claimed.out, "info");
+	if (rebindOnly) held.configHinted = true;
+	else hintOnce(held, ctx.ui);
 }

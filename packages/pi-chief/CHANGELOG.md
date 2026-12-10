@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `/chief setup --check` reports the `config.json` path and validity, the forge adapter, the default branch, whether `taskMergeMethod` and `specMergeMethod` are allowed by the forge's merge settings and branch rules or fall back to the built-in defaults, and top-level `.env*` names (never opened), and changes nothing. `/chief setup` asks you to choose both methods from the allowed ones and writes a starter `config.json` only after you confirm, and an existing one only after you confirm the overwrite. The `chief` tool and the script refuse `setup`. `/chief`, or the first `add`, without `config.json` names its path and `/chief setup` once per activation.
+- A `Forge` implementation must now provide `name`, the adapter's label in `/chief setup` reports.
 - `/reload` keeps the chief lease instead of releasing it: the reloaded extension of the same session and process takes it up again with its `chief` tool, badge and activity, and no takeover confirm. Quit, `/new`, `/resume` and `/fork` still release it.
 - A typed `/chief` command refuses to run when a pi-chief `.ts` file changed on disk since load: it names the files and reloads Pi so the command can be typed again on the new code. The approval box refuses to open or resolve on changed code and asks for `/reload`, and a typed `/guard on|off` is not recorded on changed code.
 - The chief's 5-second look and each `chief` tool return no longer spawn `git rev-parse` or scan the whole process table: they reuse the places resolved at `/chief` and read only the lease holder's pid with `ps -p`. `cli.ts state` output is unchanged.

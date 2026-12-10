@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { type BranchRules, type Forge, ForgeUnavailable, type PullRequest } from "./forge.ts";
+import { type BranchRules, type Forge, ForgeUnavailable, type PullRequest, tryForge } from "./forge.ts";
 import {
 	behindBase,
 	checkoutMerged,
@@ -55,12 +55,8 @@ import {
 } from "./types.ts";
 
 function readForge<T>(read: () => T): T | undefined {
-	try {
-		return read();
-	} catch (error) {
-		if (!(error instanceof ForgeUnavailable)) throw error;
-		return undefined;
-	}
+	const result = tryForge(read);
+	return result instanceof ForgeUnavailable ? undefined : result;
 }
 
 export const boxLine = (text: string) => (text.length <= 160 ? text : `${text.slice(0, 157)}...`);

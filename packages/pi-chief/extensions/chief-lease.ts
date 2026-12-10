@@ -17,7 +17,7 @@ export type ViewTask = StateView["tasks"][number];
 export interface Held {
 	session: string;
 	generation: number;
-	places: Pick<StateView, "repo" | "worktrees" | "notes">;
+	places: Pick<StateView, "repo" | "worktrees" | "notes" | "stateDir">;
 	at: Where;
 	ended: Map<string, number>;
 	overdue: Set<string>;
@@ -30,6 +30,7 @@ export interface Held {
 	isIdle: () => boolean;
 	model: () => string | undefined;
 	unrecorded?: GuardState;
+	configHinted?: true;
 }
 
 export interface ChiefSession {
