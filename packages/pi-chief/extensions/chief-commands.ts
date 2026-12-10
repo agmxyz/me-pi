@@ -1,4 +1,5 @@
 import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { driftNote } from "./chief-drift.ts";
 import type { Guard } from "./chief-guard.ts";
 import { ANSWERED, asChief, type ChiefSession, type Held, heldBy, KEY, type ViewTask } from "./chief-lease.ts";
 import { type ApprovalChoice, approvalOverlay, pendingApprovals } from "./chief-ui.ts";
@@ -34,9 +35,35 @@ async function typed(args: string, dialogs: ExtensionUIContext): Promise<string[
 	return USAGE;
 }
 
+function refusedOnDrift(session: ChiefSession, dialogs: ExtensionUIContext) {
+	const changed = session.drifted();
+	if (changed.length === 0) return false;
+	dialogs.notify(
+		`${driftNote(changed)}: the approval box is refused and nothing was approved or denied; type /reload, then open it again`,
+		"error",
+	);
+	return true;
+}
+
+export async function stoppedOnDrift(session: ChiefSession, args: string, ctx: ExtensionCommandContext) {
+	const changed = session.drifted();
+	if (changed.length === 0) return false;
+	const typedLine = `/chief${args ? ` ${args}` : ""}`;
+	const refused = `${driftNote(changed)}: \`${typedLine}\` was not run`;
+	if (!ctx.isIdle()) {
+		ctx.ui.notify(`${refused}; type /reload once the response finishes, then \`${typedLine}\` again`, "error");
+		return true;
+	}
+	const content = `${refused}; Pi is asked to reload pi-chief, and once it has, type \`${typedLine}\` again.`;
+	session.pi.sendMessage({ customType: KEY, content, display: true });
+	await ctx.reload();
+	return true;
+}
+
 export async function requestBox(session: ChiefSession, chief: Held, task: ViewTask, dialogs: ExtensionUIContext) {
 	const { pi, call } = session;
 	if (!task.request) return;
+	if (refusedOnDrift(session, dialogs)) return;
 	if (session.dialogOpen) return dialogs.notify("another chief dialog is open", "warning");
 	session.dialogOpen = true;
 	try {
@@ -49,6 +76,7 @@ export async function requestBox(session: ChiefSession, chief: Held, task: ViewT
 			const note = choice === "note" ? (await dialogs.input("Approval note"))?.trim() : "";
 			if (note === undefined || session.held !== chief) return;
 			if (choice === "note" && !note) return dialogs.notify("an empty approval note approves nothing", "warning");
+			if (refusedOnDrift(session, dialogs)) return;
 			const done = call(
 				[
 					...asChief(chief),

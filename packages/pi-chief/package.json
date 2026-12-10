@@ -49,6 +49,7 @@
     "extensions/chief-activate.ts",
     "extensions/chief-commands.ts",
     "extensions/chief-display.ts",
+    "extensions/chief-drift.ts",
     "extensions/chief-guard.ts",
     "extensions/chief-lease.ts",
     "extensions/chief-poll.ts",

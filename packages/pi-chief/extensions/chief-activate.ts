@@ -1,12 +1,12 @@
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CHIEF_CLI, type Where } from "../cli.ts";
 import { shellWord } from "../forge.ts";
 import type { GuardState } from "../guard-protocol.ts";
 import type { Display } from "./chief-display.ts";
 import { type Guard, onOff } from "./chief-guard.ts";
-import { type ChiefSession, type Held, KEY, quotaDue, readState, runOf } from "./chief-lease.ts";
+import { type ChiefSession, type Held, KEY, ownLease, quotaDue, readState, runOf } from "./chief-lease.ts";
 import type { Poll } from "./chief-poll.ts";
 import type { Activation } from "./chief-ui.ts";
 
@@ -42,7 +42,7 @@ function tell(session: ChiefSession, guard: Guard, chief: Held) {
 
 export async function activate(
 	session: ChiefSession,
-	ctx: ExtensionCommandContext,
+	ctx: ExtensionContext,
 	{
 		display,
 		guard,
@@ -78,7 +78,7 @@ export async function activate(
 		);
 	const at = where(view.repo);
 	const { lease } = view;
-	const own = lease?.session === id && lease.pid === pid && lease.process === "live" ? lease : undefined;
+	const own = ownLease(lease, id, pid);
 	const claim = ["--session", id, "claim", "--pid", String(pid)];
 	let claimed = own
 		? { code: 0, out: `chief lease: session ${id} holds generation ${own.generation} still` }

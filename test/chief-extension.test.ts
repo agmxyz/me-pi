@@ -34,6 +34,7 @@ const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
 	"../packages/pi-chief/extensions/chief-ui.ts"
 );
 const { CHIEF_CLI, main, systemRunner, whereOf } = await import("../packages/pi-chief/cli.ts");
+const { watchDrift } = await import("../packages/pi-chief/extensions/chief-drift.ts");
 const { default: registerGuard } = await import("../extensions/guard.ts");
 
 const INTERVAL = 1000;
@@ -98,6 +99,7 @@ function session(
 		runner = systemRunner,
 		where = (cwd: string) => whereOf(runner, cwd),
 		reconcile = async (argv: string[], cwd: string): Promise<Answer> => main(argv, systemRunner, cwd),
+		drifted = (): string[] => [],
 	} = {},
 ) {
 	const handlers: Record<string, ((event: any, ctx: any) => unknown)[]> = {};
@@ -115,6 +117,7 @@ function session(
 	const renderers: Record<string, (message: any, options: any, theme: any) => any> = {};
 	const dialogs: { kind: string; title: string; message?: string }[] = [];
 	const scripts: string[][] = [];
+	let reloads = 0;
 	const self = {
 		idle: true,
 		fail: undefined as string | undefined,
@@ -182,6 +185,7 @@ function session(
 			scripts.push(argv);
 			return reconcileInChild(argv, cwd, 0, signal, guardCheck);
 		},
+		drifted,
 	})(pi);
 	const ctx = {
 		mode,
@@ -248,6 +252,10 @@ function session(
 			},
 		},
 		sessionManager: { getSessionId: () => id },
+		reload: async () => {
+			reloads++;
+			await fire("session_shutdown", { reason: "reload" });
+		},
 		get model() {
 			return self.model;
 		},
@@ -261,7 +269,8 @@ function session(
 		chief: (args = "") => commands.chief.handler(args, ctx),
 		shortcut: (key: string) => shortcuts[key].handler(ctx),
 		guard: (args = "") => commands.guard.handler(args, ctx),
-		start: () => fire("session_start", { reason: "startup" }),
+		start: (reason = "startup") => fire("session_start", { reason }),
+		reloads: () => reloads,
 		shutdown: (reason = "quit") => fire("session_shutdown", { reason }),
 		tool: (toolName: string, path: unknown) => fire("tool_call", { toolName, input: { path, content: "" } }) as any,
 		tools,
@@ -474,24 +483,194 @@ test("the chief's lease is released when its session ends, and a lease left by a
 	await b.shutdown();
 });
 
-test("reload releases the lease and leaves a non-turn notice until /chief is run again", async (t) => {
+test("reload keeps the lease, and the reloaded extension of the same session takes it up again with no takeover", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
 	await a.chief();
 	await a.shutdown("reload");
-	assert.equal(leaseOf(r.repo), undefined);
-	assert.equal(a.sent.length, 2);
-	assert.equal(a.sent[1].options, undefined);
+	assert.deepEqual(leaseOf(r.repo), { session: "a", generation: 1, pid: process.pid, process: "live" });
+	assert.equal(a.editor(), undefined, "the old runtime takes its badge down");
+	assert.equal(await a.tool("write", join(r.repo, "x")), undefined, "and fences nothing");
+	assert.equal(a.sent.length, 1, "and adds no notice");
+
+	const reloaded = session("a", r.repo);
+	await reloaded.start("reload");
+	assert.deepEqual(leaseOf(r.repo), { session: "a", generation: 1, pid: process.pid, process: "live" });
+	assert.deepEqual(reloaded.dialogs, [], "no takeover is asked");
+	assert.deepEqual(reloaded.notes, [{ text: "chief lease: session a holds generation 1 still", type: "info" }]);
+	assert.match(reloaded.sent[0].message.content, /^This session is the chief of .*repo \(generation 1\)\./);
+	assert.deepEqual(reloaded.wakes(), []);
+	assert.ok(reloaded.tools.chief, "the chief tool is registered again");
+	assert.ok(reloaded.editor(), "the badge is shown again");
+	assert.equal((await reloaded.tool("write", join(r.repo, "x"))).block, true);
+	assert.deepEqual((await reloaded.chiefTool(["status", "--short"])).content[0].text, "no tasks");
 	assert.deepEqual(
-		{ customType: a.sent[1].message.customType, display: a.sent[1].message.display },
-		{ customType: "chief", display: true },
+		r.events().map((e) => e.type),
+		["lease-claimed"],
 	);
-	assert.match(a.sent[1].message.content, /lease was released on reload\/shutdown/);
-	assert.match(a.sent[1].message.content, /no longer the chief until `\/chief` is run again/);
-	assert.deepEqual(a.wakes(), []);
+
+	await reloaded.shutdown("quit");
+	assert.equal(leaseOf(r.repo), undefined, "quit still releases it");
+});
+
+test("new, resume, fork and quit release the lease, and only a reload start of the same session takes one up", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	for (const reason of ["quit", "new", "resume", "fork"]) {
+		const r = repository();
+		const a = session("a", r.repo);
+		await a.chief();
+		await a.shutdown(reason);
+		assert.equal(leaseOf(r.repo), undefined, reason);
+		const next = session("a", r.repo);
+		await next.start("reload");
+		assert.equal(leaseOf(r.repo), undefined, `${reason}: a released lease is not claimed on start`);
+		assert.equal(next.tools.chief, undefined, reason);
+	}
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
 	await a.shutdown("reload");
-	assert.equal(a.sent.length, 2, "a session holding no lease adds no second notice");
+	for (const [id, reason] of [
+		["a", "startup"],
+		["a", "resume"],
+		["b", "reload"],
+	]) {
+		const other = session(id, r.repo);
+		await other.start(reason);
+		assert.equal(other.tools.chief, undefined, `${id} ${reason} takes up no lease`);
+		assert.equal(other.editor(), undefined, `${id} ${reason}`);
+	}
+	assert.deepEqual(leaseOf(r.repo), { session: "a", generation: 1, pid: process.pid, process: "live" });
+	const back = session("a", r.repo);
+	await back.start("reload");
+	assert.ok(back.tools.chief);
+	await back.shutdown();
+	assert.equal(leaseOf(r.repo), undefined);
+});
+
+test("a typed /chief command on drifted pi-chief code runs nothing, reloads, keeps the lease and names the files", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	let changed: string[] = [];
+	const a = session("a", r.repo, { drifted: () => changed });
+	await a.chief();
+	const before = r.events().length;
+	changed = ["extensions/chief-commands.ts", "forge.ts"];
+	for (const typed of ["drop t", "approve t", "cleanup t", "answer t go on", ""]) {
+		const sent = a.sent.length;
+		const reloads = a.reloads();
+		await a.chief(typed);
+		assert.equal(a.reloads(), reloads + 1, `/chief ${typed} reloads`);
+		const line = `/chief${typed ? ` ${typed}` : ""}`;
+		assert.equal(
+			a.sent[sent].message.content,
+			`pi-chief changed on disk since this session loaded it (extensions/chief-commands.ts, forge.ts): \`${line}\` was not run; Pi is asked to reload pi-chief, and once it has, type \`${line}\` again.`,
+		);
+		assert.equal(a.sent[sent].options, undefined);
+	}
+	assert.deepEqual(a.asUser, []);
+	assert.deepEqual(a.dialogs, [], "no dialog of the stale code opened");
+	assert.equal(r.events().length, before, "nothing was recorded");
+	assert.deepEqual(leaseOf(r.repo), { session: "a", generation: 1, pid: process.pid, process: "live" });
+	assert.equal(a.editor(), undefined, "the stale runtime is shut down");
+	await tick(t, 3);
+	assert.equal(a.calls.filter((call) => call === "reconcile (child)").length, 0, "and looks no more");
+
+	const reloaded = session("a", r.repo);
+	await reloaded.start("reload");
+	assert.deepEqual(reloaded.dialogs, []);
+	assert.ok(reloaded.tools.chief);
+	await reloaded.chief("drop t");
+	assert.equal(reloaded.notes.at(-1)!.type, "info", reloaded.notes.at(-1)!.text);
+	assert.deepEqual(
+		reloaded.asUser.map((argv) => argv.slice(4)),
+		[["drop", "t"]],
+	);
+	assert.equal(r.events().at(-1).type, "drop");
+	await reloaded.shutdown();
+});
+
+test("a typed /chief on drifted code while a response runs neither runs nor reloads, and says to /reload", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	let changed: string[] = [];
+	const a = session("a", r.repo, { drifted: () => changed });
+	await a.chief();
+	changed = ["store.ts"];
+	a.idle = false;
+	await a.chief("drop t");
+	assert.equal(a.reloads(), 0);
+	assert.deepEqual(a.notes.at(-1), {
+		text: "pi-chief changed on disk since this session loaded it (store.ts): `/chief drop t` was not run; type /reload once the response finishes, then `/chief drop t` again",
+		type: "error",
+	});
+	assert.deepEqual(a.asUser, []);
+	await a.shutdown();
+});
+
+test("the approval box on drifted code refuses before opening and before resolving, naming the files and /reload", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" });
+	let changed: string[] = [];
+	const a = session("a", r.repo, { drifted: () => changed });
+	await a.chief();
+	const request = () =>
+		script(
+			r.repo,
+			"--session",
+			"a",
+			"--generation",
+			"1",
+			"request",
+			"t",
+			"--action=publish",
+			"--target=artifact",
+			"--reason=needed",
+		);
+	assert.equal(request().code, 0);
+	const refusal = {
+		text: "pi-chief changed on disk since this session loaded it (extensions/chief-ui.ts): the approval box is refused and nothing was approved or denied; type /reload, then open it again",
+		type: "error",
+	};
+	changed = ["extensions/chief-ui.ts"];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.boxes, [], "no box opened");
+	assert.deepEqual(a.notes.at(-1), refusal);
+	assert.equal(a.reloads(), 0, "the shortcut cannot reload");
+
+	changed = [];
+	a.keys = ["a"];
+	a.beforeKey = () => {
+		changed = ["extensions/chief-ui.ts"];
+	};
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.boxes.length, 1);
+	assert.deepEqual(a.notes.at(-1), refusal);
+	assert.deepEqual(a.asUser, [], "the choice made in the stale box is not resolved");
+	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request, "the request still waits");
+	await a.shutdown();
+});
+
+test("watchDrift names each top-level and extensions .ts file whose size or mtime changed, appeared or went", () => {
+	const root = mkdtempSync(join(ROOT, "drift-"));
+	mkdirSync(join(root, "extensions"));
+	mkdirSync(join(root, "docs"));
+	for (const file of ["forge.ts", "cli.ts", "extensions/chief.ts", "chief-cli.mjs", "docs/notes.ts"])
+		writeFileSync(join(root, file), "x");
+	const drifted = watchDrift(root);
+	assert.deepEqual(drifted(), []);
+	utimesSync(join(root, "forge.ts"), new Date(0), new Date(0));
+	writeFileSync(join(root, "extensions/chief.ts"), "xy");
+	writeFileSync(join(root, "extensions/new.ts"), "x");
+	rmSync(join(root, "cli.ts"));
+	writeFileSync(join(root, "chief-cli.mjs"), "changed");
+	writeFileSync(join(root, "docs/notes.ts"), "changed");
+	assert.deepEqual(drifted(), ["cli.ts", "extensions/chief.ts", "extensions/new.ts", "forge.ts"]);
+	assert.deepEqual(watchDrift()(), [], "the installed package is unchanged since it was loaded");
 });
 
 test("when a run ends the chief receives one short status wake", async (t) => {
