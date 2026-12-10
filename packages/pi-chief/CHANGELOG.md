@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `/reload` keeps the chief lease instead of releasing it: the reloaded extension of the same session and process takes it up again with its `chief` tool, badge and activity, and no takeover confirm. Quit, `/new`, `/resume` and `/fork` still release it.
+- A typed `/chief` command refuses to run when a pi-chief `.ts` file changed on disk since load: it names the files and reloads Pi so the command can be typed again on the new code. The approval box refuses to open or resolve on changed code and asks for `/reload`, and a typed `/guard on|off` is not recorded on changed code.
 - The chief's 5-second look and each `chief` tool return no longer spawn `git rev-parse` or scan the whole process table: they reuse the places resolved at `/chief` and read only the lease holder's pid with `ps -p`. `cli.ts state` output is unchanged.
 - Chief may sync status alone on an external tracker (such as Linear or Jira) through the user's MCP tools, only when the user states the status mapping in `contractNotes` or in their own words; comments, labels, edits, closes and executor tracker writes stay forbidden. See `docs/tracker-sync.md`; no tracker adapter or config key is added.
 - The `chief` tool takes and lists only the chief's own commands: `help`, `help <command>` and `<command> --help` show the 17 chief commands in tool-arg syntax with no `--session`/`--generation`, and an extension-internal, user-only or terminal-only command (`state`, `ci`, `claim`, `release`, `guard`, `resolve`, `drop`, `lift`, `cleanup`, `approve`, `attach`) or an unknown one is refused with a one-line redirect before the script runs. Direct `cli.ts help` is unchanged.

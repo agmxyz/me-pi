@@ -62,7 +62,9 @@ To track `main` from Git instead of npm, load `"extensions/chief.ts"` from `git:
 
 ## Commands
 
-Run `/chief` in an interactive Pi session inside the target Git repository or plain directory. Run `/chief` again after `/reload`.
+Run `/chief` in an interactive Pi session inside the target Git repository or plain directory. `/reload` keeps the lease: the reloaded extension takes it up again in the same session, with its `chief` tool, badge and activity, and no takeover confirm. If the reloaded extension does not come back, typing `/chief` in the same session takes the lease up again. Quitting, `/new`, `/resume` and `/fork` release it.
+
+When a pi-chief `.ts` file (top level or `extensions/`) changed on disk since the session loaded it, a typed `/chief` command runs nothing: it names the changed files and reloads Pi (or, while a response runs, asks you to `/reload`), and you type it again. The approval box refuses to open or to record a choice on changed code, names the files, and asks you to `/reload` first.
 
 User-only commands in the Chief session:
 

@@ -38,6 +38,7 @@ const CHIEF_PARTS = [
 	"extensions/chief-activate.ts",
 	"extensions/chief-commands.ts",
 	"extensions/chief-display.ts",
+	"extensions/chief-drift.ts",
 	"extensions/chief-guard.ts",
 	"extensions/chief-lease.ts",
 	"extensions/chief-poll.ts",
@@ -226,7 +227,13 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		for (const target of reachable(file))
 			assert.ok(!target.startsWith(`extensions${sep}`), `core module ${file} reaches ${target}`);
 	}
-	for (const file of ["forge.ts", "guard-protocol.ts", "extensions/pi-stream.ts", "extensions/write-fence.ts"])
+	for (const file of [
+		"forge.ts",
+		"guard-protocol.ts",
+		"extensions/pi-stream.ts",
+		"extensions/write-fence.ts",
+		"extensions/chief-drift.ts",
+	])
 		assert.deepEqual(internal.get(file), [], file);
 	assert.deepEqual(
 		(internal.get("workspace.ts") ?? []).map(({ target }) => target),

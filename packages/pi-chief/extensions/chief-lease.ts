@@ -38,7 +38,11 @@ export interface ChiefSession {
 	held?: Held;
 	ui?: ExtensionUIContext;
 	dialogOpen: boolean;
+	drifted: () => string[];
 }
+
+export const ownLease = (lease: StateView["lease"], session: string, pid: number) =>
+	lease?.session === session && lease.pid === pid && lease.process === "live" ? lease : undefined;
 
 export const asChief = ({ session, generation }: Held) => ["--session", session, "--generation", String(generation)];
 

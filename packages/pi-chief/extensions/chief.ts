@@ -3,10 +3,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CHIEF_CLI, main, systemRunner, type Where, whereOf } from "../cli.ts";
 import { type GuardCheck, ME_PI_CHIEF_GUARD_CHECK } from "../guard-protocol.ts";
 import { activate } from "./chief-activate.ts";
-import { openOldest, routeTyped } from "./chief-commands.ts";
+import { openOldest, routeTyped, stoppedOnDrift } from "./chief-commands.ts";
 import { createDisplay } from "./chief-display.ts";
+import { watchDrift } from "./chief-drift.ts";
 import { createGuard } from "./chief-guard.ts";
-import { type Answer, asChief, type Call, type ChiefSession, KEY, readState } from "./chief-lease.ts";
+import { type Answer, asChief, type Call, type ChiefSession, KEY, ownLease, readState } from "./chief-lease.ts";
 import { createPoll, type Reconcile } from "./chief-poll.ts";
 import { chiefToolRegistrar, type RunScript } from "./chief-tool.ts";
 import { type Activation, APPROVE_KEY, renderChiefMessage } from "./chief-ui.ts";
@@ -41,6 +42,7 @@ export function createChief({
 	where = (cwd) => whereOf(systemRunner, cwd),
 	interval = INTERVAL,
 	pid = process.pid,
+	drifted = watchDrift(),
 }: {
 	call?: Call;
 	reconcile?: Reconcile;
@@ -48,9 +50,10 @@ export function createChief({
 	where?: (cwd: string) => Where;
 	interval?: number;
 	pid?: number;
+	drifted?: () => string[];
 } = {}) {
 	return (pi: ExtensionAPI) => {
-		const session: ChiefSession = { pi, call, dialogOpen: false };
+		const session: ChiefSession = { pi, call, dialogOpen: false, drifted };
 		const display = createDisplay(session);
 		const guard = createGuard(session);
 		const poll = createPoll(session, { display, guard, reconcile, interval });
@@ -67,6 +70,7 @@ export function createChief({
 			description: "Make this session the chief of this repo; as the chief: approve, drop, lift, cleanup, answer",
 			handler: async (args, ctx) => {
 				if (ctx.mode !== "tui") throw new Error("/chief is refused: only an interactive session can be the chief");
+				if (await stoppedOnDrift(session, args.trim(), ctx)) return;
 				if (args.trim()) return routeTyped(session, guard, args.trim(), ctx);
 				return activate(session, ctx, { display, guard, poll, registerTool, where, pid });
 			},
@@ -88,11 +92,13 @@ export function createChief({
 			return { block: true, reason };
 		});
 
-		pi.on("session_start", (_event, ctx) => {
+		pi.on("session_start", (event, ctx) => {
 			if (ctx.mode !== "tui") return;
 			const view = readState(call, ctx.cwd);
 			if ("refused" in view) return;
 			const { lease } = view;
+			if (event?.reason === "reload" && ownLease(lease, ctx.sessionManager.getSessionId(), pid))
+				return activate(session, ctx, { display, guard, poll, registerTool, where, pid, rebindOnly: true });
 			const other = lease && lease.process !== "gone" && lease.session !== ctx.sessionManager.getSessionId();
 			const writing = view.tasks.filter((task) => task.writing).map((task) => task.id);
 			if (!other && writing.length === 0) return;
@@ -111,18 +117,12 @@ export function createChief({
 			if (!session.held) return;
 			const chief = session.held;
 			session.held = undefined;
+			if (event?.reason === "reload") return;
 			const released = call([...asChief(chief), "release"], chief.places.repo);
 			if (released.code > 1)
 				throw new Error(
 					`chief: the lease of ${chief.places.repo} was not released (${released.out}); /chief in this session takes it up again`,
 				);
-			if (released.code === 0 && event?.reason === "reload")
-				pi.sendMessage({
-					customType: KEY,
-					content:
-						"chief: the lease was released on reload/shutdown; this session is no longer the chief until `/chief` is run again.",
-					display: true,
-				});
 		});
 	};
 }
