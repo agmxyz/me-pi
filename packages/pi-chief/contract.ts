@@ -228,7 +228,7 @@ export function contract(
 								"- The worktree's dependencies were prepared by the repo's setup command and may be shared with other checkouts. Do not install, upgrade or remove dependencies through what it prepared. If the task changes a dependency manifest or lockfile, first replace what it prepared with a real, private copy and say so in the report.",
 							]
 						: []),
-					"- When you changed files, run one independent read-only review of the change before you report: one reviewer, with no multi-round rebuttal unless the brief explicitly requests it. The chief handles any corrective-delta re-review.",
+					`- When you changed files, run one independent read-only review of the change before you report: one reviewer, with no multi-round rebuttal unless the brief explicitly requests it. The chief handles any corrective-delta re-review. ${isPlainTask(task) ? "In your report, list each change you made after your review, or say that you made none." : "In your report, name the commit your review covered and list each commit after it with what it changed, or say that none came after it."}`,
 					"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
 					...(isPlainTask(task) ? [] : [untouchedFailureRule(task.base!)]),
 				]),
