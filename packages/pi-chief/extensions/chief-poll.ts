@@ -1,24 +1,24 @@
 import type { CiRead, StateView } from "../cli.ts";
-import { offerDecision } from "./chief-decision.ts";
 import type { Display } from "./chief-display.ts";
 import type { Guard } from "./chief-guard.ts";
-import {
-	type Answer,
-	asChief,
-	type ChiefSession,
-	type Held,
-	heldBy,
-	inBackground,
-	KEY,
-	quotaDue,
-	runOf,
-} from "./chief-lease.ts";
+import { type Answer, asChief, type ChiefSession, type Held, heldBy, KEY, quotaDue, runOf } from "./chief-lease.ts";
 import { APPROVE_KEY } from "./chief-ui.ts";
 
 const CI_EVERY_LOOKS = 6;
 const CI_READ_MS = 20_000;
 
 const WAKE = "chief: status changed; call the `chief` tool with `status --short`.";
+
+export function notifyDecisions(session: ChiefSession, chief: Held, view: StateView) {
+	for (const task of view.tasks)
+		if (task.decision && !chief.notified.has(task.decision.id)) {
+			chief.notified.add(task.decision.id);
+			session.ui?.notify(
+				`task ${task.id} waits on your ${task.decision.kind} decision; press ${APPROVE_KEY} to open it`,
+				"warning",
+			);
+		}
+}
 
 export type Reconcile = (argv: string[], cwd: string, timeout?: number) => Promise<Answer>;
 
@@ -136,7 +136,7 @@ export function createPoll(
 				);
 			}
 		}
-		inBackground(session, offerDecision(session, chief, view));
+		notifyDecisions(session, chief, view);
 		readCi(chief, view);
 	};
 

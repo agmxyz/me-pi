@@ -330,6 +330,7 @@ export interface Task {
 	request?: ApprovalRequest;
 	requestOrder?: number;
 	decision?: Decision;
+	decisionOrder?: number;
 	denial?: { action: string; target: string };
 	reason?: FailReason;
 	detail?: string;
@@ -456,6 +457,7 @@ export interface StateView {
 		request?: ApprovalRequest;
 		requestOrder?: number;
 		decision?: Decision;
+		decisionOrder?: number;
 		answers?: ChiefAnswer[];
 	}[];
 }

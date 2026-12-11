@@ -34,15 +34,20 @@ const METHOD_USE: Record<MethodKey, string> = {
 
 export const setupVerb = (args: string) => args === "setup" || args.startsWith("setup ");
 
-export async function hintOnce(session: ChiefSession, runner: Runner, chief: Held) {
-	const { ui } = session;
+export function hintOnce(chief: Held, ui: ExtensionUIContext | undefined): string | undefined {
 	if (chief.configHinted || !ui) return;
-	const { stateDir, repo } = chief.places;
-	const hint = configHint(stateDir);
+	const hint = configHint(chief.places.stateDir);
 	if (!hint) return;
 	chief.configHinted = true;
 	ui.notify(hint, "warning");
-	if (setupHintDeclined(stateDir) || session.dialogOpen) return;
+	return hint;
+}
+
+export async function offerSetup(session: ChiefSession, runner: Runner, chief: Held) {
+	const { ui } = session;
+	const hint = hintOnce(chief, ui);
+	const { stateDir, repo } = chief.places;
+	if (!hint || !ui || setupHintDeclined(stateDir) || session.dialogOpen) return;
 	session.dialogOpen = true;
 	let picked: string | undefined;
 	try {

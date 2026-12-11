@@ -795,7 +795,7 @@ function foldApproval(task: Task, e: Extract<ChiefEvent, { type: "approval" | "a
 	task.approvals.push({ action, target, words });
 }
 
-function foldDecision(task: Task, e: Extract<ChiefEvent, { type: "decision-proposed" }>): void {
+function foldDecision(log: Log, task: Task, e: Extract<ChiefEvent, { type: "decision-proposed" }>): void {
 	const said = (part: unknown) => typeof part === "string" && part.trim() !== "";
 	if (!said(e.id) || !DECISION_KINDS.includes(e.kind))
 		throw new Refusal(
@@ -807,6 +807,7 @@ function foldDecision(task: Task, e: Extract<ChiefEvent, { type: "decision-propo
 			`a decision proposed for task ${task.id} carries a suggestion only when it is an answer, and an answer carries one`,
 		);
 	task.decision = { id: e.id, kind: e.kind, ...(answer && { suggestion: e.suggestion }) };
+	task.decisionOrder = ++log.requestCount;
 }
 
 function applyEvent(log: Log, e: ChiefEvent): void {
@@ -949,7 +950,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		return;
 	}
 	if (e.type === "decision-proposed") {
-		foldDecision(task, e);
+		foldDecision(log, task, e);
 		return;
 	}
 	if (e.type === "approval" || e.type === "approval-withdrawn") {
@@ -973,6 +974,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	const wasFinished = finished(task);
 	fold(task, e);
 	delete task.decision;
+	delete task.decisionOrder;
 	if (!wasFinished && finished(task)) task.finishedInGeneration = log.lease?.generation;
 	lapse(tasks, task);
 }

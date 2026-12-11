@@ -2,7 +2,7 @@ import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-work
 import { driftNote } from "./chief-drift.ts";
 import type { Guard } from "./chief-guard.ts";
 import { ANSWERED, asChief, type ChiefSession, type Held, heldBy, KEY, type ViewTask } from "./chief-lease.ts";
-import { type ApprovalChoice, approvalOverlay, pendingApprovals } from "./chief-ui.ts";
+import { type ApprovalChoice, approvalOverlay } from "./chief-ui.ts";
 
 const FAILED = "the script failed, and may or may not have recorded it; read `status` before typing it again";
 
@@ -35,15 +35,6 @@ async function typed(args: string, dialogs: ExtensionUIContext): Promise<string[
 	return USAGE;
 }
 
-const APPROVAL_REFUSED = "the approval box is refused and nothing was approved or denied";
-
-export function refusedOnDrift(session: ChiefSession, dialogs: ExtensionUIContext, refused = APPROVAL_REFUSED) {
-	const changed = session.drifted();
-	if (changed.length === 0) return false;
-	dialogs.notify(`${driftNote(changed)}: ${refused}; type /reload, then open it again`, "error");
-	return true;
-}
-
 export async function stoppedOnDrift(session: ChiefSession, args: string, ctx: ExtensionCommandContext) {
 	const changed = session.drifted();
 	if (changed.length === 0) return false;
@@ -56,6 +47,15 @@ export async function stoppedOnDrift(session: ChiefSession, args: string, ctx: E
 	const content = `${refused}; Pi is asked to reload pi-chief, and once it has, type \`${typedLine}\` again.`;
 	session.pi.sendMessage({ customType: KEY, content, display: true });
 	await ctx.reload();
+	return true;
+}
+
+const APPROVAL_REFUSED = "the approval box is refused and nothing was approved or denied";
+
+export function refusedOnDrift(session: ChiefSession, dialogs: ExtensionUIContext, refused = APPROVAL_REFUSED) {
+	const changed = session.drifted();
+	if (changed.length === 0) return false;
+	dialogs.notify(`${driftNote(changed)}: ${refused}; type /reload, then open it again`, "error");
 	return true;
 }
 
@@ -106,16 +106,13 @@ export async function requestBox(session: ChiefSession, chief: Held, task: ViewT
 	}
 }
 
-export async function openOldest(session: ChiefSession, dialogs: ExtensionUIContext) {
-	if (!session.held) return dialogs.notify("this session is not the chief", "warning");
-	const chief = session.held;
-	const view = heldBy(session, chief);
-	const pending = view && pendingApprovals(view.tasks)[0];
-	if (!pending) return dialogs.notify("no approval request is waiting", "info");
-	return requestBox(session, chief, pending, dialogs);
-}
-
-export async function routeTyped(session: ChiefSession, guard: Guard, args: string, ctx: ExtensionCommandContext) {
+export async function routeTyped(
+	session: ChiefSession,
+	guard: Guard,
+	args: string,
+	ctx: ExtensionCommandContext,
+	openOldest: (session: ChiefSession, dialogs: ExtensionUIContext) => Promise<void>,
+) {
 	const { pi, call } = session;
 	if (!session.held) return ctx.ui.notify(`this session is not the chief: type /chief first; ${USAGE}`, "warning");
 	const chief = session.held;

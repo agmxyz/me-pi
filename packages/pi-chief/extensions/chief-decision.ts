@@ -1,8 +1,8 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import type { DecisionView, StateView } from "../cli.ts";
-import { refusedOnDrift } from "./chief-commands.ts";
-import { ANSWERED, type Answer, asChief, type ChiefSession, type Held, KEY } from "./chief-lease.ts";
-import { ANSWER_OPTIONS, decisionBox } from "./chief-ui.ts";
+import type { DecisionView } from "../cli.ts";
+import { refusedOnDrift, requestBox } from "./chief-commands.ts";
+import { ANSWERED, type Answer, asChief, type ChiefSession, type Held, heldBy, KEY } from "./chief-lease.ts";
+import { ANSWER_OPTIONS, decisionBox, waitingOnKey } from "./chief-ui.ts";
 
 const REFUSED = "the decision box is refused and nothing was done";
 
@@ -55,7 +55,7 @@ async function chooseAnswer(
 	return [`--words=${words}`];
 }
 
-async function openDecision(session: ChiefSession, chief: Held, task: string, dialogs: ExtensionUIContext) {
+async function decide(session: ChiefSession, chief: Held, task: string, dialogs: ExtensionUIContext) {
 	const view = readDecision(session, chief, task);
 	if (typeof view === "string") return dialogs.notify(`the decision box of task ${task}: ${view}`, "error");
 	const what = `The user answered the ${view.kind} box of task ${task}`;
@@ -82,16 +82,23 @@ async function openDecision(session: ChiefSession, chief: Held, task: string, di
 	settle(session, dialogs, what, session.call([...asChief(chief), ...argv], chief.places.repo, "user"));
 }
 
-export async function offerDecision(session: ChiefSession, chief: Held, view: StateView) {
-	const ui = session.ui;
-	const task = view.tasks.find(({ decision }) => decision && !chief.boxed.has(decision.id));
-	if (!ui || !task || session.dialogOpen || session.held !== chief) return;
-	chief.boxed.add(task.decision!.id);
-	if (refusedOnDrift(session, ui, REFUSED)) return;
+export async function openDecision(session: ChiefSession, chief: Held, task: string, dialogs: ExtensionUIContext) {
+	if (refusedOnDrift(session, dialogs, REFUSED)) return;
+	if (session.dialogOpen) return dialogs.notify("another chief dialog is open", "warning");
 	session.dialogOpen = true;
 	try {
-		await openDecision(session, chief, task.id, ui);
+		await decide(session, chief, task, dialogs);
 	} finally {
 		session.dialogOpen = false;
 	}
+}
+
+export async function openOldest(session: ChiefSession, dialogs: ExtensionUIContext) {
+	if (!session.held) return dialogs.notify("this session is not the chief", "warning");
+	const chief = session.held;
+	const view = heldBy(session, chief);
+	const next = view && waitingOnKey(view.tasks)[0];
+	if (!next) return dialogs.notify("no approval request or decision is waiting", "info");
+	if (next.kind === "decision") return openDecision(session, chief, next.task.id, dialogs);
+	return requestBox(session, chief, next.task, dialogs);
 }

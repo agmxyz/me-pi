@@ -3,7 +3,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CHIEF_CLI, main, type Runner, systemRunner, type Where, whereOf } from "../cli.ts";
 import { type GuardCheck, ME_PI_CHIEF_GUARD_CHECK } from "../guard-protocol.ts";
 import { activate } from "./chief-activate.ts";
-import { openOldest, routeTyped, stoppedOnDrift } from "./chief-commands.ts";
+import { routeTyped, stoppedOnDrift } from "./chief-commands.ts";
+import { openOldest } from "./chief-decision.ts";
 import { createDisplay } from "./chief-display.ts";
 import { watchDrift } from "./chief-drift.ts";
 import { createGuard } from "./chief-guard.ts";
@@ -60,7 +61,7 @@ export function createChief({
 		const display = createDisplay(session);
 		const guard = createGuard(session);
 		const poll = createPoll(session, { display, guard, reconcile, interval });
-		const registerTool = chiefToolRegistrar(session, { display, runScript, runner });
+		const registerTool = chiefToolRegistrar(session, { display, runScript });
 
 		pi.registerMessageRenderer<{ activation?: Activation }>(KEY, renderChiefMessage);
 
@@ -78,7 +79,7 @@ export function createChief({
 					throw new Error("/chief is refused: only an interactive session can be the chief");
 				if (await stoppedOnDrift(session, args.trim(), ctx)) return;
 				if (setup) return routeSetup(session, runner, args.trim(), ctx);
-				if (args.trim()) return routeTyped(session, guard, args.trim(), ctx);
+				if (args.trim()) return routeTyped(session, guard, args.trim(), ctx, openOldest);
 				return activate(session, ctx, { display, guard, poll, registerTool, where, pid, runner });
 			},
 		});

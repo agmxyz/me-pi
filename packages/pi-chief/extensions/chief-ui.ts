@@ -96,8 +96,10 @@ const stateLabel = (state: string) => LABELS[state] ?? sanitize(state.toLowerCas
 
 const waitText = (task: ChiefTask) => WAITS[stateOf(task)] ?? "waits on you";
 
+const waitsOnKey = (task: ChiefTask) => task.request !== undefined || task.decision !== undefined;
+
 function stageRow(task: ChiefTask, pad: number, warn: (text: string) => string): string {
-	const glyph = task.waitsOnUser || task.request ? "●" : "·";
+	const glyph = task.waitsOnUser || waitsOnKey(task) ? "●" : "·";
 	const holding = (task.after ?? []).filter((other) => other.holds).map((other) => sanitize(other.id, MAX_NAME));
 	const state = stateOf(task);
 	const stage = holding.length
@@ -105,18 +107,30 @@ function stageRow(task: ChiefTask, pad: number, warn: (text: string) => string):
 		: task.waitsOnUser
 			? waitText(task)
 			: `${stateLabel(state)}${task.pr?.number === undefined ? "" : ` #${task.pr.number}`}`;
-	const detail = [stage, task.request && warn(`approval waiting (${APPROVE_KEY})`)];
+	const detail = [
+		stage,
+		task.request && warn(`approval waiting (${APPROVE_KEY})`),
+		task.decision && warn(`decision waiting (${APPROVE_KEY})`),
+	];
 	return `  ${glyph} ${sanitize(task.id, MAX_NAME).padEnd(pad)}  ${detail.filter(Boolean).join(" · ")}`;
 }
 
-export function pendingApprovals(tasks: StateView["tasks"]): ChiefTask[] {
-	return tasks.filter((task) => task.request).sort((a, b) => a.requestOrder! - b.requestOrder!);
+export type Waiting = { task: ChiefTask; kind: "approval" | "decision" };
+
+export function waitingOnKey(tasks: StateView["tasks"]): Waiting[] {
+	const approvals = tasks.flatMap((task) =>
+		task.request ? [{ task, kind: "approval" as const, order: task.requestOrder! }] : [],
+	);
+	const decisions = tasks.flatMap((task) =>
+		task.decision ? [{ task, kind: "decision" as const, order: task.decisionOrder! }] : [],
+	);
+	return [...approvals, ...decisions].sort((a, b) => a.order - b.order).map(({ task, kind }) => ({ task, kind }));
 }
 
 function youLine(tasks: StateView["tasks"]): string | undefined {
-	const [next, ...more] = pendingApprovals(tasks);
+	const [next, ...more] = waitingOnKey(tasks);
 	if (next)
-		return `you: approve ${sanitize(next.id, MAX_NAME)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
+		return `you: ${next.kind === "approval" ? "approve" : "decide"} ${sanitize(next.task.id, MAX_NAME)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
 	const waiting = tasks
 		.filter((task) => task.waitsOnUser)
 		.map((task) => `${sanitize(task.id, MAX_NAME)} ${waitText(task)}`);
@@ -124,7 +138,7 @@ function youLine(tasks: StateView["tasks"]): string | undefined {
 }
 
 const urgency = (task: ChiefTask) =>
-	task.waitsOnUser || task.request ? 0 : task.live ? 1 : stateOf(task) === "QUEUED" ? QUEUED_URGENCY : 2;
+	task.waitsOnUser || waitsOnKey(task) ? 0 : task.live ? 1 : stateOf(task) === "QUEUED" ? QUEUED_URGENCY : 2;
 
 function pipelineLines(
 	tasks: StateView["tasks"],
@@ -394,6 +408,10 @@ const NO = "No";
 
 const SUGGESTION_CHARS = 240;
 
+const FACT_CHARS = 160;
+
+const MAX_FACTS = 8;
+
 const DECISION_EFFECTS: Record<DecisionView["kind"], string> = {
 	drop: "Yes drops the task: no further run starts, and pi-chief removes its worktree and local branch only when nothing would be lost.",
 	lift: "Yes lifts the retry cap, so the chief may start another round.",
@@ -402,7 +420,16 @@ const DECISION_EFFECTS: Record<DecisionView["kind"], string> = {
 	answer: "Your choice is sent to the task's executor as your answer.",
 };
 
-const LISTED_CHANGES = 10;
+function cut(text: string, room: number, quote: (text: string) => string): string {
+	const chars = [...text];
+	if (chars.length <= room) return quote(text);
+	return `${quote(chars.slice(0, room).join(""))}… (cut: ${chars.length - room} more characters)`;
+}
+
+function bounded(facts: string[]): string[] {
+	if (facts.length <= MAX_FACTS) return facts;
+	return [...facts.slice(0, MAX_FACTS - 1), `… (cut: ${facts.length - MAX_FACTS + 1} more lines)`];
+}
 
 function decisionFacts(view: DecisionView): string[] {
 	const { pr, uncommitted, unpushed } = view;
@@ -410,15 +437,12 @@ function decisionFacts(view: DecisionView): string[] {
 		uncommitted === undefined
 			? []
 			: typeof uncommitted === "string"
-				? [`Uncommitted work: ${displayRaw(uncommitted)}`]
+				? [`Uncommitted work: ${cut(uncommitted, FACT_CHARS, displayRaw)}`]
 				: uncommitted.length === 0
 					? ["Uncommitted work: none"]
 					: [
 							`Uncommitted work: ${uncommitted.length} ${uncommitted.length === 1 ? "entry" : "entries"}`,
-							...uncommitted.slice(0, LISTED_CHANGES).map((line) => `  ${displayRaw(line)}`),
-							...(uncommitted.length > LISTED_CHANGES
-								? [`  and ${uncommitted.length - LISTED_CHANGES} more`]
-								: []),
+							...uncommitted.map((line) => `  ${cut(line, FACT_CHARS, displayRaw)}`),
 						];
 	const pushed =
 		unpushed === undefined
@@ -426,17 +450,16 @@ function decisionFacts(view: DecisionView): string[] {
 			: [
 					`Branch ${displayRaw(view.branch!)}: ${typeof unpushed === "string" ? `commits on no remote ${displayRaw(unpushed)}` : `${unpushed} ${unpushed === 1 ? "commit" : "commits"} on no remote`}`,
 				];
-	return [
+	return bounded([
 		`Task: ${displayRaw(view.task)} (${displayRaw(view.state)}, landing ${view.landing})`,
-		...(view.detail === undefined ? [] : [`Found: ${display(view.detail)}`]),
+		...(view.detail === undefined ? [] : [`Found: ${cut(view.detail, FACT_CHARS, display)}`]),
 		pr
 			? `PR: ${pr.number === undefined ? "not opened" : `#${pr.number}`}, from ${displayRaw(pr.head)} into ${displayRaw(pr.base)}`
 			: "PR: none",
 		`Worktree: ${view.worktree === undefined ? "none" : displayRaw(view.worktree)}`,
 		...pushed,
 		...changes,
-		DECISION_EFFECTS[view.kind],
-	];
+	]);
 }
 
 export const ANSWER_OPTIONS = {
@@ -445,25 +468,23 @@ export const ANSWER_OPTIONS = {
 	escalate: "Escalate",
 } as const;
 
-function shortSuggestion(text: string): string {
-	const chars = [...text];
-	if (chars.length <= SUGGESTION_CHARS) return display(text);
-	const kept = chars.slice(0, SUGGESTION_CHARS).join("");
-	return `${display(kept)}… (cut: ${chars.length - SUGGESTION_CHARS} more characters)`;
-}
-
 export function decisionBox(view: DecisionView): { title: string; options: string[]; yes?: string } {
 	const facts = decisionFacts(view);
 	const task = displayRaw(view.task);
 	if (view.kind !== "answer") {
 		const yes = DECISION_YES[view.kind](task);
-		return { title: [DECISION_TITLES[view.kind](task), ...facts].join("\n"), options: [NO, yes], yes };
+		return {
+			title: [DECISION_TITLES[view.kind](task), ...facts, DECISION_EFFECTS[view.kind]].join("\n"),
+			options: [NO, yes],
+			yes,
+		};
 	}
 	const { suggestion, own, escalate } = ANSWER_OPTIONS;
 	const title = [
 		`Task ${task} asks you a question.`,
 		...facts,
-		`The chief suggests: ${shortSuggestion(view.suggestion!)}`,
+		DECISION_EFFECTS.answer,
+		`The chief suggests: ${cut(view.suggestion!, SUGGESTION_CHARS, display)}`,
 	].join("\n");
 	return { title, options: [own, escalate, suggestion] };
 }

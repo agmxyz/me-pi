@@ -376,7 +376,7 @@ export function stateView(runner: Runner, cwd: string, at: Where = whereOf(runne
 					},
 				}),
 				...(task.request && { request: task.request, requestOrder: task.requestOrder }),
-				...(task.decision && { decision: task.decision }),
+				...(task.decision && { decision: task.decision, decisionOrder: task.decisionOrder }),
 				...(task.answers.length && { answers: task.answers }),
 			};
 		}),
