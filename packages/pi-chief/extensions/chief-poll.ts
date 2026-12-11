@@ -9,6 +9,17 @@ const CI_READ_MS = 20_000;
 
 const WAKE = "chief: status changed; call the `chief` tool with `status --short`.";
 
+export function notifyDecisions(session: ChiefSession, chief: Held, view: StateView) {
+	for (const task of view.tasks)
+		if (task.decision && !chief.notified.has(task.decision.id)) {
+			chief.notified.add(task.decision.id);
+			session.ui?.notify(
+				`task ${task.id} waits on your ${task.decision.kind} decision; press ${APPROVE_KEY} (oldest first) to open it`,
+				"warning",
+			);
+		}
+}
+
 export type Reconcile = (argv: string[], cwd: string, timeout?: number) => Promise<Answer>;
 
 export interface Poll {
@@ -120,11 +131,12 @@ export function createPoll(
 			if (task.request && !notified.has(task.request.id)) {
 				notified.add(task.request.id);
 				session.ui?.notify(
-					`task ${task.id} requests approval; type /chief approve ${task.id} or press ${APPROVE_KEY}`,
+					`task ${task.id} requests approval; type /chief approve ${task.id}, or press ${APPROVE_KEY} (oldest first)`,
 					"warning",
 				);
 			}
 		}
+		notifyDecisions(session, chief, view);
 		readCi(chief, view);
 	};
 

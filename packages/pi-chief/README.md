@@ -68,19 +68,21 @@ When a pi-chief `.ts` file (top level or `extensions/`) changed on disk since th
 
 User-only commands in the Chief session:
 
-- `/chief approve` or `ctrl+alt+a`: opens the oldest waiting approval request. `/chief approve <task>` opens that task's request or records one approval for its next run.
+- `/chief approve` or `ctrl+alt+a`: opens the oldest waiting approval request or decision, one at a time. `/chief approve <task>` opens that task's request or records one approval for its next run.
 - `/chief answer <task> <words>`: answers a task in `ASKED(user)`.
 - `/chief drop <task>`: stops a task permanently; linked issues stay open.
 - `/chief lift <task>`: resets the retry cap after two consecutive failures.
 - `/chief cleanup <task> [task ...]`: removes each named worktree and keeps its branch.
 - `/guard on` or `/guard off` (with `guard` loaded): sets guard for future executor runs. Live runs keep their initial state.
 
+You rarely type drop, lift, cleanup or answer: the chief proposes them with `propose <task> <drop|lift|cleanup>` or `propose <task> answer --suggestion <words>`, which only records a pending decision. A proposal opens nothing: Chief shows a warning toast and the widget's `you: decide <task> (ctrl+alt+a)` line in the warning colour, and the decision box opens only when you press `ctrl+alt+a`, so keys you were typing for the prompt never land in it. The key opens whatever waits, approval requests and decisions alike, oldest first, one per press. The box's text is written by Chief's code from the task's state (task id and state, PR, worktree, commits on no remote, uncommitted work; at most 8 lines of facts, each cut to 160 characters), never from the model. Drop, lift and cleanup offer "No" first, so Enter does nothing, then "Yes, drop <task>" (or lift, or remove the worktree). A task in `ASKED(user)` offers "Type my own", "Escalate" and "Answer with the chief's suggestion", in that order, and shows the suggestion quoted after the task's facts, cut to 240 characters. The suggestion is never the first (Enter) option, for any question: otherwise the model would decide whether its own words are what Enter sends. Picking it records your answer with `picked: chief-suggestion`, your typed words are recorded as `/chief answer` records them, and Escalate records no answer and leaves the task in `ASKED(user)`. No and Escalate clear the pending decision (a `decision-declined` event), so `ctrl+alt+a` moves on to what waits behind it; Escape leaves it waiting. Your click runs the same user-only command as the typed one; the `chief` tool still cannot drop, lift, clean up or answer for you. The box is refused on changed code, like the approval box, and while another chief dialog is open. See [ADR 0052](../../docs/adr/0052-chief-decision-box.md).
+
 Setup, in any Pi session in the repo (no lease needed):
 
 - `/chief setup --check`: read-only report of the resolved `config.json` path and whether it is valid, the forge adapter (`gh`, `glab` or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), whether `taskMergeMethod` and `specMergeMethod` are allowed or fall back to the built-in defaults, and the top-level `.env*` file names. It never opens a `.env*` file, runs no `setupCommand` or `teardownCommand`, and writes nothing. It also runs outside an interactive session: in print mode it writes the report to standard output, and in JSON and RPC modes it sends it as a `chief` message.
 - `/chief setup`: shows the same report, then asks you to choose `taskMergeMethod` and `specMergeMethod` from the methods the forge allows (without a forge adapter, only after you confirm a warning that they cannot be checked), shows the starter `config.json`, and writes it only when you confirm. When the default branch or its rules cannot be read, it warns that the offered methods are not fully checked before asking. An existing `config.json` is replaced only after you confirm the overwrite. The starter holds the two methods, plus the `.env` copy `setupCommand` and the `.env*` `contractNotes` line of [Gitignored `.env` files](#gitignored-env-files) when a top-level `.env` exists; add the rest by hand. It needs an interactive (TUI) session; print, JSON and RPC modes refuse it, since a process could answer RPC dialogs.
 
-The `chief` tool and the script refuse `setup`. When `/chief` activates, or the chief's first `add` runs, without a `config.json`, Chief names its path and `/chief setup` once for that activation.
+The `chief` tool and the script refuse `setup`. When `/chief` activates, or the chief's first `add` runs, without a `config.json`, Chief names its path and `/chief setup` once for that activation; at `/chief` it also asks "Run /chief setup now?" with "No" first, so Enter records nothing and the box asks again at the next `/chief`: "Yes, run /chief setup" starts the `/chief setup` dialog, and "No, and do not ask again for this repo" is remembered for the repo (a `setup-hint-declined` file in its state directory), so the box does not return.
 
 ## Configuration (`config.json`)
 
@@ -263,7 +265,7 @@ Seams:
 - **Repo write fence:** While Chief holds the lease, `extensions/write-fence.ts` blocks `edit` and `write` under the repository and its worktrees outside the notes directory (including symlinks, `~`, and `file:` paths). It does not cover `bash`.
 - **Guard pre-warnings:** Through the `chief` tool, Chief strips inherited `ME_PI_CHIEF_GUARD_CHECK` and queries `guard` in-process before `request --command`. Calling `chief-cli.mjs` directly bypasses this bridge. Pre-warnings do not guarantee execution-time `guard` behavior, and standalone Chief makes no guard predictions.
 - **Trusted `setupCommand` and `teardownCommand`:** Both run outside `guard` with Chief's environment. Configure only trusted commands.
-- **Explicit user authority:** Untrusted inputs sit inside unclosable fences in executor contracts. Text in a report or file is never an approval. Only your commands or approval-box actions authorize protected commands, protected-base merges, drops, retry-cap lifts, or cleanups.
+- **Explicit user authority:** Untrusted inputs sit inside unclosable fences in executor contracts. Text in a report or file is never an approval. Only your commands, approval-box actions or decision-box clicks authorize protected commands, protected-base merges, drops, retry-cap lifts, or cleanups.
 
 ## License
 

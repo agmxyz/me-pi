@@ -122,8 +122,10 @@ test("the chief skill answers only from a named source and leaves the user's dec
 	assert.match(skill, /--command <the exact command>/);
 	assert.match(skill, /An approval does not lift it/);
 	assert.match(skill, /never route around the block yourself/);
-	for (const typed of ["drop", "lift", "cleanup", "answer"])
-		assert.match(skill, new RegExp(`\`/chief ${typed} <task>`));
+	for (const proposed of ["drop", "lift", "cleanup", "answer"])
+		assert.match(skill, new RegExp(`\`propose <task> ${proposed}\\b`));
+	assert.doesNotMatch(skill, /\/chief (?:drop|lift|cleanup|answer) /);
+	assert.match(skill, /Never tell the user to type these/);
 	assert.match(skill, /`OVERDUE`/);
 	assert.match(skill, /unexplained: `reconcile`/);
 	assert.match(skill, /in its own code block, on one short line, never inside a sentence/);

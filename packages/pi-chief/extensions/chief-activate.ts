@@ -1,14 +1,14 @@
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CHIEF_CLI, type Where } from "../cli.ts";
+import { CHIEF_CLI, type Runner, type Where } from "../cli.ts";
 import { shellWord } from "../forge.ts";
 import type { GuardState } from "../guard-protocol.ts";
 import type { Display } from "./chief-display.ts";
 import { type Guard, onOff } from "./chief-guard.ts";
 import { type ChiefSession, type Held, KEY, ownLease, quotaDue, readState, runOf } from "./chief-lease.ts";
 import type { Poll } from "./chief-poll.ts";
-import { hintOnce } from "./chief-setup.ts";
+import { offerSetup } from "./chief-setup.ts";
 import type { Activation } from "./chief-ui.ts";
 
 const SKILL = fileURLToPath(new URL("../SKILL.md", import.meta.url));
@@ -51,6 +51,7 @@ export async function activate(
 		registerTool,
 		where,
 		pid,
+		runner,
 		rebindOnly = false,
 	}: {
 		display: Display;
@@ -59,6 +60,7 @@ export async function activate(
 		registerTool: () => void;
 		where: (cwd: string) => Where;
 		pid: number;
+		runner: Runner;
 		rebindOnly?: boolean;
 	},
 ) {
@@ -116,6 +118,7 @@ export async function activate(
 		ciReading: false,
 		ciDone: new Map(),
 		ciWoken: new Set(),
+		notified: new Set(),
 		isIdle: () => ctx.isIdle(),
 		model: () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
 	};
@@ -129,5 +132,5 @@ export async function activate(
 	display.showBadge();
 	ctx.ui.notify(claimed.out, "info");
 	if (rebindOnly) held.configHinted = true;
-	else hintOnce(held, ctx.ui);
+	else await offerSetup(session, runner, held);
 }

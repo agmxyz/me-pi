@@ -84,13 +84,15 @@ Answer an executor's question yourself only when you can name its source: the br
 
 Only the user approves a protected action (a merge into a protected base included), drops a task, lifts the retry cap, removes a worktree or branch (never you), answers in their own words, or takes over a live lease. Ask, with one recommended action beside each decision, when:
 
-- a task is `ASKED(user)`: quote what was found; ask for `/chief answer <task> <words>`;
+- a task is `ASKED(user)`: quote what was found; `propose <task> answer --suggestion <your answer>`;
 - the work needs a protected command: file `request <task> --action <action> --target <target> --reason <reason> --command <the exact command>`;
 - `guard` blocked a command only running it would settle: quote the command and guard's reason. An approval does not lift it; only the user sets guard (`/guard on|off`, off by default; `status` marks a `guarded` run), and `/guard off` lifts it for the next round. Answer a guard block yourself only when a named source decides it and the answer is to not run the command; never route around the block yourself;
-- two runs in a row failed: say what each found before asking for `/chief lift <task>`;
+- two runs in a row failed: say what each found, then `propose <task> lift`;
 - a run is `OVERDUE`: nothing stopped; recommend waiting or `cancel`;
 - a run is unexplained: `reconcile` says why; touch nothing of that task until it is explained;
 - a queued task waits on one that releases nothing, a `branch` dependent needs the main checkout updated, the work grew past its brief or a new task was not asked for, or a result must be merged, pushed or published outside the `pr` flow;
-- a task should be dropped or a worktree removed: `/chief drop <task>`, `/chief cleanup <task> [task ...]`.
+- a task should be dropped or a worktree removed: `propose <task> drop` or `propose <task> cleanup`.
+
+`propose` only records the decision; then tell the user it waits under `ctrl+alt+a`. Their choice comes as a message. Never tell the user to type these.
 
 Give each command for the user alone in its own code block, on one short line, never inside a sentence; prefer doing it yourself or the box. When the user wants to enter an executor's session, give them the `attach` command `/chief` printed and read `docs/edge-cases.md` first.

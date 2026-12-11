@@ -17,12 +17,14 @@ import { GUARD_OFF, GUARD_ON } from "./guard-protocol.ts";
 import {
 	ANSWER_CAP,
 	CARRIED,
+	CHIEF_SUGGESTION,
 	type Checkout,
 	type Chief,
 	type ChiefConfig,
 	type ChiefEvent,
 	CI_FIX_CAP,
 	DEADLINE_MINUTES,
+	DECISION_KINDS,
 	DEFER_HAND_MERGE,
 	DETACHED,
 	FAILURE_CAP,
@@ -607,6 +609,14 @@ function takeAnswer(task: Task, e: Extract<LifecycleEvent, { type: "answer" }>):
 		});
 	task.brought = { what: `the ${e.by}'s answer`, text: e.words };
 	if (e.by !== "user") return;
+	const { decision } = task;
+	if (
+		e.picked !== undefined &&
+		(e.picked !== CHIEF_SUGGESTION || decision?.kind !== "answer" || decision.suggestion !== e.words)
+	)
+		throw new Refusal(
+			`the user's answer on task ${task.id} says it picked the chief's suggestion, and it is not the suggestion pending for the task`,
+		);
 	if (!isCheckout(e.found))
 		throw new Refusal(`the user's answer on task ${task.id} must name the checkout it was given for`);
 	if (task.finding) task.brought.about = task.detail;
@@ -785,6 +795,21 @@ function foldApproval(task: Task, e: Extract<ChiefEvent, { type: "approval" | "a
 	task.approvals.push({ action, target, words });
 }
 
+function foldDecision(log: Log, task: Task, e: Extract<ChiefEvent, { type: "decision-proposed" }>): void {
+	const said = (part: unknown) => typeof part === "string" && part.trim() !== "";
+	if (!said(e.id) || !DECISION_KINDS.includes(e.kind))
+		throw new Refusal(
+			`a decision proposed for task ${task.id} must name an id and one of ${DECISION_KINDS.join(", ")}`,
+		);
+	const answer = e.kind === "answer";
+	if (answer !== said(e.suggestion))
+		throw new Refusal(
+			`a decision proposed for task ${task.id} carries a suggestion only when it is an answer, and an answer carries one`,
+		);
+	task.decision = { id: e.id, kind: e.kind, ...(answer && { suggestion: e.suggestion }) };
+	task.decisionOrder = ++log.requestCount;
+}
+
 function applyEvent(log: Log, e: ChiefEvent): void {
 	if (e.type === "lease-claimed" || e.type === "lease-released" || e.type === "lease-guard") {
 		foldLease(log, e);
@@ -924,6 +949,16 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		dropGreenRequests(tasks, task.id);
 		return;
 	}
+	if (e.type === "decision-proposed") {
+		foldDecision(log, task, e);
+		return;
+	}
+	if (e.type === "decision-declined") {
+		if (task.decision?.id !== e.id) throw new Refusal(`decision ${e.id} is no longer pending for task ${e.task}`);
+		delete task.decision;
+		delete task.decisionOrder;
+		return;
+	}
 	if (e.type === "approval" || e.type === "approval-withdrawn") {
 		foldApproval(task, e);
 		if (e.type === "approval-withdrawn" && e.action === "merge" && e.target === `PR #${task.mergeApproval?.pr}`)
@@ -944,6 +979,8 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	}
 	const wasFinished = finished(task);
 	fold(task, e);
+	delete task.decision;
+	delete task.decisionOrder;
 	if (!wasFinished && finished(task)) task.finishedInGeneration = log.lease?.generation;
 	lapse(tasks, task);
 }
@@ -1126,6 +1163,8 @@ const NON_LIFECYCLE_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["t
 	"task-added": true,
 	"approval-request": true,
 	"request-resolved": true,
+	"decision-proposed": true,
+	"decision-declined": true,
 	approval: true,
 	"approval-withdrawn": true,
 	"merge-when-green-voided": true,

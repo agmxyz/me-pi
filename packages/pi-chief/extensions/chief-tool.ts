@@ -3,6 +3,7 @@ import { CHIEF_COMMANDS, chiefFacade, guardRequest } from "../cli.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardCheck, type GuardClassifyQuery } from "../guard-protocol.ts";
 import type { Display } from "./chief-display.ts";
 import { type Answer, asChief, type ChiefSession, heldBy, KEY } from "./chief-lease.ts";
+import { notifyDecisions } from "./chief-poll.ts";
 import { hintOnce } from "./chief-setup.ts";
 import { renderToolResult } from "./chief-ui.ts";
 
@@ -60,6 +61,7 @@ export function chiefToolRegistrar(
 					if (args[0] === "add") hintOnce(chief, session.ui);
 					const current = heldBy(session, chief);
 					if (current) {
+						if (args[0] === "propose") notifyDecisions(session, chief, current);
 						for (const task of current.tasks)
 							if (task.finished) chief.ended.set(task.id, Math.max(chief.ended.get(task.id) ?? 0, task.ended));
 						display.showBadge();

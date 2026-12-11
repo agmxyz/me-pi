@@ -49,6 +49,7 @@
     "workspace.ts",
     "extensions/chief-activate.ts",
     "extensions/chief-commands.ts",
+    "extensions/chief-decision.ts",
     "extensions/chief-display.ts",
     "extensions/chief-drift.ts",
     "extensions/chief-guard.ts",

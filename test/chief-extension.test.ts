@@ -42,6 +42,7 @@ const { watchDrift } = await import("../packages/pi-chief/extensions/chief-drift
 const { default: registerGuard } = await import("../extensions/guard.ts");
 
 const INTERVAL = 1000;
+const ENTER = "\r";
 const git = (cwd: string, ...args: string[]) =>
 	execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" });
 
@@ -141,6 +142,8 @@ function session(
 		boxOptions: [] as unknown[],
 		steps: [] as { key: string; width: number; rows: number; render?: boolean }[],
 		beforeKey: () => {},
+		inputOpen: undefined as Promise<unknown> | undefined,
+		beforeSelect: (): unknown => undefined,
 		model: { provider: "some-provider", id: "model-x" } as { provider: string; id: string } | undefined,
 	};
 	const asUser: string[][] = [];
@@ -258,11 +261,14 @@ function session(
 				}),
 			input: async (title: string, message?: string) => {
 				dialogs.push({ kind: "input", title, message });
+				await self.inputOpen;
 				return self.inputs.shift();
 			},
 			select: async (title: string, options: string[]) => {
 				dialogs.push({ kind: "select", title, message: options.join(" ") });
-				return self.selects.shift();
+				self.beforeSelect();
+				const picked = self.selects.shift();
+				return picked === ENTER ? options[0] : picked;
 			},
 		},
 		sessionManager: { getSessionId: () => id },
@@ -2426,7 +2432,7 @@ test("what only the user may do succeeds when the user types it after /chief, an
 
 	const calls = a.asUser.length;
 	await a.chief("approve");
-	assert.equal(a.notes.at(-1)!.text, "no approval request is waiting");
+	assert.equal(a.notes.at(-1)!.text, "no approval request or decision is waiting");
 	for (const args of ["drop q now", "answer t", "claim --takeover 1", "accept t", "status"]) {
 		await a.chief(args);
 		assert.match(a.notes.at(-1)!.text, /^usage: \/chief, \/chief setup \[--check\], or as the chief: /, args);
@@ -4378,10 +4384,10 @@ test("the activation text and the wake message carry session facts and restate n
 	assert.deepEqual(quoted(wake), ["chief", "status --short"]);
 	assert.match(chiefSkill, /Run `status --short` first on every wake/);
 	for (const said of [
-		"/chief drop <task>",
-		"/chief lift <task>",
-		"/chief cleanup <task> [task ...]",
-		"/chief answer <task> <words>",
+		"propose <task> drop",
+		"propose <task> lift",
+		"propose <task> cleanup",
+		"propose <task> answer --suggestion <your answer>",
 	])
 		assert.ok(chiefSkill.includes(`\`${said}\``), said);
 	assert.match(activation, /^Read \S+SKILL\.md now, before anything else\.$/m);
@@ -4428,7 +4434,7 @@ test("the chief tool runs a script command as the session that holds the lease, 
 	await assert.rejects(a.chiefTool(["attach", "t"]), /^Error: refused: attach is the user's, typed at a terminal/);
 	await assert.rejects(
 		a.chiefTool(["drop", "t"]),
-		/^Error: refused: drop is the user's: the user types `\/chief drop <task>`$/,
+		/^Error: refused: drop is the user's: call \["propose", "<task>", "drop"\] to put it to the user in a box, or the user types `\/chief drop <task>`$/,
 	);
 	assert.match((await a.chiefTool(["status", "--full"])).content[0].text, /^t: QUEUED/);
 	await a.shutdown();
@@ -4508,9 +4514,18 @@ test("the chief tool refuses a command that is not the chief's with a one-line r
 			/^Error: refused: state is the extension's own read; call \["status", "--short"\] or \["status", "<task>"\]$/,
 		],
 		[["ci"], /^Error: refused: ci is the extension's own read; call \["status", "--short"\]/],
-		[["drop", "t"], /^Error: refused: drop is the user's: the user types `\/chief drop <task>`$/],
-		[["lift", "t"], /^Error: refused: lift is the user's: the user types `\/chief lift <task>`$/],
-		[["cleanup", "t"], /^Error: refused: cleanup is the user's: the user types `\/chief cleanup <task>`$/],
+		[
+			["drop", "t"],
+			/^Error: refused: drop is the user's: call \["propose", "<task>", "drop"\] to put it to the user in a box, or the user types `\/chief drop <task>`$/,
+		],
+		[
+			["lift", "t"],
+			/^Error: refused: lift is the user's: call \["propose", "<task>", "lift"\] to put it to the user in a box, or the user types `\/chief lift <task>`$/,
+		],
+		[
+			["cleanup", "t"],
+			/^Error: refused: cleanup is the user's: call \["propose", "<task>", "cleanup"\] to put it to the user in a box, or the user types `\/chief cleanup <task>`$/,
+		],
 		[["approve", "t"], /^Error: refused: approve is the user's: the user types `\/chief approve <task>`$/],
 		[
 			["attach", "t"],
@@ -5240,4 +5255,663 @@ test("/chief setup refuses while another chief dialog is open, and reports an un
 	await b.chief("setup --check");
 	assert.match(latest(b), new RegExp(`\\nconfig\\.json: ${r.config}: invalid: EACCES`));
 	chmodSync(r.config, 0o600);
+});
+
+const settled = async () => {
+	for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+function capped(r: ReturnType<typeof repository>, task = "t") {
+	const failed = (run: number) => ({ type: "launch-failed", task, run, detail: "x" });
+	r.seed(...r.launch(task, r.repo, "main"), failed(1));
+	r.seed({ type: "round", task, session: `${task}-2`, launcher: GONE }, failed(2));
+}
+
+function asked(r: ReturnType<typeof repository>, task = "ask") {
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		...r.launch(task, r.repo, "main"),
+		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task, run: 1, exit: 0, found: { branch: "main", commit, tree: "" }, outcome: "asked" },
+		{ type: "escalate", task },
+	);
+	mkdirSync(join(r.state, "tasks", task), { recursive: true });
+	writeFileSync(join(r.state, "tasks", task, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
+}
+
+test("the chief tool cannot drop, lift, clean up or answer for the user, and the script refuses each as the chief", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	capped(r);
+	asked(r);
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	const before = r.events().length;
+	for (const verb of ["drop", "lift", "cleanup"])
+		await assert.rejects(
+			a.chiefTool([verb, "t"]),
+			new RegExp(`^Error: refused: ${verb} is the user's: call \\["propose", "<task>", "${verb}"\\]`),
+			verb,
+		);
+	await assert.rejects(
+		a.chiefTool(["answer", "ask", "--words", "yes"]),
+		/^Error: refused: an answer in the user's words is taken only from the user's own command or dialog/,
+	);
+	await assert.rejects(
+		a.chiefTool(["answer", "ask", "--words", "yes", "--picked", "chief-suggestion"]),
+		/^Error: refused: an answer in the user's words is taken only from the user's own command or dialog/,
+	);
+	const as = ["--session", "a", "--generation", "1"];
+	for (const argv of [
+		["drop", "q"],
+		["lift", "t"],
+		["cleanup", "t"],
+		["answer", "ask", "--words=yes"],
+	])
+		assert.match(
+			script(r.repo, ...as, ...argv).out,
+			/^refused: .* is taken only from the user's own command or dialog/,
+		);
+	assert.equal(r.events().length, before, "nothing was recorded");
+	assert.deepEqual(a.asUser, []);
+	await a.shutdown();
+});
+
+test("a proposal records only a pending decision and opens no box; ctrl+alt+a opens a No-first box with text from task state, and Yes runs it as the user", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	const before = r.events().length;
+	a.selects = [ENTER];
+	const out = await a.chiefTool(["propose", "q", "drop"]);
+	assert.match(
+		out.content[0].text,
+		/^task q: the drop waits for the user under ctrl\+alt\+a; nothing is done until they choose/,
+	);
+	const proposed = r.events().slice(before);
+	assert.deepEqual(
+		proposed.map((e) => [e.type, e.task, e.kind]),
+		[["decision-proposed", "q", "drop"]],
+	);
+	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "QUEUED", "the proposal dropped nothing");
+	await settled();
+	await tick(t);
+	assert.deepEqual(a.dialogs, [], "a proposal opens no box on its own");
+	assert.deepEqual(a.asUser, [], "nothing runs without a pick in the box");
+	assert.deepEqual(
+		a.notes.filter(({ text }) => text.includes("decision")),
+		[{ text: "task q waits on your drop decision; press ctrl+alt+a (oldest first) to open it", type: "warning" }],
+		"one warning toast, from the tool and the look together",
+	);
+	a.colors = true;
+	assert.ok(a.widget()!.includes("<warning>you: decide q (ctrl+alt+a)</>"), a.widget()!.join("\n"));
+	assert.ok(a.widget()!.some((line) => line.includes("<warning>decision waiting (ctrl+alt+a)</>")));
+	a.colors = false;
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.dialogs.at(-1), {
+		kind: "select",
+		title: [
+			"Drop task q?",
+			"Task: q (QUEUED, landing none)",
+			"PR: none",
+			"Worktree: none",
+			"Yes drops the task: no further run starts, and pi-chief removes its worktree and local branch only when nothing would be lost.",
+		].join("\n"),
+		message: "No Yes, drop q",
+	});
+	assert.deepEqual(
+		a.asUser.map((argv) => argv[4]),
+		["decline"],
+		"Enter takes the first option, No, which only clears the decision",
+	);
+	assert.equal(a.sent.at(-1)!.message.content, "The user answered the drop box of task q: No; nothing was done.");
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	assert.deepEqual(r.events().at(-1).type, "decision-declined", "No clears the decision and does nothing else");
+	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "QUEUED");
+	await tick(t);
+	assert.equal(a.dialogs.length, 1, "a box answered No does not open again");
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")), "nothing waits");
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.notes.at(-1), { text: "no approval request or decision is waiting", type: "info" });
+
+	await a.chiefTool(["propose", "q", "drop"]);
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.length, 2);
+	assert.match(
+		a.sent.at(-1)!.message.content,
+		/^The user closed the drop box of task q: nothing was done, and it still waits/,
+	);
+	assert.deepEqual(
+		a.asUser.map((argv) => argv[4]),
+		["decline"],
+		"Escape runs nothing, not even a decline",
+	);
+
+	a.selects = ["Yes, drop q"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.length, 3, "Escape left it waiting, and the key opens it again");
+	assert.deepEqual(
+		a.asUser.at(-1),
+		["--session", "a", "--generation", "1", "drop", "q"],
+		"the click reaches the script as caller user",
+	);
+	assert.equal(a.sent.at(-1)!.message.content, "The user answered the drop box of task q: task q: DROPPED");
+	assert.equal(r.events().at(-1).type, "drop");
+	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].decision, undefined, "the event cleared the decision");
+	await assert.rejects(
+		a.chiefTool(["propose", "q", "drop"]),
+		/^Error: refused: task q is DROPPED: drop is not allowed/,
+	);
+	await a.shutdown();
+});
+
+test("the lift and cleanup boxes name the worktree, its uncommitted work and the commits on no remote", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: "w", landing: "branch" },
+		{
+			type: "launch",
+			task: "w",
+			run: 1,
+			session: "w-1",
+			model: "m",
+			checkout: r.worktree,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "w", run: 1 },
+		{ type: "launch-failed", task: "w", run: 1, detail: "x" },
+		{ type: "round", task: "w", session: "w-2", launcher: GONE },
+		{ type: "launch-failed", task: "w", run: 2, detail: "y" },
+	);
+	git(r.worktree, "commit", "-q", "--allow-empty", "-m", "work");
+	writeFileSync(join(r.worktree, "notes.txt"), "x");
+	const a = session("a", r.repo);
+	await a.chief();
+	a.selects = [ENTER, ENTER];
+	await a.chiefTool(["propose", "w", "lift"]);
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.at(-1)!.message, "No Yes, lift the retry cap of w");
+	assert.deepEqual(a.dialogs.at(-1)!.title.split("\n"), [
+		"Lift the retry cap of task w?",
+		"Task: w (FAILED(launch), landing branch)",
+		'Found: "y"',
+		"PR: none",
+		`Worktree: ${r.worktree}`,
+		"Branch wt: 1 commit on no remote",
+		"Uncommitted work: 1 entry",
+		"  ?? notes.txt",
+		"Yes lifts the retry cap, so the chief may start another round.",
+	]);
+	await a.chiefTool(["propose", "w", "cleanup"]);
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.at(-1)!.message, "No Yes, remove the worktree of w");
+	assert.match(
+		a.dialogs.at(-1)!.title,
+		/^Remove the worktree of task w\?\n[\s\S]*\nYes removes the worktree and keeps its branch; the removal is refused if/,
+	);
+	assert.equal(existsSync(r.worktree), true, "Enter on No removed nothing");
+	await assert.rejects(a.chiefTool(["propose", "q", "cleanup"]), /^Error: refused: there is no task q/);
+	await assert.rejects(
+		a.chiefTool(["propose", "w", "answer", "--suggestion", "x"]),
+		/^Error: refused: task w is FAILED\(launch\): answer is not allowed/,
+	);
+	assert.deepEqual(
+		a.asUser.map((argv) => argv[4]),
+		["decline", "decline"],
+		"Enter on No only clears each decision",
+	);
+	await a.shutdown();
+});
+
+test("the answer box never puts the chief's suggestion first, with or without a pending request or finding, and picking it logs picked: chief-suggestion", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	asked(r);
+	asked(r, "risky");
+	const runner = { ...systemRunner, startWrapper: () => process.pid };
+	const a = session("a", r.repo, { runner });
+	await a.chief();
+	const OPTIONS = "Type my own Escalate Answer with the chief's suggestion";
+	a.selects = ["Answer with the chief's suggestion"];
+	await a.chiefTool(["propose", "ask", "answer", "--suggestion", "use the --old flag"]);
+	await a.shortcut("ctrl+alt+a");
+	const box = a.dialogs.at(-1)!;
+	assert.equal(box.kind, "select");
+	assert.match(box.title, /^Task ask asks you a question\.\nTask: ask \(ASKED\(user\), landing none\)\n/);
+	assert.match(box.title, /\nThe chief suggests: "use the --old flag"$/);
+	assert.equal(box.message, OPTIONS, "the suggestion is never the Enter option");
+	assert.deepEqual(a.asUser.at(-1), [
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"answer",
+		"ask",
+		"--words=use the --old flag",
+		"--picked=chief-suggestion",
+	]);
+	const answer = r.events().find((e) => e.type === "answer");
+	assert.equal(answer.by, "user");
+	assert.equal(answer.words, "use the --old flag");
+	assert.equal(answer.picked, "chief-suggestion");
+	assert.match(
+		a.sent.at(-1)!.message.content,
+		/^The user answered the answer box of task ask: task ask: LAUNCHING run 2/,
+	);
+
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"risky",
+		"--action",
+		"git push --force",
+		"--target",
+		"branch main",
+		"--reason",
+		"asked",
+	);
+	a.selects = [undefined];
+	await a.chiefTool(["propose", "risky", "answer", "--suggestion", "push it"]);
+	a.keys = ["d"];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.boxes.at(-1)!.join("\n"), /risky wants approval/, "the older approval request opens first");
+	a.keys = ["\x1b"];
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"risky",
+		"--action",
+		"git push --force",
+		"--target",
+		"branch main",
+		"--reason",
+		"again",
+	);
+	const decisions = JSON.parse(script(r.repo, "state").out).tasks.find((task: any) => task.id === "risky");
+	assert.ok(decisions.request && decisions.decision, "an approval request and a decision both wait");
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.at(-1)!.message, OPTIONS, "with a pending request");
+	assert.match(a.sent.at(-1)!.message.content, /^The user closed the answer box of task risky: nothing was recorded/);
+	await assert.rejects(
+		a.chiefTool(["propose", "risky", "answer", "--suggestion", "x", "--risk", "loss"]),
+		/^Error: refused: Unknown option '--risk'/,
+	);
+	await assert.rejects(
+		a.chiefTool(["propose", "risky", "drop", "--suggestion", "x"]),
+		/^Error: refused: only an answer takes --suggestion/,
+	);
+	await a.shutdown();
+});
+
+test("an answer box over a changed checkout keeps the suggestion last, Enter on it types your own, and a long suggestion is cut after the facts", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(
+		...r.launch("f", r.repo, "main"),
+		{ type: "launch-failed", task: "f", run: 1, detail: "x" },
+		{
+			type: "checkout-changed",
+			task: "f",
+			detail: "the checkout moved",
+		},
+	);
+	mkdirSync(join(r.state, "tasks", "f"), { recursive: true });
+	writeFileSync(join(r.state, "tasks", "f", "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "ASKED(user)");
+	const long = `${"é".repeat(239)}\n${"x".repeat(760)}`;
+	a.selects = [ENTER];
+	a.inputs = [undefined];
+	await a.chiefTool(["propose", "f", "answer", "--suggestion", long]);
+	await a.shortcut("ctrl+alt+a");
+	const box = a.dialogs.find(({ kind }) => kind === "select")!;
+	assert.equal(box.message, "Type my own Escalate Answer with the chief's suggestion", "with a finding");
+	const lines = box.title.split("\n");
+	assert.match(lines[2], /^Found: "the checkout moved"$/);
+	assert.equal(lines.at(-1), `The chief suggests: "${"\\u00e9".repeat(239)}\\n"… (cut: 760 more characters)`);
+	assert.deepEqual(a.dialogs.at(-1), { kind: "input", title: "Your answer to task f", message: undefined });
+	assert.equal(r.events().filter((e) => e.type === "answer").length, 0, "Enter recorded nothing");
+	await a.shutdown();
+});
+
+test("Escalate records nothing and leaves the task ASKED(user); Type my own records the typed words as /chief answer does", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	asked(r);
+	const runner = { ...systemRunner, startWrapper: () => process.pid };
+	const a = session("a", r.repo, { runner });
+	await a.chief();
+	a.selects = ["Escalate"];
+	await a.chiefTool(["propose", "ask", "answer", "--suggestion", "yes"]);
+	const before = r.events().length;
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.length, 1);
+	assert.deepEqual(
+		r
+			.events()
+			.slice(before)
+			.map((e) => e.type),
+		["decision-declined"],
+		"Escalate records no answer, and only clears the box",
+	);
+	assert.deepEqual(
+		a.asUser.map((argv) => argv[4]),
+		["decline"],
+	);
+	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "ASKED(user)");
+	assert.match(
+		a.sent.at(-1)!.message.content,
+		/^The user chose Escalate in the answer box of task ask: no answer was recorded/,
+	);
+
+	a.selects = ["Type my own"];
+	a.inputs = ["  no, keep the new flag  "];
+	await a.chiefTool(["propose", "ask", "answer", "--suggestion", "yes"]);
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.dialogs.at(-1), { kind: "input", title: "Your answer to task ask", message: undefined });
+	assert.deepEqual(a.asUser.at(-1)!.slice(4), ["answer", "ask", "--words=no, keep the new flag"]);
+	const answer = r.events().find((e) => e.type === "answer");
+	assert.equal(answer.by, "user");
+	assert.equal(answer.words, "no, keep the new flag");
+	assert.equal(answer.picked, undefined);
+	await a.shutdown();
+});
+
+test("the key's decision box is refused on drifted code and while another chief dialog is open, and runs nothing", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "q", landing: "none" }, { type: "task-added", task: "p", landing: "none" });
+	let changed: string[] = [];
+	const a = session("a", r.repo, { drifted: () => changed });
+	await a.chief();
+	await a.chiefTool(["propose", "q", "drop"]);
+	changed = ["store.ts"];
+	a.selects = ["Yes, drop q"];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.dialogs, []);
+	assert.deepEqual(a.notes.at(-1), {
+		text: "pi-chief changed on disk since this session loaded it (store.ts): the decision box is refused and nothing was done; type /reload, then open it again",
+		type: "error",
+	});
+	assert.deepEqual(a.asUser, []);
+	changed = [];
+	a.inputs = [undefined];
+	let release: (value?: unknown) => void = () => {};
+	a.inputOpen = new Promise((resolve) => {
+		release = resolve;
+	});
+	const input = a.chief("approve p");
+	await settled();
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.filter(({ kind }) => kind === "select").length, 0, "no box over an open dialog");
+	assert.deepEqual(a.notes.at(-1), { text: "another chief dialog is open", type: "warning" });
+	release();
+	await input;
+	await tick(t, 2);
+	assert.equal(a.dialogs.filter(({ kind }) => kind === "select").length, 0, "no look opens it");
+	assert.deepEqual(a.asUser, []);
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.asUser.at(-1)!.slice(4), ["drop", "q"]);
+	await a.shutdown();
+});
+
+test("with an approval and decisions waiting, ctrl+alt+a opens them one at a time, oldest first, and the you line names the next", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "d1", landing: "none" }, { type: "task-added", task: "d2", landing: "none" });
+	r.seed(...r.launch("ap", r.repo, "main"), { type: "launch-failed", task: "ap", run: 1, detail: "x" });
+	const a = session("a", r.repo);
+	await a.chief();
+	const as = ["--session", "a", "--generation", "1"];
+	await a.chiefTool(["propose", "d1", "drop"]);
+	script(r.repo, ...as, "request", "ap", "--action", "git branch -D", "--target", "branch x", "--reason", "old");
+	await a.chiefTool(["propose", "d2", "drop"]);
+	await tick(t);
+	assert.ok(a.widget()!.includes("you: decide d1 (ctrl+alt+a) +2 more"), a.widget()!.join("\n"));
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.at(-1)!.title.split("\n")[0], "Drop task d1?");
+	a.selects = ["Yes, drop d1"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.length, 2, "Escape left it first");
+	assert.equal(r.events().at(-1).type, "drop");
+	await tick(t);
+	assert.ok(a.widget()!.includes("you: approve ap (ctrl+alt+a) +1 more"), a.widget()!.join("\n"));
+	a.keys = ["d"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.boxes.length, 1, "then the approval");
+	assert.match(a.boxes[0].join("\n"), /ap wants approval/);
+	a.selects = [ENTER];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.at(-1)!.title.split("\n")[0], "Drop task d2?", "then the younger decision");
+	assert.deepEqual(
+		a.asUser.map((argv) => argv[4]),
+		["drop", "resolve", "decline"],
+		"nothing runs but the picks",
+	);
+	await a.shutdown();
+});
+
+test("the setup hint asks to run /chief setup now, puts No first, starts its dialog on Yes, and remembers only the explicit do-not-ask-again for the repo", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = setupRepo();
+	const a = session("a", r.repo, { runner: r.runner });
+	a.selects = ["Yes, run /chief setup", "merge", "squash"];
+	a.confirm = () => false;
+	await a.chief();
+	assert.deepEqual(
+		a.dialogs.map(({ kind, title }) => [kind, title.split("\n")[0]]),
+		[
+			["select", "Run /chief setup now?"],
+			["select", "taskMergeMethod: how `merge` merges a task's PR"],
+			["select", "specMergeMethod: how `merge` merges a PR whose head is another task's base (a spec PR)"],
+			["confirm", `Write ${r.config}?`],
+		],
+	);
+	assert.equal(
+		a.dialogs[0].message,
+		"No Yes, run /chief setup No, and do not ask again for this repo",
+		"No is the first, Enter, option",
+	);
+	assert.match(a.dialogs[0].title, /\nchief: there is no config\.json at .*\.\nNo asks again at the next \/chief/);
+	assert.equal(existsSync(r.config), false, "the setup dialog's own confirm was declined");
+	await a.shutdown();
+
+	const b = session("b", r.repo, { runner: r.runner });
+	b.selects = [ENTER];
+	await b.chief();
+	assert.deepEqual(
+		b.dialogs.map(({ title }) => title.split("\n")[0]),
+		["Run /chief setup now?"],
+	);
+	assert.equal(existsSync(r.config), false, "Enter on No wrote nothing");
+	assert.equal(existsSync(join(r.state, "setup-hint-declined")), false, "Enter on No records nothing");
+	await b.shutdown();
+	const d = session("d", r.repo, { runner: r.runner });
+	d.selects = ["No, and do not ask again for this repo"];
+	await d.chief();
+	assert.equal(d.dialogs.length, 1, "Enter on No left the box to ask again");
+	await d.shutdown();
+	const c = session("c", r.repo, { runner: r.runner });
+	c.selects = ["Yes, run /chief setup"];
+	await c.chief();
+	assert.deepEqual(c.dialogs, [], "the explicit choice is remembered: the box does not return");
+	assert.ok(
+		c.notes.some(({ text }) => text.startsWith("chief: there is no config.json at ")),
+		"the hint still shows",
+	);
+	await c.shutdown();
+});
+
+test("the script takes picked: chief-suggestion only for the words of the pending suggestion, and a lifecycle event clears the decision", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	asked(r);
+	const runner = { ...systemRunner, startWrapper: () => process.pid };
+	const a = session("a", r.repo, { runner });
+	await a.chief();
+	const as = ["--session", "a", "--generation", "1"];
+	const user = (...argv: string[]) => main([...as, ...argv], runner, r.repo, "user");
+	assert.match(
+		user("answer", "ask", "--words=yes", "--picked=chief-suggestion").out,
+		/^refused: the user's answer on task ask says it picked the chief's suggestion, and it is not the suggestion pending/,
+		"no decision is pending",
+	);
+	a.selects = [undefined];
+	await a.chiefTool(["propose", "ask", "answer", "--suggestion", "yes"]);
+	await a.shortcut("ctrl+alt+a");
+	assert.match(
+		user("answer", "ask", "--words=no", "--picked=chief-suggestion").out,
+		/^refused: the user's answer on task ask says it picked the chief's suggestion, and it is not the suggestion pending/,
+	);
+	assert.match(
+		user("answer", "ask", "--picked=chief-suggestion").out,
+		/^refused: --picked takes chief-suggestion, with the user's --words/,
+	);
+	assert.equal(r.events().filter((e) => e.type === "answer").length, 0);
+	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].decision);
+	assert.match(user("answer", "ask", "--words=typed by hand").out, /^task ask: LAUNCHING run 2/);
+	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].decision, undefined, "the answer cleared it");
+	assert.match(script(r.repo, "decision", "ask").out, /^refused: task ask has no decision pending$/);
+	await a.shutdown();
+});
+
+test("a decision box whose task changed while it was open does nothing", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	a.selects = ["Yes, drop q"];
+	a.beforeSelect = () => script(r.repo, "--session", "a", "--generation", "1", "propose", "q", "drop");
+	await a.chiefTool(["propose", "q", "drop"]);
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.asUser, []);
+	assert.deepEqual(a.notes.at(-1), {
+		text: "the drop box of task q: the task changed while the box was open, so nothing was done; read it again in `status`",
+		type: "error",
+	});
+	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "QUEUED");
+	await a.shutdown();
+});
+
+test("a decision pending across /reload or a new /chief still waits under ctrl+alt+a and opens no box on its own", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chiefTool(["propose", "q", "drop"]);
+	await a.shutdown("reload");
+	const b = session("a", r.repo);
+	b.selects = [undefined];
+	await b.start("reload");
+	await tick(t, 2);
+	assert.deepEqual(b.dialogs, [], "no box after /reload");
+	await b.shortcut("ctrl+alt+a");
+	assert.equal(b.dialogs.length, 1, "the key opens it");
+	await b.shutdown();
+	const c = session("c", r.repo);
+	await c.chief();
+	await tick(t, 2);
+	assert.deepEqual(c.dialogs, []);
+	assert.ok(
+		c.notes.some(
+			({ text }) => text === "task q waits on your drop decision; press ctrl+alt+a (oldest first) to open it",
+		),
+	);
+	await c.shutdown();
+});
+
+test("No on a decision lets ctrl+alt+a reach the approval behind it", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "d1", landing: "none" });
+	r.seed(...r.launch("ap", r.repo, "main"), { type: "launch-failed", task: "ap", run: 1, detail: "x" });
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chiefTool(["propose", "d1", "drop"]);
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"ap",
+		"--action",
+		"a",
+		"--target",
+		"b",
+		"--reason",
+		"c",
+	);
+	a.selects = ["No"];
+	await a.shortcut("ctrl+alt+a");
+	a.keys = ["\x1b"];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.boxes.at(-1)!.join("\n"), /ap wants approval/);
+	assert.equal(a.dialogs.length, 1);
+	assert.match(
+		script(r.repo, "--session", "a", "--generation", "1", "decline", "d1", "--id", "x").out,
+		/^refused: declining a decision is taken only from the user's own command or dialog/,
+	);
+	await a.shutdown();
+});
+
+test("the decision box keeps its facts to 8 lines, each cut to 160 characters, with visible markers", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: "w", landing: "branch" },
+		{
+			type: "launch",
+			task: "w",
+			run: 1,
+			session: "w-1",
+			model: "m",
+			checkout: r.worktree,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "w", run: 1 },
+		{ type: "launch-failed", task: "w", run: 1, detail: "é".repeat(300) },
+	);
+	for (let i = 0; i < 20; i++) writeFileSync(join(r.worktree, `f${i}.txt`), "x");
+	writeFileSync(join(r.worktree, `${"long".repeat(50)}.txt`), "x");
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chiefTool(["propose", "w", "cleanup"]);
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	const lines = a.dialogs.at(-1)!.title.split("\n");
+	assert.equal(lines[0], "Remove the worktree of task w?");
+	assert.equal(lines.length, 1 + 8 + 1, "the title, 8 fact lines and the effect");
+	assert.match(lines[8], /^… \(cut: \d+ more lines\)$/);
+	assert.match(lines.at(-1)!, /^Yes removes the worktree/);
+	for (const line of lines.slice(1, -1)) assert.ok(line.length <= 160 + 40, line);
+	assert.match(lines[2], /^Found: "(\\u00e9)+\\u0*… \(cut: \d+ more characters\)$/, "measured after escaping");
+	assert.equal(lines[2].indexOf("…"), 160);
+	assert.ok(
+		lines.some((line) => /… \(cut: \d+ more characters\)$/.test(line)),
+		lines.join("\n"),
+	);
+	await a.shutdown();
 });

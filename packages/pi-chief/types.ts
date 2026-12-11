@@ -192,6 +192,30 @@ export interface ApprovalRequest {
 
 export type MergePin = { pr: number; base: string; head: string };
 
+export const DECISION_KINDS = ["drop", "lift", "cleanup", "answer"] as const;
+
+export type DecisionKind = (typeof DECISION_KINDS)[number];
+
+export const CHIEF_SUGGESTION = "chief-suggestion";
+
+export interface Decision {
+	id: string;
+	kind: DecisionKind;
+	suggestion?: string;
+}
+
+export interface DecisionView extends Decision {
+	task: string;
+	state: string;
+	landing: Landing;
+	detail?: string;
+	pr?: { base: string; head: string; number?: number };
+	worktree?: string;
+	branch?: string;
+	uncommitted?: string[] | string;
+	unpushed?: number | string;
+}
+
 export interface Approval {
 	action: string;
 	target: string;
@@ -230,6 +254,7 @@ export type LifecycleEvent = { at: string; task: string } & (
 			model?: string;
 			found?: Checkout;
 			guard?: GuardSetting;
+			picked?: typeof CHIEF_SUGGESTION;
 	  }
 	| { type: "worktree-created"; run: number }
 	| { type: "wrapper-started"; run: number; wrapper: Identity }
@@ -283,6 +308,8 @@ export type ChiefEvent =
 			target: string;
 			words: string;
 	  }
+	| ({ at: string; task: string; type: "decision-proposed" } & Decision)
+	| { at: string; task: string; type: "decision-declined"; id: string }
 	| ({ at: string; task: string; type: "approval" } & Approval)
 	| { at: string; task: string; type: "approval-withdrawn"; action: string; target: string }
 	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string }
@@ -303,6 +330,8 @@ export interface Task {
 	approvals: (Approval & { pin?: MergePin })[];
 	request?: ApprovalRequest;
 	requestOrder?: number;
+	decision?: Decision;
+	decisionOrder?: number;
 	denial?: { action: string; target: string };
 	reason?: FailReason;
 	detail?: string;
@@ -428,6 +457,8 @@ export interface StateView {
 		pr?: { base: string; head: string; number?: number };
 		request?: ApprovalRequest;
 		requestOrder?: number;
+		decision?: Decision;
+		decisionOrder?: number;
 		answers?: ChiefAnswer[];
 	}[];
 }

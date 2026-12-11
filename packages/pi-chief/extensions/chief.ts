@@ -3,7 +3,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CHIEF_CLI, main, type Runner, systemRunner, type Where, whereOf } from "../cli.ts";
 import { type GuardCheck, ME_PI_CHIEF_GUARD_CHECK } from "../guard-protocol.ts";
 import { activate } from "./chief-activate.ts";
-import { openOldest, routeTyped, stoppedOnDrift } from "./chief-commands.ts";
+import { routeTyped, stoppedOnDrift } from "./chief-commands.ts";
+import { openOldest } from "./chief-decision.ts";
 import { createDisplay } from "./chief-display.ts";
 import { watchDrift } from "./chief-drift.ts";
 import { createGuard } from "./chief-guard.ts";
@@ -78,8 +79,8 @@ export function createChief({
 					throw new Error("/chief is refused: only an interactive session can be the chief");
 				if (await stoppedOnDrift(session, args.trim(), ctx)) return;
 				if (setup) return routeSetup(session, runner, args.trim(), ctx);
-				if (args.trim()) return routeTyped(session, guard, args.trim(), ctx);
-				return activate(session, ctx, { display, guard, poll, registerTool, where, pid });
+				if (args.trim()) return routeTyped(session, guard, args.trim(), ctx, openOldest);
+				return activate(session, ctx, { display, guard, poll, registerTool, where, pid, runner });
 			},
 		});
 
@@ -105,7 +106,16 @@ export function createChief({
 			if ("refused" in view) return;
 			const { lease } = view;
 			if (event?.reason === "reload" && ownLease(lease, ctx.sessionManager.getSessionId(), pid))
-				return activate(session, ctx, { display, guard, poll, registerTool, where, pid, rebindOnly: true });
+				return activate(session, ctx, {
+					display,
+					guard,
+					poll,
+					registerTool,
+					where,
+					pid,
+					runner,
+					rebindOnly: true,
+				});
 			const other = lease && lease.process !== "gone" && lease.session !== ctx.sessionManager.getSessionId();
 			const writing = view.tasks.filter((task) => task.writing).map((task) => task.id);
 			if (!other && writing.length === 0) return;

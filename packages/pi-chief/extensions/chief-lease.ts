@@ -31,6 +31,7 @@ export interface Held {
 	model: () => string | undefined;
 	unrecorded?: GuardState;
 	configHinted?: true;
+	notified: Set<string>;
 }
 
 export interface ChiefSession {
