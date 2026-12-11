@@ -7237,6 +7237,46 @@ test("plain in-place and none contracts carry no untouched-failure rule", { time
 	assert.equal(rules.includes(UNTOUCHED_FAILURE_START), false, rules);
 });
 
+const REVIEWED_COMMIT_RULE =
+	"In your report, name the commit your review covered and list each commit after it with what it changed, or say that none came after it.";
+const PLAIN_REVIEW_RULE = "In your report, list each change you made after your review, or say that you made none.";
+
+test(
+	"git contracts name the reviewed commit, plain ones the changes after review, none neither",
+	{ timeout: 10000 },
+	() => {
+		for (const landing of ["in-place", "branch"]) {
+			const g = fixture();
+			g.checkout({ branch: "feat" });
+			assert.equal(g.run("add", "t", "--landing", landing, "--brief", g.brief).code, 0);
+			const launched = g.run("launch", "t", "--model", "m");
+			assert.equal(launched.code, 0, launched.out);
+			assert.ok(rulesOf(g, "t").includes(REVIEWED_COMMIT_RULE), rulesOf(g, "t"));
+			assert.equal(rulesOf(g, "t").includes(PLAIN_REVIEW_RULE), false, rulesOf(g, "t"));
+		}
+
+		const r = launchedPr();
+		const rules = (contract: string) => contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
+		assert.ok(rules(prContract(r)).includes(REVIEWED_COMMIT_RULE), prContract(r));
+		completePrRun(r, 1, "RED");
+		assert.equal(r.run("round", "t").code, 0);
+		assert.match(prContract(r), /This run continues your session/);
+		assert.ok(rules(prContract(r)).includes(REVIEWED_COMMIT_RULE), prContract(r));
+
+		const plain = fixture({ plain: true });
+		assert.equal(plain.run("add", "t", "--landing", "in-place", "--brief", plain.brief).code, 0);
+		assert.equal(plain.run("launch", "t", "--model", "m").code, 0);
+		assert.ok(rulesOf(plain, "t").includes(PLAIN_REVIEW_RULE), rulesOf(plain, "t"));
+		assert.equal(rulesOf(plain, "t").includes(REVIEWED_COMMIT_RULE), false, rulesOf(plain, "t"));
+
+		const none = fixture();
+		none.add("none");
+		assert.equal(none.run("launch", "none", "--model", "m").code, 0);
+		assert.equal(rulesOf(none, "none").includes(REVIEWED_COMMIT_RULE), false, rulesOf(none, "none"));
+		assert.equal(rulesOf(none, "none").includes(PLAIN_REVIEW_RULE), false, rulesOf(none, "none"));
+	},
+);
+
 test("pr contract authorizes named delivery and defines the exact-head CI loop", { timeout: 5000 }, () => {
 	const r = remoteRepo();
 	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--issue", "219", "--issue", "220").code, 0);
