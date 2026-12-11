@@ -36,7 +36,7 @@
 			"packages/pi-chief/**/*.ts",
 			"packages/pi-chief/*.mjs",
 			"test/*.ts",
-			"test/fixtures/*.ts",
+			"test/fixtures/**/*.ts",
 			"evals/*.ts",
 			"scripts/*.ts",
 			"!!evals/synth"

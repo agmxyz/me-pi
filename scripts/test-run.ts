@@ -5,7 +5,9 @@ function boundFromEnv(name: string, fallbackMs: number): number {
 	const value = process.env[name];
 	if (value === undefined) return fallbackMs;
 	const ms = Number(value);
-	if (!Number.isInteger(ms) || ms <= 0) throw new Error(`${name} must be a positive integer of milliseconds`);
+	if (!Number.isInteger(ms) || ms <= 0 || ms > 2_147_483_647) {
+		throw new Error(`${name} must be a whole number of milliseconds from 1 to 2147483647`);
+	}
 	return ms;
 }
 
@@ -19,24 +21,14 @@ const running = new Set<ChildProcess>();
 const failedFiles: string[] = [];
 let stopReason: string | undefined;
 
-function signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
-	if (child.pid === undefined) return;
-	try {
-		process.kill(child.pid, signal);
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code !== "ESRCH" && code !== "EPERM") throw error;
-	}
-}
-
 function stopAll(reason: string): void {
 	if (stopReason !== undefined) return;
 	stopReason = reason;
 	console.error(`${reason}; stopping the test run`);
-	for (const child of running) signalChild(child, "SIGTERM");
+	for (const child of running) child.kill("SIGTERM");
 	setTimeout(() => {
 		for (const child of running) {
-			signalChild(child, "SIGKILL");
+			child.kill("SIGKILL");
 			child.stdout?.destroy();
 			child.stderr?.destroy();
 		}

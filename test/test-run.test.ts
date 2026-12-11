@@ -12,13 +12,15 @@ const fixture = (name: string) => join(import.meta.dirname, "fixtures", "test-ru
 
 type Run = { child: ChildProcess; done: Promise<{ code: number | null; output: string }> };
 
-function startRun(files: string[], options: { pidFile?: string; detached?: boolean } = {}): Run {
+type RunOptions = { testTimeoutMs?: number; deadlineMs?: number; pidFile?: string; detached?: boolean };
+
+function startRun(files: string[], options: RunOptions = {}): Run {
 	const child = spawn(process.execPath, [runner, ...files], {
 		detached: options.detached ?? false,
 		env: {
 			...process.env,
-			TEST_RUN_TEST_TIMEOUT_MS: "1000",
-			TEST_RUN_DEADLINE_MS: "5000",
+			TEST_RUN_TEST_TIMEOUT_MS: String(options.testTimeoutMs ?? 1000),
+			TEST_RUN_DEADLINE_MS: String(options.deadlineMs ?? 120_000),
 			TEST_RUN_KILL_GRACE_MS: "500",
 			TEST_RUN_PID_FILE: options.pidFile ?? "",
 		},
@@ -80,7 +82,7 @@ test(
 	{ timeout: 30_000 },
 	async () => {
 		const started = Date.now();
-		const { code, output } = await startRun([fixture("blocks-event-loop")]).done;
+		const { code, output } = await startRun([fixture("blocks-event-loop")], { deadlineMs: 5000 }).done;
 		assert.equal(code, 1);
 		assert.ok(Date.now() - started < 15_000);
 		assert.match(output, /test run exceeded 5000 ms; stopping the test run/);
@@ -100,20 +102,23 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 		{ timeout: 30_000 },
 		async () => {
 			const pidFile = join(mkdtempSync(join(tmpdir(), "test-run-")), "pid");
-			const run = startRun([fixture("waits")], { pidFile });
+			const run = startRun([fixture("waits")], { pidFile, testTimeoutMs: 120_000 });
 			const testPid = await waitForPid(pidFile);
+			const signalled = Date.now();
 			run.child.kill(signal);
 			const { code, output } = await run.done;
+			assert.ok(Date.now() - signalled < 10_000);
 			assert.equal(code, 1);
 			assert.match(output, new RegExp(`received ${signal}; stopping the test run`));
-			assert.ok(await waitUntilGone(testPid));
+			assert.ok(output.includes(`# failed: ${fixture("waits")}`));
+			assert.equal(isAlive(testPid), false);
 		},
 	);
 }
 
 test("killing the runner's process group also kills its test processes", { timeout: 30_000 }, async () => {
 	const pidFile = join(mkdtempSync(join(tmpdir(), "test-run-")), "pid");
-	const run = startRun([fixture("waits")], { pidFile, detached: true });
+	const run = startRun([fixture("waits")], { pidFile, testTimeoutMs: 120_000, detached: true });
 	const testPid = await waitForPid(pidFile);
 	process.kill(-(run.child.pid as number), "SIGKILL");
 	await run.done;
