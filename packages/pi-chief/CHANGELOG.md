@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.1] - 2026-12-11
 
 - Before sending `SIGTERM` then `SIGKILL`, `cancel` writes `snapshot.md` into the run's directory (live process tree, hung command with output tail, and last 50 stream events) and records the stop cause as `stalled` or `overdue` when applicable (distinct from `cancelled` and `crash`). The chief skill lets the chief `cancel` a `STALLED` run without asking and start one fix round quoting the snapshot and requiring a timeout on the hung command; a second stall hits the existing retry cap and goes to the user. See ADR 0053.
 - `status` marks a live run `STALLED: no progress for N min; last tool: <tool> "<command head>"` when its event stream shows no tool start or end, new message content or new tool output for `N` minutes (15 by default, `add <task> --stall <minutes>` per task); keepalive usage entries such as `cache_warm` are not progress. The chief is woken once per stalled run and the user sees a warning toast. Detection only: nothing is stopped, and the deadline and `OVERDUE` are unchanged.
