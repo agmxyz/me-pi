@@ -18,6 +18,7 @@ const rigExtensions = [
 	"extensions/compact-tools.ts",
 	"extensions/hide-thinking-label.ts",
 	"extensions/chief.ts",
+	"extensions/choose.ts",
 ];
 const compatibility = JSON.parse(readFileSync(new URL("../extensions/package.json", import.meta.url), "utf8"));
 
