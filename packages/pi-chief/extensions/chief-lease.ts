@@ -21,6 +21,7 @@ export interface Held {
 	at: Where;
 	ended: Map<string, number>;
 	overdue: Set<string>;
+	stalled: Set<string>;
 	resumed: Set<string>;
 	ciLooks: number;
 	ciReading: boolean;

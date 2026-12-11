@@ -54,6 +54,7 @@ import {
 	type Runner,
 	SESSION_LOST,
 	SOURCE_KINDS,
+	STALL_MINUTES,
 	type State,
 	type Task,
 	UNBORN,
@@ -156,7 +157,7 @@ export const noWorktree = (task: Task) =>
 
 export const unmade = (task: Task) => ownWorktree(task.landing) && task.worktree === undefined;
 
-export const isDeadline = (minutes: unknown): minutes is number => Number.isInteger(minutes) && (minutes as number) > 0;
+export const isMinutes = (minutes: unknown): minutes is number => Number.isInteger(minutes) && (minutes as number) > 0;
 
 const isIdentity = (p: unknown): p is Identity =>
 	typeof p === "object" &&
@@ -820,8 +821,11 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	if (e.type === "task-added") {
 		if (task) throw new Refusal(`task ${e.task} already exists`);
 		const deadline = e.deadline ?? DEADLINE_MINUTES;
-		if (!isDeadline(deadline))
+		if (!isMinutes(deadline))
 			throw new Refusal(`the deadline of task ${e.task} must be a whole number of minutes above 0`);
+		const stall = e.stall ?? STALL_MINUTES;
+		if (!isMinutes(stall))
+			throw new Refusal(`the stall time of task ${e.task} must be a whole number of minutes above 0`);
 		const fresh = { state: "QUEUED" as const, approvals: [], run: 0, startedRun: 0, endedRun: 0, failures: 0 };
 		const pr = e.landing === "pr" ? prFields(e) : undefined;
 		if (e.landing !== "pr" && (e.base !== undefined || e.head !== undefined || e.issues !== undefined))
@@ -839,6 +843,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			...(e.noAdapter && { noAdapter: e.noAdapter }),
 			...(e.after?.length && { after: e.after }),
 			deadline,
+			stall,
 			answers: [],
 			asking: false,
 			...fresh,

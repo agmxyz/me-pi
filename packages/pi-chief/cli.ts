@@ -53,7 +53,7 @@ import {
 	free,
 	GUARD_STATES,
 	guard,
-	isDeadline,
+	isMinutes,
 	isSession,
 	label,
 	leaseLabel,
@@ -270,17 +270,20 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 	const { task, values, given, lists } = parse(
 		argv,
 		{ landing: "string", brief: "string" },
-		"add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...",
-		["deadline", "base", "head"],
+		"add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--stall <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...",
+		["deadline", "stall", "base", "head"],
 		["issue", "after"],
 	);
 	const after = [...new Set((lists.after ?? []).flatMap((list) => list.split(",")))];
 	const badAfter = after.find((name) => !/^[a-z0-9][a-z0-9-]*$/.test(name));
 	if (badAfter !== undefined) throw new Refusal(`--after ${JSON.stringify(badAfter)} must name a task id`);
-	const deadline =
-		given.deadline === undefined ? undefined : /^\d+$/.test(given.deadline) ? Number(given.deadline) : Number.NaN;
-	if (deadline !== undefined && !isDeadline(deadline))
-		throw new Refusal(`--deadline ${JSON.stringify(given.deadline)} must be a whole number of minutes above 0`);
+	const [deadline, stall] = (["deadline", "stall"] as const).map((name) => {
+		const text = given[name];
+		const minutes = text === undefined ? undefined : /^\d+$/.test(text) ? Number(text) : Number.NaN;
+		if (minutes !== undefined && !isMinutes(minutes))
+			throw new Refusal(`--${name} ${JSON.stringify(text)} must be a whole number of minutes above 0`);
+		return minutes;
+	});
 	if (!/^[a-z0-9][a-z0-9-]*$/.test(task))
 		throw new Refusal(`task id ${JSON.stringify(task)} must match [a-z0-9][a-z0-9-]*`);
 	const landing = LANDINGS.find((known) => known === values.landing);
@@ -311,6 +314,7 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 			landing,
 			...pr,
 			...(deadline === undefined ? {} : { deadline }),
+			...(stall === undefined ? {} : { stall }),
 			...(after.length ? { after } : {}),
 		};
 	});
@@ -856,7 +860,7 @@ type Command = (argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 
 const SYNTAX: Record<string, string> = {
 	claim: "claim [--pid <pid>] [--takeover <generation>]",
-	add: "add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...",
+	add: "add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--stall <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...",
 	brief: "brief <task> --brief <file>",
 	status: "status [--all | --short | <task>]",
 	reconcile: "reconcile",

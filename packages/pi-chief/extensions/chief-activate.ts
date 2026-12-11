@@ -113,6 +113,7 @@ export async function activate(
 		at,
 		ended: new Map(view.tasks.map((task) => [task.id, task.ended])),
 		overdue: new Set(view.tasks.filter((task) => task.overdue).map(runOf)),
+		stalled: new Set(view.tasks.filter((task) => task.stalled).map(runOf)),
 		resumed: new Set(view.tasks.filter(quotaDue).map(runOf)),
 		ciLooks: 0,
 		ciReading: false,

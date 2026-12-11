@@ -90,7 +90,7 @@ Only the user approves a protected action (a merge into a protected base include
 - the work needs a protected command: file `request <task> --action <action> --target <target> --reason <reason> --command <the exact command>`;
 - `guard` blocked a command only running it would settle: quote the command and guard's reason. An approval does not lift it; only the user sets guard (`/guard on|off`, off by default; `status` marks a `guarded` run), and `/guard off` lifts it for the next round. Answer a guard block yourself only when a named source decides it and the answer is to not run the command; never route around the block yourself;
 - two runs in a row failed: say what each found, then `propose <task> lift`;
-- a run is `OVERDUE`: nothing stopped; recommend waiting or `cancel`;
+- a run is `OVERDUE` or `STALLED`: nothing stopped; recommend waiting or `cancel`;
 - a run is unexplained: `reconcile` says why; touch nothing of that task until it is explained;
 - a queued task waits on one that releases nothing, a `branch` dependent needs the main checkout updated, the work grew past its brief or a new task was not asked for, or a result must be merged, pushed or published outside the `pr` flow;
 - a task should be dropped or a worktree removed: `propose <task> drop` or `propose <task> cleanup`.

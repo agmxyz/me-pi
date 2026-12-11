@@ -88,6 +88,7 @@ export function createPoll(
 			(task) =>
 				(!task.finished && task.ended > (chief.ended.get(task.id) ?? 0)) ||
 				(task.overdue && !chief.overdue.has(runOf(task))) ||
+				(task.stalled && !chief.stalled.has(runOf(task))) ||
 				(quotaDue(task) && !chief.resumed.has(runOf(task))),
 		);
 		const ci = ciNews(chief, view);
@@ -96,6 +97,7 @@ export function createPoll(
 		for (const task of view.tasks) {
 			chief.ended.set(task.id, task.ended);
 			if (task.overdue) chief.overdue.add(runOf(task));
+			if (task.stalled) chief.stalled.add(runOf(task));
 			if (quotaDue(task)) chief.resumed.add(runOf(task));
 		}
 		for (const key of ci) chief.ciWoken.add(key);
@@ -134,6 +136,12 @@ export function createPoll(
 					`task ${task.id} requests approval; type /chief approve ${task.id}, or press ${APPROVE_KEY} (oldest first)`,
 					"warning",
 				);
+			}
+		}
+		for (const task of view.tasks) {
+			if (task.stalled && !notified.has(`stalled ${runOf(task)}`)) {
+				notified.add(`stalled ${runOf(task)}`);
+				session.ui?.notify(`task ${task.id} run ${task.run} ${task.stalled}; nothing was stopped`, "warning");
 			}
 		}
 		notifyDecisions(session, chief, view);

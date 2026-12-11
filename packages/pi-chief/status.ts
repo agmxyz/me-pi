@@ -1,3 +1,4 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { isMerge } from "./contract.ts";
 import { automaticCleanup, prStatus, readTaskCi } from "./delivery.ts";
@@ -15,6 +16,7 @@ import {
 	mergeMethodOf,
 	namesTasks,
 	replay,
+	runDirOf,
 	usableMergeApproval,
 	waitLine,
 } from "./store.ts";
@@ -72,6 +74,132 @@ function mainBehind(runner: Runner, repo: string, base: string, tip: string): st
 const overdue = (task: Task, now: Date) =>
 	LIVE.includes(task.state) && now.getTime() - Date.parse(task.since!) > task.deadline * 60_000;
 
+const STREAM_TAIL = 512 * 1024;
+
+const TOOL_HEAD = 60;
+
+const TOOL_NAME = 24;
+
+const PROGRESS = new Set([
+	"message_start",
+	"message_update",
+	"message_end",
+	"tool_execution_start",
+	"tool_execution_end",
+]);
+
+type StreamEvent = {
+	type?: unknown;
+	toolCallId?: unknown;
+	toolName?: unknown;
+	args?: Record<string, unknown>;
+	partialResult?: unknown;
+	timestamp?: unknown;
+	entry?: { timestamp?: unknown };
+};
+
+function readTail(path: string): { text: string; cut: boolean; written: number } | undefined {
+	let fd: number;
+	try {
+		fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	try {
+		const stat = fstatSync(fd);
+		if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+		const { size, mtimeMs } = stat;
+		const start = Math.max(0, size - STREAM_TAIL);
+		const bytes = Buffer.alloc(size - start);
+		let read = 0;
+		while (read < bytes.length) {
+			const n = readSync(fd, bytes, read, bytes.length - read, start + read);
+			if (n === 0) break;
+			read += n;
+		}
+		return { text: bytes.subarray(0, read).toString("utf8"), cut: start > 0, written: mtimeMs };
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function parseEvent(line: string): StreamEvent | undefined {
+	try {
+		const event = JSON.parse(line);
+		return typeof event === "object" && event !== null ? event : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function stampOf(event: StreamEvent): number | undefined {
+	const stamp = event.entry?.timestamp ?? event.timestamp;
+	const at = typeof stamp === "string" ? Date.parse(stamp) : Number.NaN;
+	return Number.isFinite(at) ? at : undefined;
+}
+
+const ESCAPES = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[ -/]*[0-~]/g;
+
+function plain(text: string, max: number): string {
+	const chars = [
+		...text
+			.replace(ESCAPES, "")
+			.replace(/[\p{Cc}\p{Cf}]+/gu, " ")
+			.replace(/\s+/g, " ")
+			.trim(),
+	];
+	return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+function toolOf(event: StreamEvent): string {
+	const name = (typeof event.toolName === "string" && plain(event.toolName, TOOL_NAME)) || "unknown";
+	const args = event.args && typeof event.args === "object" ? event.args : {};
+	const arg = ["command", "path", "task", "name"].map((key) => args[key]).find((value) => typeof value === "string");
+	const head = typeof arg === "string" ? plain(arg.split("\n")[0], TOOL_HEAD) : "";
+	return head ? `${name} ${JSON.stringify(head)}` : name;
+}
+
+export function lastProgress(path: string, since: number): { at: number; tool?: string } | undefined {
+	const tail = readTail(path);
+	if (!tail) return undefined;
+	const lines = tail.text.split("\n");
+	const unfinished = lines.pop() !== "";
+	if (tail.cut) lines.shift();
+	const output = new Map<unknown, string>();
+	let progressed = unfinished;
+	let after: number | undefined;
+	let tool: string | undefined;
+	for (const line of lines) {
+		const event = parseEvent(line);
+		if (!event) continue;
+		if (event.type === "tool_execution_start") tool = toolOf(event);
+		const update = event.type === "tool_execution_update";
+		const shown = JSON.stringify(event.partialResult ?? null);
+		const newOutput = update && (output.has(event.toolCallId) ? output.get(event.toolCallId) !== shown : !tail.cut);
+		if (update) output.set(event.toolCallId, shown);
+		if (newOutput || PROGRESS.has(event.type as string)) {
+			progressed = true;
+			after = undefined;
+		} else after ??= stampOf(event);
+	}
+	if (unfinished) after = undefined;
+	const at = !progressed && !tail.cut ? since : (after ?? tail.written);
+	return { at: Math.max(at, since), ...(tool && { tool }) };
+}
+
+function stallOf(dir: string, task: Task, now: Date): string | undefined {
+	if (!LIVE.includes(task.state)) return undefined;
+	const since = Date.parse(task.since!);
+	if (now.getTime() - since < task.stall * 60_000) return undefined;
+	const progress = lastProgress(join(runDirOf(dir, task.id, task.run), "stream.jsonl"), since);
+	if (!progress) return undefined;
+	const { at, tool } = progress;
+	const minutes = Math.floor((now.getTime() - at) / 60_000);
+	if (minutes < task.stall) return undefined;
+	return `STALLED: no progress for ${minutes} min; last tool: ${tool ?? "none"}`;
+}
+
 const late = (task: Task) => `run ${task.run} is past its deadline of ${task.deadline} minutes; nothing was stopped`;
 
 const waitsOnUser = (task: Task) =>
@@ -80,7 +208,8 @@ const waitsOnUser = (task: Task) =>
 const prLine = ({ base, head, issues }: PrFields) =>
 	`base ${base}, head branch ${head}, ${issues.length ? `issues ${issues.map((n) => `#${n}`).join(", ")}` : "no issues"}`;
 
-const stateLabel = (task: Task, now: Date) => `${label(task)}${overdue(task, now) ? ", OVERDUE" : ""}`;
+const stateLabel = (task: Task, now: Date, stalls: Map<string, string>) =>
+	`${label(task)}${overdue(task, now) ? ", OVERDUE" : ""}${stalls.has(task.id) ? ", STALLED" : ""}`;
 
 const shortPrFact = (line: string) =>
 	line
@@ -105,6 +234,7 @@ function nextStep(
 	task: Task,
 	unexplained: boolean,
 	now: Date,
+	stalls: Map<string, string>,
 	behindMain: (task: Task) => boolean,
 	worktreeGone?: boolean,
 ): { need: Need; next: string } | undefined {
@@ -118,6 +248,7 @@ function nextStep(
 		);
 	if (task.request || greenRequestHolder(tasks, id)) return step("needs the user", "approve in the box");
 	if (overdue(task, now)) return step("needs the user", `cancel ${id}, or wait`);
+	if (stalls.has(id)) return step("needs the chief", `status ${id}`);
 	const holding = heldBack(tasks, task);
 	if (holding.some((dependency) => dependency.state === "DROPPED" || mergedElsewhere(dependency)))
 		return step("needs the user", `ask: propose ${id} drop, or what it waits for instead`);
@@ -145,14 +276,15 @@ function shortStatus(
 	listed: { task: Task; line?: string; unknown?: true; worktreeGone?: boolean }[],
 	unexplained: Map<string, string>,
 	now: Date,
+	stalls: Map<string, string>,
 	behindMain: (task: Task) => boolean,
 	settings: ChiefConfig,
 ): string {
 	const rows = listed.flatMap(({ task, line, unknown, worktreeGone }) => {
-		const step = nextStep(tasks, task, unexplained.has(task.id), now, behindMain, worktreeGone);
+		const step = nextStep(tasks, task, unexplained.has(task.id), now, stalls, behindMain, worktreeGone);
 		if (!step) return [];
 		const facts = [
-			stateLabel(task, now),
+			stateLabel(task, now, stalls),
 			...(task.run ? [`run ${task.run}`] : []),
 			...(mergesNext(task) ? [`merge method ${mergeMethodOf(tasks, task, settings).method}`] : []),
 			...(line === undefined || unknown || task.noAdapter ? [] : [shortPrFact(line)]),
@@ -241,7 +373,13 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 		)
 		.map(({ task, line, pr, unknown }) => ({ line, unknown, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
-	if (short) return shortStatus(current, listed, unexplained, now, behindMain, settings);
+	const stalls = new Map(
+		listed.flatMap(({ task }) => {
+			const stall = stallOf(dir, task, now);
+			return stall === undefined ? [] : [[task.id, stall] as const];
+		}),
+	);
+	if (short) return shortStatus(current, listed, unexplained, now, stalls, behindMain, settings);
 	if (listed.length === 0)
 		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
@@ -250,7 +388,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 			.filter(({ task }) => taskId === undefined || task.id === taskId)
 			.sort((a, b) => Number(waitsOnUser(b.task)) - Number(waitsOnUser(a.task)))
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
-				`${task.id}: ${stateLabel(task, now)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${!isPlainTask(task) && (task.accepted || (task.state === "GATED" && task.gated)) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
+				`${task.id}: ${stateLabel(task, now, stalls)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${!isPlainTask(task) && (task.accepted || (task.state === "GATED" && task.gated)) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
 				...(mergesNext(task) ? [`  ${methodLine(current, task, settings)}`] : []),
 				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
@@ -263,6 +401,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 						]
 					: []),
 				...(overdue(task, now) ? [`  ${late(task)}`] : []),
+				...(stalls.has(task.id) ? [`  ${stalls.get(task.id)}`] : []),
 				...(task.worktree === "made" && !worktreeGone
 					? [`  worktree ${task.checkout}, on branch ${task.branch} made from ${task.base}`]
 					: []),
@@ -353,6 +492,7 @@ export function stateView(runner: Runner, cwd: string, at: Where = whereOf(runne
 				ended: task.endedRun,
 				live,
 				overdue: overdue(task, now),
+				stalled: stallOf(dir, task, now) ?? false,
 				writing: live && task.checkout === here,
 				finished: finished(task),
 				waitsOnUser: waitsOnUser(task),
