@@ -7197,6 +7197,46 @@ test("every landing's contract requires a timeout on each command that can block
 	assert.ok(rules.includes(BLOCKING_TIMEOUT_RULE), rules);
 });
 
+const untouchedFailureRule = (base: string) =>
+	`- When the check fails in a test your change did not touch, run that test alone again at your head. If it passes, report it as flaky. If it fails again, run it on the base commit (the last base tip you merged, or \`${base}\` if you merged none) in a detached worktree under your scratch directory, using the dependencies already installed in your checkout without installing into it; remove that worktree before you report, and report whether the failure was already there. Never stash, reset or check out another commit in your checkout to do this.`;
+
+const UNTOUCHED_FAILURE_START = "- When the check fails in a test your change did not touch";
+
+test("git code-changing contracts test an untouched failing test at head, then on the base", { timeout: 10000 }, () => {
+	for (const landing of ["in-place", "branch"]) {
+		const g = fixture();
+		g.checkout({ branch: "feat" });
+		assert.equal(g.run("add", "t", "--landing", landing, "--brief", g.brief).code, 0);
+		const launched = g.run("launch", "t", "--model", "m");
+		assert.equal(launched.code, 0, launched.out);
+		const base = g.events().find((e) => e.type === "launch").as.commit;
+		assert.ok(rulesOf(g, "t").includes(untouchedFailureRule(base)), rulesOf(g, "t"));
+	}
+
+	const r = launchedPr();
+	const base = r.events().find((e) => e.type === "launch").as.commit;
+	const rules = (contract: string) => contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
+	assert.ok(rules(prContract(r)).includes(untouchedFailureRule(base)), prContract(r));
+	completePrRun(r, 1, "RED");
+	assert.equal(r.run("round", "t").code, 0);
+	assert.match(prContract(r), /This run continues your session/);
+	assert.ok(rules(prContract(r)).includes(untouchedFailureRule(base)), prContract(r));
+});
+
+test("plain in-place and none contracts carry no untouched-failure rule", { timeout: 10000 }, () => {
+	const none = fixture();
+	none.add("none");
+	assert.equal(none.run("launch", "none", "--model", "m").code, 0);
+	assert.equal(rulesOf(none, "none").includes(UNTOUCHED_FAILURE_START), false, rulesOf(none, "none"));
+
+	const plain = fixture({ plain: true });
+	assert.equal(plain.run("add", "t", "--landing", "in-place", "--brief", plain.brief).code, 0);
+	assert.equal(plain.run("launch", "t", "--model", "m").code, 0);
+	const rules = rulesOf(plain, "t");
+	assert.ok(rules.includes("Write only in your checkout"), rules);
+	assert.equal(rules.includes(UNTOUCHED_FAILURE_START), false, rules);
+});
+
 test("pr contract authorizes named delivery and defines the exact-head CI loop", { timeout: 5000 }, () => {
 	const r = remoteRepo();
 	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--issue", "219", "--issue", "220").code, 0);

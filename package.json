@@ -16,7 +16,7 @@
     "comments": "node scripts/comment-ratchet.ts check",
     "comments:update": "node scripts/comment-ratchet.ts update",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node scripts/test-run.ts test/*.test.ts"
   },
   "pi": {
     "extensions": [
