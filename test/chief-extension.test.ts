@@ -5355,10 +5355,16 @@ test("a proposal records only a pending decision, opens a No-first box with text
 	await tick(t);
 	assert.equal(a.dialogs.length, 1, "a box answered No does not open again");
 
-	a.selects = ["Yes, drop q"];
+	a.selects = [undefined];
 	await a.chiefTool(["propose", "q", "drop"]);
 	await settled();
 	assert.equal(a.dialogs.length, 2);
+	assert.deepEqual(a.asUser, [], "Escape runs nothing");
+
+	a.selects = ["Yes, drop q"];
+	await a.chiefTool(["propose", "q", "drop"]);
+	await settled();
+	assert.equal(a.dialogs.length, 3);
 	assert.deepEqual(
 		a.asUser,
 		[["--session", "a", "--generation", "1", "drop", "q"]],
@@ -5515,7 +5521,7 @@ test("an answer box over a changed checkout keeps the suggestion last, Enter on 
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "ASKED(user)");
-	const long = "x".repeat(1000);
+	const long = `${"é".repeat(239)}\n${"x".repeat(760)}`;
 	a.selects = [ENTER];
 	a.inputs = [undefined];
 	await a.chiefTool(["propose", "f", "answer", "--suggestion", long]);
@@ -5524,7 +5530,7 @@ test("an answer box over a changed checkout keeps the suggestion last, Enter on 
 	assert.equal(box.message, "Type my own Escalate Answer with the chief's suggestion", "with a finding");
 	const lines = box.title.split("\n");
 	assert.match(lines[2], /^Found: "the checkout moved"$/);
-	assert.equal(lines.at(-1), `The chief suggests: "${"x".repeat(239)}… (cut: 762 more characters)`);
+	assert.equal(lines.at(-1), `The chief suggests: "${"\\u00e9".repeat(239)}\\n"… (cut: 760 more characters)`);
 	assert.deepEqual(a.dialogs.at(-1), { kind: "input", title: "Your answer to task f", message: undefined });
 	assert.equal(r.events().filter((e) => e.type === "answer").length, 0, "Enter recorded nothing");
 	await a.shutdown();
@@ -5600,7 +5606,7 @@ test("a decision box is refused on drifted code, and waits while another chief d
 	await a.shutdown();
 });
 
-test("the setup hint asks to run /chief setup now, puts No first, starts its dialog on Yes, and remembers No for the repo", async (t) => {
+test("the setup hint asks to run /chief setup now, puts No first, starts its dialog on Yes, and remembers only the explicit do-not-ask-again for the repo", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = setupRepo();
 	const a = session("a", r.repo, { runner: r.runner });
@@ -5616,8 +5622,12 @@ test("the setup hint asks to run /chief setup now, puts No first, starts its dia
 			["confirm", `Write ${r.config}?`],
 		],
 	);
-	assert.equal(a.dialogs[0].message, "No Yes, run /chief setup", "No is the first, Enter, option");
-	assert.match(a.dialogs[0].title, /\nchief: there is no config\.json at .*\.\nNo is remembered for this repo/);
+	assert.equal(
+		a.dialogs[0].message,
+		"No Yes, run /chief setup No, and do not ask again for this repo",
+		"No is the first, Enter, option",
+	);
+	assert.match(a.dialogs[0].title, /\nchief: there is no config\.json at .*\.\nNo asks again at the next \/chief/);
 	assert.equal(existsSync(r.config), false, "the setup dialog's own confirm was declined");
 	await a.shutdown();
 
@@ -5629,11 +5639,17 @@ test("the setup hint asks to run /chief setup now, puts No first, starts its dia
 		["Run /chief setup now?"],
 	);
 	assert.equal(existsSync(r.config), false, "Enter on No wrote nothing");
+	assert.equal(existsSync(join(r.state, "setup-hint-declined")), false, "Enter on No records nothing");
 	await b.shutdown();
+	const d = session("d", r.repo, { runner: r.runner });
+	d.selects = ["No, and do not ask again for this repo"];
+	await d.chief();
+	assert.equal(d.dialogs.length, 1, "Enter on No left the box to ask again");
+	await d.shutdown();
 	const c = session("c", r.repo, { runner: r.runner });
 	c.selects = ["Yes, run /chief setup"];
 	await c.chief();
-	assert.deepEqual(c.dialogs, [], "No is remembered: the box does not return");
+	assert.deepEqual(c.dialogs, [], "the explicit choice is remembered: the box does not return");
 	assert.ok(
 		c.notes.some(({ text }) => text.startsWith("chief: there is no config.json at ")),
 		"the hint still shows",

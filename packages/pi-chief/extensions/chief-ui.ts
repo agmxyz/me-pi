@@ -390,9 +390,9 @@ const DECISION_YES: Record<"drop" | "lift" | "cleanup", (task: string) => string
 	cleanup: (task) => `Yes, remove the worktree of ${task}`,
 };
 
-export const NO = "No";
+const NO = "No";
 
-export const SUGGESTION_CHARS = 240;
+const SUGGESTION_CHARS = 240;
 
 const DECISION_EFFECTS: Record<DecisionView["kind"], string> = {
 	drop: "Yes drops the task: no further run starts, and pi-chief removes its worktree and local branch only when nothing would be lost.",
@@ -446,9 +446,10 @@ export const ANSWER_OPTIONS = {
 } as const;
 
 function shortSuggestion(text: string): string {
-	const shown = display(text);
-	if (shown.length <= SUGGESTION_CHARS) return shown;
-	return `${shown.slice(0, SUGGESTION_CHARS)}… (cut: ${shown.length - SUGGESTION_CHARS} more characters)`;
+	const chars = [...text];
+	if (chars.length <= SUGGESTION_CHARS) return display(text);
+	const kept = chars.slice(0, SUGGESTION_CHARS).join("");
+	return `${display(kept)}… (cut: ${chars.length - SUGGESTION_CHARS} more characters)`;
 }
 
 export function decisionBox(view: DecisionView): { title: string; options: string[]; yes?: string } {

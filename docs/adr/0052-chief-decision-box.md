@@ -17,4 +17,4 @@ The `chief` tool still refuses `drop`, `lift` and `cleanup`, and the script stil
 - The box follows the approval box: it is refused on drifted code, and waits while another chief dialog is open, opening at the next look.
 - A proposal pending when `/chief` activates or `/reload` takes the lease up again is not boxed again: the chief proposes it again to reopen it.
 - A log with a `decision-proposed` event cannot be replayed by an earlier pi-chief.
-- The missing-`config.json` hint is also a select, "Run /chief setup now?", with "No" first; "Yes, run /chief setup" starts the typed `/chief setup` dialog; a "No" is kept as a file in the repo's state directory, and the box does not return for that repo.
+- The missing-`config.json` hint is also a select, "Run /chief setup now?", with "No" first, which records nothing; "Yes, run /chief setup" starts the typed `/chief setup` dialog; only the explicit "No, and do not ask again for this repo" is kept as a file in the repo's state directory, after which the box does not return for that repo.

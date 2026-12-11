@@ -23,6 +23,8 @@ const SETUP_NO = "No";
 
 const SETUP_YES = "Yes, run /chief setup";
 
+const SETUP_NEVER = "No, and do not ask again for this repo";
+
 const SETUP_USAGE = "usage: /chief setup, or /chief setup --check";
 
 const METHOD_USE: Record<MethodKey, string> = {
@@ -45,14 +47,15 @@ export async function hintOnce(session: ChiefSession, runner: Runner, chief: Hel
 	let picked: string | undefined;
 	try {
 		picked = await ui.select(
-			`${SETUP_PROMPT}\n${hint}.\nNo is remembered for this repo, and this box does not return.`,
-			[SETUP_NO, SETUP_YES],
+			`${SETUP_PROMPT}\n${hint}.\nNo asks again at the next /chief; the last option is remembered for this repo.`,
+			[SETUP_NO, SETUP_YES, SETUP_NEVER],
 		);
 	} finally {
 		session.dialogOpen = false;
 	}
 	if (session.held !== chief) return;
-	if (picked !== SETUP_YES) return declineSetupHint(stateDir);
+	if (picked === SETUP_NEVER) return declineSetupHint(stateDir);
+	if (picked !== SETUP_YES) return;
 	await setupDialog(session, runner, repo, ui, "/chief setup");
 }
 
