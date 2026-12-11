@@ -2962,6 +2962,8 @@ test("the chief's widget shows one row per unfinished task, a live one with its 
 	await tick(t);
 	assert.equal(a.widget(), undefined, "no live task, no widget");
 
+	const now = Date.now();
+	t.mock.method(Date, "now", () => now);
 	r.seed(...r.launch("alpha", r.repo, "main", LIVE), ...r.launch("beta", r.worktree, "wt", LIVE));
 	r.seed({ type: "task-added", task: "q", landing: "none" });
 	for (const id of ["f1", "f2"])
