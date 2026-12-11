@@ -309,6 +309,7 @@ export type ChiefEvent =
 			words: string;
 	  }
 	| ({ at: string; task: string; type: "decision-proposed" } & Decision)
+	| { at: string; task: string; type: "decision-declined"; id: string }
 	| ({ at: string; task: string; type: "approval" } & Approval)
 	| { at: string; task: string; type: "approval-withdrawn"; action: string; target: string }
 	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string }

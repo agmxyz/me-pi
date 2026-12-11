@@ -22,6 +22,14 @@ function tell(session: ChiefSession, content: string) {
 	session.pi.sendMessage({ customType: KEY, content, display: true }, ANSWERED);
 }
 
+function declined(session: ChiefSession, chief: Held, view: DecisionView, dialogs: ExtensionUIContext, said: string) {
+	if (refusedOnDrift(session, dialogs, REFUSED)) return;
+	const done = session.call([...asChief(chief), "decline", view.task, `--id=${view.id}`], chief.places.repo, "user");
+	if (done.code > 1) throw new Error(done.out);
+	if (done.code === 1) return dialogs.notify(`the ${view.kind} box of task ${view.task}: ${done.out}`, "error");
+	tell(session, said);
+}
+
 function settle(session: ChiefSession, dialogs: ExtensionUIContext, what: string, done: Answer) {
 	if (done.code > 1) dialogs.notify(`${what}: ${FAILED}: ${done.out}`, "error");
 	else if (done.code === 1) dialogs.notify(`${what}: ${done.out}`, "error");
@@ -43,9 +51,12 @@ async function chooseAnswer(
 			`The user closed the answer box of task ${view.task}: nothing was recorded, and the task stays ASKED(user).`,
 		);
 	if (picked === ANSWER_OPTIONS.escalate)
-		return void tell(
+		return void declined(
 			session,
-			`The user chose Escalate in the answer box of task ${view.task}: nothing was recorded, and the task stays ASKED(user); ask the user in your own words.`,
+			chief,
+			view,
+			dialogs,
+			`The user chose Escalate in the answer box of task ${view.task}: no answer was recorded, and the task stays ASKED(user); ask the user in your own words.`,
 		);
 	if (picked === ANSWER_OPTIONS.suggestion) return [`--words=${view.suggestion!}`, "--picked=chief-suggestion"];
 	const words = (await dialogs.input(`Your answer to task ${view.task}`))?.trim();
@@ -69,7 +80,12 @@ async function decide(session: ChiefSession, chief: Held, task: string, dialogs:
 		const box = decisionBox(view);
 		const picked = await dialogs.select(box.title, box.options);
 		if (session.held !== chief) return;
-		if (picked !== box.yes) return tell(session, `${what}: No; nothing was done.`);
+		if (picked === undefined)
+			return tell(
+				session,
+				`The user closed the ${view.kind} box of task ${task}: nothing was done, and it still waits.`,
+			);
+		if (picked !== box.yes) return declined(session, chief, view, dialogs, `${what}: No; nothing was done.`);
 		argv = [view.kind, task];
 	}
 	if (refusedOnDrift(session, dialogs, REFUSED)) return;

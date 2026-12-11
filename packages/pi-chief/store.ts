@@ -953,6 +953,12 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		foldDecision(log, task, e);
 		return;
 	}
+	if (e.type === "decision-declined") {
+		if (task.decision?.id !== e.id) throw new Refusal(`decision ${e.id} is no longer pending for task ${e.task}`);
+		delete task.decision;
+		delete task.decisionOrder;
+		return;
+	}
 	if (e.type === "approval" || e.type === "approval-withdrawn") {
 		foldApproval(task, e);
 		if (e.type === "approval-withdrawn" && e.action === "merge" && e.target === `PR #${task.mergeApproval?.pr}`)
@@ -1158,6 +1164,7 @@ const NON_LIFECYCLE_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["t
 	"approval-request": true,
 	"request-resolved": true,
 	"decision-proposed": true,
+	"decision-declined": true,
 	approval: true,
 	"approval-withdrawn": true,
 	"merge-when-green-voided": true,

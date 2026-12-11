@@ -5329,7 +5329,7 @@ test("a proposal records only a pending decision and opens no box; ctrl+alt+a op
 	const out = await a.chiefTool(["propose", "q", "drop"]);
 	assert.match(
 		out.content[0].text,
-		/^task q: the drop is put to the user in a box; nothing is done until they choose/,
+		/^task q: the drop waits for the user under ctrl\+alt\+a; nothing is done until they choose/,
 	);
 	const proposed = r.events().slice(before);
 	assert.deepEqual(
@@ -5343,7 +5343,7 @@ test("a proposal records only a pending decision and opens no box; ctrl+alt+a op
 	assert.deepEqual(a.asUser, [], "nothing runs without a pick in the box");
 	assert.deepEqual(
 		a.notes.filter(({ text }) => text.includes("decision")),
-		[{ text: "task q waits on your drop decision; press ctrl+alt+a to open it", type: "warning" }],
+		[{ text: "task q waits on your drop decision; press ctrl+alt+a (oldest first) to open it", type: "warning" }],
 		"one warning toast, from the tool and the look together",
 	);
 	a.colors = true;
@@ -5362,23 +5362,41 @@ test("a proposal records only a pending decision and opens no box; ctrl+alt+a op
 		].join("\n"),
 		message: "No Yes, drop q",
 	});
-	assert.deepEqual(a.asUser, [], "Enter takes the first option, No, which runs nothing");
+	assert.deepEqual(
+		a.asUser.map((argv) => argv[4]),
+		["decline"],
+		"Enter takes the first option, No, which only clears the decision",
+	);
 	assert.equal(a.sent.at(-1)!.message.content, "The user answered the drop box of task q: No; nothing was done.");
 	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	assert.deepEqual(r.events().at(-1).type, "decision-declined", "No clears the decision and does nothing else");
+	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "QUEUED");
 	await tick(t);
 	assert.equal(a.dialogs.length, 1, "a box answered No does not open again");
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")), "nothing waits");
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.notes.at(-1), { text: "no approval request or decision is waiting", type: "info" });
 
+	await a.chiefTool(["propose", "q", "drop"]);
 	a.selects = [undefined];
 	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.length, 2, "the decision still waits, and the key opens it again");
-	assert.deepEqual(a.asUser, [], "Escape runs nothing");
+	assert.equal(a.dialogs.length, 2);
+	assert.match(
+		a.sent.at(-1)!.message.content,
+		/^The user closed the drop box of task q: nothing was done, and it still waits/,
+	);
+	assert.deepEqual(
+		a.asUser.map((argv) => argv[4]),
+		["decline"],
+		"Escape runs nothing, not even a decline",
+	);
 
 	a.selects = ["Yes, drop q"];
 	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.length, 3);
+	assert.equal(a.dialogs.length, 3, "Escape left it waiting, and the key opens it again");
 	assert.deepEqual(
-		a.asUser,
-		[["--session", "a", "--generation", "1", "drop", "q"]],
+		a.asUser.at(-1),
+		["--session", "a", "--generation", "1", "drop", "q"],
 		"the click reaches the script as caller user",
 	);
 	assert.equal(a.sent.at(-1)!.message.content, "The user answered the drop box of task q: task q: DROPPED");
@@ -5444,7 +5462,11 @@ test("the lift and cleanup boxes name the worktree, its uncommitted work and the
 		a.chiefTool(["propose", "w", "answer", "--suggestion", "x"]),
 		/^Error: refused: task w is FAILED\(launch\): answer is not allowed/,
 	);
-	assert.deepEqual(a.asUser, []);
+	assert.deepEqual(
+		a.asUser.map((argv) => argv[4]),
+		["decline", "decline"],
+		"Enter on No only clears each decision",
+	);
 	await a.shutdown();
 });
 
@@ -5580,12 +5602,22 @@ test("Escalate records nothing and leaves the task ASKED(user); Type my own reco
 	const before = r.events().length;
 	await a.shortcut("ctrl+alt+a");
 	assert.equal(a.dialogs.length, 1);
-	assert.equal(r.events().length, before, "Escalate records nothing");
-	assert.deepEqual(a.asUser, []);
+	assert.deepEqual(
+		r
+			.events()
+			.slice(before)
+			.map((e) => e.type),
+		["decision-declined"],
+		"Escalate records no answer, and only clears the box",
+	);
+	assert.deepEqual(
+		a.asUser.map((argv) => argv[4]),
+		["decline"],
+	);
 	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "ASKED(user)");
 	assert.match(
 		a.sent.at(-1)!.message.content,
-		/^The user chose Escalate in the answer box of task ask: nothing was recorded/,
+		/^The user chose Escalate in the answer box of task ask: no answer was recorded/,
 	);
 
 	a.selects = ["Type my own"];
@@ -5658,6 +5690,7 @@ test("with an approval and decisions waiting, ctrl+alt+a opens them one at a tim
 	a.selects = ["Yes, drop d1"];
 	await a.shortcut("ctrl+alt+a");
 	assert.equal(a.dialogs.length, 2, "Escape left it first");
+	assert.equal(r.events().at(-1).type, "drop");
 	await tick(t);
 	assert.ok(a.widget()!.includes("you: approve ap (ctrl+alt+a) +1 more"), a.widget()!.join("\n"));
 	a.keys = ["d"];
@@ -5669,7 +5702,8 @@ test("with an approval and decisions waiting, ctrl+alt+a opens them one at a tim
 	assert.equal(a.dialogs.at(-1)!.title.split("\n")[0], "Drop task d2?", "then the younger decision");
 	assert.deepEqual(
 		a.asUser.map((argv) => argv[4]),
-		["drop", "resolve"],
+		["drop", "resolve", "decline"],
+		"nothing runs but the picks",
 	);
 	await a.shutdown();
 });
@@ -5786,7 +5820,7 @@ test("a decision pending across /reload or a new /chief still waits under ctrl+a
 	await a.chiefTool(["propose", "q", "drop"]);
 	await a.shutdown("reload");
 	const b = session("a", r.repo);
-	b.selects = [ENTER];
+	b.selects = [undefined];
 	await b.start("reload");
 	await tick(t, 2);
 	assert.deepEqual(b.dialogs, [], "no box after /reload");
@@ -5797,6 +5831,87 @@ test("a decision pending across /reload or a new /chief still waits under ctrl+a
 	await c.chief();
 	await tick(t, 2);
 	assert.deepEqual(c.dialogs, []);
-	assert.ok(c.notes.some(({ text }) => text === "task q waits on your drop decision; press ctrl+alt+a to open it"));
+	assert.ok(
+		c.notes.some(
+			({ text }) => text === "task q waits on your drop decision; press ctrl+alt+a (oldest first) to open it",
+		),
+	);
 	await c.shutdown();
+});
+
+test("No on a decision lets ctrl+alt+a reach the approval behind it", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "d1", landing: "none" });
+	r.seed(...r.launch("ap", r.repo, "main"), { type: "launch-failed", task: "ap", run: 1, detail: "x" });
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chiefTool(["propose", "d1", "drop"]);
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"ap",
+		"--action",
+		"a",
+		"--target",
+		"b",
+		"--reason",
+		"c",
+	);
+	a.selects = ["No"];
+	await a.shortcut("ctrl+alt+a");
+	a.keys = ["\x1b"];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.boxes.at(-1)!.join("\n"), /ap wants approval/);
+	assert.equal(a.dialogs.length, 1);
+	assert.match(
+		script(r.repo, "--session", "a", "--generation", "1", "decline", "d1", "--id", "x").out,
+		/^refused: declining a decision is taken only from the user's own command or dialog/,
+	);
+	await a.shutdown();
+});
+
+test("the decision box keeps its facts to 8 lines, each cut to 160 characters, with visible markers", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: "w", landing: "branch" },
+		{
+			type: "launch",
+			task: "w",
+			run: 1,
+			session: "w-1",
+			model: "m",
+			checkout: r.worktree,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "w", run: 1 },
+		{ type: "launch-failed", task: "w", run: 1, detail: "é".repeat(300) },
+	);
+	for (let i = 0; i < 20; i++) writeFileSync(join(r.worktree, `f${i}.txt`), "x");
+	writeFileSync(join(r.worktree, `${"long".repeat(50)}.txt`), "x");
+	const a = session("a", r.repo);
+	await a.chief();
+	await a.chiefTool(["propose", "w", "cleanup"]);
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	const lines = a.dialogs.at(-1)!.title.split("\n");
+	assert.equal(lines[0], "Remove the worktree of task w?");
+	assert.equal(lines.length, 1 + 8 + 1, "the title, 8 fact lines and the effect");
+	assert.match(lines[8], /^… \(cut: \d+ more lines\)$/);
+	assert.match(lines.at(-1)!, /^Yes removes the worktree/);
+	for (const line of lines.slice(1, -1)) assert.ok(line.length <= 160 + 40, line);
+	assert.match(lines[2], /^Found: "(\\u00e9)+\\u0*… \(cut: \d+ more characters\)$/, "measured after escaping");
+	assert.equal(lines[2].indexOf("…"), 160);
+	assert.ok(
+		lines.some((line) => /… \(cut: \d+ more characters\)$/.test(line)),
+		lines.join("\n"),
+	);
+	await a.shutdown();
 });

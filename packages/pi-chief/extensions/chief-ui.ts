@@ -427,8 +427,13 @@ function cut(text: string, room: number, quote: (text: string) => string): strin
 }
 
 function bounded(facts: string[]): string[] {
-	if (facts.length <= MAX_FACTS) return facts;
-	return [...facts.slice(0, MAX_FACTS - 1), `… (cut: ${facts.length - MAX_FACTS + 1} more lines)`];
+	const lines = facts.map((line) =>
+		line.length <= FACT_CHARS
+			? line
+			: `${line.slice(0, FACT_CHARS)}… (cut: ${line.length - FACT_CHARS} more characters)`,
+	);
+	if (lines.length <= MAX_FACTS) return lines;
+	return [...lines.slice(0, MAX_FACTS - 1), `… (cut: ${lines.length - MAX_FACTS + 1} more lines)`];
 }
 
 function decisionFacts(view: DecisionView): string[] {
@@ -437,12 +442,12 @@ function decisionFacts(view: DecisionView): string[] {
 		uncommitted === undefined
 			? []
 			: typeof uncommitted === "string"
-				? [`Uncommitted work: ${cut(uncommitted, FACT_CHARS, displayRaw)}`]
+				? [`Uncommitted work: ${displayRaw(uncommitted)}`]
 				: uncommitted.length === 0
 					? ["Uncommitted work: none"]
 					: [
 							`Uncommitted work: ${uncommitted.length} ${uncommitted.length === 1 ? "entry" : "entries"}`,
-							...uncommitted.map((line) => `  ${cut(line, FACT_CHARS, displayRaw)}`),
+							...uncommitted.map((line) => `  ${displayRaw(line)}`),
 						];
 	const pushed =
 		unpushed === undefined
@@ -452,7 +457,7 @@ function decisionFacts(view: DecisionView): string[] {
 				];
 	return bounded([
 		`Task: ${displayRaw(view.task)} (${displayRaw(view.state)}, landing ${view.landing})`,
-		...(view.detail === undefined ? [] : [`Found: ${cut(view.detail, FACT_CHARS, display)}`]),
+		...(view.detail === undefined ? [] : [`Found: ${display(view.detail)}`]),
 		pr
 			? `PR: ${pr.number === undefined ? "not opened" : `#${pr.number}`}, from ${displayRaw(pr.head)} into ${displayRaw(pr.base)}`
 			: "PR: none",

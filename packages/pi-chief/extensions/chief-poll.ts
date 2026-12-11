@@ -14,7 +14,7 @@ export function notifyDecisions(session: ChiefSession, chief: Held, view: StateV
 		if (task.decision && !chief.notified.has(task.decision.id)) {
 			chief.notified.add(task.decision.id);
 			session.ui?.notify(
-				`task ${task.id} waits on your ${task.decision.kind} decision; press ${APPROVE_KEY} to open it`,
+				`task ${task.id} waits on your ${task.decision.kind} decision; press ${APPROVE_KEY} (oldest first) to open it`,
 				"warning",
 			);
 		}
@@ -131,7 +131,7 @@ export function createPoll(
 			if (task.request && !notified.has(task.request.id)) {
 				notified.add(task.request.id);
 				session.ui?.notify(
-					`task ${task.id} requests approval; type /chief approve ${task.id} or press ${APPROVE_KEY}`,
+					`task ${task.id} requests approval; type /chief approve ${task.id}, or press ${APPROVE_KEY} (oldest first)`,
 					"warning",
 				);
 			}

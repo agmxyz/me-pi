@@ -561,7 +561,17 @@ function propose(argv: string[], runner: Runner, cwd: string, _caller: Caller, b
 			...(suggestion !== undefined && { suggestion }),
 		};
 	});
-	return `task ${id}: the ${kind} is put to the user in a box; nothing is done until they choose, and the choice comes to you as a message`;
+	return `task ${id}: the ${kind} waits for the user under ctrl+alt+a; nothing is done until they choose, and the choice comes to you as a message`;
+}
+
+function decline(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
+	userOnly(caller, "declining a decision", "the user chooses No or Escalate in the decision box");
+	const { task: id, values } = parse(argv, { id: "string" }, "decline <task> --id <id>");
+	commitEvent(stateDir(runner, cwd), runner, by, (tasks) => {
+		if (!tasks.has(id)) throw new Refusal(`there is no task ${id}; add it first`);
+		return { type: "decision-declined", task: id, id: values.id };
+	});
+	return `task ${id}: the decision is declined; nothing was done`;
 }
 
 function escalate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -864,6 +874,7 @@ const SYNTAX: Record<string, string> = {
 		"request <task> --merge --reason <reason> | request <task>[,<task>...] --merge-when-green --words <the user's sentence> | request <task> --action <action> --target <target> --reason <reason> [--command <the exact command>]",
 	hold: "hold <task> --reason <why>",
 	resolve: "resolve <task> --id <id> --choice <approve|deny> [--words <note>]",
+	decline: "decline <task> --id <id>",
 	approve: "approve <task> --action <action> --target <target> --words <the user's words>",
 	withdraw: "withdraw <task> --action <action> --target <target>",
 	drop: "drop <task>",
@@ -945,7 +956,13 @@ function notChiefs(command: string): string {
 	if (command === "setup") return SETUP_ONLY_TYPED;
 	if (command === "attach")
 		return `attach is the user's, typed at a terminal of their own: \`node ${shellWord(CHIEF_CLI)} attach <task>\``;
-	if (command === "claim" || command === "release" || command === "guard" || command === "resolve")
+	if (
+		command === "claim" ||
+		command === "release" ||
+		command === "guard" ||
+		command === "resolve" ||
+		command === "decline"
+	)
 		return `${command} is managed automatically by /chief or /guard`;
 	return `unknown chief command ${command}; call ["help"] for chief commands`;
 }
@@ -998,6 +1015,7 @@ const COMMANDS: Record<string, Command> = {
 	request: fileRequest,
 	hold,
 	resolve: resolveRequest,
+	decline,
 	approve,
 	withdraw,
 	drop,
