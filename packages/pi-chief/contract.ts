@@ -228,6 +228,7 @@ export function contract(
 					"- When you changed files, run one independent read-only review of the change before you report: one reviewer, with no multi-round rebuttal unless the brief explicitly requests it. The chief handles any corrective-delta re-review.",
 					"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
 				]),
+		"- Run every command that can block (tests, installs, servers, network calls) with a timeout, and never wait on a command without a bound.",
 		"- Collect the result of everything you started before your final reply: the run ends there.",
 		"- `guard` may block a command of yours, and says so, with its reason, where the command's output would be. An approval above does not lift that. Do not run the command another way (another tool, a script, a worker, other wording): stop and report `BLOCKED` with the command and guard's reason, with any secret in them replaced by its variable name.",
 		...notesLines(notes),
