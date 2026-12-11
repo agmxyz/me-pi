@@ -8,7 +8,7 @@ It contains extensions you can install on their own for orchestration, UX and co
 
 ## Extensions
 
-This repository contains **10** installable Pi extensions (`pi.extensions` in [`package.json`](package.json)) in three tiers.
+This repository contains **11** installable Pi extensions (`pi.extensions` in [`package.json`](package.json)) in three tiers.
 
 ### Orchestration
 
@@ -28,6 +28,7 @@ Workers in `@agmxyz/pi-workers` are **not sandboxed**. They run with your OS per
 | [`compact-tools`](docs/extensions.md#compact-tools) | Collapses tool calls into one-line rows and shows output only on failure. | `"extensions/compact-tools.ts"` |
 | [`minimal-footer`](docs/extensions.md#minimal-footer) | Replaces the footer with one line: folder, branch, context use, and model. | `"extensions/minimal-footer.ts"` |
 | [`watch`](docs/extensions.md#watch) | Tracks background commands in the footer and wakes the model once when they end. | `"extensions/watch.ts"` |
+| [`choose`](docs/extensions.md#choose) | Lets the model put questions to you in the TUI: pick an option with the arrow keys and Enter, or type your own. | `"extensions/choose.ts"` |
 | [`hide-thinking-label`](docs/extensions.md#hide-thinking-label) | Removes Pi's `Thinking...` label for hidden thinking blocks. | `"extensions/hide-thinking-label.ts"` |
 
 <img src="docs/img/steps.png" width="520" alt="The steps checklist below the editor: two steps done, &quot;Fix LRU bug · 2s&quot; running, one pending, above the footer.">
@@ -76,11 +77,11 @@ Add `git:github.com/agmxyz/me-pi` to `packages` in `~/.pi/agent/settings.json` w
 
 This filter excludes `extensions/chief.ts`, `extensions/delegate.ts`, and `extensions/skill.ts`, so it does not collide with the npm packages.
 
-An unfiltered `pi install git:github.com/agmxyz/me-pi` loads all **10** extensions. Do not combine it with the npm packages.
+An unfiltered `pi install git:github.com/agmxyz/me-pi` loads all **11** extensions. Do not combine it with the npm packages.
 
 ### 3. Full reference rig (optional)
 
-To install all 10 extensions together with the author's global policy and skills, read [`docs/setup.md`](docs/setup.md) or use the copy-paste [Install with Pi prompt](docs/setup.md#install-with-pi) before you run `./install.sh`.
+To install all 11 extensions together with the author's global policy and skills, read [`docs/setup.md`](docs/setup.md) or use the copy-paste [Install with Pi prompt](docs/setup.md#install-with-pi) before you run `./install.sh`.
 
 ## Author's Reference Rig
 

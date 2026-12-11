@@ -59,6 +59,17 @@ The footer shows one fragment per watch:
 
 The stream's text stays in the footer: it never enters a message to the model. Watches survive `/reload` and resume; `/new` starts with none, and the work goes on unwatched. An ended watch leaves the footer on your next prompt.
 
+## `choose`
+
+Source: [`extensions/choose.ts`](../extensions/choose.ts) · filter entry: `"extensions/choose.ts"`
+
+The model puts one or more questions to you through the `choose` tool instead of asking you to type "yes" or "A". Each question lists its options, the first marked `(recommended)`, and a last `Type my own` that opens a text input. Pick with ↑↓ and Enter. Several questions show as tabs (Tab or ←→ to switch) with a Submit tab at the end, which needs a choice for every question.
+
+- **Result.** The model gets the exact label you picked, or `typed: "<text>"`. The transcript shows one line per question, such as `Purpose → Yes, general (recommended)`.
+- **Esc** cancels the whole dialog, with no partial choices; the model gets `cancelled: nothing chosen; ask in your reply`.
+- **Outside the TUI** (print, JSON, RPC) the tool is still registered but refuses with `no interactive user; ask in your reply`.
+- **Authority.** A choice goes back to the calling model only: it is never a chief approval, answer, drop, lift, cleanup, takeover or merge approval ([ADR 0009](adr/0009-chief-lease-and-user-authority.md)).
+
 ## `minimal-footer`
 
 Source: [`extensions/minimal-footer.ts`](../extensions/minimal-footer.ts) · filter entry: `"extensions/minimal-footer.ts"`

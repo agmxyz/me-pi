@@ -9,7 +9,7 @@ The deterministic task and pull-request delivery state machine for a repo and th
 _Avoid_: Supervisor, chief of staff, manager
 
 **Executor**:
-The single-task Pi session that owns one task end to end—either a headless session launched by the chief or a standalone interactive session; it writes, checks, commits, and delivers the task itself, optionally invoking read-only workers for exploration, research, or review.
+The single-task Pi session that owns one task end to end: either a headless session launched by the chief or a standalone interactive session; it writes, checks, commits, and delivers the task itself, optionally invoking read-only workers for exploration, research, or review.
 _Avoid_: Coordinator, lead who delegates the writing, implementer
 
 **Worker**:
@@ -82,6 +82,10 @@ The user opening an executor's session themselves while no run is live; the chie
 **Brief**:
 What the chief gives an executor to define a task: the goal, a "done when" check, the landing, and the files or area in scope.
 _Avoid_: Prompt, ticket
+
+**Choice**:
+What the user picks or types in reply to options a model puts to them in the TUI; it goes back to that model only and is never a chief approval, answer, drop, lift or cleanup.
+_Avoid_: Answer (the chief's reply to an executor), approval, question (an executor's)
 
 **Accept**:
 The chief's recorded judgment that a task's report and result satisfy its brief; a pull-request task on a remote with a forge adapter is gated and merged, never accepted.

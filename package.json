@@ -2,7 +2,7 @@
   "name": "me-pi",
   "version": "0.3.0",
   "private": true,
-  "description": "My Pi setup: global policy, skills, the pi-workers extensions, and the guard, steps, watch, minimal-footer, autocompact, compact-tools, hide-thinking-label, and chief extensions",
+  "description": "My Pi setup: global policy, skills, the pi-workers extensions, and the guard, steps, watch, minimal-footer, autocompact, compact-tools, hide-thinking-label, chief, and choose extensions",
   "license": "MIT",
   "repository": "https://github.com/agmxyz/me-pi",
   "keywords": [
@@ -29,7 +29,8 @@
       "extensions/autocompact.ts",
       "extensions/compact-tools.ts",
       "extensions/hide-thinking-label.ts",
-      "extensions/chief.ts"
+      "extensions/chief.ts",
+      "extensions/choose.ts"
     ],
     "skills": []
   },
