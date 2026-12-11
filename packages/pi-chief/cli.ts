@@ -75,7 +75,6 @@ import {
 	type Chief,
 	type CiRead,
 	DECISION_KINDS,
-	DECISION_RISKS,
 	type DecisionKind,
 	type DecisionView,
 	FAILURE_CAP,
@@ -513,7 +512,8 @@ const DECISION_EVENT: Record<DecisionKind, "drop" | "cap-lifted" | "cleanup" | "
 	answer: "answer",
 };
 
-const PROPOSE_USAGE = `propose <task> <drop|lift|cleanup> | propose <task> answer --suggestion <the answer you suggest> [--risk <${DECISION_RISKS.join("|")}>]`;
+const PROPOSE_USAGE =
+	"propose <task> <drop|lift|cleanup> | propose <task> answer --suggestion <the answer you suggest>";
 
 function proposable(task: Task, kind: DecisionKind): void {
 	guard(task, DECISION_EVENT[kind]);
@@ -529,10 +529,10 @@ function proposable(task: Task, kind: DecisionKind): void {
 }
 
 function propose(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
-	let given: { suggestion?: string; risk?: string };
+	let given: { suggestion?: string };
 	let positionals: string[];
 	try {
-		const options = { suggestion: { type: "string" as const }, risk: { type: "string" as const } };
+		const options = { suggestion: { type: "string" as const } };
 		({ values: given, positionals } = parseArgs({ args: argv, strict: true, allowPositionals: true, options }));
 		if (positionals.length !== 2) throw new Error("expected one task and one decision");
 	} catch (error) {
@@ -544,13 +544,10 @@ function propose(argv: string[], runner: Runner, cwd: string, _caller: Caller, b
 		throw new Refusal(`${JSON.stringify(named)} is not a decision to propose; usage: cli.ts ${PROPOSE_USAGE}`);
 	const answer = kind === "answer";
 	const suggestion = given.suggestion?.trim();
-	if (answer !== !!suggestion || (given.risk !== undefined && !answer))
+	if (answer !== !!suggestion)
 		throw new Refusal(
-			`an answer takes --suggestion and may take --risk; a ${answer ? "proposed answer needs a suggestion" : `${kind} takes neither`}; usage: cli.ts ${PROPOSE_USAGE}`,
+			`only an answer takes --suggestion, and a proposed answer needs one; usage: cli.ts ${PROPOSE_USAGE}`,
 		);
-	const risk = DECISION_RISKS.find((known) => known === given.risk);
-	if (given.risk !== undefined && !risk)
-		throw new Refusal(`--risk ${JSON.stringify(given.risk)} must be one of ${DECISION_RISKS.join(", ")}`);
 	if (suggestion !== undefined) carriable(suggestion, "the chief's suggestion");
 	const dir = stateDir(runner, cwd);
 	proposable(request(dir, runner, by, id, DECISION_EVENT[kind]), kind);
@@ -562,7 +559,6 @@ function propose(argv: string[], runner: Runner, cwd: string, _caller: Caller, b
 			id: randomUUID(),
 			kind,
 			...(suggestion !== undefined && { suggestion }),
-			...(risk !== undefined && { risk }),
 		};
 	});
 	return `task ${id}: the ${kind} is put to the user in a box; nothing is done until they choose, and the choice comes to you as a message`;

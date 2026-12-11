@@ -42,6 +42,7 @@ const { watchDrift } = await import("../packages/pi-chief/extensions/chief-drift
 const { default: registerGuard } = await import("../extensions/guard.ts");
 
 const INTERVAL = 1000;
+const ENTER = "\r";
 const git = (cwd: string, ...args: string[]) =>
 	execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" });
 
@@ -142,6 +143,7 @@ function session(
 		steps: [] as { key: string; width: number; rows: number; render?: boolean }[],
 		beforeKey: () => {},
 		inputOpen: undefined as Promise<unknown> | undefined,
+		beforeSelect: (): unknown => undefined,
 		model: { provider: "some-provider", id: "model-x" } as { provider: string; id: string } | undefined,
 	};
 	const asUser: string[][] = [];
@@ -264,7 +266,9 @@ function session(
 			},
 			select: async (title: string, options: string[]) => {
 				dialogs.push({ kind: "select", title, message: options.join(" ") });
-				return self.selects.shift();
+				self.beforeSelect();
+				const picked = self.selects.shift();
+				return picked === ENTER ? options[0] : picked;
 			},
 		},
 		sessionManager: { getSessionId: () => id },
@@ -5314,14 +5318,14 @@ test("the chief tool cannot drop, lift, clean up or answer for the user, and the
 	await a.shutdown();
 });
 
-test("a proposal records only a pending decision, opens a confirm box with text from task state, and Yes runs it as the user", async (t) => {
+test("a proposal records only a pending decision, opens a No-first box with text from task state, and Yes runs it as the user", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed({ type: "task-added", task: "q", landing: "none" });
 	const a = session("a", r.repo);
 	await a.chief();
 	const before = r.events().length;
-	a.confirm = () => false;
+	a.selects = [ENTER];
 	const out = await a.chiefTool(["propose", "q", "drop"]);
 	assert.match(
 		out.content[0].text,
@@ -5335,22 +5339,23 @@ test("a proposal records only a pending decision, opens a confirm box with text 
 	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "QUEUED", "the proposal dropped nothing");
 	await settled();
 	assert.deepEqual(a.dialogs.at(-1), {
-		kind: "confirm",
-		title: "Drop task q?",
-		message: [
+		kind: "select",
+		title: [
+			"Drop task q?",
 			"Task: q (QUEUED, landing none)",
 			"PR: none",
 			"Worktree: none",
 			"Yes drops the task: no further run starts, and pi-chief removes its worktree and local branch only when nothing would be lost.",
 		].join("\n"),
+		message: "No Yes, drop q",
 	});
-	assert.deepEqual(a.asUser, [], "No runs nothing");
+	assert.deepEqual(a.asUser, [], "Enter takes the first option, No, which runs nothing");
 	assert.equal(a.sent.at(-1)!.message.content, "The user answered the drop box of task q: No; nothing was done.");
 	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
 	await tick(t);
 	assert.equal(a.dialogs.length, 1, "a box answered No does not open again");
 
-	a.confirm = () => true;
+	a.selects = ["Yes, drop q"];
 	await a.chiefTool(["propose", "q", "drop"]);
 	await settled();
 	assert.equal(a.dialogs.length, 2);
@@ -5394,11 +5399,12 @@ test("the lift and cleanup boxes name the worktree, its uncommitted work and the
 	writeFileSync(join(r.worktree, "notes.txt"), "x");
 	const a = session("a", r.repo);
 	await a.chief();
-	a.confirm = () => false;
+	a.selects = [ENTER, ENTER];
 	await a.chiefTool(["propose", "w", "lift"]);
 	await settled();
-	assert.equal(a.dialogs.at(-1)!.title, "Lift the retry cap of task w?");
-	assert.deepEqual(a.dialogs.at(-1)!.message!.split("\n"), [
+	assert.equal(a.dialogs.at(-1)!.message, "No Yes, lift the retry cap of w");
+	assert.deepEqual(a.dialogs.at(-1)!.title.split("\n"), [
+		"Lift the retry cap of task w?",
 		"Task: w (FAILED(launch), landing branch)",
 		'Found: "y"',
 		"PR: none",
@@ -5410,11 +5416,12 @@ test("the lift and cleanup boxes name the worktree, its uncommitted work and the
 	]);
 	await a.chiefTool(["propose", "w", "cleanup"]);
 	await settled();
-	assert.equal(a.dialogs.at(-1)!.title, "Remove the worktree of task w?");
+	assert.equal(a.dialogs.at(-1)!.message, "No Yes, remove the worktree of w");
 	assert.match(
-		a.dialogs.at(-1)!.message!,
-		/\nYes removes the worktree and keeps its branch; the removal is refused if/,
+		a.dialogs.at(-1)!.title,
+		/^Remove the worktree of task w\?\n[\s\S]*\nYes removes the worktree and keeps its branch; the removal is refused if/,
 	);
+	assert.equal(existsSync(r.worktree), true, "Enter on No removed nothing");
 	await assert.rejects(a.chiefTool(["propose", "q", "cleanup"]), /^Error: refused: there is no task q/);
 	await assert.rejects(
 		a.chiefTool(["propose", "w", "answer", "--suggestion", "x"]),
@@ -5424,7 +5431,7 @@ test("the lift and cleanup boxes name the worktree, its uncommitted work and the
 	await a.shutdown();
 });
 
-test("the answer box puts the chief's suggestion first, logs picked: chief-suggestion on Enter, and never puts it first on a risky question", async (t) => {
+test("the answer box never puts the chief's suggestion first, with or without a pending request or finding, and picking it logs picked: chief-suggestion", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	asked(r);
@@ -5432,6 +5439,7 @@ test("the answer box puts the chief's suggestion first, logs picked: chief-sugge
 	const runner = { ...systemRunner, startWrapper: () => process.pid };
 	const a = session("a", r.repo, { runner });
 	await a.chief();
+	const OPTIONS = "Type my own Escalate Answer with the chief's suggestion";
 	a.selects = ["Answer with the chief's suggestion"];
 	await a.chiefTool(["propose", "ask", "answer", "--suggestion", "use the --old flag"]);
 	await settled();
@@ -5439,7 +5447,7 @@ test("the answer box puts the chief's suggestion first, logs picked: chief-sugge
 	assert.equal(box.kind, "select");
 	assert.match(box.title, /^Task ask asks you a question\.\nTask: ask \(ASKED\(user\), landing none\)\n/);
 	assert.match(box.title, /\nThe chief suggests: "use the --old flag"$/);
-	assert.equal(box.message, "Answer with the chief's suggestion Type my own Escalate", "Enter takes the suggestion");
+	assert.equal(box.message, OPTIONS, "the suggestion is never the Enter option");
 	assert.deepEqual(a.asUser.at(-1), [
 		"--session",
 		"a",
@@ -5459,16 +5467,6 @@ test("the answer box puts the chief's suggestion first, logs picked: chief-sugge
 		/^The user answered the answer box of task ask: task ask: LAUNCHING run 2/,
 	);
 
-	a.selects = [undefined];
-	await a.chiefTool(["propose", "risky", "answer", "--suggestion", "force-push it", "--risk", "loss"]);
-	await settled();
-	assert.equal(a.dialogs.at(-1)!.message, "Type my own Escalate Answer with the chief's suggestion");
-	assert.match(
-		a.dialogs.at(-1)!.title,
-		/involves possible loss of work, so the chief's suggestion is not the first option\.$/,
-	);
-	assert.match(a.sent.at(-1)!.message.content, /^The user closed the answer box of task risky: nothing was recorded/);
-
 	script(
 		r.repo,
 		"--session",
@@ -5487,19 +5485,48 @@ test("the answer box puts the chief's suggestion first, logs picked: chief-sugge
 	a.selects = [undefined];
 	await a.chiefTool(["propose", "risky", "answer", "--suggestion", "push it"]);
 	await settled();
-	assert.equal(
-		a.dialogs.at(-1)!.message,
-		"Type my own Escalate Answer with the chief's suggestion",
-		"a pending approval request makes it a protected action whatever the chief says",
-	);
-	assert.match(
-		a.dialogs.at(-1)!.title,
-		/involves a protected action, so the chief's suggestion is not the first option\.$/,
+	assert.equal(a.dialogs.at(-1)!.message, OPTIONS, "with a pending request");
+	assert.match(a.sent.at(-1)!.message.content, /^The user closed the answer box of task risky: nothing was recorded/);
+	await assert.rejects(
+		a.chiefTool(["propose", "risky", "answer", "--suggestion", "x", "--risk", "loss"]),
+		/^Error: refused: Unknown option '--risk'/,
 	);
 	await assert.rejects(
-		a.chiefTool(["propose", "risky", "drop", "--risk", "loss"]),
-		/^Error: refused: an answer takes --suggestion and may take --risk/,
+		a.chiefTool(["propose", "risky", "drop", "--suggestion", "x"]),
+		/^Error: refused: only an answer takes --suggestion/,
 	);
+	await a.shutdown();
+});
+
+test("an answer box over a changed checkout keeps the suggestion last, Enter on it types your own, and a long suggestion is cut after the facts", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(
+		...r.launch("f", r.repo, "main"),
+		{ type: "launch-failed", task: "f", run: 1, detail: "x" },
+		{
+			type: "checkout-changed",
+			task: "f",
+			detail: "the checkout moved",
+		},
+	);
+	mkdirSync(join(r.state, "tasks", "f"), { recursive: true });
+	writeFileSync(join(r.state, "tasks", "f", "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
+	const a = session("a", r.repo);
+	await a.chief();
+	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "ASKED(user)");
+	const long = "x".repeat(1000);
+	a.selects = [ENTER];
+	a.inputs = [undefined];
+	await a.chiefTool(["propose", "f", "answer", "--suggestion", long]);
+	await settled();
+	const box = a.dialogs.find(({ kind }) => kind === "select")!;
+	assert.equal(box.message, "Type my own Escalate Answer with the chief's suggestion", "with a finding");
+	const lines = box.title.split("\n");
+	assert.match(lines[2], /^Found: "the checkout moved"$/);
+	assert.equal(lines.at(-1), `The chief suggests: "${"x".repeat(239)}… (cut: 762 more characters)`);
+	assert.deepEqual(a.dialogs.at(-1), { kind: "input", title: "Your answer to task f", message: undefined });
+	assert.equal(r.events().filter((e) => e.type === "answer").length, 0, "Enter recorded nothing");
 	await a.shutdown();
 });
 
@@ -5544,7 +5571,7 @@ test("a decision box is refused on drifted code, and waits while another chief d
 	changed = [];
 	await a.chief();
 	changed = ["store.ts"];
-	a.confirm = () => true;
+	a.selects = ["Yes, drop q"];
 	await a.chiefTool(["propose", "q", "drop"]);
 	await settled();
 	assert.deepEqual(a.dialogs, []);
@@ -5555,6 +5582,7 @@ test("a decision box is refused on drifted code, and waits while another chief d
 	assert.deepEqual(a.asUser, []);
 	changed = [];
 	r.seed({ type: "task-added", task: "p", landing: "none" });
+	a.selects = ["Yes, drop p"];
 	a.inputs = [undefined];
 	let release: (value?: unknown) => void = () => {};
 	a.inputOpen = new Promise((resolve) => {
@@ -5563,46 +5591,47 @@ test("a decision box is refused on drifted code, and waits while another chief d
 	const input = a.chief("approve p");
 	await a.chiefTool(["propose", "p", "drop"]);
 	await settled();
-	assert.equal(a.dialogs.filter(({ kind }) => kind === "confirm").length, 0, "no box over an open dialog");
+	assert.equal(a.dialogs.filter(({ kind }) => kind === "select").length, 0, "no box over an open dialog");
 	release();
 	await input;
 	await tick(t);
-	assert.equal(a.dialogs.filter(({ kind }) => kind === "confirm").length, 1, "the next look opens it");
+	assert.equal(a.dialogs.filter(({ kind }) => kind === "select").length, 1, "the next look opens it");
 	assert.deepEqual(a.asUser.at(-1)!.slice(4), ["drop", "p"]);
 	await a.shutdown();
 });
 
-test("the setup hint asks to run /chief setup now, starts its dialog on Yes, and remembers No for the repo", async (t) => {
+test("the setup hint asks to run /chief setup now, puts No first, starts its dialog on Yes, and remembers No for the repo", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = setupRepo();
 	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "squash"];
-	const answers = [true, false];
-	a.confirm = () => answers.shift()!;
+	a.selects = ["Yes, run /chief setup", "merge", "squash"];
+	a.confirm = () => false;
 	await a.chief();
 	assert.deepEqual(
-		a.dialogs.map(({ kind, title }) => [kind, title]),
+		a.dialogs.map(({ kind, title }) => [kind, title.split("\n")[0]]),
 		[
-			["confirm", "Run /chief setup now?"],
+			["select", "Run /chief setup now?"],
 			["select", "taskMergeMethod: how `merge` merges a task's PR"],
 			["select", "specMergeMethod: how `merge` merges a PR whose head is another task's base (a spec PR)"],
 			["confirm", `Write ${r.config}?`],
 		],
 	);
-	assert.match(a.dialogs[0].message!, /^chief: there is no config\.json at .*\. No is remembered for this repo/);
+	assert.equal(a.dialogs[0].message, "No Yes, run /chief setup", "No is the first, Enter, option");
+	assert.match(a.dialogs[0].title, /\nchief: there is no config\.json at .*\.\nNo is remembered for this repo/);
 	assert.equal(existsSync(r.config), false, "the setup dialog's own confirm was declined");
 	await a.shutdown();
 
 	const b = session("b", r.repo, { runner: r.runner });
-	b.confirm = () => false;
+	b.selects = [ENTER];
 	await b.chief();
 	assert.deepEqual(
-		b.dialogs.map(({ title }) => title),
+		b.dialogs.map(({ title }) => title.split("\n")[0]),
 		["Run /chief setup now?"],
 	);
+	assert.equal(existsSync(r.config), false, "Enter on No wrote nothing");
 	await b.shutdown();
 	const c = session("c", r.repo, { runner: r.runner });
-	c.confirm = () => true;
+	c.selects = ["Yes, run /chief setup"];
 	await c.chief();
 	assert.deepEqual(c.dialogs, [], "No is remembered: the box does not return");
 	assert.ok(
@@ -5651,10 +5680,8 @@ test("a decision box whose task changed while it was open does nothing", async (
 	r.seed({ type: "task-added", task: "q", landing: "none" });
 	const a = session("a", r.repo);
 	await a.chief();
-	a.confirm = () => {
-		script(r.repo, "--session", "a", "--generation", "1", "propose", "q", "drop");
-		return true;
-	};
+	a.selects = ["Yes, drop q"];
+	a.beforeSelect = () => script(r.repo, "--session", "a", "--generation", "1", "propose", "q", "drop");
 	await a.chiefTool(["propose", "q", "drop"]);
 	await settled();
 	assert.deepEqual(a.asUser, []);
@@ -5672,13 +5699,13 @@ test("a proposal pending when /chief activates or /reload takes the lease up aga
 	r.seed({ type: "task-added", task: "q", landing: "none" });
 	const a = session("a", r.repo);
 	await a.chief();
-	a.confirm = () => false;
+	a.selects = [ENTER];
 	await a.chiefTool(["propose", "q", "drop"]);
 	await settled();
 	assert.equal(a.dialogs.length, 1);
 	await a.shutdown("reload");
 	const b = session("a", r.repo);
-	b.confirm = () => false;
+	b.selects = [ENTER, ENTER];
 	await b.start("reload");
 	await tick(t, 2);
 	assert.deepEqual(b.dialogs, [], "no box after /reload");

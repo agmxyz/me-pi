@@ -196,17 +196,12 @@ export const DECISION_KINDS = ["drop", "lift", "cleanup", "answer"] as const;
 
 export type DecisionKind = (typeof DECISION_KINDS)[number];
 
-export const DECISION_RISKS = ["protected", "loss", "behaviour"] as const;
-
-export type DecisionRisk = (typeof DECISION_RISKS)[number];
-
 export const CHIEF_SUGGESTION = "chief-suggestion";
 
 export interface Decision {
 	id: string;
 	kind: DecisionKind;
 	suggestion?: string;
-	risk?: DecisionRisk;
 }
 
 export interface DecisionView extends Decision {

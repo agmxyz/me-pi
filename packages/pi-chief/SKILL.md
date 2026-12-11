@@ -84,7 +84,7 @@ Answer an executor's question yourself only when you can name its source: the br
 
 Only the user approves a protected action (a merge into a protected base included), drops a task, lifts the retry cap, removes a worktree or branch (never you), answers in their own words, or takes over a live lease. Ask, with one recommended action beside each decision, when:
 
-- a task is `ASKED(user)`: quote what was found; `propose <task> answer --suggestion <your answer>`, adding `--risk <protected|loss|behaviour>` for the questions above;
+- a task is `ASKED(user)`: quote what was found; `propose <task> answer --suggestion <your answer>`;
 - the work needs a protected command: file `request <task> --action <action> --target <target> --reason <reason> --command <the exact command>`;
 - `guard` blocked a command only running it would settle: quote the command and guard's reason. An approval does not lift it; only the user sets guard (`/guard on|off`, off by default; `status` marks a `guarded` run), and `/guard off` lifts it for the next round. Answer a guard block yourself only when a named source decides it and the answer is to not run the command; never route around the block yourself;
 - two runs in a row failed: say what each found, then `propose <task> lift`;

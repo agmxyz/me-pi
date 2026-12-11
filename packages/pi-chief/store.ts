@@ -25,7 +25,6 @@ import {
 	CI_FIX_CAP,
 	DEADLINE_MINUTES,
 	DECISION_KINDS,
-	DECISION_RISKS,
 	DEFER_HAND_MERGE,
 	DETACHED,
 	FAILURE_CAP,
@@ -803,16 +802,11 @@ function foldDecision(task: Task, e: Extract<ChiefEvent, { type: "decision-propo
 			`a decision proposed for task ${task.id} must name an id and one of ${DECISION_KINDS.join(", ")}`,
 		);
 	const answer = e.kind === "answer";
-	if (answer !== said(e.suggestion) || (e.risk !== undefined && (!answer || !DECISION_RISKS.includes(e.risk))))
+	if (answer !== said(e.suggestion))
 		throw new Refusal(
-			`a decision proposed for task ${task.id} carries a suggestion and a risk only when it is an answer, and an answer carries a suggestion`,
+			`a decision proposed for task ${task.id} carries a suggestion only when it is an answer, and an answer carries one`,
 		);
-	task.decision = {
-		id: e.id,
-		kind: e.kind,
-		...(answer && { suggestion: e.suggestion }),
-		...(e.risk !== undefined && { risk: e.risk }),
-	};
+	task.decision = { id: e.id, kind: e.kind, ...(answer && { suggestion: e.suggestion }) };
 }
 
 function applyEvent(log: Log, e: ChiefEvent): void {

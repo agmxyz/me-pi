@@ -19,6 +19,10 @@ import { type ChiefSession, type Held, KEY } from "./chief-lease.ts";
 
 const SETUP_PROMPT = "Run /chief setup now?";
 
+const SETUP_NO = "No";
+
+const SETUP_YES = "Yes, run /chief setup";
+
 const SETUP_USAGE = "usage: /chief setup, or /chief setup --check";
 
 const METHOD_USE: Record<MethodKey, string> = {
@@ -38,14 +42,17 @@ export async function hintOnce(session: ChiefSession, runner: Runner, chief: Hel
 	ui.notify(hint, "warning");
 	if (setupHintDeclined(stateDir) || session.dialogOpen) return;
 	session.dialogOpen = true;
-	let yes: boolean;
+	let picked: string | undefined;
 	try {
-		yes = await ui.confirm(SETUP_PROMPT, `${hint}. No is remembered for this repo, and this box does not return.`);
+		picked = await ui.select(
+			`${SETUP_PROMPT}\n${hint}.\nNo is remembered for this repo, and this box does not return.`,
+			[SETUP_NO, SETUP_YES],
+		);
 	} finally {
 		session.dialogOpen = false;
 	}
 	if (session.held !== chief) return;
-	if (!yes) return declineSetupHint(stateDir);
+	if (picked !== SETUP_YES) return declineSetupHint(stateDir);
 	await setupDialog(session, runner, repo, ui, "/chief setup");
 }
 

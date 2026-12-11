@@ -384,6 +384,16 @@ const DECISION_TITLES: Record<"drop" | "lift" | "cleanup", (task: string) => str
 	cleanup: (task) => `Remove the worktree of task ${task}?`,
 };
 
+const DECISION_YES: Record<"drop" | "lift" | "cleanup", (task: string) => string> = {
+	drop: (task) => `Yes, drop ${task}`,
+	lift: (task) => `Yes, lift the retry cap of ${task}`,
+	cleanup: (task) => `Yes, remove the worktree of ${task}`,
+};
+
+export const NO = "No";
+
+export const SUGGESTION_CHARS = 240;
+
 const DECISION_EFFECTS: Record<DecisionView["kind"], string> = {
 	drop: "Yes drops the task: no further run starts, and pi-chief removes its worktree and local branch only when nothing would be lost.",
 	lift: "Yes lifts the retry cap, so the chief may start another round.",
@@ -435,31 +445,27 @@ export const ANSWER_OPTIONS = {
 	escalate: "Escalate",
 } as const;
 
-export function decisionBox(view: DecisionView): { title: string; message: string; options?: string[] } {
-	const facts = decisionFacts(view);
-	if (view.kind !== "answer")
-		return { title: DECISION_TITLES[view.kind](displayRaw(view.task)), message: facts.join("\n") };
-	const { suggestion, own, escalate } = ANSWER_OPTIONS;
-	const title = [
-		`Task ${displayRaw(view.task)} asks you a question.`,
-		...facts,
-		`The chief suggests: ${display(view.suggestion!)}`,
-		...(view.risk === undefined
-			? []
-			: [`This question involves ${RISK_TEXT[view.risk]}, so the chief's suggestion is not the first option.`]),
-	].join("\n");
-	return {
-		title,
-		message: "",
-		options: view.risk === undefined ? [suggestion, own, escalate] : [own, escalate, suggestion],
-	};
+function shortSuggestion(text: string): string {
+	const shown = display(text);
+	if (shown.length <= SUGGESTION_CHARS) return shown;
+	return `${shown.slice(0, SUGGESTION_CHARS)}… (cut: ${shown.length - SUGGESTION_CHARS} more characters)`;
 }
 
-const RISK_TEXT: Record<NonNullable<DecisionView["risk"]>, string> = {
-	protected: "a protected action",
-	loss: "possible loss of work",
-	behaviour: "a behaviour a user of the code would notice",
-};
+export function decisionBox(view: DecisionView): { title: string; options: string[]; yes?: string } {
+	const facts = decisionFacts(view);
+	const task = displayRaw(view.task);
+	if (view.kind !== "answer") {
+		const yes = DECISION_YES[view.kind](task);
+		return { title: [DECISION_TITLES[view.kind](task), ...facts].join("\n"), options: [NO, yes], yes };
+	}
+	const { suggestion, own, escalate } = ANSWER_OPTIONS;
+	const title = [
+		`Task ${task} asks you a question.`,
+		...facts,
+		`The chief suggests: ${shortSuggestion(view.suggestion!)}`,
+	].join("\n");
+	return { title, options: [own, escalate, suggestion] };
+}
 
 export function approvalOverlay(task: Pick<ChiefTask, "id" | "answers">, request: ChiefRequest) {
 	const { maxRows, title: titleText, lines: bodyLines } = describeApproval(task, request);

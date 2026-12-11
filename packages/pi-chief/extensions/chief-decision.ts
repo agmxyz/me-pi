@@ -35,7 +35,7 @@ async function chooseAnswer(
 	dialogs: ExtensionUIContext,
 ): Promise<string[] | undefined> {
 	const box = decisionBox(view);
-	const picked = await dialogs.select(box.title, box.options!);
+	const picked = await dialogs.select(box.title, box.options);
 	if (session.held !== chief) return;
 	if (picked === undefined)
 		return void tell(
@@ -67,9 +67,9 @@ async function openDecision(session: ChiefSession, chief: Held, task: string, di
 		argv = ["answer", task, ...words];
 	} else {
 		const box = decisionBox(view);
-		const yes = await dialogs.confirm(box.title, box.message);
+		const picked = await dialogs.select(box.title, box.options);
 		if (session.held !== chief) return;
-		if (!yes) return tell(session, `${what}: No; nothing was done.`);
+		if (picked !== box.yes) return tell(session, `${what}: No; nothing was done.`);
 		argv = [view.kind, task];
 	}
 	if (refusedOnDrift(session, dialogs, REFUSED)) return;

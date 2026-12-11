@@ -407,7 +407,7 @@ export function decisionView(runner: Runner, cwd: string, id: string): DecisionV
 	const kept = task.worktree === "made" && task.checkout !== undefined;
 	const now = task.checkout !== undefined && task.worktree !== "removed" ? look(runner, task.checkout) : undefined;
 	const branch = !isPlainTask(task) && task.branch !== undefined ? task.branch : undefined;
-	const view: DecisionView = {
+	return {
 		task: id,
 		...task.decision,
 		state: label(task),
@@ -420,7 +420,4 @@ export function decisionView(runner: Runner, cwd: string, id: string): DecisionV
 		...(branch !== undefined && { branch, unpushed: unpushed(runner, repo, branch, task.base) }),
 		...(now !== undefined && { uncommitted: typeof now === "string" ? `unknown: ${now}` : now.changes }),
 	};
-	if (view.kind !== "answer") return view;
-	const risk = task.request ? "protected" : task.finding ? "loss" : view.risk;
-	return risk === undefined ? view : { ...view, risk };
 }
