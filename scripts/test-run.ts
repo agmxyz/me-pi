@@ -63,7 +63,10 @@ function runFile(file: string): Promise<void> {
 		};
 		child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
 		child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
-		child.on("error", (error) => settle(`${file} (could not run: ${error.message})`));
+		child.on("error", (error) => {
+			if (child.pid === undefined) settle(`${file} (could not run: ${error.message})`);
+			else output.push(Buffer.from(`\n${error.message}\n`));
+		});
 		child.on("close", (code, signal) => {
 			if (signal) settle(`${file} (stopped by ${signal})`);
 			else settle(code === 0 ? undefined : file);
