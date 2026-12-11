@@ -168,6 +168,9 @@ function thisRun(round: Round): string[] {
 	return lines;
 }
 
+const untouchedFailureRule = (base: string) =>
+	`- When the check fails in a test your change did not touch, run that test alone again at your head. If it passes, report it as flaky. If it fails again, run it on the base commit (the last base tip you merged, or \`${base}\` if you merged none) in a detached worktree under your scratch directory, using the dependencies already installed in your checkout without installing into it; remove that worktree before you report, and report whether the failure was already there. Never stash, reset or check out another commit in your checkout to do this.`;
+
 export function contract(
 	task: Task,
 	brief: string,
@@ -227,6 +230,7 @@ export function contract(
 						: []),
 					"- When you changed files, run one independent read-only review of the change before you report: one reviewer, with no multi-round rebuttal unless the brief explicitly requests it. The chief handles any corrective-delta re-review.",
 					"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
+					...(isPlainTask(task) ? [] : [untouchedFailureRule(task.base!)]),
 				]),
 		"- Run every command that can block (tests, installs, servers, network calls) with a timeout, and never wait on a command without a bound.",
 		"- Collect the result of everything you started before your final reply: the run ends there.",
