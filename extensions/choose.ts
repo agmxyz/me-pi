@@ -11,34 +11,34 @@ import {
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
-export const TYPE_MY_OWN = "Type my own";
+const TYPE_MY_OWN = "Type my own";
 export const CANCELLED = "cancelled: nothing chosen; ask in your reply";
 export const NO_USER = "no interactive user; ask in your reply";
 
 type Option = { label: string; description?: string };
 type Question = { id: string; title: string; body?: string; options: Option[] };
-export type Choice = { id: string; title: string; label: string; typed: boolean; recommended: boolean };
+type Choice = { id: string; title: string; label: string; typed: boolean; recommended: boolean };
 
 const picked = (choice: Choice) => (choice.typed ? `typed: ${JSON.stringify(choice.label)}` : choice.label);
 
-export const transcriptLine = (choice: Choice) =>
+const transcriptLine = (choice: Choice) =>
 	`${choice.title} → ${picked(choice)}${choice.recommended ? " (recommended)" : ""}`;
 
 const textOf = (result: { content: { type: string; text?: string }[] }) =>
 	result.content.map((part) => (part.type === "text" ? part.text : "")).join(" ");
 
-export function dialog(questions: Question[], tui: TUI, theme: Theme, done: (choices: Choice[] | undefined) => void) {
+function dialog(questions: Question[], tui: TUI, theme: Theme, done: (choices: Choice[] | undefined) => void) {
 	const multi = questions.length > 1;
 	const submitTab = questions.length;
-	const choices = new Map<string, Choice>();
+	const choices = new Map<number, Choice>();
 	const input = new Input();
 	let tab = 0;
 	let index = 0;
 	let typing = false;
 
 	const refresh = () => tui.requestRender();
-	const answered = () => questions.every((question) => choices.has(question.id));
-	const finish = () => done(questions.map((question) => choices.get(question.id) as Choice));
+	const answered = () => questions.every((_question, i) => choices.has(i));
+	const finish = () => done(questions.map((_question, i) => choices.get(i) as Choice));
 	const goTo = (next: number) => {
 		tab = next;
 		index = 0;
@@ -46,7 +46,7 @@ export function dialog(questions: Question[], tui: TUI, theme: Theme, done: (cho
 		input.setValue("");
 	};
 	const choose = (question: Question, label: string, typed: boolean, recommended: boolean) => {
-		choices.set(question.id, { id: question.id, title: question.title, label, typed, recommended });
+		choices.set(tab, { id: question.id, title: question.title, label, typed, recommended });
 		if (!multi) return finish();
 		goTo(tab + 1);
 		refresh();
@@ -58,8 +58,9 @@ export function dialog(questions: Question[], tui: TUI, theme: Theme, done: (cho
 		if (typing && question) {
 			if (matchesKey(data, Key.enter)) {
 				const text = input.getValue().trim();
-				if (text) choose(question, text, true, false);
-				return;
+				if (text) return choose(question, text, true, false);
+				typing = false;
+				return refresh();
 			}
 			input.handleInput(data);
 			return refresh();
@@ -99,9 +100,9 @@ export function dialog(questions: Question[], tui: TUI, theme: Theme, done: (cho
 		lines.push(rule);
 		if (multi) {
 			const tabs = questions.map((question, i) => {
-				const text = ` ${choices.has(question.id) ? "■" : "□"} ${question.title} `;
+				const text = ` ${choices.has(i) ? "■" : "□"} ${question.title} `;
 				if (i === tab) return theme.bg("selectedBg", theme.fg("text", text));
-				return theme.fg(choices.has(question.id) ? "success" : "muted", text);
+				return theme.fg(choices.has(i) ? "success" : "muted", text);
 			});
 			const submit = " ✓ Submit ";
 			tabs.push(
@@ -128,14 +129,14 @@ export function dialog(questions: Question[], tui: TUI, theme: Theme, done: (cho
 				for (const line of input.render(Math.max(1, width - 2))) lines.push(` ${line}`);
 			}
 		} else {
-			for (const each of questions) {
-				const choice = choices.get(each.id);
+			for (const [i, each] of questions.entries()) {
+				const choice = choices.get(i);
 				wrapped(" ", choice ? transcriptLine(choice) : theme.fg("warning", `${each.title}: unanswered`));
 			}
 		}
 		lines.push("");
 		const help = typing
-			? "Enter confirm • Esc cancel"
+			? "Enter confirm (empty goes back) • Esc cancel"
 			: multi
 				? "Tab/←→ switch • ↑↓ select • Enter confirm • Esc cancel"
 				: "↑↓ select • Enter confirm • Esc cancel";
@@ -169,11 +170,12 @@ export default function (pi: ExtensionAPI) {
 				{ minItems: 1 },
 			),
 		}),
-		async execute(_id, params, _signal, _onUpdate, ctx) {
+		async execute(_id, params, signal, _onUpdate, ctx) {
 			if (ctx.mode !== "tui") return { content: [{ type: "text", text: NO_USER }], details: undefined };
-			const choices = await ctx.ui.custom<Choice[] | undefined>((tui, theme, _keybindings, done) =>
-				dialog(params.questions, tui, theme, done),
-			);
+			const choices = await ctx.ui.custom<Choice[] | undefined>((tui, theme, _keybindings, done) => {
+				signal?.addEventListener("abort", () => done(undefined), { once: true });
+				return dialog(params.questions, tui, theme, done);
+			});
 			if (!choices) return { content: [{ type: "text", text: CANCELLED }], details: undefined };
 			const text = choices.map((choice) => `${choice.id}: ${picked(choice)}`).join("\n");
 			return { content: [{ type: "text", text }], details: { choices } };

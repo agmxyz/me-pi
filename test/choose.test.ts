@@ -8,6 +8,7 @@ const ESC = "\x1b";
 const ENTER = "\r";
 const DOWN = "\x1b[B";
 const TAB = "\t";
+const UP = "\x1b[A";
 
 const theme = {
 	fg: (_color: string, text: string) => text,
@@ -26,13 +27,18 @@ function setup() {
 		const screens: string[] = [];
 		const ui = {
 			custom: (factory: any) =>
-				new Promise((resolve) => {
-					const dialog = factory({ requestRender() {} }, theme, {}, resolve);
+				new Promise((resolve, reject) => {
+					let closed = false;
+					const dialog = factory({ requestRender() {} }, theme, {}, (value: unknown) => {
+						closed = true;
+						resolve(value);
+					});
 					screens.push(dialog.render(60).join("\n"));
 					for (const key of keys) {
 						dialog.handleInput(key);
 						screens.push(dialog.render(60).join("\n"));
 					}
+					if (!closed) reject(new Error("dialog still open after the last key"));
 				}),
 		};
 		const result = await tool.execute("c", { questions }, undefined, undefined, { mode, ui });
@@ -115,8 +121,42 @@ test("Submit waits until every question has a choice", async () => {
 	assert.equal(text, "purpose: Yes, general\nnaming: short");
 });
 
+test("Enter on empty typed text goes back to the options", async () => {
+	const { screens, text } = await setup().call([purpose], [DOWN, DOWN, ENTER, ENTER, UP, ENTER]);
+	assert.match(screens[3], /empty goes back/);
+	assert.doesNotMatch(screens[4], /empty goes back/);
+	assert.equal(text, "purpose: No, narrow");
+});
+
+test("two questions with the same id keep separate choices", async () => {
+	const twin = { ...naming, id: "purpose" };
+	const { text } = await setup().call([purpose, twin], [ENTER, DOWN, ENTER, ENTER]);
+	assert.equal(text, "purpose: Yes, general\npurpose: long");
+});
+
+test("an aborted turn closes the dialog as cancelled", async () => {
+	const s = setup();
+	const controller = new AbortController();
+	let closed: unknown = "open";
+	const ui = {
+		custom: (factory: any) =>
+			new Promise((resolve) => {
+				factory({ requestRender() {} }, theme, {}, (value: unknown) => {
+					closed = value;
+					resolve(value);
+				});
+				controller.abort();
+			}),
+	};
+	const result = await s
+		.tool()
+		.execute("c", { questions: [purpose] }, controller.signal, undefined, { mode: "tui", ui });
+	assert.equal(closed, undefined);
+	assert.equal(result.content[0].text, CANCELLED);
+});
+
 test("no dialog line is wider than the width it renders at", async () => {
 	const long = { id: "x", title: "T".repeat(80), body: "word ".repeat(40), options: [{ label: "L".repeat(90) }] };
-	const { screens } = await setup().call([long, naming], [ESC]);
-	for (const line of screens[0].split("\n")) assert.ok(visibleWidth(line) <= 60, line);
+	const { screens } = await setup().call([long, naming], [DOWN, ENTER, ..."x".repeat(90), ENTER, ENTER, ESC]);
+	for (const screen of screens) for (const line of screen.split("\n")) assert.ok(visibleWidth(line) <= 60, line);
 });
