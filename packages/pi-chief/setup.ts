@@ -11,7 +11,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { ForgeUnavailable, type MergeMethod, readBranchRules, tryForge } from "./forge.ts";
 import { forgeOf, places } from "./git.ts";
 import { configPath, DEFAULTED_METHOD, MERGE_DEFAULTS, parseConfig, replacePrivate } from "./store.ts";
@@ -201,6 +201,15 @@ export function writeStarter(path: string, text: string, seen: string | undefine
 		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 		throw new Refusal(`${path} appeared while you chose, and was not overwritten; nothing was written`);
 	}
+}
+
+const declinedPath = (dir: string) => join(dir, "setup-hint-declined");
+
+export const setupHintDeclined = (dir: string) => existsSync(declinedPath(dir));
+
+export function declineSetupHint(dir: string): void {
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	writeFileSync(declinedPath(dir), "", { mode: 0o600 });
 }
 
 export function configHint(dir: string): string | undefined {

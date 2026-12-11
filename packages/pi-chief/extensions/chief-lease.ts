@@ -31,6 +31,7 @@ export interface Held {
 	model: () => string | undefined;
 	unrecorded?: GuardState;
 	configHinted?: true;
+	boxed: Set<string>;
 }
 
 export interface ChiefSession {
@@ -40,6 +41,10 @@ export interface ChiefSession {
 	ui?: ExtensionUIContext;
 	dialogOpen: boolean;
 	drifted: () => string[];
+}
+
+export function inBackground(session: ChiefSession, dialog: Promise<void>) {
+	dialog.catch((error: Error) => session.ui?.notify(`chief: a dialog failed: ${error.message}`, "error"));
 }
 
 export const ownLease = (lease: StateView["lease"], session: string, pid: number) =>

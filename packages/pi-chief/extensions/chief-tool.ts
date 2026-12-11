@@ -1,8 +1,9 @@
 import { Type } from "typebox";
-import { CHIEF_COMMANDS, chiefFacade, guardRequest } from "../cli.ts";
+import { CHIEF_COMMANDS, chiefFacade, guardRequest, type Runner } from "../cli.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardCheck, type GuardClassifyQuery } from "../guard-protocol.ts";
+import { offerDecision } from "./chief-decision.ts";
 import type { Display } from "./chief-display.ts";
-import { type Answer, asChief, type ChiefSession, heldBy, KEY } from "./chief-lease.ts";
+import { type Answer, asChief, type ChiefSession, heldBy, inBackground, KEY } from "./chief-lease.ts";
 import { hintOnce } from "./chief-setup.ts";
 import { renderToolResult } from "./chief-ui.ts";
 
@@ -16,7 +17,7 @@ const statusArgs = (args: string[]): string[] => {
 
 export function chiefToolRegistrar(
 	session: ChiefSession,
-	{ display, runScript }: { display: Display; runScript: RunScript },
+	{ display, runScript, runner }: { display: Display; runScript: RunScript; runner: Runner },
 ): () => void {
 	const { pi } = session;
 	let registered = false;
@@ -57,9 +58,10 @@ export function chiefToolRegistrar(
 				);
 				if (done.code !== 0) throw new Error(done.out);
 				if (session.held === chief) {
-					if (args[0] === "add") hintOnce(chief, session.ui);
+					if (args[0] === "add") inBackground(session, hintOnce(session, runner, chief));
 					const current = heldBy(session, chief);
 					if (current) {
+						if (args[0] === "propose") inBackground(session, offerDecision(session, chief, current));
 						for (const task of current.tasks)
 							if (task.finished) chief.ended.set(task.id, Math.max(chief.ended.get(task.id) ?? 0, task.ended));
 						display.showBadge();

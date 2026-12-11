@@ -35,13 +35,12 @@ async function typed(args: string, dialogs: ExtensionUIContext): Promise<string[
 	return USAGE;
 }
 
-function refusedOnDrift(session: ChiefSession, dialogs: ExtensionUIContext) {
+const APPROVAL_REFUSED = "the approval box is refused and nothing was approved or denied";
+
+export function refusedOnDrift(session: ChiefSession, dialogs: ExtensionUIContext, refused = APPROVAL_REFUSED) {
 	const changed = session.drifted();
 	if (changed.length === 0) return false;
-	dialogs.notify(
-		`${driftNote(changed)}: the approval box is refused and nothing was approved or denied; type /reload, then open it again`,
-		"error",
-	);
+	dialogs.notify(`${driftNote(changed)}: ${refused}; type /reload, then open it again`, "error");
 	return true;
 }
 

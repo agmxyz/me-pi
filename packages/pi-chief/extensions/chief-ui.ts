@@ -20,7 +20,7 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
-import { answerLines, type StateView } from "../cli.ts";
+import { answerLines, type DecisionView, type StateView } from "../cli.ts";
 import { sanitize, type ToolCall } from "./pi-stream.ts";
 
 export const APPROVE_KEY = "ctrl+alt+a";
@@ -377,6 +377,91 @@ function describeApproval(
 		],
 	};
 }
+
+const DECISION_TITLES: Record<"drop" | "lift" | "cleanup", (task: string) => string> = {
+	drop: (task) => `Drop task ${task}?`,
+	lift: (task) => `Lift the retry cap of task ${task}?`,
+	cleanup: (task) => `Remove the worktree of task ${task}?`,
+};
+
+const DECISION_EFFECTS: Record<DecisionView["kind"], string> = {
+	drop: "Yes drops the task: no further run starts, and pi-chief removes its worktree and local branch only when nothing would be lost.",
+	lift: "Yes lifts the retry cap, so the chief may start another round.",
+	cleanup:
+		"Yes removes the worktree and keeps its branch; the removal is refused if the worktree holds work in no commit.",
+	answer: "Your choice is sent to the task's executor as your answer.",
+};
+
+const LISTED_CHANGES = 10;
+
+function decisionFacts(view: DecisionView): string[] {
+	const { pr, uncommitted, unpushed } = view;
+	const changes =
+		uncommitted === undefined
+			? []
+			: typeof uncommitted === "string"
+				? [`Uncommitted work: ${displayRaw(uncommitted)}`]
+				: uncommitted.length === 0
+					? ["Uncommitted work: none"]
+					: [
+							`Uncommitted work: ${uncommitted.length} ${uncommitted.length === 1 ? "entry" : "entries"}`,
+							...uncommitted.slice(0, LISTED_CHANGES).map((line) => `  ${displayRaw(line)}`),
+							...(uncommitted.length > LISTED_CHANGES
+								? [`  and ${uncommitted.length - LISTED_CHANGES} more`]
+								: []),
+						];
+	const pushed =
+		unpushed === undefined
+			? []
+			: [
+					`Branch ${displayRaw(view.branch!)}: ${typeof unpushed === "string" ? `commits on no remote ${displayRaw(unpushed)}` : `${unpushed} ${unpushed === 1 ? "commit" : "commits"} on no remote`}`,
+				];
+	return [
+		`Task: ${displayRaw(view.task)} (${displayRaw(view.state)}, landing ${view.landing})`,
+		...(view.detail === undefined ? [] : [`Found: ${display(view.detail)}`]),
+		pr
+			? `PR: ${pr.number === undefined ? "not opened" : `#${pr.number}`}, from ${displayRaw(pr.head)} into ${displayRaw(pr.base)}`
+			: "PR: none",
+		`Worktree: ${view.worktree === undefined ? "none" : displayRaw(view.worktree)}`,
+		...pushed,
+		...changes,
+		DECISION_EFFECTS[view.kind],
+	];
+}
+
+export const ANSWER_OPTIONS = {
+	suggestion: "Answer with the chief's suggestion",
+	own: "Type my own",
+	escalate: "Escalate",
+} as const;
+
+export function decisionBox(view: DecisionView): { title: string; message: string; options?: string[] } {
+	const facts = decisionFacts(view);
+	if (view.kind !== "answer")
+		return { title: DECISION_TITLES[view.kind](displayRaw(view.task)), message: facts.join("\n") };
+	const { suggestion, own, escalate } = ANSWER_OPTIONS;
+	const title = [
+		`Task ${displayRaw(view.task)} asks you a question.`,
+		...facts,
+		`The chief suggests: ${display(view.suggestion!)}`,
+		...(view.risk === undefined
+			? []
+			: [
+					`The chief marks this question as one about ${RISK_TEXT[view.risk]}, so its suggestion is not the first option.`,
+				]),
+	].join("\n");
+	return {
+		title,
+		message: "",
+		options: view.risk === undefined ? [suggestion, own, escalate] : [own, escalate, suggestion],
+	};
+}
+
+const RISK_TEXT: Record<NonNullable<DecisionView["risk"]>, string> = {
+	protected: "a protected action",
+	loss: "possible loss of work",
+	behaviour: "a behaviour a user of the code would notice",
+};
 
 export function approvalOverlay(task: Pick<ChiefTask, "id" | "answers">, request: ChiefRequest) {
 	const { maxRows, title: titleText, lines: bodyLines } = describeApproval(task, request);

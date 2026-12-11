@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -43,7 +44,7 @@ import {
 	wrap,
 } from "./process.ts";
 import { CHIEF_CLI, systemRunner } from "./runner.ts";
-import { readCi, renderStatus, type StatusView, stateView, type Where } from "./status.ts";
+import { decisionView, readCi, renderStatus, type StatusView, stateView, type Where } from "./status.ts";
 import {
 	acquire,
 	carriable,
@@ -58,6 +59,7 @@ import {
 	leaseLabel,
 	needsCommit,
 	noSession,
+	noWorktree,
 	ordered,
 	replacePrivate,
 	replay,
@@ -69,8 +71,14 @@ import {
 import {
 	type AnswerSource,
 	type Caller,
+	CHIEF_SUGGESTION,
 	type Chief,
 	type CiRead,
+	DECISION_KINDS,
+	DECISION_RISKS,
+	type DecisionKind,
+	type DecisionView,
+	FAILURE_CAP,
 	FINISHED,
 	Held,
 	isPlainTask,
@@ -93,7 +101,7 @@ import {
 export { runDirOf, systemRunner, wrap };
 export { CHIEF_CLI } from "./runner.ts";
 export { answerLines, whereOf } from "./status.ts";
-export type { Caller, CiRead, Result, Runner, StateView, Where };
+export type { Caller, CiRead, DecisionView, Result, Runner, StateView, Where };
 
 const CALLER = "--session <id> --generation <n>";
 
@@ -413,9 +421,11 @@ function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 }
 
 function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
-	const usage = `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`;
-	const { task: id, given } = parse(argv, {}, usage, ["question", "answer", "source", "ref", "words"]);
-	const { words } = given;
+	const usage = `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer> [--picked ${CHIEF_SUGGESTION}]`;
+	const { task: id, given } = parse(argv, {}, usage, ["question", "answer", "source", "ref", "words", "picked"]);
+	const { words, picked } = given;
+	if (picked !== undefined && (picked !== CHIEF_SUGGESTION || words === undefined))
+		throw new Refusal(`--picked takes ${CHIEF_SUGGESTION}, with the user's --words; usage: cli.ts ${usage}`);
 	const at = places(runner, cwd);
 	request(at.dir, runner, by, id, "answer");
 	const chiefParts = [given.question, given.answer, given.source, given.ref];
@@ -439,6 +449,7 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 			words: text,
 			found,
 			launcher,
+			...(picked !== undefined && { picked: CHIEF_SUGGESTION }),
 		}));
 	}
 	const question = given.question?.trim();
@@ -493,6 +504,68 @@ function namedSource(kind: string | undefined, ref: string | undefined, at: Plac
 		file(notes, `note: a note is a file under ${notes}`);
 	}
 	return { kind: known, ref };
+}
+
+const DECISION_EVENT: Record<DecisionKind, "drop" | "cap-lifted" | "cleanup" | "answer"> = {
+	drop: "drop",
+	lift: "cap-lifted",
+	cleanup: "cleanup",
+	answer: "answer",
+};
+
+const PROPOSE_USAGE = `propose <task> <drop|lift|cleanup> | propose <task> answer --suggestion <the answer you suggest> [--risk <${DECISION_RISKS.join("|")}>]`;
+
+function proposable(task: Task, kind: DecisionKind): void {
+	guard(task, DECISION_EVENT[kind]);
+	if (kind === "answer" && task.state !== "ASKED(user)")
+		throw new Refusal(
+			`task ${task.id} is ${label(task)}: an answer is put to the user once the question is escalated`,
+		);
+	if (kind === "lift" && task.failures < FAILURE_CAP)
+		throw new Refusal(
+			`task ${task.id} has FAILED ${task.failures} runs in a row, under the cap of ${FAILURE_CAP}: there is nothing to lift`,
+		);
+	if (kind === "cleanup" && task.worktree !== "made") throw new Refusal(noWorktree(task));
+}
+
+function propose(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
+	let given: { suggestion?: string; risk?: string };
+	let positionals: string[];
+	try {
+		const options = { suggestion: { type: "string" as const }, risk: { type: "string" as const } };
+		({ values: given, positionals } = parseArgs({ args: argv, strict: true, allowPositionals: true, options }));
+		if (positionals.length !== 2) throw new Error("expected one task and one decision");
+	} catch (error) {
+		throw new Refusal(`${(error as Error).message}; usage: cli.ts ${PROPOSE_USAGE}`);
+	}
+	const [id, named] = positionals;
+	const kind = DECISION_KINDS.find((known) => known === named);
+	if (!kind)
+		throw new Refusal(`${JSON.stringify(named)} is not a decision to propose; usage: cli.ts ${PROPOSE_USAGE}`);
+	const answer = kind === "answer";
+	const suggestion = given.suggestion?.trim();
+	if (answer !== !!suggestion || (given.risk !== undefined && !answer))
+		throw new Refusal(
+			`an answer takes --suggestion and may take --risk; a ${answer ? "proposed answer needs a suggestion" : `${kind} takes neither`}; usage: cli.ts ${PROPOSE_USAGE}`,
+		);
+	const risk = DECISION_RISKS.find((known) => known === given.risk);
+	if (given.risk !== undefined && !risk)
+		throw new Refusal(`--risk ${JSON.stringify(given.risk)} must be one of ${DECISION_RISKS.join(", ")}`);
+	if (suggestion !== undefined) carriable(suggestion, "the chief's suggestion");
+	const dir = stateDir(runner, cwd);
+	proposable(request(dir, runner, by, id, DECISION_EVENT[kind]), kind);
+	commitEvent(dir, runner, by, (tasks) => {
+		proposable(tasks.get(id)!, kind);
+		return {
+			type: "decision-proposed",
+			task: id,
+			id: randomUUID(),
+			kind,
+			...(suggestion !== undefined && { suggestion }),
+			...(risk !== undefined && { risk }),
+		};
+	});
+	return `task ${id}: the ${kind} is put to the user in a box; nothing is done until they choose, and the choice comes to you as a message`;
 }
 
 function escalate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -687,6 +760,11 @@ function state(argv: string[], runner: Runner, cwd: string, at?: Where): string 
 	return JSON.stringify(stateView(runner, cwd, at));
 }
 
+function decision(argv: string[], runner: Runner, cwd: string): string {
+	if (argv.length !== 1 || argv[0].startsWith("-")) throw new Refusal("usage: cli.ts decision <task>");
+	return JSON.stringify(decisionView(runner, cwd, argv[0]));
+}
+
 function ciRead(argv: string[], runner: Runner, cwd: string): string {
 	if (argv.length > 0) throw new Refusal("ci takes nothing; usage: cli.ts ci");
 	return JSON.stringify(readCi(runner, cwd, forgeOf(runner, cwd)));
@@ -781,6 +859,7 @@ const SYNTAX: Record<string, string> = {
 	round: "round <task> [--message <file>]",
 	answer: `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`,
 	escalate: "escalate <task>",
+	propose: PROPOSE_USAGE,
 	accept: "accept <task>",
 	gate: "gate <task> --review <line>",
 	merge: "merge <task>",
@@ -797,12 +876,20 @@ const SYNTAX: Record<string, string> = {
 	release: "release",
 	guard: `guard <${GUARD_STATES.join("|")}>`,
 	state: "state",
+	decision: "decision <task>",
 	ci: "ci",
 	attach: "attach <task>",
 	help: "help [command]",
 };
 
-const CALLER_OF: Record<string, string> = { claim: "--session <id>", state: "", ci: "", attach: "", help: "" };
+const CALLER_OF: Record<string, string> = {
+	claim: "--session <id>",
+	state: "",
+	decision: "",
+	ci: "",
+	attach: "",
+	help: "",
+};
 
 const COMMAND_USAGE: Record<string, string> = Object.fromEntries(
 	Object.entries(SYNTAX).map(([command, syntax]) => [
@@ -823,7 +910,20 @@ function help(command?: string): string {
 }
 
 export const CHIEF_COMMANDS = {
-	core: ["status", "add", "launch", "round", "gate", "merge", "request", "accept", "answer", "escalate", "cancel"],
+	core: [
+		"status",
+		"add",
+		"launch",
+		"round",
+		"gate",
+		"merge",
+		"request",
+		"accept",
+		"answer",
+		"escalate",
+		"propose",
+		"cancel",
+	],
 	situational: ["base", "brief", "hold", "reconcile", "withdraw", "help"],
 } as const;
 
@@ -841,10 +941,11 @@ const SETUP_ONLY_TYPED =
 	"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi; pi-chief writes config.json only from the typed `/chief setup`";
 
 function notChiefs(command: string): string {
-	if (command === "state" || command === "ci")
+	if (command === "state" || command === "ci" || command === "decision")
 		return `${command} is the extension's own read; call ["status", "--short"] or ["status", "<task>"]`;
-	if (command === "drop" || command === "lift" || command === "cleanup" || command === "approve")
-		return `${command} is the user's: the user types \`/chief ${command} <task>\``;
+	if (command === "drop" || command === "lift" || command === "cleanup")
+		return `${command} is the user's: call ["propose", "<task>", "${command}"] to put it to the user in a box, or the user types \`/chief ${command} <task>\``;
+	if (command === "approve") return "approve is the user's: the user types `/chief approve <task>`";
 	if (command === "setup") return SETUP_ONLY_TYPED;
 	if (command === "attach")
 		return `attach is the user's, typed at a terminal of their own: \`node ${shellWord(CHIEF_CLI)} attach <task>\``;
@@ -893,6 +994,7 @@ const COMMANDS: Record<string, Command> = {
 	round,
 	answer,
 	escalate,
+	propose,
 	accept,
 	gate,
 	merge,
@@ -951,6 +1053,7 @@ export function main(
 		}
 		if (command === "setup") throw new Refusal(SETUP_ONLY_TYPED);
 		if (command === "state") return { code: 0, out: state(rest, runner, cwd, at) };
+		if (command === "decision") return { code: 0, out: decision(rest, runner, cwd) };
 		if (command === "ci") return { code: 0, out: ciRead(rest, runner, cwd) };
 		if (command === "attach") {
 			if (session !== undefined || generation !== undefined)
@@ -963,7 +1066,7 @@ export function main(
 		if (!handler)
 			return {
 				code: 1,
-				out: `usage: cli.ts ${CALLER} <claim|${Object.keys(COMMANDS).join("|")}> [options], or cli.ts state, or cli.ts ci, or cli.ts attach <task>`,
+				out: `usage: cli.ts ${CALLER} <claim|${Object.keys(COMMANDS).join("|")}> [options], or cli.ts state, or cli.ts decision <task>, or cli.ts ci, or cli.ts attach <task>`,
 			};
 		if (session === undefined || generation === undefined)
 			throw new Refusal(

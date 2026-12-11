@@ -11236,10 +11236,10 @@ test("status --short: ten tasks take at most thirteen lines, grouped by who acts
 	assert.equal(short.code, 0);
 	assert.deepEqual(short.out.split("\n"), [
 		"needs the user:",
-		"  asked: ASKED(user), run 1 | next: /chief answer asked <words>",
-		"  capped: FAILED(provider), run 2 | next: /chief lift capped",
-		"  kept: DROPPED, run 1 | next: /chief cleanup kept",
-		"  orphan: QUEUED | next: ask: /chief drop orphan, or what it waits for instead",
+		"  asked: ASKED(user), run 1 | next: propose asked answer --suggestion <words>",
+		"  capped: FAILED(provider), run 2 | next: propose capped lift",
+		"  kept: DROPPED, run 1 | next: propose kept cleanup",
+		"  orphan: QUEUED | next: ask: propose orphan drop, or what it waits for instead",
 		"needs the chief:",
 		"  once: FAILED(provider), run 1 | next: round once",
 		"  question: ASKED(chief), run 1 | next: answer or escalate question",
@@ -11459,7 +11459,7 @@ test("help works globally and per command without a lease, while bare invocation
 test("chiefFacade passes the chief's own commands through to the script, each of which the script knows", () => {
 	const f = fixture();
 	const chiefs = [...CHIEF_COMMANDS.core, ...CHIEF_COMMANDS.situational];
-	assert.equal(new Set(chiefs).size, 17);
+	assert.equal(new Set(chiefs).size, 18);
 	for (const command of chiefs.filter((name) => name !== "help")) {
 		assert.equal(chiefFacade([command, "t"]), undefined, command);
 		assert.equal(f.raw("help", command).code, 0, command);

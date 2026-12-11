@@ -1,7 +1,18 @@
 import type { CiRead, StateView } from "../cli.ts";
+import { offerDecision } from "./chief-decision.ts";
 import type { Display } from "./chief-display.ts";
 import type { Guard } from "./chief-guard.ts";
-import { type Answer, asChief, type ChiefSession, type Held, heldBy, KEY, quotaDue, runOf } from "./chief-lease.ts";
+import {
+	type Answer,
+	asChief,
+	type ChiefSession,
+	type Held,
+	heldBy,
+	inBackground,
+	KEY,
+	quotaDue,
+	runOf,
+} from "./chief-lease.ts";
 import { APPROVE_KEY } from "./chief-ui.ts";
 
 const CI_EVERY_LOOKS = 6;
@@ -125,6 +136,7 @@ export function createPoll(
 				);
 			}
 		}
+		inBackground(session, offerDecision(session, chief, view));
 		readCi(chief, view);
 	};
 

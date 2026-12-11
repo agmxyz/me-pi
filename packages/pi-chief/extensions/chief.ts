@@ -60,7 +60,7 @@ export function createChief({
 		const display = createDisplay(session);
 		const guard = createGuard(session);
 		const poll = createPoll(session, { display, guard, reconcile, interval });
-		const registerTool = chiefToolRegistrar(session, { display, runScript });
+		const registerTool = chiefToolRegistrar(session, { display, runScript, runner });
 
 		pi.registerMessageRenderer<{ activation?: Activation }>(KEY, renderChiefMessage);
 
@@ -79,7 +79,7 @@ export function createChief({
 				if (await stoppedOnDrift(session, args.trim(), ctx)) return;
 				if (setup) return routeSetup(session, runner, args.trim(), ctx);
 				if (args.trim()) return routeTyped(session, guard, args.trim(), ctx);
-				return activate(session, ctx, { display, guard, poll, registerTool, where, pid });
+				return activate(session, ctx, { display, guard, poll, registerTool, where, pid, runner });
 			},
 		});
 
@@ -105,7 +105,16 @@ export function createChief({
 			if ("refused" in view) return;
 			const { lease } = view;
 			if (event?.reason === "reload" && ownLease(lease, ctx.sessionManager.getSessionId(), pid))
-				return activate(session, ctx, { display, guard, poll, registerTool, where, pid, rebindOnly: true });
+				return activate(session, ctx, {
+					display,
+					guard,
+					poll,
+					registerTool,
+					where,
+					pid,
+					runner,
+					rebindOnly: true,
+				});
 			const other = lease && lease.process !== "gone" && lease.session !== ctx.sessionManager.getSessionId();
 			const writing = view.tasks.filter((task) => task.writing).map((task) => task.id);
 			if (!other && writing.length === 0) return;

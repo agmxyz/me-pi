@@ -2,18 +2,22 @@ import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-work
 import { MERGE_METHODS, type MergeMethod } from "../forge.ts";
 import {
 	configHint,
+	declineSetupHint,
 	fullyChecked,
 	inspectSetup,
 	type Level,
 	METHOD_KEYS,
 	type MethodKey,
 	type SetupFacts,
+	setupHintDeclined,
 	setupReport,
 	starterConfig,
 	writeStarter,
 } from "../setup.ts";
 import { Refusal, type Runner } from "../types.ts";
 import { type ChiefSession, type Held, KEY } from "./chief-lease.ts";
+
+const SETUP_PROMPT = "Run /chief setup now?";
 
 const SETUP_USAGE = "usage: /chief setup, or /chief setup --check";
 
@@ -24,12 +28,25 @@ const METHOD_USE: Record<MethodKey, string> = {
 
 export const setupVerb = (args: string) => args === "setup" || args.startsWith("setup ");
 
-export function hintOnce(chief: Held, ui: ExtensionUIContext | undefined) {
+export async function hintOnce(session: ChiefSession, runner: Runner, chief: Held) {
+	const { ui } = session;
 	if (chief.configHinted || !ui) return;
-	const hint = configHint(chief.places.stateDir);
+	const { stateDir, repo } = chief.places;
+	const hint = configHint(stateDir);
 	if (!hint) return;
 	chief.configHinted = true;
 	ui.notify(hint, "warning");
+	if (setupHintDeclined(stateDir) || session.dialogOpen) return;
+	session.dialogOpen = true;
+	let yes: boolean;
+	try {
+		yes = await ui.confirm(SETUP_PROMPT, `${hint}. No is remembered for this repo, and this box does not return.`);
+	} finally {
+		session.dialogOpen = false;
+	}
+	if (session.held !== chief) return;
+	if (!yes) return declineSetupHint(stateDir);
+	await setupDialog(session, runner, repo, ui, "/chief setup");
 }
 
 const VERDICT: Record<Level, string> = {
@@ -38,11 +55,11 @@ const VERDICT: Record<Level, string> = {
 	error: "a problem was found",
 };
 
-function report(session: ChiefSession, ctx: ExtensionCommandContext, typed: string, facts: SetupFacts): Level {
+function report(session: ChiefSession, mode: string, typed: string, facts: SetupFacts): Level {
 	const { text, level } = setupReport(facts);
 	const content = `The user typed \`${typed}\`: ${VERDICT[level]}\n${text}`;
 	session.pi.sendMessage({ customType: KEY, content, display: true });
-	if (ctx.mode === "print") process.stdout.write(`${content}\n`);
+	if (mode === "print") process.stdout.write(`${content}\n`);
 	return level;
 }
 
@@ -98,20 +115,33 @@ export async function routeSetup(session: ChiefSession, runner: Runner, typed: s
 			"/chief setup is refused: it asks you to choose and confirm, and only an interactive session can; type /chief setup --check for the read-only report",
 		);
 	if (!check && session.dialogOpen) return ctx.ui.notify("another chief dialog is open", "warning");
-	let facts: SetupFacts;
-	try {
-		facts = inspectSetup(runner, ctx.cwd);
-	} catch (error) {
-		if (error instanceof Refusal) return ctx.ui.notify(`/chief ${args}: refused: ${error.message}`, "error");
-		throw error;
+	if (check) {
+		const facts = inspected(runner, ctx.cwd, ctx.ui, `/chief ${args}`);
+		if (!facts) return;
+		const level = report(session, ctx.mode, `/chief ${args}`, facts);
+		return ctx.ui.notify(`/chief setup --check: ${level === "info" ? "ok" : level}`, level);
 	}
-	const level = report(session, ctx, `/chief ${args}`, facts);
-	if (check) return ctx.ui.notify(`/chief setup --check: ${level === "info" ? "ok" : level}`, level);
+	await setupDialog(session, runner, ctx.cwd, ctx.ui, `/chief ${args}`);
+}
+
+function inspected(runner: Runner, cwd: string, ui: ExtensionUIContext, typed: string): SetupFacts | undefined {
+	try {
+		return inspectSetup(runner, cwd);
+	} catch (error) {
+		if (!(error instanceof Refusal)) throw error;
+		ui.notify(`${typed}: refused: ${error.message}`, "error");
+	}
+}
+
+async function setupDialog(session: ChiefSession, runner: Runner, cwd: string, ui: ExtensionUIContext, typed: string) {
+	const facts = inspected(runner, cwd, ui, typed);
+	if (!facts) return;
+	report(session, "tui", typed, facts);
 	session.dialogOpen = true;
 	try {
-		await writer(session, facts, ctx.ui);
+		await writer(session, facts, ui);
 	} catch (error) {
-		if (error instanceof Refusal) return ctx.ui.notify(`/chief setup: refused: ${error.message}`, "error");
+		if (error instanceof Refusal) return ui.notify(`/chief setup: refused: ${error.message}`, "error");
 		throw error;
 	} finally {
 		session.dialogOpen = false;

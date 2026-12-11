@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { isMerge } from "./contract.ts";
 import { automaticCleanup, prStatus, readTaskCi } from "./delivery.ts";
 import type { Forge } from "./forge.ts";
-import { behindCount, landedLine, places, topOf } from "./git.ts";
+import { behindCount, landedLine, look, places, topOf } from "./git.ts";
 import { blocked, processStatus, settle, stillOpen } from "./process.ts";
 import {
 	config,
@@ -25,6 +25,7 @@ import {
 	type ChiefConfig,
 	CI_FIX_CAP,
 	type CiRead,
+	type DecisionView,
 	FAILURE_CAP,
 	GREEN_ACTION,
 	GREEN_ACTION_NAME,
@@ -110,14 +111,17 @@ function nextStep(
 	const step = (need: Need, next: string) => ({ need, next });
 	if (unexplained) return step("needs the chief", "reconcile");
 	if (waitsOnUser(task))
-		return step("needs the user", state === "ASKED(user)" ? `/chief answer ${id} <words>` : `/chief lift ${id}`);
+		return step(
+			"needs the user",
+			state === "ASKED(user)" ? `propose ${id} answer --suggestion <words>` : `propose ${id} lift`,
+		);
 	if (task.request || greenRequestHolder(tasks, id)) return step("needs the user", "approve in the box");
 	if (overdue(task, now)) return step("needs the user", `cancel ${id}, or wait`);
 	const holding = heldBack(tasks, task);
 	if (holding.some((dependency) => dependency.state === "DROPPED" || mergedElsewhere(dependency)))
-		return step("needs the user", `ask: /chief drop ${id}, or what it waits for instead`);
+		return step("needs the user", `ask: propose ${id} drop, or what it waits for instead`);
 	if (finished(task)) {
-		if (task.worktree === "made" && !worktreeGone) return step("needs the user", `/chief cleanup ${id}`);
+		if (task.worktree === "made" && !worktreeGone) return step("needs the user", `propose ${id} cleanup`);
 		return behindMain(task) ? step("needs the chief", `status ${id}`) : undefined;
 	}
 	if (task.mergeIntent || task.updateIntent) return step("needs the chief", `status ${id}, then merge ${id}`);
@@ -371,6 +375,7 @@ export function stateView(runner: Runner, cwd: string, at: Where = whereOf(runne
 					},
 				}),
 				...(task.request && { request: task.request, requestOrder: task.requestOrder }),
+				...(task.decision && { decision: task.decision }),
 				...(task.answers.length && { answers: task.answers }),
 			};
 		}),
@@ -381,4 +386,34 @@ export function readCi(runner: Runner, cwd: string, forge: Forge): CiRead[] {
 	const { repo, dir } = places(runner, cwd);
 	const waiting = [...replay(dir).tasks.values()].filter(waitsForCi);
 	return waiting.map((task) => readTaskCi(forge, repo, task));
+}
+
+function unpushed(runner: Runner, repo: string, branch: string): number | string {
+	const counted = runner.exec("git", ["rev-list", "--count", `refs/heads/${branch}`, "--not", "--remotes"], {
+		cwd: repo,
+	});
+	return counted.code === 0 ? Number(counted.stdout.trim()) : `unknown: ${counted.stderr.trim()}`;
+}
+
+export function decisionView(runner: Runner, cwd: string, id: string): DecisionView {
+	const { repo, dir } = places(runner, cwd);
+	const task = replay(dir).tasks.get(id);
+	if (!task) throw new Refusal(`there is no task ${id}; add it first`);
+	if (!task.decision) throw new Refusal(`task ${id} has no decision pending`);
+	const kept = task.worktree === "made" && task.checkout !== undefined;
+	const now = kept ? look(runner, task.checkout!) : undefined;
+	const branch = !isPlainTask(task) && task.branch !== undefined ? task.branch : undefined;
+	return {
+		task: id,
+		...task.decision,
+		state: label(task),
+		landing: task.landing,
+		...(task.detail !== undefined && { detail: task.detail }),
+		...(task.pr && {
+			pr: { base: task.pr.base, head: task.pr.head, ...(task.prNumber !== undefined && { number: task.prNumber }) },
+		}),
+		...(kept && { worktree: task.checkout }),
+		...(branch !== undefined && { branch, unpushed: unpushed(runner, repo, branch) }),
+		...(now !== undefined && { uncommitted: typeof now === "string" ? `unknown: ${now}` : now.changes }),
+	};
 }

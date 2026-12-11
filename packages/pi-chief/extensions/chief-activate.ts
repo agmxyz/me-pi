@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CHIEF_CLI, type Where } from "../cli.ts";
+import { CHIEF_CLI, type Runner, type Where } from "../cli.ts";
 import { shellWord } from "../forge.ts";
 import type { GuardState } from "../guard-protocol.ts";
 import type { Display } from "./chief-display.ts";
@@ -51,6 +51,7 @@ export async function activate(
 		registerTool,
 		where,
 		pid,
+		runner,
 		rebindOnly = false,
 	}: {
 		display: Display;
@@ -59,6 +60,7 @@ export async function activate(
 		registerTool: () => void;
 		where: (cwd: string) => Where;
 		pid: number;
+		runner: Runner;
 		rebindOnly?: boolean;
 	},
 ) {
@@ -116,6 +118,7 @@ export async function activate(
 		ciReading: false,
 		ciDone: new Map(),
 		ciWoken: new Set(),
+		boxed: new Set(rebindOnly ? [] : view.tasks.flatMap(({ decision }) => (decision ? [decision.id] : []))),
 		isIdle: () => ctx.isIdle(),
 		model: () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
 	};
@@ -129,5 +132,5 @@ export async function activate(
 	display.showBadge();
 	ctx.ui.notify(claimed.out, "info");
 	if (rebindOnly) held.configHinted = true;
-	else hintOnce(held, ctx.ui);
+	else await hintOnce(session, runner, held);
 }
