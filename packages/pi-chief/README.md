@@ -84,7 +84,7 @@ The `chief` tool and the script refuse `setup`. When `/chief` activates, or the 
 
 ## Configuration (`config.json`)
 
-Create `<repo>.worktrees/.chief/config.json` to override defaults. In a plain directory, create `config.json` in the external state directory shown by `chief state`. pi-chief writes this file only from your typed `/chief setup` in the TUI, after you confirm; the `chief` tool and the script refuse `setup`.
+Create `<repo>.worktrees/.chief/config.json` to override defaults. In a plain directory, create `config.json` in the external state directory: `/chief setup --check` shows its full path. pi-chief writes this file only from your typed `/chief setup` in the TUI, after you confirm; the `chief` tool and the script refuse `setup`.
 
 ```json
 {
@@ -210,7 +210,7 @@ Derive per-task names and ports from `CHIEF_TASK`. Task IDs may start with a dig
   ```
 
 - Choose the branch a task starts from and merges into with `add <task> --base <branch>`; without it, a `pr` task uses the remote's default branch.
-- Keep standing rules that are not one-liners for every executor (decisions, preferences, why a task was split) as files in Chief's notes area (`chief state` shows its path), and have the chief copy what applies into each brief.
+- Keep standing rules that are not one-liners for every executor (decisions, preferences, why a task was split) as files in Chief's notes area (the `/chief` activation message names its path as the one exempt from the `edit` and `write` block), and have the chief copy what applies into each brief.
 
 ### Trusted script paths
 
