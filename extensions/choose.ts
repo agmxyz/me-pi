@@ -43,6 +43,7 @@ function dialog(questions: Question[], tui: TUI, theme: Theme, done: (choices: C
 		tab = next;
 		index = 0;
 		typing = false;
+		input.focused = false;
 		input.setValue("");
 	};
 	const choose = (question: Question, label: string, typed: boolean, recommended: boolean) => {
@@ -60,6 +61,7 @@ function dialog(questions: Question[], tui: TUI, theme: Theme, done: (choices: C
 				const text = input.getValue().trim();
 				if (text) return choose(question, text, true, false);
 				typing = false;
+				input.focused = false;
 				return refresh();
 			}
 			input.handleInput(data);
@@ -172,10 +174,13 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			if (ctx.mode !== "tui") return { content: [{ type: "text", text: NO_USER }], details: undefined };
+			if (signal?.aborted) return { content: [{ type: "text", text: CANCELLED }], details: undefined };
+			const cancel = new AbortController();
 			const choices = await ctx.ui.custom<Choice[] | undefined>((tui, theme, _keybindings, done) => {
-				signal?.addEventListener("abort", () => done(undefined), { once: true });
+				signal?.addEventListener("abort", () => done(undefined), { once: true, signal: cancel.signal });
 				return dialog(params.questions, tui, theme, done);
 			});
+			cancel.abort();
 			if (!choices) return { content: [{ type: "text", text: CANCELLED }], details: undefined };
 			const text = choices.map((choice) => `${choice.id}: ${picked(choice)}`).join("\n");
 			return { content: [{ type: "text", text }], details: { choices } };

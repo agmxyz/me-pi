@@ -140,18 +140,31 @@ test("an aborted turn closes the dialog as cancelled", async () => {
 	let closed: unknown = "open";
 	const ui = {
 		custom: (factory: any) =>
-			new Promise((resolve) => {
+			new Promise((resolve, reject) => {
 				factory({ requestRender() {} }, theme, {}, (value: unknown) => {
 					closed = value;
 					resolve(value);
 				});
 				controller.abort();
+				if (closed === "open") reject(new Error("dialog still open after abort"));
 			}),
 	};
 	const result = await s
 		.tool()
 		.execute("c", { questions: [purpose] }, controller.signal, undefined, { mode: "tui", ui });
 	assert.equal(closed, undefined);
+	assert.equal(result.content[0].text, CANCELLED);
+});
+
+test("a turn aborted before the call opens no dialog", async () => {
+	const controller = new AbortController();
+	controller.abort();
+	const ui = {
+		custom: () => Promise.reject(new Error("dialog opened")),
+	};
+	const result = await setup()
+		.tool()
+		.execute("c", { questions: [purpose] }, controller.signal, undefined, { mode: "tui", ui });
 	assert.equal(result.content[0].text, CANCELLED);
 });
 
