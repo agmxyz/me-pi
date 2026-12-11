@@ -55,6 +55,7 @@ import {
 	SESSION_LOST,
 	SOURCE_KINDS,
 	STALL_MINUTES,
+	STOP_CAUSES,
 	type State,
 	type Task,
 	UNBORN,
@@ -405,18 +406,33 @@ function fold(task: Task, e: LifecycleEvent): void {
 		case "cancel":
 			if (e.others !== undefined && !(Array.isArray(e.others) && e.others.every(isIdentity)))
 				throw new Refusal(`the cancel of task ${task.id} must name processes by pid and start time`);
+			if (e.cause !== undefined && !STOP_CAUSES.includes(e.cause))
+				throw new Refusal(`the stop cause of task ${task.id} must be one of ${STOP_CAUSES.join(", ")}`);
+			if (e.detail !== undefined && (typeof e.detail !== "string" || e.detail.trim() === ""))
+				throw new Refusal(`the cancel detail of task ${task.id} must be non-empty text`);
 			task.others = e.others;
+			if (e.cause !== undefined) task.stopCause = e.cause;
+			if (e.detail !== undefined) task.stopDetail = e.detail;
 			become("STOPPING");
 			break;
-		case "stopped":
+		case "stopped": {
+			if (e.cause !== undefined && !STOP_CAUSES.includes(e.cause))
+				throw new Refusal(`the stop cause of task ${task.id} must be one of ${STOP_CAUSES.join(", ")}`);
+			if (e.detail !== undefined && (typeof e.detail !== "string" || e.detail.trim() === ""))
+				throw new Refusal(`the stop detail of task ${task.id} must be non-empty text`);
+			const cause = e.cause ?? task.stopCause ?? "cancelled";
+			const detail = e.detail ?? task.stopDetail;
 			task.others = undefined;
+			task.stopCause = undefined;
+			task.stopDetail = undefined;
 			task.endedRun = task.run;
 			task.resumeAfter = undefined;
 			task.failures += 1;
 			leave(e.found);
-			become("FAILED", "cancelled");
+			become("FAILED", cause, detail);
 			switched();
 			break;
+		}
 		case "checkout-changed":
 			if (typeof e.detail !== "string" || e.detail.trim() === "")
 				throw new Refusal(`the checkout-changed of task ${task.id} must say what was found`);

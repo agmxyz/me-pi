@@ -135,6 +135,9 @@ test("the chief skill answers only from a named source and leaves the user's dec
 	assert.doesNotMatch(skill, /\/chief (?:drop|lift|cleanup|answer) /);
 	assert.match(skill, /Never tell the user to type these/);
 	assert.match(skill, /`OVERDUE`/);
+	assert.match(skill, /`cancel` a wrong-task or `STALLED` run/);
+	assert.match(skill, /quoting the snapshot and requiring a timeout on the hung command/);
+	assert.match(skill, /a second stall goes to the user under the retry cap/);
 	assert.match(skill, /unexplained: `reconcile`/);
 	assert.match(skill, /in its own code block, on one short line, never inside a sentence/);
 });
