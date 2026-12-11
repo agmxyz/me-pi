@@ -296,7 +296,7 @@ function session(
 		scripts,
 		entries,
 		widget: (width = 200) =>
-			widget?.({ requestRender: () => redraws++ }, { fg: (_color: string, text: string) => text })
+			widget?.({ requestRender: () => redraws++ }, theme)
 				.render(width)
 				.map((line) => line.replace(/^( *)[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /, "$1⠿ ")),
 		redraws: () => redraws,
@@ -2015,7 +2015,10 @@ test("multiple waiting requests notify once each and never open a box", async (t
 	assert.equal(a.boxes.length, 0);
 	assert.equal(a.status(), undefined);
 	assert.match(a.widget()!.at(-1)!, /you: approve t \(ctrl\+alt\+a\) \+1 more/);
-	assert.equal(a.notes.filter((note) => note.text.includes("requests approval")).length, 2);
+	assert.deepEqual(
+		a.notes.filter((note) => note.text.includes("requests approval")).map((note) => note.type),
+		["warning", "warning"],
+	);
 	await a.shutdown();
 });
 
@@ -3409,6 +3412,34 @@ test("with several approvals waiting, the you line names the oldest with its key
 	await a.chief();
 	await tick(t);
 	assert.equal(a.widget()!.at(-1), "you: approve old (ctrl+alt+a) +1 more");
+	await a.shutdown();
+});
+
+test("a waiting approval's row part and the you line are drawn in the warning colour", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...gatedTask(r, "mrq"), mergeRequest(r, "mrq"));
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	a.colors = true;
+	assert.deepEqual(a.widget(), [
+		"chief · main",
+		"  ● mrq  gated #42 · <warning>approval waiting (ctrl+alt+a)</>",
+		"<warning>you: approve mrq (ctrl+alt+a)</>",
+	]);
+	await a.shutdown();
+});
+
+test("a task that waits on the user puts its you line in the warning colour", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...ended(r, "ask", { outcome: "asked" }), { type: "escalate", task: "ask" });
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	a.colors = true;
+	assert.deepEqual(a.widget(), ["  ● ask  asks you a question", "<warning>you: ask asks you a question</>"]);
 	await a.shutdown();
 });
 

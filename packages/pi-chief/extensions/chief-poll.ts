@@ -121,7 +121,7 @@ export function createPoll(
 				notified.add(task.request.id);
 				session.ui?.notify(
 					`task ${task.id} requests approval; type /chief approve ${task.id} or press ${APPROVE_KEY}`,
-					"info",
+					"warning",
 				);
 			}
 		}

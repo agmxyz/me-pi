@@ -96,7 +96,7 @@ const stateLabel = (state: string) => LABELS[state] ?? sanitize(state.toLowerCas
 
 const waitText = (task: ChiefTask) => WAITS[stateOf(task)] ?? "waits on you";
 
-function stageRow(task: ChiefTask, pad: number): string {
+function stageRow(task: ChiefTask, pad: number, warn: (text: string) => string): string {
 	const glyph = task.waitsOnUser || task.request ? "●" : "·";
 	const holding = (task.after ?? []).filter((other) => other.holds).map((other) => sanitize(other.id, MAX_NAME));
 	const state = stateOf(task);
@@ -105,7 +105,7 @@ function stageRow(task: ChiefTask, pad: number): string {
 		: task.waitsOnUser
 			? waitText(task)
 			: `${stateLabel(state)}${task.pr?.number === undefined ? "" : ` #${task.pr.number}`}`;
-	const detail = [stage, task.request && `approval waiting (${APPROVE_KEY})`];
+	const detail = [stage, task.request && warn(`approval waiting (${APPROVE_KEY})`)];
 	return `  ${glyph} ${sanitize(task.id, MAX_NAME).padEnd(pad)}  ${detail.filter(Boolean).join(" · ")}`;
 }
 
@@ -131,6 +131,7 @@ function pipelineLines(
 	activity: ReadonlyMap<string, Activity>,
 	now: number,
 	dim: (text: string) => string,
+	warn: (text: string) => string,
 ): string[] {
 	const done = tasks.filter((task) => task.finished && task.finishedThisGeneration && task.state !== "DROPPED");
 	const open = tasks.filter((task) => !task.finished).sort((a, b) => urgency(a) - urgency(b));
@@ -141,7 +142,7 @@ function pipelineLines(
 	const pad = Math.max(0, ...kept.map((task) => sanitize(task.id, MAX_NAME).length));
 	const row = (task: ChiefTask) => {
 		const seen = task.live && activity.get(task.id);
-		return seen ? `  ${activityRow(task, seen, now, pad)}` : stageRow(task, pad);
+		return seen ? `  ${activityRow(task, seen, now, pad)}` : stageRow(task, pad, warn);
 	};
 	const bases = [...new Set(kept.map((task) => task.pr?.base))];
 	const named = bases.filter((base) => base !== undefined);
@@ -158,7 +159,7 @@ function pipelineLines(
 		]),
 		...(cut ? [dim(`  · ${cut} more queued`)] : []),
 		...(done.length ? [dim(`  ✓ ${done.length} ${merged ? "merged" : "done"}`)] : []),
-		...(you ? [you] : []),
+		...(you ? [warn(you)] : []),
 	];
 }
 
@@ -169,9 +170,13 @@ export function renderPipeline(
 	width: number,
 	theme: Pick<Theme, "fg">,
 ): string[] {
-	return pipelineLines(tasks, activity, now, (line) => theme.fg("dim", line)).map((line) =>
-		truncateToWidth(line, width, "…"),
-	);
+	return pipelineLines(
+		tasks,
+		activity,
+		now,
+		(line) => theme.fg("dim", line),
+		(text) => theme.fg("warning", text),
+	).map((line) => truncateToWidth(line, width, "…"));
 }
 
 export interface Paint {
