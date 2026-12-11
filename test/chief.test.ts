@@ -3511,6 +3511,171 @@ test("a deadline that is not a whole number of minutes above 0 is refused by add
 	assert.match(f.run("status").out, /the deadline of task t must be a whole number of minutes above 0/);
 });
 
+const FIXTURE_START = Date.parse("2026-11-27T10:00:00.000Z");
+
+function streamAt(f: ReturnType<typeof fixture>, task: string, events: object[], writtenMinutes: number) {
+	const runDir = join(f.state, "tasks", task, "runs/1");
+	mkdirSync(runDir, { recursive: true });
+	const path = join(runDir, "stream.jsonl");
+	writeFileSync(path, events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+	const written = new Date(FIXTURE_START + writtenMinutes * 60_000);
+	utimesSync(path, written, written);
+}
+
+const keepalive = (minutes: number) => ({
+	type: "entry_appended",
+	entry: { type: "usage", kind: "cache_warm", timestamp: new Date(FIXTURE_START + minutes * 60_000).toISOString() },
+});
+
+const hung = {
+	type: "tool_execution_start",
+	toolCallId: "c1",
+	toolName: "bash",
+	args: { command: "npm test\nsecond line" },
+};
+
+function liveRun(f: ReturnType<typeof fixture>, task: string, ...flags: string[]) {
+	assert.equal(f.run("add", task, "--landing", "none", "--brief", f.brief, ...flags).code, 0);
+	assert.equal(f.run("launch", task, "--model", "m").code, 0);
+	f.seed({ type: "run-started", task, run: 1, wrapper: { pid: 4242, start: START }, pi: { pid: 2, start: "y" } });
+}
+
+test("a live run whose stream holds only keepalives past its stall time is STALLED, and nothing is stopped", () => {
+	const f = fixture();
+	writeFileSync(f.brief, BRIEF);
+	liveRun(f, "t");
+	streamAt(
+		f,
+		"t",
+		[{ type: "session" }, { type: "agent_start" }, hung, keepalive(1), keepalive(6), keepalive(11)],
+		11,
+	);
+	f.wait(14);
+	assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1)", "14 minutes is not stalled");
+	f.wait(2);
+	const before = f.log();
+	assert.deepEqual(f.run("status"), {
+		code: 0,
+		out: 't: RUNNING, STALLED (landing none, run 1)\n  STALLED: no progress for 15 min; last tool: bash "npm test"',
+	});
+	assert.equal(
+		JSON.parse(f.raw("state").out).tasks[0].stalled,
+		'STALLED: no progress for 15 min; last tool: bash "npm test"',
+	);
+	assert.match(f.run("status", "--short").out, /^needs the chief:\n {2}t: RUNNING, STALLED, run 1 \| next: status t$/);
+	assert.equal(f.log(), before, "a stalled run records nothing");
+	assert.deepEqual(f.signals, [], "nothing is stopped");
+	f.wait(80);
+	assert.equal(f.run("status").out.split("\n")[0], "t: RUNNING, OVERDUE, STALLED (landing none, run 1)");
+});
+
+test("a stream with only keepalive lines and no timestamps counts from the launch, and no stream yet is not judged", () => {
+	const f = fixture();
+	writeFileSync(f.brief, BRIEF);
+	liveRun(f, "t");
+	f.wait(20);
+	assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1)");
+	streamAt(f, "t", [{ type: "entry_appended", entry: { type: "usage", kind: "cache_warm" } }], 19);
+	assert.match(f.run("status").out, /STALLED: no progress for 20 min; last tool: none$/);
+});
+
+test("a stream with recent progress is not STALLED: new message content, a tool end, or new tool output", () => {
+	const f = fixture();
+	writeFileSync(f.brief, BRIEF);
+	liveRun(f, "t");
+	const update = (text: string) => ({
+		...hung,
+		type: "tool_execution_update",
+		partialResult: { content: [{ type: "text", text }] },
+	});
+	const cases: [string, object][] = [
+		["message", { type: "message_update", assistantMessageEvent: { type: "text_delta" } }],
+		["tool end", { type: "tool_execution_end", toolCallId: "c1", toolName: "bash" }],
+		["new output", update("more")],
+	];
+	f.wait(30);
+	for (const [why, last] of cases) {
+		streamAt(f, "t", [hung, update("one"), keepalive(2), last], 28);
+		assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1)", why);
+	}
+	streamAt(f, "t", [hung, update("one"), keepalive(2), update("one")], 28);
+	assert.match(
+		f.run("status").out,
+		/no progress for 28 min; last tool: bash "npm test"$/,
+		"repeated output is no progress",
+	);
+});
+
+test("a stream cut to its tail or ending in a half-written line dates progress by its timestamps or its last write", () => {
+	const f = fixture();
+	writeFileSync(f.brief, BRIEF);
+	liveRun(f, "t");
+	const runDir = join(f.state, "tasks/t/runs/1");
+	const path = join(runDir, "stream.jsonl");
+	const filler = `${JSON.stringify({ type: "entry_appended", entry: { type: "usage", kind: "cache_warm" } })}\n`;
+	const repeat = `${JSON.stringify({ ...hung, type: "tool_execution_update", partialResult: { text: "same" } })}\n`;
+	const written = (minutes: number) => {
+		const at = new Date(FIXTURE_START + minutes * 60_000);
+		utimesSync(path, at, at);
+	};
+	f.wait(30);
+	streamAt(f, "t", [hung], 0);
+	appendFileSync(path, repeat + filler.repeat(Math.ceil((600 * 1024) / filler.length)) + repeat);
+	written(10);
+	assert.match(
+		f.run("status").out,
+		/no progress for 20 min; last tool: none$/,
+		"a cut tail counts from its last write",
+	);
+	appendFileSync(path, `${JSON.stringify(keepalive(4))}\n`);
+	written(12);
+	assert.match(f.run("status").out, /no progress for 26 min; last tool: none$/, "or from its first timestamp");
+	streamAt(f, "t", [hung, keepalive(2)], 14);
+	assert.match(f.run("status").out, /no progress for 28 min; last tool: bash "npm test"$/);
+	appendFileSync(path, '{"type":"message_update","assistantMessageEvent"');
+	written(14);
+	assert.match(
+		f.run("status").out,
+		/no progress for 16 min; last tool: bash "npm test"$/,
+		"a half-written line is progress",
+	);
+});
+
+test("the last tool of a STALLED line is stripped of escapes and control characters and capped", () => {
+	const f = fixture();
+	writeFileSync(f.brief, BRIEF);
+	liveRun(f, "t");
+	const name = `\u001b[31mbash${"x".repeat(40)}`;
+	streamAt(f, "t", [{ ...hung, toolName: name, args: { command: `\u001b[1mecho\tred ${"y".repeat(80)}` } }], 0);
+	f.wait(16);
+	const line = f.run("status").out.split("\n")[1];
+	assert.equal(
+		line,
+		`  STALLED: no progress for 16 min; last tool: bash${"x".repeat(19)}… "echo red ${"y".repeat(50)}…"`,
+	);
+});
+
+test("--stall sets the stall time per task, and one that is not a whole number of minutes above 0 is refused by add, and at replay", () => {
+	const f = fixture();
+	writeFileSync(f.brief, BRIEF);
+	liveRun(f, "t", "--stall", "5");
+	assert.equal(f.events().find((e: { type: string }) => e.type === "task-added").stall, 5);
+	streamAt(f, "t", [hung], 0);
+	f.wait(4);
+	assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1)");
+	f.wait(2);
+	assert.match(f.run("status").out, /^t: RUNNING, STALLED/);
+	const g = fixture();
+	for (const stall of ["0", "-5", "1.5", "soon", "", "1e3", "0x10", "+5", " 5"]) {
+		const result = g.run("add", "u", "--landing", "none", "--brief", g.brief, `--stall=${stall}`);
+		assert.equal(result.code, 1, stall);
+		assert.match(result.out, /--stall .* must be a whole number of minutes above 0/);
+	}
+	assert.equal(g.log(), "");
+	g.seed({ type: "task-added", task: "u", landing: "none", stall: 0 });
+	assert.match(g.run("status").out, /the stall time of task u must be a whole number of minutes above 0/);
+});
+
 function launched(f: ReturnType<typeof fixture>, ids: string[]) {
 	for (const id of ids)
 		f.seed(

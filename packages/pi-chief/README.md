@@ -27,6 +27,10 @@ Optional companions:
 4. **Approve and gate:** Review approval requests with `/chief approve` (or `ctrl+alt+a`). Chief runs PR gate checks, watches CI, and launches bounded fix rounds on failure.
 5. **Merge and clean up:** Chief merges green PRs in per-base order and removes finished worktrees.
 
+## Stalled runs
+
+A live run has two clocks. Its deadline (90 minutes from launch, or `add <task> --deadline <minutes>`) marks it `OVERDUE`. Its stall time (15 minutes, or `add <task> --stall <minutes>`, a whole number above 0) marks it `STALLED` when its `stream.jsonl` shows no progress for that long (most stream lines carry no time, so the last progress is dated by the next timestamped line or the file's last write, which can only make `STALLED` late, never early): `status` adds the line `STALLED: no progress for N min; last tool: <tool> "<command head>"`. Progress is a tool start or end, new message content, or new output from a running tool; keepalive usage entries such as `cache_warm` and repeated tool output are not. The chief is woken once per stalled run and you get one warning toast. Both are detection only: nothing is stopped, and the chief recommends waiting or `cancel`. A run with no `stream.jsonl` yet is judged only by its deadline.
+
 ## Install
 
 Requires Node ≥22.19.0 with `git`, `ps`, and `pi` on `PATH`. GitHub PR delivery also requires `gh`; GitLab merge request delivery on gitlab.com requires `glab`.

@@ -79,6 +79,7 @@ export const CI_FIX_CAP = 3;
 export const ANSWER_CAP = 3;
 
 export const DEADLINE_MINUTES = 90;
+export const STALL_MINUTES = 15;
 
 export const CARRIED = 20_000;
 
@@ -294,6 +295,7 @@ export type ChiefEvent =
 			type: "task-added";
 			landing: Landing;
 			deadline?: number;
+			stall?: number;
 			after?: string[];
 			noAdapter?: true;
 	  } & Partial<PrFields>)
@@ -380,6 +382,7 @@ export interface Task {
 	pi?: Identity;
 	since?: string;
 	deadline: number;
+	stall: number;
 	finishedInGeneration?: number;
 	others?: Identity[];
 	prior?: Pick<Task, "state" | "reason" | "detail">;
@@ -443,6 +446,7 @@ export interface StateView {
 		ended: number;
 		live: boolean;
 		overdue: boolean;
+		stalled: string | false;
 		writing: boolean;
 		finished: boolean;
 		waitsOnUser: boolean;

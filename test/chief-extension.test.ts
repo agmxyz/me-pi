@@ -802,6 +802,39 @@ test("when a run ends the chief receives one short status wake", async (t) => {
 	assert.equal(a.wakes().length, 2, "a session that ended is not woken");
 });
 
+test("a stalled run wakes the chief once and shows one warning toast, however long it stays stalled", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.chief();
+	r.seedAt(20, ...r.launch("hung", r.worktree, "wt", LIVE));
+	const runDir = join(r.state, "tasks/hung/runs/1");
+	mkdirSync(runDir, { recursive: true });
+	const stream = join(runDir, "stream.jsonl");
+	const start = { type: "tool_execution_start", toolCallId: "c1", toolName: "bash", args: { command: "sleep 9999" } };
+	writeFileSync(stream, `${JSON.stringify(start)}\n`);
+	const written = new Date(Date.now() - 10 * 60_000);
+	utimesSync(stream, written, written);
+	await tick(t);
+	assert.deepEqual(a.wakes(), [], "10 minutes without progress is not stalled");
+	const state = () => JSON.parse(script(r.repo, "state").out).tasks.find((task: any) => task.id === "hung");
+	assert.equal(state().stalled, false);
+	const later = new Date(Date.now() - 16 * 60_000);
+	utimesSync(stream, later, later);
+	assert.equal(state().stalled, 'STALLED: no progress for 16 min; last tool: bash "sleep 9999"');
+	await tick(t, 3);
+	assert.equal(a.wakes().length, 1, "one wake for the run, however long it stays stalled");
+	assert.equal(a.wakes()[0].message.content, "chief: status changed; call the `chief` tool with `status --short`.");
+	const toasts = a.notes.filter((note) => note.text.includes("STALLED"));
+	assert.deepEqual(toasts, [
+		{
+			text: 'task hung run 1 STALLED: no progress for 16 min; last tool: bash "sleep 9999"; nothing was stopped',
+			type: "warning",
+		},
+	]);
+	await a.shutdown();
+});
+
 test("a run that ended before /chief wakes nobody, and one past its deadline wakes the chief once", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -1109,8 +1142,18 @@ test("state reads the log for a session that is not the chief, and records nothi
 	r.seed(...r.launch("t", r.worktree, "wt", LIVE), { type: "task-added", task: "q", landing: "none" });
 	const before = r.events();
 	const tasks = [
-		{ id: "t", branch: "wt", state: "LAUNCHING", run: 1, ended: 0, live: true, overdue: false, writing: true },
-		{ id: "q", state: "QUEUED", run: 0, ended: 0, live: false, overdue: false, writing: false },
+		{
+			id: "t",
+			branch: "wt",
+			state: "LAUNCHING",
+			run: 1,
+			ended: 0,
+			live: true,
+			overdue: false,
+			stalled: false,
+			writing: true,
+		},
+		{ id: "q", state: "QUEUED", run: 0, ended: 0, live: false, overdue: false, stalled: false, writing: false },
 	].map((task) => ({
 		...task,
 		finished: false,
