@@ -38,9 +38,9 @@ async function chooseAnswer(
 	const picked = await dialogs.select(box.title, box.options!);
 	if (session.held !== chief) return;
 	if (picked === undefined)
-		return void dialogs.notify(
-			`the answer box of task ${view.task} was closed; nothing was recorded. Type /chief answer ${view.task} <words> to answer`,
-			"info",
+		return void tell(
+			session,
+			`The user closed the answer box of task ${view.task}: nothing was recorded, and the task stays ASKED(user).`,
 		);
 	if (picked === ANSWER_OPTIONS.escalate)
 		return void tell(

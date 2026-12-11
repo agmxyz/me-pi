@@ -446,9 +446,7 @@ export function decisionBox(view: DecisionView): { title: string; message: strin
 		`The chief suggests: ${display(view.suggestion!)}`,
 		...(view.risk === undefined
 			? []
-			: [
-					`The chief marks this question as one about ${RISK_TEXT[view.risk]}, so its suggestion is not the first option.`,
-				]),
+			: [`This question involves ${RISK_TEXT[view.risk]}, so the chief's suggestion is not the first option.`]),
 	].join("\n");
 	return {
 		title,

@@ -118,7 +118,7 @@ export async function activate(
 		ciReading: false,
 		ciDone: new Map(),
 		ciWoken: new Set(),
-		boxed: new Set(rebindOnly ? [] : view.tasks.flatMap(({ decision }) => (decision ? [decision.id] : []))),
+		boxed: new Set(view.tasks.flatMap(({ decision }) => (decision ? [decision.id] : []))),
 		isIdle: () => ctx.isIdle(),
 		model: () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
 	};

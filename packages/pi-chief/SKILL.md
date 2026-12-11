@@ -93,6 +93,6 @@ Only the user approves a protected action (a merge into a protected base include
 - a queued task waits on one that releases nothing, a `branch` dependent needs the main checkout updated, the work grew past its brief or a new task was not asked for, or a result must be merged, pushed or published outside the `pr` flow;
 - a task should be dropped or a worktree removed: `propose <task> drop` or `propose <task> cleanup`.
 
-`propose` only opens a box the user answers; its result comes as a message. Never tell the user to type these.
+`propose` only opens a box the user answers; their choice comes as a message. Never tell the user to type these.
 
 Give each command for the user alone in its own code block, on one short line, never inside a sentence; prefer doing it yourself or the box. When the user wants to enter an executor's session, give them the `attach` command `/chief` printed and read `docs/edge-cases.md` first.

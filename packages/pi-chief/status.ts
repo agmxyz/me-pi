@@ -39,6 +39,7 @@ import {
 	type Runner,
 	type StateView,
 	type Task,
+	UNBORN,
 } from "./types.ts";
 
 const GREEN_WHY: Record<GreenVoid, string> = {
@@ -388,10 +389,13 @@ export function readCi(runner: Runner, cwd: string, forge: Forge): CiRead[] {
 	return waiting.map((task) => readTaskCi(forge, repo, task));
 }
 
-function unpushed(runner: Runner, repo: string, branch: string): number | string {
-	const counted = runner.exec("git", ["rev-list", "--count", `refs/heads/${branch}`, "--not", "--remotes"], {
-		cwd: repo,
-	});
+function unpushed(runner: Runner, repo: string, branch: string, base: string | undefined): number | string {
+	const from = base === undefined || base === UNBORN ? [] : [base];
+	const counted = runner.exec(
+		"git",
+		["rev-list", "--count", `refs/heads/${branch}`, "--not", "--remotes", ...from, "--"],
+		{ cwd: repo },
+	);
 	return counted.code === 0 ? Number(counted.stdout.trim()) : `unknown: ${counted.stderr.trim()}`;
 }
 
@@ -401,9 +405,9 @@ export function decisionView(runner: Runner, cwd: string, id: string): DecisionV
 	if (!task) throw new Refusal(`there is no task ${id}; add it first`);
 	if (!task.decision) throw new Refusal(`task ${id} has no decision pending`);
 	const kept = task.worktree === "made" && task.checkout !== undefined;
-	const now = kept ? look(runner, task.checkout!) : undefined;
+	const now = task.checkout !== undefined && task.worktree !== "removed" ? look(runner, task.checkout) : undefined;
 	const branch = !isPlainTask(task) && task.branch !== undefined ? task.branch : undefined;
-	return {
+	const view: DecisionView = {
 		task: id,
 		...task.decision,
 		state: label(task),
@@ -413,7 +417,10 @@ export function decisionView(runner: Runner, cwd: string, id: string): DecisionV
 			pr: { base: task.pr.base, head: task.pr.head, ...(task.prNumber !== undefined && { number: task.prNumber }) },
 		}),
 		...(kept && { worktree: task.checkout }),
-		...(branch !== undefined && { branch, unpushed: unpushed(runner, repo, branch) }),
+		...(branch !== undefined && { branch, unpushed: unpushed(runner, repo, branch, task.base) }),
 		...(now !== undefined && { uncommitted: typeof now === "string" ? `unknown: ${now}` : now.changes }),
 	};
+	if (view.kind !== "answer") return view;
+	const risk = task.request ? "protected" : task.finding ? "loss" : view.risk;
+	return risk === undefined ? view : { ...view, risk };
 }

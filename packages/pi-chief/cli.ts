@@ -857,7 +857,7 @@ const SYNTAX: Record<string, string> = {
 	launch: "launch <task> --model <provider/id>",
 	cancel: "cancel <task>",
 	round: "round <task> [--message <file>]",
-	answer: `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`,
+	answer: `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer> [--picked ${CHIEF_SUGGESTION}]`,
 	escalate: "escalate <task>",
 	propose: PROPOSE_USAGE,
 	accept: "accept <task>",
