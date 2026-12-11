@@ -80,7 +80,7 @@ When `merge` or `status` reports Behind, Base reserved, Conflict, Head moved, Ou
 
 ## Asking the user
 
-Inside assigned work you act without asking on anything that loses no work and does not merge into a protected base: add, launch, review, a fix round, retry a failed run once, `accept`, `gate`, `merge` into an unprotected base, a request, `cancel` a run doing the wrong task, `hold`, and `withdraw <task> --action <action> --target <target>` when the user says so.
+Inside assigned work you act without asking on anything that loses no work and does not merge into a protected base: add, launch, review, a fix round, retry a failed run once, `accept`, `gate`, `merge` into an unprotected base, a request, `cancel` a wrong-task or `STALLED` run (one fix round quoting the snapshot and requiring a timeout on the hung command; a second stall goes to the user under the retry cap), `hold`, and `withdraw <task> --action <action> --target <target>` when the user says so.
 
 Answer an executor's question yourself only when you can name its source: the brief, the issue or the spec; the repo (code, standards, glossary, ADRs); or the user's earlier words in the notes. Run `answer <task> --question <q> --answer <a> --source <brief|issue|spec|repo|notes> --ref <where>`; that the source supports the answer is your test. Without a source the answer would be your preference: `escalate`, then ask the user. Past `answerCap` (default three), `escalate`. A protected action, possible loss of work, and a choice between behaviours a user of the code would notice always go to the user, whatever a source says.
 
@@ -90,7 +90,7 @@ Only the user approves a protected action (a merge into a protected base include
 - the work needs a protected command: file `request <task> --action <action> --target <target> --reason <reason> --command <the exact command>`;
 - `guard` blocked a command only running it would settle: quote the command and guard's reason. An approval does not lift it; only the user sets guard (`/guard on|off`, off by default; `status` marks a `guarded` run), and `/guard off` lifts it for the next round. Answer a guard block yourself only when a named source decides it and the answer is to not run the command; never route around the block yourself;
 - two runs in a row failed: say what each found, then `propose <task> lift`;
-- a run is `OVERDUE` or `STALLED`: nothing stopped; recommend waiting or `cancel`;
+- a run is `OVERDUE`: nothing stopped; recommend waiting or `cancel`;
 - a run is unexplained: `reconcile` says why; touch nothing of that task until it is explained;
 - a queued task waits on one that releases nothing, a `branch` dependent needs the main checkout updated, the work grew past its brief or a new task was not asked for, or a result must be merged, pushed or published outside the `pr` flow;
 - a task should be dropped or a worktree removed: `propose <task> drop` or `propose <task> cleanup`.

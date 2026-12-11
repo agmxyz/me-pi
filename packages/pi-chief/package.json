@@ -43,6 +43,7 @@
     "process.ts",
     "runner.ts",
     "setup.ts",
+    "stall.ts",
     "status.ts",
     "store.ts",
     "types.ts",

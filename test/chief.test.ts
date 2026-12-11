@@ -596,7 +596,7 @@ function fixture({ plain = false }: { plain?: boolean } = {}) {
 	mkdirSync(fake);
 	const state = plain ? plainPlaces(repo).dir : join(`${repo}.worktrees`, ".chief");
 	const wrappers: { dir: string; task: string; run: number; checkout: string }[] = [];
-	const procs = new Map<number, { pgid: number; start: string; stat?: string; ppid?: number }>([
+	const procs = new Map<number, { pgid: number; start: string; stat?: string; ppid?: number; command?: string }>([
 		[process.pid, { pgid: process.pid, start: START }],
 		[1, { pgid: 1, start: "x" }],
 		[2, { pgid: 1, start: "y" }],
@@ -701,6 +701,21 @@ function fixture({ plain = false }: { plain?: boolean } = {}) {
 			if (line.startsWith("ps -o stat= -o lstart= -p ")) {
 				const proc = procs.get(Number(args.at(-1)));
 				return proc ? ok(`${proc.stat ?? "S"} ${proc.start}    \n`) : { code: 1, stdout: "", stderr: "" };
+			}
+			if (line.startsWith("ps -o pid= -o args= -p ")) {
+				const pids = args
+					.at(-1)!
+					.split(",")
+					.map(Number)
+					.filter((pid) => procs.has(pid));
+				return ok(
+					pids
+						.map((pid) => {
+							const command = procs.get(pid)?.command;
+							return command ? `${pid} ${command}\n` : "";
+						})
+						.join(""),
+				);
 			}
 			if (cmd === "ps") return ok(`${procs.get(Number(args.at(-1)))?.start ?? START}\n`);
 			return { code: 1, stdout: "", stderr: `fake runner: unexpected ${line}` };
@@ -3674,6 +3689,112 @@ test("--stall sets the stall time per task, and one that is not a whole number o
 	assert.equal(g.log(), "");
 	g.seed({ type: "task-added", task: "u", landing: "none", stall: 0 });
 	assert.match(g.run("status").out, /the stall time of task u must be a whole number of minutes above 0/);
+});
+
+test("cancel writes a snapshot before the kill and records stalled distinct from overdue and crash", () => {
+	const f = fixture();
+	writeFileSync(f.brief, BRIEF);
+	liveRun(f, "t");
+	f.procs.set(4242, { pgid: 4242, ppid: 1, start: START, command: "node chief-wrap t 1" });
+	f.procs.set(2, { pgid: 4242, ppid: 4242, start: "y", command: "pi -p --mode json" });
+	f.procs.set(77, { pgid: 4242, ppid: 2, start: "z", command: "npm test -- --watch" });
+	const filler = Array.from({ length: 58 }, (_, i) => ({
+		type: "message_update",
+		seq: i + 1,
+		assistantMessageEvent: { type: "text_delta" },
+	}));
+	const update = {
+		...hung,
+		type: "tool_execution_update",
+		partialResult: { content: [{ type: "text", text: "running suite\nhung on db lock" }] },
+	};
+	streamAt(f, "t", [...filler, hung, update, keepalive(1)], 1);
+	f.wait(17);
+	const snapshotPath = join(f.state, "tasks/t/runs/1/snapshot.md");
+	let snapshotBeforeKill: boolean | undefined;
+	f.onKill((pid) => {
+		snapshotBeforeKill ??= existsSync(snapshotPath);
+		if (pid === -4242) for (const [p, row] of f.procs) if (row.pgid === 4242) f.procs.delete(p);
+	});
+	assert.deepEqual(f.run("cancel", "t"), { code: 0, out: "task t: FAILED(stalled)" });
+	assert.equal(snapshotBeforeKill, true, "snapshot is written before any signal is sent");
+	const snapshot = readFileSync(snapshotPath, "utf8");
+	assert.match(snapshot, /Cause: stalled/);
+	assert.match(snapshot, /## Process tree[\s\S]*pid 4242[\s\S]*node chief-wrap t 1/);
+	assert.match(snapshot, /pid 2 \(ppid 4242, pgid 4242\): pi -p --mode json/);
+	assert.match(snapshot, /pid 77 \(ppid 2, pgid 4242\): npm test -- --watch/);
+	assert.match(
+		snapshot,
+		/## Hung command\nTool: bash\nCommand: npm test second line\nOutput tail:\n```text\nrunning suite\nhung on db lock\n```/,
+	);
+	const eventSection = snapshot.split("## Last 50 stream events\n")[1].trim().split("\n");
+	assert.equal(eventSection.length, 50, "snapshot keeps the last 50 stream events");
+	assert.doesNotMatch(eventSection[0], /"seq":1\b/);
+	assert.match(eventSection[0], /"seq":12\b/);
+	const stopped = f.events().at(-1);
+	assert.equal(stopped.type, "stopped");
+	assert.equal(stopped.cause, "stalled");
+	assert.match(f.run("status").out, /^t: FAILED\(stalled\) \(landing none, run 1\)\n {2}snapshot at .*snapshot\.md$/);
+	assert.match(f.run("status", "--short").out, /^needs the chief:\n {2}t: FAILED\(stalled\), run 1 \| next: round t$/);
+
+	const g = fixture();
+	writeFileSync(g.brief, BRIEF);
+	liveRun(g, "o");
+	g.procs.set(4242, { pgid: 4242, ppid: 1, start: START });
+	g.procs.set(2, { pgid: 4242, ppid: 4242, start: "y" });
+	g.wait(95);
+	g.onKill((pid) => {
+		if (pid === -4242) for (const [p, row] of g.procs) if (row.pgid === 4242) g.procs.delete(p);
+	});
+	assert.deepEqual(g.run("cancel", "o"), { code: 0, out: "task o: FAILED(overdue)" });
+	assert.equal(g.events().at(-1).cause, "overdue");
+	assert.equal(existsSync(join(g.state, "tasks/o/runs/1/snapshot.md")), true);
+
+	const bad = fixture();
+	bad.seed(
+		{ type: "task-added", task: "b", landing: "none" },
+		{ ...start, task: "b" },
+		{ ...started, task: "b" },
+		{ type: "cancel", task: "b", cause: "bogus" },
+	);
+	assert.match(bad.run("status").out, /the stop cause of task b must be one of cancelled, stalled, overdue/);
+});
+
+test("a stalled run allows one automatic fix round and a second stall surfaces to the user under the retry cap", () => {
+	const f = fixture();
+	writeFileSync(f.brief, BRIEF);
+	const message = join(f.repo, "fix.md");
+	writeFileSync(message, "Quote the snapshot and add a timeout to npm test.\n");
+	liveRun(f, "t");
+	f.procs.set(4242, { pgid: 4242, ppid: 1, start: START });
+	f.procs.set(2, { pgid: 4242, ppid: 4242, start: "y" });
+	streamAt(f, "t", [hung, keepalive(1)], 1);
+	f.wait(17);
+	f.onKill((pid) => {
+		if (pid === -4242) for (const [p, row] of f.procs) if (row.pgid === 4242) f.procs.delete(p);
+	});
+	assert.deepEqual(f.run("cancel", "t"), { code: 0, out: "task t: FAILED(stalled)" });
+	assert.equal(f.run("round", "t", "--message", message).code, 0, "first stall allows one automatic fix round");
+	f.seed({ type: "run-started", task: "t", run: 2, wrapper: { pid: 4242, start: START }, pi: { pid: 2, start: "y" } });
+	f.procs.set(4242, { pgid: 4242, ppid: 1, start: START });
+	f.procs.set(2, { pgid: 4242, ppid: 4242, start: "y" });
+	const run2Dir = join(f.state, "tasks/t/runs/2");
+	mkdirSync(run2Dir, { recursive: true });
+	const run2Stream = join(run2Dir, "stream.jsonl");
+	writeFileSync(run2Stream, `${JSON.stringify(hung)}\n`);
+	const written = new Date(FIXTURE_START + 18 * 60_000);
+	utimesSync(run2Stream, written, written);
+	f.wait(17);
+	assert.deepEqual(f.run("cancel", "t"), { code: 0, out: "task t: FAILED(stalled)" });
+	assert.equal(existsSync(join(run2Dir, "snapshot.md")), true);
+	const blockedRound = f.run("round", "t", "--message", message);
+	assert.equal(blockedRound.code, 1);
+	assert.match(blockedRound.out, /has FAILED 2 runs in a row: a further round waits until the user lifts the cap/);
+	assert.match(
+		f.run("status", "--short").out,
+		/^needs the user:\n {2}t: FAILED\(stalled\), run 2 \| next: propose t lift$/,
+	);
+	assert.equal(f.run("propose", "t", "lift").code, 0);
 });
 
 function launched(f: ReturnType<typeof fixture>, ids: string[]) {
