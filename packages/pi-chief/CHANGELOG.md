@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Executor contracts for git `in-place`, `branch` and `pr` tasks tell the executor, when the check fails in a test its change did not touch, to rerun that test alone at its head (a pass is flaky) and to run a repeat failure on the base commit in a disposable detached worktree under its scratch directory, reporting whether the failure was already there. Plain-directory and `none` contracts are unchanged.
 - Every executor contract, whatever its landing, requires a timeout on each command that can block (tests, installs, servers, network calls) and forbids waiting on a command without a bound.
 - A waiting approval stands out in the theme's warning colour: its "requests approval" toast is a warning instead of info, and the widget draws a task row's `approval waiting (ctrl+alt+a)` part and the `you: ...` line (an approval or a task that waits on you) in warning yellow. `ctrl+alt+a` and the approval box are unchanged.
 - The chief's wake message reads ``chief: status changed; call the `chief` tool with `status --short`.`` with a semicolon in place of the dash.
