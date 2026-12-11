@@ -773,7 +773,7 @@ test("when a run ends the chief receives one short status wake", async (t) => {
 	assert.deepEqual(wakes[0].options, { triggerTurn: true });
 	const { content, customType, display } = wakes[0].message;
 	assert.deepEqual([customType, display], ["chief", true]);
-	assert.equal(content, "chief: status changed — call the `chief` tool with `status --short`.");
+	assert.equal(content, "chief: status changed; call the `chief` tool with `status --short`.");
 	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
 	assert.match(
 		(await a.chiefTool(["status", "--full"])).content[0].text,
@@ -818,7 +818,7 @@ test("a run that ended before /chief wakes nobody, and one past its deadline wak
 	assert.equal(state().overdue, true);
 	await tick(t, 3);
 	assert.equal(a.wakes().length, 1, "one wake for the run, however long it stays overdue");
-	assert.equal(a.wakes()[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
+	assert.equal(a.wakes()[0].message.content, "chief: status changed; call the `chief` tool with `status --short`.");
 	await a.shutdown();
 });
 
@@ -1231,7 +1231,7 @@ for (const ci of ["passed", "failed"]) {
 		const wakes = a.wakes();
 		assert.equal(wakes.length, 1);
 		assert.deepEqual(wakes[0].options, { triggerTurn: true });
-		assert.equal(wakes[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
+		assert.equal(wakes[0].message.content, "chief: status changed; call the `chief` tool with `status --short`.");
 		assert.doesNotMatch(wakes[0].message.content, /\bt\b|42|passed|failed|2222/);
 		await a.shutdown();
 	});
@@ -3101,7 +3101,7 @@ test("what a stream says goes to the widget only, and the wake stays as it was",
 	r.seed({ type: "launch-failed", task: "t", run: 1, detail: "x" });
 	await tick(t);
 	assert.equal(a.wakes().length, 1);
-	assert.equal(a.wakes()[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
+	assert.equal(a.wakes()[0].message.content, "chief: status changed; call the `chief` tool with `status --short`.");
 	await a.chief("drop zz");
 	await a.shutdown();
 	const said = JSON.stringify([a.sent, a.notes, a.entries]);
@@ -3897,7 +3897,7 @@ test("every chief message is drawn collapsed as one muted line with no [chief] h
 	r.seed(...r.launch("t", r.repo, "main"));
 	await tick(t);
 	const wake = a.sent.findIndex(({ options }) => options?.triggerTurn);
-	assert.equal(draw(wake), "chief: status changed — call the `chief` tool with `status --short`.");
+	assert.equal(draw(wake), "chief: status changed; call the `chief` tool with `status --short`.");
 	await a.shutdown();
 });
 

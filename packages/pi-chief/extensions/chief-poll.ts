@@ -7,7 +7,7 @@ import { APPROVE_KEY } from "./chief-ui.ts";
 const CI_EVERY_LOOKS = 6;
 const CI_READ_MS = 20_000;
 
-const WAKE = "chief: status changed — call the `chief` tool with `status --short`.";
+const WAKE = "chief: status changed; call the `chief` tool with `status --short`.";
 
 export type Reconcile = (argv: string[], cwd: string, timeout?: number) => Promise<Answer>;
 
