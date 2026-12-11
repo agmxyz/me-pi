@@ -1,9 +1,17 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { availableParallelism } from "node:os";
 
-const perTestTimeoutMs = 60_000;
-const runDeadlineMs = 10 * 60_000;
-const killGraceMs = 10_000;
+function boundFromEnv(name: string, fallbackMs: number): number {
+	const value = process.env[name];
+	if (value === undefined) return fallbackMs;
+	const ms = Number(value);
+	if (!Number.isInteger(ms) || ms <= 0) throw new Error(`${name} must be a positive integer of milliseconds`);
+	return ms;
+}
+
+const perTestTimeoutMs = boundFromEnv("TEST_RUN_TEST_TIMEOUT_MS", 60_000);
+const runDeadlineMs = boundFromEnv("TEST_RUN_DEADLINE_MS", 10 * 60_000);
+const killGraceMs = boundFromEnv("TEST_RUN_KILL_GRACE_MS", 10_000);
 
 const files = process.argv.slice(2);
 const queue = [...files];
@@ -11,11 +19,13 @@ const running = new Set<ChildProcess>();
 const failedFiles: string[] = [];
 let stopReason: string | undefined;
 
-function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+function signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
+	if (child.pid === undefined) return;
 	try {
-		process.kill(-(child.pid as number), signal);
+		process.kill(child.pid, signal);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== "ESRCH" && code !== "EPERM") throw error;
 	}
 }
 
@@ -23,10 +33,10 @@ function stopAll(reason: string): void {
 	if (stopReason !== undefined) return;
 	stopReason = reason;
 	console.error(`${reason}; stopping the test run`);
-	for (const child of running) signalGroup(child, "SIGTERM");
+	for (const child of running) signalChild(child, "SIGTERM");
 	setTimeout(() => {
 		for (const child of running) {
-			signalGroup(child, "SIGKILL");
+			signalChild(child, "SIGKILL");
 			child.stdout?.destroy();
 			child.stderr?.destroy();
 		}
@@ -45,18 +55,26 @@ function runFile(file: string): Promise<void> {
 				"--test-reporter=spec",
 				file,
 			],
-			{ stdio: ["ignore", "pipe", "pipe"], detached: true },
+			{ stdio: ["ignore", "pipe", "pipe"] },
 		);
 		running.add(child);
 		const output: Buffer[] = [];
-		child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
-		child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
-		child.on("close", (code, signal) => {
+		let settled = false;
+		const settle = (failure: string | undefined) => {
+			if (settled) return;
+			settled = true;
 			running.delete(child);
 			process.stdout.write(`\n# ${file}\n`);
 			process.stdout.write(Buffer.concat(output));
-			if (code !== 0) failedFiles.push(signal ? `${file} (stopped by ${signal})` : file);
+			if (failure !== undefined) failedFiles.push(failure);
 			resolve();
+		};
+		child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
+		child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
+		child.on("error", (error) => settle(`${file} (could not run: ${error.message})`));
+		child.on("close", (code, signal) => {
+			if (signal) settle(`${file} (stopped by ${signal})`);
+			else settle(code === 0 ? undefined : file);
 		});
 	});
 }
@@ -67,8 +85,8 @@ async function worker(): Promise<void> {
 	}
 }
 
-const deadline = setTimeout(() => stopAll(`test run exceeded ${runDeadlineMs / 60_000} minutes`), runDeadlineMs);
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => stopAll(`received ${signal}`));
+const deadline = setTimeout(() => stopAll(`test run exceeded ${runDeadlineMs} ms`), runDeadlineMs);
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => stopAll(`received ${signal}`));
 
 const concurrency = Math.max(1, availableParallelism() - 1);
 await Promise.all(Array.from({ length: concurrency }, () => worker()));
