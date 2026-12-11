@@ -7171,6 +7171,32 @@ function prContract(r: ReturnType<typeof remoteRepo>) {
 	return readFileSync(join(r.state, "tasks/t/contract.md"), "utf8");
 }
 
+const BLOCKING_TIMEOUT_RULE =
+	"- Run every command that can block (tests, installs, servers, network calls) with a timeout, and never wait on a command without a bound.";
+
+test("every landing's contract requires a timeout on each command that can block", { timeout: 10000 }, () => {
+	const f = fixture();
+	f.add("none");
+	assert.equal(f.run("launch", "none", "--model", "m").code, 0);
+	assert.ok(rulesOf(f, "none").includes(BLOCKING_TIMEOUT_RULE), rulesOf(f, "none"));
+
+	for (const landing of ["in-place", "branch"]) {
+		const g = fixture();
+		g.checkout({ branch: "feat" });
+		assert.equal(g.run("add", "t", "--landing", landing, "--brief", g.brief).code, 0);
+		const launched = g.run("launch", "t", "--model", "m");
+		assert.equal(launched.code, 0, launched.out);
+		assert.ok(rulesOf(g, "t").includes(BLOCKING_TIMEOUT_RULE), rulesOf(g, "t"));
+	}
+
+	const r = remoteRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	const pr = prContract(r);
+	const rules = pr.slice(pr.indexOf("## Rules"), pr.indexOf("## Report"));
+	assert.ok(rules.includes(BLOCKING_TIMEOUT_RULE), rules);
+});
+
 test("pr contract authorizes named delivery and defines the exact-head CI loop", { timeout: 5000 }, () => {
 	const r = remoteRepo();
 	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--issue", "219", "--issue", "220").code, 0);

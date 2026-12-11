@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Every executor contract, whatever its landing, requires a timeout on each command that can block (tests, installs, servers, network calls) and forbids waiting on a command without a bound.
 - A waiting approval stands out in the theme's warning colour: its "requests approval" toast is a warning instead of info, and the widget draws a task row's `approval waiting (ctrl+alt+a)` part and the `you: ...` line (an approval or a task that waits on you) in warning yellow. `ctrl+alt+a` and the approval box are unchanged.
 - The chief's wake message reads ``chief: status changed; call the `chief` tool with `status --short`.`` with a semicolon in place of the dash.
 - `/chief setup --check` reports the `config.json` path and validity, the forge adapter, the default branch, whether `taskMergeMethod` and `specMergeMethod` are allowed by the forge's merge settings and branch rules or fall back to the built-in defaults, and top-level `.env*` names (never opened), and changes nothing. `/chief setup` asks you to choose both methods from the allowed ones and writes a starter `config.json` only after you confirm, and an existing one only after you confirm the overwrite. The `chief` tool and the script refuse `setup`. `/chief`, or the first `add`, without `config.json` names its path and `/chief setup` once per activation.
