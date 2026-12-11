@@ -7,7 +7,7 @@ import { APPROVE_KEY } from "./chief-ui.ts";
 const CI_EVERY_LOOKS = 6;
 const CI_READ_MS = 20_000;
 
-const WAKE = "chief: status changed — call the `chief` tool with `status --short`.";
+const WAKE = "chief: status changed; call the `chief` tool with `status --short`.";
 
 export type Reconcile = (argv: string[], cwd: string, timeout?: number) => Promise<Answer>;
 
@@ -121,7 +121,7 @@ export function createPoll(
 				notified.add(task.request.id);
 				session.ui?.notify(
 					`task ${task.id} requests approval; type /chief approve ${task.id} or press ${APPROVE_KEY}`,
-					"info",
+					"warning",
 				);
 			}
 		}

@@ -296,7 +296,7 @@ function session(
 		scripts,
 		entries,
 		widget: (width = 200) =>
-			widget?.({ requestRender: () => redraws++ }, { fg: (_color: string, text: string) => text })
+			widget?.({ requestRender: () => redraws++ }, theme)
 				.render(width)
 				.map((line) => line.replace(/^( *)[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] /, "$1⠿ ")),
 		redraws: () => redraws,
@@ -773,7 +773,7 @@ test("when a run ends the chief receives one short status wake", async (t) => {
 	assert.deepEqual(wakes[0].options, { triggerTurn: true });
 	const { content, customType, display } = wakes[0].message;
 	assert.deepEqual([customType, display], ["chief", true]);
-	assert.equal(content, "chief: status changed — call the `chief` tool with `status --short`.");
+	assert.equal(content, "chief: status changed; call the `chief` tool with `status --short`.");
 	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
 	assert.match(
 		(await a.chiefTool(["status", "--full"])).content[0].text,
@@ -818,7 +818,7 @@ test("a run that ended before /chief wakes nobody, and one past its deadline wak
 	assert.equal(state().overdue, true);
 	await tick(t, 3);
 	assert.equal(a.wakes().length, 1, "one wake for the run, however long it stays overdue");
-	assert.equal(a.wakes()[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
+	assert.equal(a.wakes()[0].message.content, "chief: status changed; call the `chief` tool with `status --short`.");
 	await a.shutdown();
 });
 
@@ -1231,7 +1231,7 @@ for (const ci of ["passed", "failed"]) {
 		const wakes = a.wakes();
 		assert.equal(wakes.length, 1);
 		assert.deepEqual(wakes[0].options, { triggerTurn: true });
-		assert.equal(wakes[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
+		assert.equal(wakes[0].message.content, "chief: status changed; call the `chief` tool with `status --short`.");
 		assert.doesNotMatch(wakes[0].message.content, /\bt\b|42|passed|failed|2222/);
 		await a.shutdown();
 	});
@@ -2015,7 +2015,10 @@ test("multiple waiting requests notify once each and never open a box", async (t
 	assert.equal(a.boxes.length, 0);
 	assert.equal(a.status(), undefined);
 	assert.match(a.widget()!.at(-1)!, /you: approve t \(ctrl\+alt\+a\) \+1 more/);
-	assert.equal(a.notes.filter((note) => note.text.includes("requests approval")).length, 2);
+	assert.deepEqual(
+		a.notes.filter((note) => note.text.includes("requests approval")).map((note) => note.type),
+		["warning", "warning"],
+	);
 	await a.shutdown();
 });
 
@@ -3098,7 +3101,7 @@ test("what a stream says goes to the widget only, and the wake stays as it was",
 	r.seed({ type: "launch-failed", task: "t", run: 1, detail: "x" });
 	await tick(t);
 	assert.equal(a.wakes().length, 1);
-	assert.equal(a.wakes()[0].message.content, "chief: status changed — call the `chief` tool with `status --short`.");
+	assert.equal(a.wakes()[0].message.content, "chief: status changed; call the `chief` tool with `status --short`.");
 	await a.chief("drop zz");
 	await a.shutdown();
 	const said = JSON.stringify([a.sent, a.notes, a.entries]);
@@ -3409,6 +3412,34 @@ test("with several approvals waiting, the you line names the oldest with its key
 	await a.chief();
 	await tick(t);
 	assert.equal(a.widget()!.at(-1), "you: approve old (ctrl+alt+a) +1 more");
+	await a.shutdown();
+});
+
+test("a waiting approval's row part and the you line are drawn in the warning colour", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...gatedTask(r, "mrq"), mergeRequest(r, "mrq"));
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	a.colors = true;
+	assert.deepEqual(a.widget(), [
+		"chief · main",
+		"  ● mrq  gated #42 · <warning>approval waiting (ctrl+alt+a)</>",
+		"<warning>you: approve mrq (ctrl+alt+a)</>",
+	]);
+	await a.shutdown();
+});
+
+test("a task that waits on the user puts its you line in the warning colour", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...ended(r, "ask", { outcome: "asked" }), { type: "escalate", task: "ask" });
+	const a = session("a", r.repo);
+	await a.chief();
+	await tick(t);
+	a.colors = true;
+	assert.deepEqual(a.widget(), ["  ● ask  asks you a question", "<warning>you: ask asks you a question</>"]);
 	await a.shutdown();
 });
 
@@ -3866,7 +3897,7 @@ test("every chief message is drawn collapsed as one muted line with no [chief] h
 	r.seed(...r.launch("t", r.repo, "main"));
 	await tick(t);
 	const wake = a.sent.findIndex(({ options }) => options?.triggerTurn);
-	assert.equal(draw(wake), "chief: status changed — call the `chief` tool with `status --short`.");
+	assert.equal(draw(wake), "chief: status changed; call the `chief` tool with `status --short`.");
 	await a.shutdown();
 });
 
