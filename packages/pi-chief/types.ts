@@ -62,7 +62,10 @@ export type State =
 	| "ACCEPTED"
 	| "DROPPED";
 
-export type FailReason = "launch" | "crash" | "lost" | "provider" | "no_report" | "cancelled" | "ci";
+export const STOP_CAUSES = ["cancelled", "stalled", "overdue"] as const;
+export type StopCause = (typeof STOP_CAUSES)[number];
+
+export type FailReason = "launch" | "crash" | "lost" | "provider" | "no_report" | StopCause | "ci";
 
 export const GREEN_VOIDS = ["asked-user", "failed-twice", "hold"] as const;
 export type GreenVoid = (typeof GREEN_VOIDS)[number];
@@ -70,7 +73,7 @@ export type GreenVoid = (typeof GREEN_VOIDS)[number];
 export const GREEN_ACTION = "merge when green";
 export const GREEN_ACTION_NAME = "merge-when-green approval";
 
-export const SESSION_LOST: FailReason[] = ["launch", "crash", "lost", "cancelled"];
+export const SESSION_LOST: FailReason[] = ["launch", "crash", "lost", "cancelled", "stalled", "overdue"];
 
 export const FAILURE_CAP = 2;
 
@@ -262,8 +265,8 @@ export type LifecycleEvent = { at: string; task: string } & (
 	| { type: "run-started"; run: number; wrapper: Identity; pi: Identity }
 	| { type: "launch-failed"; run: number; detail: string; found?: Checkout }
 	| ({ type: "run-ended"; run: number; exit: number | null; found?: Checkout } & RunResult)
-	| { type: "cancel"; others?: Identity[] }
-	| { type: "stopped"; found?: Checkout }
+	| { type: "cancel"; others?: Identity[]; cause?: StopCause; detail?: string }
+	| { type: "stopped"; cause?: StopCause; detail?: string; found?: Checkout }
 	| { type: "checkout-changed"; detail: string; found?: Checkout }
 	| { type: "gate"; gate: GateEvidence }
 	| { type: "merge-intent"; intent: MergeIntent }
@@ -385,6 +388,8 @@ export interface Task {
 	stall: number;
 	finishedInGeneration?: number;
 	others?: Identity[];
+	stopCause?: StopCause;
+	stopDetail?: string;
 	prior?: Pick<Task, "state" | "reason" | "detail">;
 	attached?: { holder: Identity; group: number };
 }

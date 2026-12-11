@@ -27,6 +27,7 @@ import {
 	worktreePrepared,
 } from "./git.ts";
 import { GUARD_ON, ME_PI_CHIEF_GUARD_CHECK, ME_PI_GUARD, ME_PI_UNATTENDED } from "./guard-protocol.ts";
+import { formatCancelSnapshot, overdue, plain, snapshotPathOf, stallOf } from "./stall.ts";
 import {
 	acquire,
 	asked,
@@ -58,6 +59,7 @@ import {
 	Refusal,
 	type Runner,
 	type RunResult,
+	type StopCause,
 	type Task,
 	UNFENCED,
 	type Unstamped,
@@ -303,7 +305,45 @@ function leftOf(runner: Runner, task: Task, known = new Map<number, string>()) {
 	const { wrapper } = task;
 	if (!table || !wrapper) return undefined;
 	if (table.has(wrapper.pid) && wrapper.start === null) return undefined;
-	return runProcesses(runner, table, task, known);
+	return { ...runProcesses(runner, table, task, known), table };
+}
+
+function processTreeOf(runner: Runner, table: ProcessTable, pids: number[]): string[] {
+	if (pids.length === 0) return [];
+	const commands = new Map<number, string>();
+	const out = runner.exec("ps", ["-o", "pid=", "-o", "args=", "-p", pids.join(",")], { env: PS_ENV });
+	if (out.code === 0) {
+		for (const line of out.stdout.split("\n")) {
+			const row = /^\s*(\d+)\s+(.*?)\s*$/.exec(line);
+			if (row?.[2]) commands.set(Number(row[1]), row[2]);
+		}
+	}
+	const sorted = [...pids].sort((a, b) => a - b);
+	const included = new Set(sorted);
+	const children = new Map<number, number[]>();
+	const roots: number[] = [];
+	for (const pid of sorted) {
+		const ppid = table.get(pid)?.ppid;
+		if (ppid !== undefined && ppid !== pid && included.has(ppid)) {
+			const list = children.get(ppid) ?? [];
+			list.push(pid);
+			children.set(ppid, list);
+		} else roots.push(pid);
+	}
+	const lines: string[] = [];
+	const seen = new Set<number>();
+	const visit = (pid: number, depth: number) => {
+		if (seen.has(pid)) return;
+		seen.add(pid);
+		const row = table.get(pid);
+		const command = commands.get(pid);
+		const detail = row ? ` (ppid ${row.ppid}, pgid ${row.pgid})` : "";
+		lines.push(`${"  ".repeat(depth)}- pid ${pid}${detail}${command ? `: ${plain(command, 240)}` : ""}`);
+		for (const child of children.get(pid) ?? []) visit(child, depth + 1);
+	};
+	for (const root of roots) visit(root, 0);
+	for (const pid of sorted) visit(pid, 0);
+	return lines;
 }
 
 function stopping(task: Task, left: ReturnType<typeof leftOf>): string {
@@ -327,7 +367,13 @@ function stop(
 		if (task.state !== "STOPPING") return undefined;
 		left = leftOf(runner, task, known);
 		if (!left) return undefined;
-		if (left.pids.length === 0 && !left.group) return { type: "stopped", task: id };
+		if (left.pids.length === 0 && !left.group)
+			return {
+				type: "stopped",
+				task: id,
+				...(task.stopCause && task.stopCause !== "cancelled" ? { cause: task.stopCause } : {}),
+				...(task.stopDetail ? { detail: task.stopDetail } : {}),
+			};
 		const named = (p: Identity) => task.others?.some((o) => o.pid === p.pid && o.start === p.start);
 		if (!left.outside.every(named)) return { type: "cancel", task: id, others: left.outside };
 		if (!signal) return undefined;
@@ -444,7 +490,40 @@ export function cancelRun(dir: string, runner: Runner, by: Chief, id: string): s
 		}
 		const left = leftOf(runner, task, known);
 		if (!left) throw new Refusal(`the processes of task ${id} cannot be told; nothing was signalled`);
-		return { type: "cancel", task: id, ...(left.outside.length > 0 ? { others: left.outside } : {}) };
+		const now = runner.now();
+		const stall = task.state === "RUNNING" ? stallOf(dir, task, now) : undefined;
+		const cause: StopCause =
+			task.state === "RUNNING"
+				? stall
+					? "stalled"
+					: overdue(task, now)
+						? "overdue"
+						: "cancelled"
+				: (task.stopCause ?? "cancelled");
+		const runDir = runDirOf(dir, task.id, task.run);
+		const snapshot = snapshotPathOf(dir, task.id, task.run);
+		if (!existsSync(snapshot)) {
+			mkdirSync(runDir, { recursive: true, mode: 0o700 });
+			writePrivate(
+				snapshot,
+				formatCancelSnapshot({
+					task,
+					cause,
+					stall,
+					now,
+					processTree: processTreeOf(runner, left.table, left.pids),
+					streamPath: join(runDir, "stream.jsonl"),
+				}),
+			);
+		}
+		const detail = cause === "cancelled" ? undefined : `snapshot at ${snapshot}`;
+		return {
+			type: "cancel",
+			task: id,
+			...(left.outside.length > 0 ? { others: left.outside } : {}),
+			...(cause !== "cancelled" ? { cause } : {}),
+			...(detail !== undefined ? { detail } : {}),
+		};
 	});
 	let last = stop(dir, runner, by, id, known);
 	for (const signal of ["SIGTERM", "SIGKILL"] as const) {

@@ -1,10 +1,10 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { isMerge } from "./contract.ts";
 import { automaticCleanup, prStatus, readTaskCi } from "./delivery.ts";
 import type { Forge } from "./forge.ts";
 import { behindCount, landedLine, look, places, topOf } from "./git.ts";
 import { blocked, processStatus, settle, stillOpen } from "./process.ts";
+import { lastProgress, overdue, stallOf } from "./stall.ts";
 import {
 	config,
 	DEFAULTED_METHOD,
@@ -16,7 +16,6 @@ import {
 	mergeMethodOf,
 	namesTasks,
 	replay,
-	runDirOf,
 	usableMergeApproval,
 	waitLine,
 } from "./store.ts";
@@ -71,134 +70,7 @@ function mainBehind(runner: Runner, repo: string, base: string, tip: string): st
 	return behind ? [`  main checkout: ${base} is ${behind} commit${behind === 1 ? "" : "s"} behind`] : [];
 }
 
-const overdue = (task: Task, now: Date) =>
-	LIVE.includes(task.state) && now.getTime() - Date.parse(task.since!) > task.deadline * 60_000;
-
-const STREAM_TAIL = 512 * 1024;
-
-const TOOL_HEAD = 60;
-
-const TOOL_NAME = 24;
-
-const PROGRESS = new Set([
-	"message_start",
-	"message_update",
-	"message_end",
-	"tool_execution_start",
-	"tool_execution_end",
-]);
-
-type StreamEvent = {
-	type?: unknown;
-	toolCallId?: unknown;
-	toolName?: unknown;
-	args?: Record<string, unknown>;
-	partialResult?: unknown;
-	timestamp?: unknown;
-	entry?: { timestamp?: unknown };
-};
-
-function readTail(path: string): { text: string; cut: boolean; written: number } | undefined {
-	let fd: number;
-	try {
-		fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		throw error;
-	}
-	try {
-		const stat = fstatSync(fd);
-		if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
-		const { size, mtimeMs } = stat;
-		const start = Math.max(0, size - STREAM_TAIL);
-		const bytes = Buffer.alloc(size - start);
-		let read = 0;
-		while (read < bytes.length) {
-			const n = readSync(fd, bytes, read, bytes.length - read, start + read);
-			if (n === 0) break;
-			read += n;
-		}
-		return { text: bytes.subarray(0, read).toString("utf8"), cut: start > 0, written: mtimeMs };
-	} finally {
-		closeSync(fd);
-	}
-}
-
-function parseEvent(line: string): StreamEvent | undefined {
-	try {
-		const event = JSON.parse(line);
-		return typeof event === "object" && event !== null ? event : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-function stampOf(event: StreamEvent): number | undefined {
-	const stamp = event.entry?.timestamp ?? event.timestamp;
-	const at = typeof stamp === "string" ? Date.parse(stamp) : Number.NaN;
-	return Number.isFinite(at) ? at : undefined;
-}
-
-const ESCAPES = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[ -/]*[0-~]/g;
-
-function plain(text: string, max: number): string {
-	const chars = [
-		...text
-			.replace(ESCAPES, "")
-			.replace(/[\p{Cc}\p{Cf}]+/gu, " ")
-			.replace(/\s+/g, " ")
-			.trim(),
-	];
-	return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("")}…`;
-}
-
-function toolOf(event: StreamEvent): string {
-	const name = (typeof event.toolName === "string" && plain(event.toolName, TOOL_NAME)) || "unknown";
-	const args = event.args && typeof event.args === "object" ? event.args : {};
-	const arg = ["command", "path", "task", "name"].map((key) => args[key]).find((value) => typeof value === "string");
-	const head = typeof arg === "string" ? plain(arg.split("\n")[0], TOOL_HEAD) : "";
-	return head ? `${name} ${JSON.stringify(head)}` : name;
-}
-
-export function lastProgress(path: string, since: number): { at: number; tool?: string } | undefined {
-	const tail = readTail(path);
-	if (!tail) return undefined;
-	const lines = tail.text.split("\n");
-	const unfinished = lines.pop() !== "";
-	if (tail.cut) lines.shift();
-	const output = new Map<unknown, string>();
-	let progressed = unfinished;
-	let after: number | undefined;
-	let tool: string | undefined;
-	for (const line of lines) {
-		const event = parseEvent(line);
-		if (!event) continue;
-		if (event.type === "tool_execution_start") tool = toolOf(event);
-		const update = event.type === "tool_execution_update";
-		const shown = JSON.stringify(event.partialResult ?? null);
-		const newOutput = update && (output.has(event.toolCallId) ? output.get(event.toolCallId) !== shown : !tail.cut);
-		if (update) output.set(event.toolCallId, shown);
-		if (newOutput || PROGRESS.has(event.type as string)) {
-			progressed = true;
-			after = undefined;
-		} else after ??= stampOf(event);
-	}
-	if (unfinished) after = undefined;
-	const at = !progressed && !tail.cut ? since : (after ?? tail.written);
-	return { at: Math.max(at, since), ...(tool && { tool }) };
-}
-
-function stallOf(dir: string, task: Task, now: Date): string | undefined {
-	if (!LIVE.includes(task.state)) return undefined;
-	const since = Date.parse(task.since!);
-	if (now.getTime() - since < task.stall * 60_000) return undefined;
-	const progress = lastProgress(join(runDirOf(dir, task.id, task.run), "stream.jsonl"), since);
-	if (!progress) return undefined;
-	const { at, tool } = progress;
-	const minutes = Math.floor((now.getTime() - at) / 60_000);
-	if (minutes < task.stall) return undefined;
-	return `STALLED: no progress for ${minutes} min; last tool: ${tool ?? "none"}`;
-}
+export { lastProgress };
 
 const late = (task: Task) => `run ${task.run} is past its deadline of ${task.deadline} minutes; nothing was stopped`;
 
