@@ -138,7 +138,10 @@ test("gc is the user's: the chief and its tool are refused and nothing is delete
 		code: 1,
 		out: "refused: pruning run streams is taken only from the user's own command or dialog; the user types `/chief gc`",
 	});
-	assert.deepEqual(f.runAsUser("gc", "acc"), { code: 1, out: "refused: gc takes nothing; usage: cli.ts gc" });
+	assert.deepEqual(f.runAsUser("gc", "acc"), {
+		code: 1,
+		out: "refused: gc takes nothing; usage: cli.ts --session <id> --generation <n> gc",
+	});
 	assert.deepEqual(chiefFacade(["gc"]), { code: 1, out: "refused: gc is the user's: the user types `/chief gc`" });
 	for (const path of f.streams.acc) assert.equal(existsSync(path), true, path);
 });

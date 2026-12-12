@@ -798,7 +798,7 @@ function pruneStreams(dir: string, id: string): { files: number; bytes: number }
 		const stream = join(runs, run, "stream.jsonl");
 		const stat = lstatSync(stream, { throwIfNoEntry: false });
 		if (!stat?.isFile()) continue;
-		rmSync(stream);
+		rmSync(stream, { force: true });
 		pruned.files++;
 		pruned.bytes += stat.size;
 	}
@@ -924,13 +924,13 @@ export function automaticCleanup(
 					worktreeGone = true;
 				}
 				rmSync(join(dir, "tasks", id, "scratch"), { recursive: true, force: true });
-				pruneStreams(dir, id);
 				if (tip !== undefined) {
 					if (cleanupWorktrees(runner, repo).some((entry) => entry.includes(`branch ${ref}`)))
 						throw new Refusal("the branch is checked out in another worktree");
 					const deleted = runner.exec("git", ["update-ref", "--no-deref", "-d", ref, expected], { cwd: repo });
 					if (deleted.code !== 0) throw new Refusal(deleted.stderr.trim());
 				}
+				pruneStreams(dir, id);
 				return { type: "auto-cleaned", task: id };
 			} finally {
 				release?.();

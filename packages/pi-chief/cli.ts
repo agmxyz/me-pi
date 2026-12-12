@@ -712,7 +712,7 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 }
 
 function gc(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
-	if (argv.length > 0) throw new Refusal("gc takes nothing; usage: cli.ts gc");
+	if (argv.length > 0) throw new Refusal(`gc takes nothing; usage: cli.ts ${CALLER} gc`);
 	userOnly(caller, "pruning run streams", "the user types `/chief gc`");
 	return gcStreams(stateDir(runner, cwd), runner, by);
 }
