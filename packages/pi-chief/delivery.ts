@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { type BranchRules, type Forge, ForgeUnavailable, type PullRequest, tryForge } from "./forge.ts";
 import {
@@ -791,6 +791,35 @@ export function cleanupTask(dir: string, runner: Runner, repo: string, by: Chief
 	return `task ${id}: worktree ${task.checkout} is removed, and branch ${task.branch} is kept${moved}`;
 }
 
+function pruneStreams(dir: string, id: string): { files: number; bytes: number } {
+	const task = join(dir, "tasks", id);
+	const runs = join(task, "runs");
+	const pruned = { files: 0, bytes: 0 };
+	const realDir = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+	if (!realDir(task) || !realDir(runs)) return pruned;
+	for (const run of readdirSync(runs, { withFileTypes: true })) {
+		if (!run.isDirectory()) continue;
+		const stream = join(runs, run.name, "stream.jsonl");
+		const stat = lstatSync(stream, { throwIfNoEntry: false });
+		if (!stat?.isFile()) continue;
+		rmSync(stream, { force: true });
+		pruned.files++;
+		pruned.bytes += stat.size;
+	}
+	return pruned;
+}
+
+export function gcStreams(dir: string, runner: Runner, by: Chief): string {
+	const tasks = [...commitEvent(dir, runner, by, () => undefined).values()].filter(finished);
+	const total = { files: 0, bytes: 0 };
+	for (const task of tasks) {
+		const { files, bytes } = pruneStreams(dir, task.id);
+		total.files += files;
+		total.bytes += bytes;
+	}
+	return `gc: removed ${total.files} stream.jsonl ${total.files === 1 ? "file" : "files"}, reclaiming ${total.bytes} bytes, from ${tasks.length} finished ${tasks.length === 1 ? "task" : "tasks"}`;
+}
+
 export function automaticCleanup(
 	dir: string,
 	runner: Runner,
@@ -914,7 +943,9 @@ export function automaticCleanup(
 		const pending = snapshot.autoCleanup === "started" && teardown === undefined ? snapshot : update(false);
 		if (pending.autoCleanup !== "started") return { task: pending, cleanupLine: undefined };
 		if (held && teardown !== undefined) runTeardown(dir, runner, repo, pending, teardown);
-		return { task: update(true), cleanupLine: undefined };
+		const cleaned = update(true);
+		if (cleaned.autoCleanup === "done") pruneStreams(dir, id);
+		return { task: cleaned, cleanupLine: undefined };
 	} catch (error) {
 		if (error instanceof UncertainRemoval) return refuse(error.message, true);
 		if (!(error instanceof Refusal)) throw error;

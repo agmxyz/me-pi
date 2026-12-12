@@ -72,7 +72,7 @@ export function createChief({
 
 		pi.registerCommand(KEY, {
 			description:
-				"Make this session the chief of this repo; setup [--check] writes or checks config.json; as the chief: approve, drop, lift, cleanup, answer",
+				"Make this session the chief of this repo; setup [--check] writes or checks config.json; as the chief: approve, drop, lift, cleanup, gc, answer",
 			handler: async (args, ctx) => {
 				const setup = setupVerb(args.trim());
 				if (!setup && ctx.mode !== "tui")
