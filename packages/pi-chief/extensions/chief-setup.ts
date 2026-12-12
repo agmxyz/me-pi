@@ -1,6 +1,7 @@
 import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { MERGE_METHODS, type MergeMethod } from "../forge.ts";
 import {
+	adviseMethods,
 	configHint,
 	declineSetupHint,
 	fullyChecked,
@@ -14,6 +15,7 @@ import {
 	starterConfig,
 	writeStarter,
 } from "../setup.ts";
+import { MERGE_DEFAULTS } from "../store.ts";
 import { Refusal, type Runner } from "../types.ts";
 import { type ChiefSession, type Held, KEY } from "./chief-lease.ts";
 
@@ -31,6 +33,35 @@ const METHOD_USE: Record<MethodKey, string> = {
 	taskMergeMethod: "how `merge` merges a task's PR",
 	specMergeMethod: "how `merge` merges a PR whose head is another task's base (a spec PR)",
 };
+
+const METHOD_EFFECT: Record<MergeMethod, string> = {
+	merge: "a merge commit; the PR's commits stay bisectable and revertable, and the first-parent log shows one entry per PR. Pick it to keep each commit.",
+	squash:
+		"one commit per PR; the PR's own commits drop out of the default branch. Pick it for one clean commit per PR.",
+	rebase:
+		"linear history with new SHAs; nothing marks where a PR starts and ends. Pick it for a linear log of every commit.",
+};
+
+const METHOD_LABEL: Record<MergeMethod, string> = {
+	merge: "merge: a merge commit per PR, its commits kept",
+	squash: "squash: one commit per PR on the default branch",
+	rebase: "rebase: the PR's commits replayed, linear",
+};
+
+function methodChoices(facts: SetupFacts, key: MethodKey, options: readonly MergeMethod[]) {
+	const advice = adviseMethods(facts)[key];
+	const first = advice?.method ?? (options.includes(MERGE_DEFAULTS[key]) ? MERGE_DEFAULTS[key] : undefined);
+	const tag = advice ? `(recommended: ${advice.why})` : "(built-in default)";
+	const ordered = first ? [first, ...options.filter((option) => option !== first)] : [...options];
+	const labels = new Map(
+		ordered.map((method) => [method === first ? `${METHOD_LABEL[method]} ${tag}` : METHOD_LABEL[method], method]),
+	);
+	const title = [
+		`${key}: ${METHOD_USE[key]}`,
+		...ordered.map((method) => `- ${method}: ${METHOD_EFFECT[method]}`),
+	].join("\n");
+	return { title, labels };
+}
 
 export const setupVerb = (args: string) => args === "setup" || args.startsWith("setup ");
 
@@ -93,8 +124,9 @@ async function chooseMethods(
 	}
 	const chosen: Partial<Record<MethodKey, MergeMethod>> = {};
 	for (const key of METHOD_KEYS) {
-		const picked = await ui.select(`${key}: ${METHOD_USE[key]}`, [...options]);
-		const method = options.find((option) => option === picked);
+		const { title, labels } = methodChoices(facts, key, options);
+		const picked = await ui.select(title, [...labels.keys()]);
+		const method = picked === undefined ? undefined : labels.get(picked);
 		if (!method) return `no ${key} was chosen`;
 		chosen[key] = method;
 	}

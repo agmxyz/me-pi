@@ -268,7 +268,8 @@ function session(
 				dialogs.push({ kind: "select", title, message: options.join(" ") });
 				self.beforeSelect();
 				const picked = self.selects.shift();
-				return picked === ENTER ? options[0] : picked;
+				if (picked === ENTER) return options[0];
+				return options.find((option) => option.startsWith(`${picked}: `)) ?? picked;
 			},
 		},
 		sessionManager: { getSessionId: () => id },
@@ -4826,6 +4827,7 @@ test("/chief setup --check reports config, forge, default branch, methods agains
 			"forge: TestForge, read with a stub, on remote origin",
 			"default branch: main",
 			"merge methods the forge allows on main: merge, squash",
+			"history: not read (origin/main is missing)",
 			"taskMergeMethod: rebase (set in config.json): NOT allowed by the forge, which allows merge, squash",
 			"specMergeMethod: merge (built-in default; config.json does not set it): allowed by the forge",
 			".env* files (names only, never opened): .env, .env.local",
@@ -4880,6 +4882,7 @@ test("/chief setup --check without a forge adapter or with unreadable forge sett
 			"default branch: unknown: no forge adapter",
 			"merge methods the forge allows: unknown",
 			"not checked: no forge adapter, so the merge methods cannot be checked",
+			"history: not read (the default branch is unknown)",
 			"taskMergeMethod: squash (built-in default; config.json does not set it): cannot be checked against the forge",
 			"specMergeMethod: merge (built-in default; config.json does not set it): cannot be checked against the forge",
 			".env* files (names only, never opened): none",
@@ -4906,7 +4909,7 @@ test("/chief setup asks for both merge methods from the forge's allowed ones and
 	await a.chief("setup");
 	assert.match(latest(a), /^The user typed `\/chief setup`: no error, and some lines need your attention\n/);
 	assert.deepEqual(
-		a.dialogs.map(({ kind, title }) => [kind, title]),
+		a.dialogs.map(({ kind, title }) => [kind, title.split("\n")[0]]),
 		[
 			["select", "taskMergeMethod: how `merge` merges a task's PR"],
 			["select", "specMergeMethod: how `merge` merges a PR whose head is another task's base (a spec PR)"],
@@ -4915,9 +4918,16 @@ test("/chief setup asks for both merge methods from the forge's allowed ones and
 	);
 	assert.deepEqual(
 		a.dialogs.filter(({ kind }) => kind === "select").map(({ message }) => message),
-		["merge squash", "merge squash"],
-		"only the methods the forge allows are offered",
+		[
+			"squash: one commit per PR on the default branch (built-in default) merge: a merge commit per PR, its commits kept",
+			"merge: a merge commit per PR, its commits kept (built-in default) squash: one commit per PR on the default branch",
+		],
+		"only the methods the forge allows are offered, the built-in default first",
 	);
+	assert.deepEqual(a.dialogs[0].title.split("\n").slice(1), [
+		"- squash: one commit per PR; the PR's own commits drop out of the default branch. Pick it for one clean commit per PR.",
+		"- merge: a merge commit; the PR's commits stay bisectable and revertable, and the first-parent log shows one entry per PR. Pick it to keep each commit.",
+	]);
 	const starter = {
 		taskMergeMethod: "merge",
 		specMergeMethod: "squash",
@@ -4963,6 +4973,28 @@ test("/chief setup asks for both merge methods from the forge's allowed ones and
 		taskMergeMethod: "squash",
 		specMergeMethod: "merge",
 	});
+});
+
+test("/chief setup puts the method history recommends first, tagged with its evidence, and reports it in --check", async () => {
+	const r = setupRepo({ env: false });
+	for (let n = 1; n <= 10; n++) git(r.repo, "commit", "-q", "--allow-empty", "-m", `feat: task ${n} (#${n})`);
+	git(r.repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+	const a = session("a", r.repo, { runner: r.runner });
+	await a.chief("setup --check");
+	assert.match(
+		latest(a),
+		/\nhistory: taskMergeMethod squash \(10 of 10 PRs\); specMergeMethod no clear evidence \(no spec PR merge found\); read from the last 11 first-parent commits of origin\/main; rebase cannot be told from direct pushes\n/,
+	);
+	a.selects = ["squash", "merge"];
+	a.confirm = () => false;
+	await a.chief("setup");
+	assert.deepEqual(
+		a.dialogs.filter(({ kind }) => kind === "select").map(({ message }) => message),
+		[
+			"squash: one commit per PR on the default branch (recommended: 10 of 10 PRs) merge: a merge commit per PR, its commits kept",
+			"merge: a merge commit per PR, its commits kept (built-in default) squash: one commit per PR on the default branch",
+		],
+	);
 });
 
 test("/chief setup keeps an existing config.json unless the user confirms the overwrite", async () => {
@@ -5014,7 +5046,10 @@ test("/chief setup without a forge adapter warns before offering every method, a
 	await a.chief("setup");
 	assert.deepEqual(
 		a.dialogs.filter(({ kind }) => kind === "select").map(({ message }) => message),
-		["merge squash rebase", "merge squash rebase"],
+		[
+			"squash: one commit per PR on the default branch (built-in default) merge: a merge commit per PR, its commits kept rebase: the PR's commits replayed, linear",
+			"merge: a merge commit per PR, its commits kept (built-in default) squash: one commit per PR on the default branch rebase: the PR's commits replayed, linear",
+		],
 	);
 	assert.deepEqual(JSON.parse(readFileSync(r.config, "utf8")), {
 		taskMergeMethod: "rebase",
@@ -5136,6 +5171,7 @@ test("/chief setup with an unreadable default branch or branch rules says the me
 			"default branch: unknown",
 			"merge methods the forge allows in the project settings: merge, squash, rebase",
 			"not checked: the default branch could not be read: HTTP 403, so its branch rules were not checked",
+			"history: not read (the default branch is unknown)",
 			"taskMergeMethod: squash (built-in default; config.json does not set it): allowed by the forge, not fully checked",
 			"specMergeMethod: merge (built-in default; config.json does not set it): allowed by the forge, not fully checked",
 			".env* files (names only, never opened): none",
