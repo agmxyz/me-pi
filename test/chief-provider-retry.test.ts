@@ -131,3 +131,41 @@ test("lifting the cap after exhausted provider retries starts the automatic retr
 	assert.equal(typeof ended.resumeAfter, "string");
 	assert.equal(JSON.parse(f.raw("state").out).tasks[0].waitsOnUser, false);
 });
+
+test("usage limit quota cooldowns count toward the four automatic provider retries", async () => {
+	const f = fixture();
+	f.add("t");
+	const messages = ["usage limit", "GoUsageLimitError: usage limit reached", "usage limit", "429 Too Many Requests"];
+	for (const [index, message] of messages.entries()) {
+		const ended = await failRun(f, index === 0 ? "launch" : "round", message);
+		assert.equal(typeof ended.resumeAfter, "string", message);
+	}
+	const fifth = await failRun(f, "round", "usage limit");
+	assert.equal(fifth.resumeAfter, undefined);
+	assert.equal(JSON.parse(f.raw("state").out).tasks[0].resumeAfter, undefined);
+});
+
+const waited = (ended: { at: string; resumeAfter: string }) => Date.parse(ended.resumeAfter) - Date.parse(ended.at);
+
+test("a crash or no_report failure between transient failures leaves the retry count unchanged", async () => {
+	const between: [reason: string, script: Parameters<ReturnType<typeof fixture>["script"]>[0]][] = [
+		["no_report", { stream: SETTLED, report: null }],
+		["crash", { exit: 1, stream: [] }],
+	];
+	for (const [reason, script] of between) {
+		const f = fixture();
+		f.add("t");
+		const message = "read ECONNRESET";
+		await failRun(f, "launch", message);
+		await failRun(f, "round", message);
+		f.script(script);
+		assert.equal(f.run("round", "t").code, 0);
+		await f.runWrapper();
+		assert.equal(f.events().at(-1).reason, reason);
+		const third = await failRun(f, "round", message);
+		assert.ok(waited(third) >= 120_000 && waited(third) <= 240_000, `${reason}: ${waited(third)}`);
+		const fourth = await failRun(f, "round", message);
+		assert.ok(waited(fourth) >= 240_000 && waited(fourth) <= 480_000, `${reason}: ${waited(fourth)}`);
+		assert.equal((await failRun(f, "round", message)).resumeAfter, undefined, reason);
+	}
+});

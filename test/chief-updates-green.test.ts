@@ -1689,7 +1689,7 @@ test("a provider quota failure records its cooldown in the event, state, and sta
 		{ reason: view.reason, detail: view.detail, resumeAfter: view.resumeAfter },
 		{ reason: "provider", detail: ended.detail, resumeAfter: ended.resumeAfter },
 	);
-	assert.match(f.run("status").out, new RegExp(`quota cooldown: resume after ${ended.resumeAfter}`));
+	assert.match(f.run("status").out, new RegExp(`provider retry: resume after ${ended.resumeAfter}`));
 	const overloaded = fixture();
 	overloaded.add("t");
 	overloaded.script({ stream: PROVIDER_ERROR });

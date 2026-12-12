@@ -281,7 +281,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				...(cleanupLine?.split("\n").map((line, i) => `  ${i === 0 ? "automatic cleanup: " : ""}${line}`) ?? []),
 				...(task.detail?.split("\n").map((line) => `  ${line}`) ?? []),
 				...(task.state === "FAILED" && task.resumeAfter
-					? [`  quota cooldown: resume after ${task.resumeAfter}`]
+					? [`  provider retry: resume after ${task.resumeAfter}`]
 					: []),
 				...(task.request && !task.request.green
 					? [
