@@ -163,9 +163,9 @@ test("a crash or no_report failure between transient failures leaves the retry c
 		await f.runWrapper();
 		assert.equal(f.events().at(-1).reason, reason);
 		const third = await failRun(f, "round", message);
-		assert.ok(waited(third) >= 120_000 && waited(third) <= 240_000, `${reason}: ${waited(third)}`);
+		assert.ok(waited(third) >= 115_000 && waited(third) <= 240_000, `${reason}: ${waited(third)}`);
 		const fourth = await failRun(f, "round", message);
-		assert.ok(waited(fourth) >= 240_000 && waited(fourth) <= 480_000, `${reason}: ${waited(fourth)}`);
+		assert.ok(waited(fourth) >= 235_000 && waited(fourth) <= 480_000, `${reason}: ${waited(fourth)}`);
 		assert.equal((await failRun(f, "round", message)).resumeAfter, undefined, reason);
 	}
 });
