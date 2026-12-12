@@ -4,6 +4,7 @@
 - Changelog: a user-visible change to `packages/pi-workers/` or `packages/pi-chief/` adds its line under `## [Unreleased]` in that package's `CHANGELOG.md` (create the heading if missing).
 - Release public packages under `packages/` by the header comment of [`.github/workflows/release.yml`](.github/workflows/release.yml).
 - Check: a code change is done when `npm run check --prefix extensions` passes.
+- Fast loop: iterate with `npm run lint && npm run typecheck` and `node --test --test-timeout=60000 test/<file>.test.ts` (add `--test-name-pattern` in large files); run `npm run check --prefix extensions` once before committing, and only again after an edit.
 - Standards: when changing or reviewing code, follow [`docs/coding-standards.md`](docs/coding-standards.md).
 - Docs: put a detail in the guide that owns it: pi-workers behavior → [`packages/pi-workers/README.md`](packages/pi-workers/README.md), delegation → [`packages/pi-workers/docs/delegate.md`](packages/pi-workers/docs/delegate.md), pi-chief behavior → [`packages/pi-chief/README.md`](packages/pi-chief/README.md), rig setup → [`docs/setup.md`](docs/setup.md), using a small extension → [`docs/extensions.md`](docs/extensions.md). `README.md` keeps one short entry per installable extension under `## Extensions`.
 - Commits and PR titles follow `git log`: `type(scope): summary`.
