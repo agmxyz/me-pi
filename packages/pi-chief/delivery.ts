@@ -934,7 +934,6 @@ export function automaticCleanup(
 					const deleted = runner.exec("git", ["update-ref", "--no-deref", "-d", ref, expected], { cwd: repo });
 					if (deleted.code !== 0) throw new Refusal(deleted.stderr.trim());
 				}
-				pruneStreams(dir, id);
 				return { type: "auto-cleaned", task: id };
 			} finally {
 				release?.();
@@ -944,7 +943,9 @@ export function automaticCleanup(
 		const pending = snapshot.autoCleanup === "started" && teardown === undefined ? snapshot : update(false);
 		if (pending.autoCleanup !== "started") return { task: pending, cleanupLine: undefined };
 		if (held && teardown !== undefined) runTeardown(dir, runner, repo, pending, teardown);
-		return { task: update(true), cleanupLine: undefined };
+		const cleaned = update(true);
+		if (cleaned.autoCleanup === "done") pruneStreams(dir, id);
+		return { task: cleaned, cleanupLine: undefined };
 	} catch (error) {
 		if (error instanceof UncertainRemoval) return refuse(error.message, true);
 		if (!(error instanceof Refusal)) throw error;

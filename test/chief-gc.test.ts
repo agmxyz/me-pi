@@ -243,7 +243,7 @@ test("gc from a chief whose generation was taken over is refused and deletes not
 	assert.equal(takeover.code, 0, takeover.out);
 	const stale = f.runAsUser("gc");
 	assert.equal(stale.code, 1, stale.out);
-	assert.match(stale.out, /^refused: .*generation/);
+	assert.match(stale.out, /^refused: .*does not hold the chief lease/);
 	for (const path of [...f.streams.acc, ...f.streams.drp, ...f.streams.mrg])
 		assert.equal(existsSync(path), true, path);
 });
