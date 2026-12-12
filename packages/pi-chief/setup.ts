@@ -83,12 +83,16 @@ export function classifyHistory(commits: HistoryCommit[]): HistoryCounts {
 	return counts;
 }
 
-const records = (text: string) =>
+const BODY_TAIL = 200;
+
+const HISTORY_DEADLINE = 30_000;
+
+const records = (text: string, fields: number) =>
 	text
-		.split("\x1e")
-		.map((record) => record.replace(/^\n/, ""))
-		.filter(Boolean)
-		.map((record) => record.split("\x1f"));
+		.split("\0")
+		.map((record) => record.replace(/^\n/, "").split("\x1f"))
+		.filter((record) => record.length >= fields)
+		.map((record) => [...record.slice(0, fields - 1), record.slice(fields - 1).join("\x1f")]);
 
 const gitFailed = (what: string, result: { code: number; stderr: string }) =>
 	`${what} failed with exit ${result.code}${result.stderr.trim() ? `: ${result.stderr.trim().split("\n")[0]}` : ""}`;
@@ -97,22 +101,40 @@ export function readHistory(runner: Runner, repo: string, branch: string | undef
 	if (!branch) return { read: false, why: "the default branch is unknown" };
 	const ref = `refs/remotes/${REMOTE}/${branch}`;
 	const name = `${REMOTE}/${branch}`;
-	const git = (args: string[]) => runner.exec("git", args, { cwd: repo, timeout: GIT_TIMEOUT });
+	const deadline = Date.now() + HISTORY_DEADLINE;
+	const git = (args: string[]) =>
+		runner.exec("git", args, { cwd: repo, timeout: Math.max(1, Math.min(GIT_TIMEOUT, deadline - Date.now())) });
+	const body = `%<(${BODY_TAIL},ltrunc)%b`;
 	if (git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).code !== 0)
 		return { read: false, why: `${name} is missing` };
-	const log = git(["log", "--first-parent", `--max-count=${HISTORY_DEPTH}`, "--format=%H%x1f%P%x1f%s%x1f%b%x1e", ref]);
+	const log = git([
+		"log",
+		"-z",
+		"--first-parent",
+		`--max-count=${HISTORY_DEPTH}`,
+		`--format=%H%x1f%P%x1f%s%x1f${body}`,
+		ref,
+	]);
 	if (log.code !== 0) return { read: false, why: gitFailed("git log", log) };
 	const commits: HistoryCommit[] = [];
-	for (const [hash, parents, subject, body] of records(log.stdout)) {
+	for (const [hash, parents, subject, text] of records(log.stdout, 4)) {
 		const count = parents.split(" ").filter(Boolean).length;
 		let side: HistoryCommit["side"] = [];
-		if (count >= 2) {
+		if (count >= 2 && mergedRef({ subject, body: text })) {
+			if (Date.now() >= deadline) return { read: false, why: `reading took over ${HISTORY_DEADLINE / 1000} s` };
 			const range = `${hash}^1..${hash}^2`;
-			const sides = git(["log", "--no-merges", `--max-count=${HISTORY_DEPTH}`, "--format=%s%x1f%b%x1e", range]);
+			const sides = git([
+				"log",
+				"-z",
+				"--no-merges",
+				`--max-count=${HISTORY_DEPTH}`,
+				`--format=%s%x1f${body}`,
+				range,
+			]);
 			if (sides.code !== 0) return { read: false, why: gitFailed(`git log ${range}`, sides) };
-			side = records(sides.stdout).map(([s, b]) => ({ subject: s, body: b ?? "" }));
+			side = records(sides.stdout, 2).map(([s, b]) => ({ subject: s, body: b }));
 		}
-		commits.push({ parents: count, subject, body: body ?? "", side });
+		commits.push({ parents: count, subject, body: text, side });
 	}
 	return { read: true, ref: name, commits: commits.length, ...classifyHistory(commits) };
 }
@@ -124,7 +146,7 @@ export interface Advice {
 
 export const TASK_SAMPLES = 10;
 
-export const TASK_AGREEMENT = 0.8;
+export const TASK_AGREEMENT = { agree: 4, of: 5 };
 
 function adviseKey(facts: Pick<SetupFacts, "history" | "allowed">, key: MethodKey): Advice | string {
 	const { history, allowed } = facts;
@@ -135,7 +157,7 @@ function adviseKey(facts: Pick<SetupFacts, "history" | "allowed">, key: MethodKe
 		const method: MergeMethod = history.squash >= history.merge ? "squash" : "merge";
 		const top = Math.max(history.squash, history.merge);
 		if (total < TASK_SAMPLES) return `no clear evidence (${total} task PRs found, ${TASK_SAMPLES} needed)`;
-		if (top < TASK_AGREEMENT * total)
+		if (top * TASK_AGREEMENT.of < TASK_AGREEMENT.agree * total)
 			return `no clear evidence (${history.squash} squash, ${history.merge} merge of ${total} task PRs)`;
 		advice = { method, why: `${top} of ${total} PRs` };
 	} else {

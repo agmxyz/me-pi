@@ -6,6 +6,9 @@ import { join } from "node:path";
 import test from "node:test";
 
 const ROOT = realpathSync(mkdtempSync(join(tmpdir(), "chief-setup-history-test-")));
+process.env.HOME = ROOT;
+process.env.TMPDIR = ROOT;
+process.env.PI_CODING_AGENT_DIR = join(ROOT, "agent");
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
@@ -84,6 +87,9 @@ test("merge-only history recommends merge for task PRs, and a configured squash 
 	);
 	assert.equal(report.level, "warning", "a disagreement with history is never an error");
 	assert.deepEqual(adviseMethods({ ...f, allowed: ["squash"] }), {}, "a method the forge refuses is not recommended");
+	const refused = setupReport({ ...f, allowed: ["merge"] });
+	assert.match(refused.text, /\ntaskMergeMethod: squash .*: NOT allowed by the forge, .*; history recommends merge /);
+	assert.equal(refused.level, "error", "a method the forge refuses stays an error");
 });
 
 test("mixed history below 80% agreement recommends nothing", () => {
@@ -129,7 +135,17 @@ test("an unknown default branch or a missing origin ref is not read and recommen
 	assert.deepEqual(unknown, { read: false, why: "the default branch is unknown" });
 	const missing = readHistory(systemRunner, repo, "main");
 	assert.deepEqual(missing, { read: false, why: "origin/main is missing" });
-	for (const history of [unknown, missing]) {
+	const failing = {
+		...systemRunner,
+		exec: (cmd: string, args: string[], options?: object) =>
+			args[0] === "log"
+				? { code: 128, stdout: "", stderr: "fatal: bad object\nmore" }
+				: systemRunner.exec(cmd, args, options),
+	};
+	git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+	const failed = readHistory(failing, repo, "main");
+	assert.deepEqual(failed, { read: false, why: "git log failed with exit 128: fatal: bad object" });
+	for (const history of [unknown, missing, failed]) {
 		assert.deepEqual(adviseMethods(facts(history)), {});
 		assert.equal(historyLine(facts(history)), `history: not read (${history.read ? "" : history.why})`);
 	}
@@ -147,11 +163,21 @@ test("readHistory classifies a fixture repo's origin/<default branch> by first p
 	g("commit", "-q", "--allow-empty", "-m", "feat: spec part (#21)");
 	g("checkout", "-q", "main");
 	g("merge", "-q", "--no-ff", "spec", "-m", "Merge pull request #22 from o/spec");
+	g("checkout", "-q", "-b", "local");
+	g("commit", "-q", "--allow-empty", "-m", "wip (#30)");
+	g("checkout", "-q", "main");
+	g("merge", "-q", "--no-ff", "local", "-m", "Merge branch 'local'");
+	const long = `${"x".repeat(5000)}\x1e\x1f\n\nSee merge request group/repo!7`;
+	g("commit", "-q", "--allow-empty", "-m", "feat: from GitLab", "-m", long);
 	g("update-ref", "refs/remotes/origin/main", "HEAD");
 	const history = readHistory(systemRunner, repo, "main");
-	assert.deepEqual(history, { read: true, ref: "origin/main", commits: 12, squash: 10, merge: 0, specs: ["#22"] });
+	assert.deepEqual(
+		history,
+		{ read: true, ref: "origin/main", commits: 14, squash: 11, merge: 0, specs: ["#22"] },
+		"a long GitLab body is read by its tail, and a merge that names no PR counts as nothing",
+	);
 	assert.equal(
 		historyLine(facts(history)),
-		"history: taskMergeMethod squash (10 of 10 PRs); specMergeMethod merge (1 spec PR: #22); read from the last 12 first-parent commits of origin/main; rebase cannot be told from direct pushes",
+		"history: taskMergeMethod squash (11 of 11 PRs); specMergeMethod merge (1 spec PR: #22); read from the last 14 first-parent commits of origin/main; rebase cannot be told from direct pushes",
 	);
 });
