@@ -142,10 +142,16 @@ test("an unknown default branch or a missing origin ref is not read and recommen
 				? { code: 128, stdout: "", stderr: "fatal: bad object\nmore" }
 				: systemRunner.exec(cmd, args, options),
 	};
+	const timedOut = readHistory(
+		{ ...systemRunner, exec: () => ({ code: 124, stdout: "", stderr: "spawnSync git ETIMEDOUT" }) },
+		repo,
+		"main",
+	);
+	assert.deepEqual(timedOut, { read: false, why: "git rev-parse failed with exit 124: spawnSync git ETIMEDOUT" });
 	git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
 	const failed = readHistory(failing, repo, "main");
 	assert.deepEqual(failed, { read: false, why: "git log failed with exit 128: fatal: bad object" });
-	for (const history of [unknown, missing, failed]) {
+	for (const history of [unknown, missing, timedOut, failed]) {
 		assert.deepEqual(adviseMethods(facts(history)), {});
 		assert.equal(historyLine(facts(history)), `history: not read (${history.read ? "" : history.why})`);
 	}
@@ -180,4 +186,37 @@ test("readHistory classifies a fixture repo's origin/<default branch> by first p
 		historyLine(facts(history)),
 		"history: taskMergeMethod squash (11 of 11 PRs); specMergeMethod merge (1 spec PR: #22); read from the last 14 first-parent commits of origin/main; rebase cannot be told from direct pushes",
 	);
+});
+
+test("a two-parent merge titled with the PR title counts as a merge, or as a spec merge when its side holds squashed PRs", () => {
+	assert.deepEqual(
+		classifyHistory([
+			{ parents: 2, subject: "feat: x (#5)", body: "", side: [{ subject: "wip", body: "" }] },
+			{ parents: 2, subject: "feat: spec (#9)", body: "", side: [{ subject: "feat: part (#8)", body: "" }] },
+		]),
+		{ squash: 0, merge: 1, specs: ["#9"] },
+	);
+	const repo = join(ROOT, "titled");
+	mkdirSync(repo);
+	const g = (...args: string[]) => git(repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args);
+	g("init", "-q", "-b", "main");
+	g("config", "log.showSignature", "true");
+	g("commit", "-q", "--allow-empty", "-m", "root");
+	for (const n of range(1, 10)) {
+		g("checkout", "-q", "-b", `b${n}`);
+		g("commit", "-q", "--allow-empty", "-m", `wip ${n}`);
+		g("checkout", "-q", "main");
+		g("merge", "-q", "--no-ff", `b${n}`, "-m", `feat: x ${n} (#${n})`);
+	}
+	g("checkout", "-q", "-b", "spec");
+	g("commit", "-q", "--allow-empty", "-m", "feat: part (#20)");
+	g("checkout", "-q", "main");
+	g("merge", "-q", "--no-ff", "spec", "-m", "feat: spec (#21)");
+	g("update-ref", "refs/remotes/origin/main", "HEAD");
+	const history = readHistory(systemRunner, repo, "main");
+	assert.deepEqual(history, { read: true, ref: "origin/main", commits: 12, squash: 0, merge: 10, specs: ["#21"] });
+	assert.deepEqual(adviseMethods(facts(history)), {
+		taskMergeMethod: { method: "merge", why: "10 of 10 PRs" },
+		specMergeMethod: { method: "merge", why: "1 spec PR: #21" },
+	});
 });

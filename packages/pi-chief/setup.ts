@@ -62,7 +62,7 @@ const squashedRef = ({ subject, body }: { subject: string; body: string }) => {
 };
 
 const mergedRef = ({ subject, body }: { subject: string; body: string }) => {
-	const numbered = subject.match(/^Merge pull request #(\d+) /)?.[1];
+	const numbered = subject.match(/^Merge pull request #(\d+) /)?.[1] ?? subject.match(/\(#(\d+)\)$/)?.[1];
 	if (numbered) return `#${numbered}`;
 	const request = mergeRequest(body);
 	return request && `!${request}`;
@@ -105,11 +105,13 @@ export function readHistory(runner: Runner, repo: string, branch: string | undef
 	const git = (args: string[]) =>
 		runner.exec("git", args, { cwd: repo, timeout: Math.max(1, Math.min(GIT_TIMEOUT, deadline - Date.now())) });
 	const body = `%<(${BODY_TAIL},ltrunc)%b`;
-	if (git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).code !== 0)
-		return { read: false, why: `${name} is missing` };
+	const found = git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+	if (found.code === 1) return { read: false, why: `${name} is missing` };
+	if (found.code !== 0) return { read: false, why: gitFailed("git rev-parse", found) };
 	const log = git([
 		"log",
 		"-z",
+		"--no-show-signature",
 		"--first-parent",
 		`--max-count=${HISTORY_DEPTH}`,
 		`--format=%H%x1f%P%x1f%s%x1f${body}`,
@@ -126,6 +128,7 @@ export function readHistory(runner: Runner, repo: string, branch: string | undef
 			const sides = git([
 				"log",
 				"-z",
+				"--no-show-signature",
 				"--no-merges",
 				`--max-count=${HISTORY_DEPTH}`,
 				`--format=%s%x1f${body}`,
