@@ -7,6 +7,9 @@ import test, { type TestContext } from "node:test";
 import { commit, replay } from "../packages/pi-chief/store.ts";
 
 const ROOT = realpathSync(mkdtempSync(join(tmpdir(), "chief-fsync-")));
+process.env.HOME = ROOT;
+process.env.TMPDIR = ROOT;
+process.env.PI_CODING_AGENT_DIR = join(ROOT, "agent");
 test.after(() => rmSync(ROOT, { recursive: true, force: true }));
 
 const runner = { now: () => new Date("2026-11-27T10:00:00.000Z") };
