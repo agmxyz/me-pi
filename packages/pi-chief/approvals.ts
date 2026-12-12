@@ -339,18 +339,3 @@ export function approveAction(
 	commitEvent(dir, runner, by, () => ({ type: "approval", task: id, action, target, words }));
 	return `task ${id}: the user approved action ${JSON.stringify(action)} on target ${JSON.stringify(target)}; the contract of the task's next run holds it`;
 }
-
-export function withdrawApproval(
-	runner: Runner,
-	cwd: string,
-	by: Chief,
-	id: string,
-	rawAction: string,
-	rawTarget: string,
-): string {
-	const [action, target] = [rawAction.trim(), rawTarget.trim()];
-	const dir = stateDir(runner, cwd);
-	settle(dir, runner, by);
-	commitEvent(dir, runner, by, () => ({ type: "approval-withdrawn", task: id, action, target }));
-	return `task ${id}: the approval of action ${JSON.stringify(action)} on target ${JSON.stringify(target)} is withdrawn; no contract written from now on holds it`;
-}

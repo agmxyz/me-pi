@@ -1,8 +1,7 @@
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CHIEF_CLI, type Runner, type Where } from "../cli.ts";
-import { shellWord } from "../forge.ts";
+import type { Runner, Where } from "../cli.ts";
 import type { GuardState } from "../guard-protocol.ts";
 import type { Display } from "./chief-display.ts";
 import { type Guard, onOff } from "./chief-guard.ts";
@@ -31,7 +30,6 @@ function tell(session: ChiefSession, guard: Guard, chief: Held) {
 			: "`launch <task> --model <provider/id>` names the executor's model, and this session has none to give: ask the user which model to pass.",
 		`\`edit\` and \`write\` are blocked under ${repo} and ${worktrees}, except under ${notes}.`,
 		guardLine(now),
-		`The user attaches to an executor's session with \`node ${shellWord(CHIEF_CLI)} attach <task>\`, in a terminal of their own.`,
 	].join("\n");
 	const activation: Activation = {
 		repo: basename(repo),
@@ -119,7 +117,6 @@ export async function activate(
 		ciReading: false,
 		ciDone: new Map(),
 		ciWoken: new Set(),
-		notified: new Set(),
 		isIdle: () => ctx.isIdle(),
 		model: () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
 	};

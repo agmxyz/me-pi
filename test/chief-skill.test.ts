@@ -12,14 +12,13 @@ const commands = [
 		m.trim(),
 	),
 	"help",
-	"attach",
 ];
 const docs = [...skill.matchAll(/`(docs\/[\w-]+\.md)`/g)].map((m) => m[1]);
 const companion = (doc: string) => readFileSync(join(root, doc), "utf8");
 
 const usage = [
 	...script.matchAll(
-		/"(?:usage: cli\.ts )?((?:add|brief|launch|round|gate|merge|request|hold|base|answer|accept|withdraw) [^"\n]*<[^"\n]*)"/g,
+		/"(?:usage: cli\.ts )?((?:add|brief|launch|round|gate|merge|request|hold|base|answer|accept) [^"\n]*<[^"\n]*)"/g,
 	),
 ].map((m) => m[1]);
 const flagsOf = (line: string) => [...line.matchAll(/(?<![\w-])--[a-z-]+/g)].map((m) => m[0]);
@@ -45,6 +44,7 @@ test("the chief skill re-reads a released dependency before launching its depend
 test("the chief skill leaks no internal detail of the script", () => {
 	assert.doesNotMatch(skill, /\bcoordinator\b|batch-chief/i);
 	assert.doesNotMatch(skill, /events\.jsonl|LAUNCHING|STOPPING|--deadline|run\.lock/);
+	assert.doesNotMatch(skill, /\b(?:propose|withdraw|attach|reconcile|ctrl\+alt\+a)\b/);
 });
 
 test("the chief skill keeps the chief's role and boundaries", () => {
@@ -130,15 +130,17 @@ test("the chief skill answers only from a named source and leaves the user's dec
 	assert.match(skill, /--command <the exact command>/);
 	assert.match(skill, /An approval does not lift it/);
 	assert.match(skill, /never route around the block yourself/);
-	for (const proposed of ["drop", "lift", "cleanup", "answer"])
-		assert.match(skill, new RegExp(`\`propose <task> ${proposed}\\b`));
-	assert.doesNotMatch(skill, /\/chief (?:drop|lift|cleanup|answer) /);
-	assert.match(skill, /Never tell the user to type these/);
+	for (const typed of ["drop", "lift", "cleanup", "answer"])
+		assert.match(skill, new RegExp(`\`/chief ${typed} <task>`));
+	assert.match(
+		skill,
+		/Drop, lift, cleanup and an answer in the user's words are the user's to type; the `chief` tool refuses them/,
+	);
 	assert.match(skill, /`OVERDUE`/);
 	assert.match(skill, /`cancel` a wrong-task or `STALLED` run/);
 	assert.match(skill, /quoting the snapshot and requiring a timeout on the hung command/);
 	assert.match(skill, /a second stall goes to the user under the retry cap/);
-	assert.match(skill, /unexplained: `reconcile`/);
+	assert.match(skill, /unexplained: `status <task>` says why/);
 	assert.match(skill, /in its own code block, on one short line, never inside a sentence/);
 });
 
@@ -152,7 +154,7 @@ test("every command the chief skill and its companion docs name is one the scrip
 		const fits = forms.some((form) => flagsOf(line).every((flag) => flagsOf(form).includes(flag)));
 		assert.ok(fits, `${line} uses flags of ${forms.join(" | ")}`);
 	}
-	for (const word of ["status", "accept", "escalate", "cancel", "reconcile", "gate", "merge", "hold", "withdraw"]) {
+	for (const word of ["status", "accept", "escalate", "cancel", "gate", "merge", "hold"]) {
 		assert.ok(commands.includes(word), `${word} is a script command`);
 		assert.match(skill, new RegExp(`\`${word}\\b`), word);
 	}
@@ -166,7 +168,7 @@ test("every companion doc the chief skill points to exists and is published", ()
 	}
 });
 
-test("the companion docs keep the worked flows and the rare merge, no-adapter and attach playbooks", () => {
+test("the companion docs keep the worked flows and the rare merge and no-adapter playbooks", () => {
 	const flow = companion("docs/spec-flow.md");
 	for (const step of [
 		/`base spec-300`/,
@@ -187,7 +189,7 @@ test("the companion docs keep the worked flows and the rare merge, no-adapter an
 		assert.ok(edges.includes(`**${heading}.**`), heading);
 	assert.match(edges, /Accept it only after all four, in this order:\n\n1\. /);
 	assert.match(edges, /approving in the box without a note is not enough/);
-	assert.match(edges, /attach <task>/);
+	assert.doesNotMatch(edges, /\battach\b/);
 	assert.match(edges, /never rebasing or forcing/);
 });
 

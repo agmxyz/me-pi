@@ -1,6 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { constants } from "node:os";
 import { join } from "node:path";
 import { ME_PI_CHIEF_GUARD_CHECK } from "./guard-protocol.ts";
 import { runDirOf } from "./store.ts";
@@ -67,12 +66,6 @@ export const systemRunner: Runner = {
 	},
 	sleep(ms) {
 		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-	},
-	hasTerminal: () => process.stdin.isTTY === true && process.stdout.isTTY === true,
-	openSession(session, checkout) {
-		const pi = spawnSync("pi", ["--session", session], { cwd: checkout, stdio: "inherit" });
-		if (pi.error) throw new Error(`pi could not be started in ${checkout}: ${pi.error.message}`);
-		return pi.status ?? 128 + constants.signals[pi.signal!];
 	},
 	now: () => new Date(),
 	exec(cmd, args, options) {

@@ -19,8 +19,6 @@ export interface Runner {
 	groupExists(pgid: number): boolean;
 	kill(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
 	sleep(ms: number): void;
-	hasTerminal(): boolean;
-	openSession(session: string, checkout: string): number;
 	now(): Date;
 }
 
@@ -58,7 +56,6 @@ export type State =
 	| "GATED"
 	| "MERGED"
 	| "FAILED"
-	| "ATTACHED"
 	| "ACCEPTED"
 	| "DROPPED";
 
@@ -91,9 +88,9 @@ export const UNBORN = "(initial)";
 export const UNTOUCHED = "nothing was reset or restored";
 
 export const IDLE: State[] = ["QUEUED", "ASKED(chief)", "ASKED(user)", "REPORTED", "GATED", "FAILED"];
-export const DEFER_HAND_MERGE: State[] = ["LAUNCHING", "RUNNING", "STOPPING", "ATTACHED"];
+export const DEFER_HAND_MERGE: State[] = ["LAUNCHING", "RUNNING", "STOPPING"];
 export const LIVE: State[] = ["LAUNCHING", "RUNNING"];
-export const WRITING: State[] = ["STOPPING", "ATTACHED"];
+export const WRITING: State[] = ["STOPPING"];
 export const FINISHED: State[] = ["ACCEPTED", "DROPPED", "MERGED"];
 export const UNFENCED = undefined;
 
@@ -196,30 +193,6 @@ export interface ApprovalRequest {
 
 export type MergePin = { pr: number; base: string; head: string };
 
-export const DECISION_KINDS = ["drop", "lift", "cleanup", "answer"] as const;
-
-export type DecisionKind = (typeof DECISION_KINDS)[number];
-
-export const CHIEF_SUGGESTION = "chief-suggestion";
-
-export interface Decision {
-	id: string;
-	kind: DecisionKind;
-	suggestion?: string;
-}
-
-export interface DecisionView extends Decision {
-	task: string;
-	state: string;
-	landing: Landing;
-	detail?: string;
-	pr?: { base: string; head: string; number?: number };
-	worktree?: string;
-	branch?: string;
-	uncommitted?: string[] | string;
-	unpushed?: number | string;
-}
-
 export interface Approval {
 	action: string;
 	target: string;
@@ -258,7 +231,6 @@ export type LifecycleEvent = { at: string; task: string } & (
 			model?: string;
 			found?: Checkout;
 			guard?: GuardSetting;
-			picked?: typeof CHIEF_SUGGESTION;
 	  }
 	| { type: "worktree-created"; run: number }
 	| { type: "wrapper-started"; run: number; wrapper: Identity }
@@ -280,7 +252,6 @@ export type LifecycleEvent = { at: string; task: string } & (
 	| { type: "worktree-fast-forwarded"; found: Checkout }
 	| { type: "gate-ci-failed"; gate: GateEvidence }
 	| { type: "accept"; found: Checkout }
-	| { type: "attach"; holder: Identity; group: number }
 	| { type: "detach"; detail?: string; found?: Checkout }
 	| { type: "escalate" | "drop" | "cap-lifted" | "cleanup" }
 );
@@ -313,8 +284,9 @@ export type ChiefEvent =
 			target: string;
 			words: string;
 	  }
-	| ({ at: string; task: string; type: "decision-proposed" } & Decision)
-	| { at: string; task: string; type: "decision-declined"; id: string }
+	| { at: string; task: string; type: "attach" }
+	| { at: string; task: string; type: "decision-proposed" }
+	| { at: string; task: string; type: "decision-declined" }
 	| ({ at: string; task: string; type: "approval" } & Approval)
 	| { at: string; task: string; type: "approval-withdrawn"; action: string; target: string }
 	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string }
@@ -335,8 +307,6 @@ export interface Task {
 	approvals: (Approval & { pin?: MergePin })[];
 	request?: ApprovalRequest;
 	requestOrder?: number;
-	decision?: Decision;
-	decisionOrder?: number;
 	denial?: { action: string; target: string };
 	reason?: FailReason;
 	detail?: string;
@@ -352,7 +322,6 @@ export interface Task {
 	brought?: Brought;
 	session?: string;
 	guarded?: boolean;
-	opened?: string;
 	model?: string;
 	checkout?: string;
 	workspace?: WorkspaceKind;
@@ -391,8 +360,6 @@ export interface Task {
 	others?: Identity[];
 	stopCause?: StopCause;
 	stopDetail?: string;
-	prior?: Pick<Task, "state" | "reason" | "detail">;
-	attached?: { holder: Identity; group: number };
 }
 
 export const isPlainTask = (task: Pick<Task, "workspace" | "branch" | "base">) =>
@@ -467,8 +434,6 @@ export interface StateView {
 		pr?: { base: string; head: string; number?: number };
 		request?: ApprovalRequest;
 		requestOrder?: number;
-		decision?: Decision;
-		decisionOrder?: number;
 		answers?: ChiefAnswer[];
 	}[];
 }

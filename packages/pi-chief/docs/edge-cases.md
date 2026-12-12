@@ -1,6 +1,6 @@
 # Chief: edge cases
 
-Rare paths and details for the chief. `SKILL.md` holds the rules and points here for the no-adapter, merge-failure and attach paths.
+Rare paths and details for the chief. `SKILL.md` holds the rules and points here for the no-adapter and merge-failure paths.
 
 ## Landing details
 
@@ -33,7 +33,3 @@ A protected `merge <task>` refuses without an approval, names the request route 
 - **Merged or closed by hand.** If the user merged a PR by hand, read `status` to see where it merged; if they closed it without merging, ask whether to drop the task or reopen the PR.
 
 After a merge the script removes the task's worktree and local branch itself when nothing can be lost, and fast-forwards the main checkout only when it is on the base, clean and idle; `status` says what it kept and why, and how far the local base is behind. Leave other worktrees to the user's `/chief cleanup`, which keeps the branch; never remove a worktree or branch yourself.
-
-## Attach
-
-When the user wants to look at or continue an executor's session themselves, give them the `node …/chief-cli.mjs attach <task>` command printed by `/chief` activation to run in a terminal of their own. While they are attached no round starts on that task; read `status` once they say they left, since what they changed in the checkout comes back as `ASKED(user)`. A fix they committed there themselves is accepted only after a further run, which their `/chief answer <task> <words>` starts: say so before they attach to fix something by hand.

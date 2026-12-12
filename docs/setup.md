@@ -30,7 +30,7 @@ Install the full me-pi rig from this checkout.
 Before changing any files or running install commands:
 1. Inspect `pi list`, `~/.pi/agent/AGENTS.md`, `~/.pi/agent/skills/`, `~/.agents/skills/`, and `~/.pi/agent/extensions/` for collisions with this checkout (such as `npm:@agmxyz/pi-workers`, `npm:@agmxyz/pi-chief`, a `me-pi` Git source, or duplicate rig extensions).
 2. Plan a backup of my existing Pi config files (`settings.json`, `AGENTS.md`, `delegate.json`, and any colliding skills or extensions) into a timestamped backup directory (for example `~/.pi/backup-YYYYMMDD-HHMMSS`). Never touch, read, or copy `auth.json`.
-3. Show me the exact install plan — the backup directory and files to copy, any `pi remove` or `rm` commands needed to clear collisions, and `./install.sh` — and wait for my confirmation before mutating anything.
+3. Show me the exact install plan: the backup directory and files to copy, any `pi remove` or `rm` commands needed to clear collisions, and `./install.sh`; then wait for my confirmation before mutating anything.
 
 After I confirm, create the backup, clear the collisions, run `./install.sh`, and remind me to run `/reload` when finished.
 ```
@@ -46,7 +46,7 @@ After I confirm, create the backup, clear the collisions, run `./install.sh`, an
 
 ## Using `/chief`
 
-Generic `/chief` usage, `config.json` keys, user-only commands, `attach`, and safety live in [`@agmxyz/pi-chief`](../packages/pi-chief/README.md); per-repo recipes for merge methods, `.env` files, dependencies, Git hooks, per-task resources and teardown live in its [Setup recipes](../packages/pi-chief/README.md#setup-recipes).
+Generic `/chief` usage, `config.json` keys, user-only commands, and safety live in [`@agmxyz/pi-chief`](../packages/pi-chief/README.md); per-repo recipes for merge methods, `.env` files, dependencies, Git hooks, per-task resources and teardown live in its [Setup recipes](../packages/pi-chief/README.md#setup-recipes).
 
 For this repo's personal rig setup, put the following in `<repo>.worktrees/.chief/config.json` (do not commit it) to share the main checkout's dependencies without installing in each worktree:
 
@@ -61,7 +61,7 @@ For this repo's personal rig setup, put the following in `<repo>.worktrees/.chie
 
 When an executor stops on a provider quota cooldown (`FAILED(provider)` with `resumeAfter`), an interactive `/chief` session wakes it automatically. To wake due quota cooldowns while no interactive Chief session is open (0 MB idle RAM), schedule `scripts/chief-quota-tick.ts` with one or more Git repositories or plain-directory workspaces. On each tick it inspects `state`, skips any workspace with a live Chief lease, leaves idle workspaces untouched with zero writes, and for workspaces with due `FAILED(provider)` tasks (`resumeAfter <= now`) claims a short-lived Chief lease, runs `reconcile`, starts a new `round` per due task, and always releases the lease in `finally`.
 
-**macOS (`launchd`)** — save as `~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist` and load with `launchctl load -w ~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist`:
+**macOS (`launchd`)**: save as `~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist` and load with `launchctl load -w ~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -92,7 +92,7 @@ When an executor stops on a provider quota cooldown (`FAILED(provider)` with `re
 </plist>
 ```
 
-**Linux / POSIX (`cron`)** — add to `crontab -e`:
+**Linux / POSIX (`cron`)**: add to `crontab -e`:
 
 ```cron
 PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin

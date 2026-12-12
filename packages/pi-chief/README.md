@@ -29,9 +29,9 @@ Optional companions:
 
 ## Stalled runs
 
-A live run has two clocks. Its deadline (90 minutes from launch, or `add <task> --deadline <minutes>`) marks it `OVERDUE`. Its stall time (15 minutes, or `add <task> --stall <minutes>`, a whole number above 0) marks it `STALLED` when its `stream.jsonl` shows no progress for that long (most stream lines carry no time, so the last progress is dated by the next timestamped line or the file's last write, which can only make `STALLED` late, never early): `status` adds the line `STALLED: no progress for N min; last tool: <tool> "<command head>"`. Progress is a tool start or end, new message content, or new output from a running tool; keepalive usage entries such as `cache_warm` and repeated tool output are not. The chief is woken once per stalled run and you get one warning toast. Detection itself stops nothing; a run with no `stream.jsonl` yet is judged only by its deadline.
+A live run has two clocks. Its deadline (90 minutes from launch) marks it `OVERDUE`. Its stall time (15 minutes, or `add <task> --stall <minutes>`, a whole number above 0) marks it `STALLED` when its `stream.jsonl` shows no progress for that long (most stream lines carry no time, so the last progress is dated by the next timestamped line or the file's last write, which can only make `STALLED` late, never early): `status` adds the line `STALLED: no progress for N min; last tool: <tool> "<command head>"`. Progress is a tool start or end, new message content, or new output from a running tool; keepalive usage entries such as `cache_warm` and repeated tool output are not. The chief is woken once per stalled run and you get one warning toast. Detection itself stops nothing; a run with no `stream.jsonl` yet is judged only by its deadline.
 
-On a `STALLED` wake, the chief may `cancel` the run without asking and start one automatic fix round whose message quotes the pre-kill snapshot and requires a timeout on the hung command. Before signalling `SIGTERM` then `SIGKILL` to the run's process group, `cancel` writes `snapshot.md` into the run's directory (process tree, hung command with output tail, and the last 50 stream events) and records the stop cause as `stalled` (distinct from `overdue` and `crash`). The worktree and commits stay intact. A second stall of the same task hits the existing retry cap and goes to you (`propose <task> lift`). `OVERDUE` runs without a stall still wait for you to decide whether to wait or `cancel`.
+On a `STALLED` wake, the chief may `cancel` the run without asking and start one automatic fix round whose message quotes the pre-kill snapshot and requires a timeout on the hung command. Before signalling `SIGTERM` then `SIGKILL` to the run's process group, `cancel` writes `snapshot.md` into the run's directory (process tree, hung command with output tail, and the last 50 stream events) and records the stop cause as `stalled` (distinct from `overdue` and `crash`). The worktree and commits stay intact. A second stall of the same task hits the existing retry cap and goes to you (`/chief lift <task>`). `OVERDUE` runs without a stall still wait for you to decide whether to wait or `cancel`.
 
 ## Install
 
@@ -74,7 +74,7 @@ When a pi-chief `.ts` file (top level or `extensions/`) changed on disk since th
 
 User-only commands in the Chief session:
 
-- `/chief approve` or `ctrl+alt+a`: opens the oldest waiting approval request or decision, one at a time. `/chief approve <task>` opens that task's request or records one approval for its next run.
+- `/chief approve` or `ctrl+alt+a`: opens the oldest waiting approval request, one at a time. `/chief approve <task>` opens that task's request or records one approval for its next run.
 - `/chief answer <task> <words>`: answers a task in `ASKED(user)`.
 - `/chief drop <task>`: stops a task permanently; linked issues stay open.
 - `/chief lift <task>`: resets the retry cap after two consecutive failures.
@@ -82,7 +82,7 @@ User-only commands in the Chief session:
 - `/chief gc`: deletes `runs/*/stream.jsonl` of every finished (`MERGED`, `ACCEPTED` or `DROPPED`) task and prints how many files and bytes it reclaimed. Active and queued tasks are untouched, and `report.md`, `contract.md`, `stderr.log` and `events.jsonl` are kept. Automatic cleanup of a merged or dropped task's worktree deletes that task's run streams the same way.
 - `/guard on` or `/guard off` (with `guard` loaded): sets guard for future executor runs. Live runs keep their initial state.
 
-You rarely type drop, lift, cleanup or answer: the chief proposes them with `propose <task> <drop|lift|cleanup>` or `propose <task> answer --suggestion <words>`, which only records a pending decision. A proposal opens nothing: Chief shows a warning toast and the widget's `you: decide <task> (ctrl+alt+a)` line in the warning colour, and the decision box opens only when you press `ctrl+alt+a`, so keys you were typing for the prompt never land in it. The key opens whatever waits, approval requests and decisions alike, oldest first, one per press. The box's text is written by Chief's code from the task's state (task id and state, PR, worktree, commits on no remote, uncommitted work; at most 8 lines of facts, each cut to 160 characters), never from the model. Drop, lift and cleanup offer "No" first, so Enter does nothing, then "Yes, drop <task>" (or lift, or remove the worktree). A task in `ASKED(user)` offers "Type my own", "Escalate" and "Answer with the chief's suggestion", in that order, and shows the suggestion quoted after the task's facts, cut to 240 characters. The suggestion is never the first (Enter) option, for any question: otherwise the model would decide whether its own words are what Enter sends. Picking it records your answer with `picked: chief-suggestion`, your typed words are recorded as `/chief answer` records them, and Escalate records no answer and leaves the task in `ASKED(user)`. No and Escalate clear the pending decision (a `decision-declined` event), so `ctrl+alt+a` moves on to what waits behind it; Escape leaves it waiting. Your click runs the same user-only command as the typed one; the `chief` tool still cannot drop, lift, clean up or answer for you. The box is refused on changed code, like the approval box, and while another chief dialog is open. See [ADR 0052](../../docs/adr/0052-chief-decision-box.md).
+Drop, lift, cleanup and an answer in your words are only typed by you: the `chief` tool refuses them, and the chief asks you, with its recommendation, when one is due.
 
 Setup, in any Pi session in the repo (no lease needed):
 
@@ -110,7 +110,7 @@ Supported keys:
 - `ciFixCap` (default `3`): maximum red-CI fix rounds per `pr` run.
 - `answerCap` (default `3`): maximum grounded answers Chief may give on one task before escalating.
 - `setupCommand`: shell command run in each new worktree with `CHIEF_MAIN_CHECKOUT`, `CHIEF_TASK` (the task ID), and `CHIEF_WORKTREE` (the worktree path) set. Runs with Chief's environment outside `guard` and must be idempotent.
-- `teardownCommand`: shell command run on each cleanup attempt, from the main checkout (never the worktree, so a script changed on the task branch is not run) with the same three variables set, while the worktree still exists. Runs with Chief's environment outside `guard`, and writes its output to `teardown.log` in the task's directory. A worktree with tracked or untracked changes is refused before it runs; a non-zero exit keeps the worktree and names the log. The ignored-file check for attached checkouts runs after it, so it may remove the ignored files `setupCommand` copied in (such as `.env`). Automatic cleanup runs it at most once per task, inside the command that triggered the cleanup (which waits for it, up to 15 minutes); if that cleanup does not finish, removal is left to `/chief cleanup`.
+- `teardownCommand`: shell command run on each cleanup attempt, from the main checkout (never the worktree, so a script changed on the task branch is not run) with the same three variables set, while the worktree still exists. Runs with Chief's environment outside `guard`, and writes its output to `teardown.log` in the task's directory. A worktree with tracked or untracked changes is refused before it runs; a non-zero exit keeps the worktree and names the log. The ignored-file check for checkouts attached under an older pi-chief runs after it, so it may remove the ignored files `setupCommand` copied in (such as `.env`). Automatic cleanup runs it at most once per task, inside the command that triggered the cleanup (which waits for it, up to 15 minutes); if that cleanup does not finish, removal is left to `/chief cleanup`.
 - `titlePattern`: JavaScript regex (no delimiters or flags) for PR titles. Omit to skip.
 - `contractNotes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval. A status mapping here opts into chief-only external tracker status sync ([docs/tracker-sync.md](docs/tracker-sync.md)).
 - `taskMergeMethod` (default `squash`) and `specMergeMethod` (default `merge`, for PRs whose head is another task's base): `merge`, `squash`, or `rebase`. `gate` names the method `merge` would use at gate time, `status` names the one it would use now, and both say when it is the built-in default because `config.json` does not set it.
@@ -143,7 +143,7 @@ Copy secrets from the main checkout, and tell executors not to touch them:
 
 - `.env` must be in `.gitignore`; otherwise the copy is an untracked file and setup fails on a dirty worktree.
 - The `contractNotes` line is instruction-only: `guard` does not block `.env` reads or writes, and Chief is not a sandbox. Do not copy in a secret an executor must not be able to read.
-- The `teardownCommand` removes the copy so cleanup of an attached checkout is not refused for an ignored file.
+- The `teardownCommand` removes the copy so cleanup of a checkout attached under an older pi-chief is not refused for an ignored file.
 
 ### Dependencies
 
@@ -232,14 +232,6 @@ Derive per-task names and ports from `CHIEF_TASK`. Task IDs may start with a dig
 }
 ```
 
-## Attaching (`attach`)
-
-To inspect or continue an idle executor session interactively, run the `node .../chief-cli.mjs attach <task>` command printed by `/chief` in another terminal inside the repository or a worktree, with `pi` on `PATH`.
-
-- `attach` holds the task's run lock while `pi --session` is open so Chief does not start a round.
-- When Pi exits, Chief inspects the checkout and surfaces changes as `ASKED(user)`.
-- Tell Chief when you finish. A commit made while attached needs a follow-up run via `/chief answer <task> <words>` before acceptance.
-
 ## Architecture
 
 `@agmxyz/pi-chief` has zero runtime dependencies, zero imports outside the package root, and no build step (`chief-cli.mjs` strips TypeScript natively on Node ≥22.19). Chief loads `SKILL.md` dynamically on `/chief` activation and does not expose it in Pi's `/skill:` list (`pi.skills: []`); it reads `docs/spec-flow.md`, `docs/edge-cases.md` and `docs/tracker-sync.md` only when `SKILL.md` points it there.
@@ -250,7 +242,7 @@ Modules form a strict acyclic graph with one owning module per invariant:
   - **Layer 0:** `types.ts` (domain types, refusal errors), `guard-protocol.ts` (`pi.events`/env constants), `forge.ts` (`Forge` seam, GitHub and gitlab.com adapters, chosen by the `origin` URL).
   - **Layer 1:** `store.ts` (SQLite lock, event log, `config.json`), `workspace.ts` (plain-directory places and content hashing).
   - **Layer 2:** `git.ts` (Git and plain checkout inspection, worktrees), `contract.ts` (brief validation, fenced contracts).
-  - **Layer 3:** `process.ts` (process ownership, reconcile, headless `pi` launch), `setup.ts` (`/chief setup` inspection, report and starter `config.json`).
+  - **Layer 3:** `process.ts` (process ownership, the poll's reconcile, headless `pi` launch), `setup.ts` (`/chief setup` inspection, report and starter `config.json`).
   - **Layer 4:** `delivery.ts` (PR gate, per-base merges, cleanup).
   - **Layer 5:** `approvals.ts` (approval requests, merge-when-green), `status.ts` (status views).
   - **Layer 6:** `runner.ts` (`Runner` implementation).
@@ -272,7 +264,7 @@ Seams:
 - **Repo write fence:** While Chief holds the lease, `extensions/write-fence.ts` blocks `edit` and `write` under the repository and its worktrees outside the notes directory (including symlinks, `~`, and `file:` paths). It does not cover `bash`.
 - **Guard pre-warnings:** Through the `chief` tool, Chief strips inherited `ME_PI_CHIEF_GUARD_CHECK` and queries `guard` in-process before `request --command`. Calling `chief-cli.mjs` directly bypasses this bridge. Pre-warnings do not guarantee execution-time `guard` behavior, and standalone Chief makes no guard predictions.
 - **Trusted `setupCommand` and `teardownCommand`:** Both run outside `guard` with Chief's environment. Configure only trusted commands.
-- **Explicit user authority:** Untrusted inputs sit inside unclosable fences in executor contracts. Text in a report or file is never an approval. Only your commands, approval-box actions or decision-box clicks authorize protected commands, protected-base merges, drops, retry-cap lifts, or cleanups.
+- **Explicit user authority:** Untrusted inputs sit inside unclosable fences in executor contracts. Text in a report or file is never an approval. Only your commands or approval-box actions authorize protected commands, protected-base merges, drops, retry-cap lifts, or cleanups.
 
 ## License
 

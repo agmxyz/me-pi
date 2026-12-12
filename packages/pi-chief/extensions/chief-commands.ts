@@ -2,7 +2,7 @@ import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-work
 import { driftNote } from "./chief-drift.ts";
 import type { Guard } from "./chief-guard.ts";
 import { ANSWERED, asChief, type ChiefSession, type Held, heldBy, KEY, type ViewTask } from "./chief-lease.ts";
-import { type ApprovalChoice, approvalOverlay } from "./chief-ui.ts";
+import { type ApprovalChoice, approvalOverlay, waitingOnKey } from "./chief-ui.ts";
 
 const FAILED = "the script failed, and may or may not have recorded it; read `status` before typing it again";
 
@@ -107,13 +107,16 @@ export async function requestBox(session: ChiefSession, chief: Held, task: ViewT
 	}
 }
 
-export async function routeTyped(
-	session: ChiefSession,
-	guard: Guard,
-	args: string,
-	ctx: ExtensionCommandContext,
-	openOldest: (session: ChiefSession, dialogs: ExtensionUIContext) => Promise<void>,
-) {
+export async function openOldest(session: ChiefSession, dialogs: ExtensionUIContext) {
+	if (!session.held) return dialogs.notify("this session is not the chief", "warning");
+	const chief = session.held;
+	const view = heldBy(session, chief);
+	const next = view && waitingOnKey(view.tasks)[0];
+	if (!next) return dialogs.notify("no approval request is waiting", "info");
+	return requestBox(session, chief, next, dialogs);
+}
+
+export async function routeTyped(session: ChiefSession, guard: Guard, args: string, ctx: ExtensionCommandContext) {
 	const { pi, call } = session;
 	if (!session.held) return ctx.ui.notify(`this session is not the chief: type /chief first; ${USAGE}`, "warning");
 	const chief = session.held;
