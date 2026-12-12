@@ -155,9 +155,9 @@ export default function (pi: ExtensionAPI) {
 		name: "choose",
 		label: "Choose",
 		description:
-			'Put one or more questions to the user in the TUI. They pick an option with the arrow keys and Enter, or type their own. The first option is the recommended one. Returns the picked label per question, or typed: "<text>".',
+			'Put one or more closed-option questions to the user in the TUI when picking saves a round trip. They pick with arrow keys and Enter, or type their own; the first option is recommended. Returns the picked label per question, or typed: "<text>".',
 		promptGuidelines: [
-			"Use `choose` to put choices to the user instead of listing options in your reply: recommended option first, a short `title` per question; several questions in one call show as tabs.",
+			"Use `choose` only when the user's next step is a pick from a closed option set you can already enumerate and the picker saves a round trip: recommended option first, a short `title` per question, several questions in one call as tabs. Ask in plain text instead when a missing fact decides the answer, the turn is an open opinion or design discussion, or the user asked for your judgment; never open a picker that restates a recommendation your reply already made.",
 		],
 		parameters: Type.Object({
 			questions: Type.Array(

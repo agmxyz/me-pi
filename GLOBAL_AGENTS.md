@@ -2,7 +2,6 @@
 - Lead with the result; no closing offers.
 - Quote paths, commands, identifiers, and errors exactly.
 - In the reply, state briefly any of these that happened: an assumption you made, a claim you did not verify, a failure, a check you skipped, or a security, data, or irreversible risk in what you did or propose.
-- When the `choose` tool is available, put choices to me through it, recommended option first.
 
 ## Engineering (defaults; repo instructions override conflicts)
 - Proceed unless ambiguity changes the implementation and context cannot resolve it; then ask, or report blocked.
