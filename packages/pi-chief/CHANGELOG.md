@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Automatic cleanup also deletes the cleaned task's `runs/*/stream.jsonl`, keeping `report.md`, `contract.md`, `stderr.log` and `events.jsonl`. The new user command `/chief gc` deletes `runs/*/stream.jsonl` of every `MERGED`, `ACCEPTED` or `DROPPED` task, never an active or queued one, and prints the files and bytes reclaimed; the `chief` tool refuses `gc`.
+- Each `events.jsonl` append is fsynced before the state lock is released, so a kernel crash after a command returns cannot lose that event to the next command's torn-tail mend.
 - `/chief setup` explains each merge method in its prompts (its effect on the default branch, its cost, when to pick it), labels each option, and puts the method that the repo's history recommends first, tagged `(recommended: <evidence>)`, or else the built-in default, tagged `(built-in default)`. `/chief setup` and `--check` add a `history:` line read with read-only `git` from the last 200 first-parent commits of `origin/<default branch>`: `taskMergeMethod` is recommended from at least 10 task PRs with 80% agreeing, `specMergeMethod` `merge` from at least one spec merge, each only when the forge allows it; rebase is never inferred. A set or defaulted method that disagrees is a warning.
 
 ## [0.2.1] - 2026-12-11
