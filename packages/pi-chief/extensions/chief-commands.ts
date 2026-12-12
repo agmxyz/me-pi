@@ -7,10 +7,11 @@ import { type ApprovalChoice, approvalOverlay } from "./chief-ui.ts";
 const FAILED = "the script failed, and may or may not have recorded it; read `status` before typing it again";
 
 const USAGE =
-	"usage: /chief, /chief setup [--check], or as the chief: /chief approve <task> | drop <task> | lift <task> | cleanup <task> [task ...] | answer <task> <words>";
+	"usage: /chief, /chief setup [--check], or as the chief: /chief approve <task> | drop <task> | lift <task> | cleanup <task> [task ...] | gc | answer <task> <words>";
 
 async function typed(args: string, dialogs: ExtensionUIContext): Promise<string[] | string> {
 	const [verb, task, ...rest] = args.split(/\s+/);
+	if (verb === "gc") return task ? USAGE : [verb];
 	if (!task) return USAGE;
 	if (verb === "answer") {
 		const words = args.replace(/^\S+\s+\S+\s*/, "");
@@ -149,7 +150,7 @@ export async function routeTyped(
 	}
 	if (done.code === 1) return ctx.ui.notify(`/chief ${argv[0]}: ${done.out}`, "error");
 	if (done.code !== 0) return ctx.ui.notify(`/chief ${argv[0]}: ${FAILED}: ${done.out}`, "error");
-	const named = argv[0] === "cleanup" ? argv.slice(1).join(" ") : argv[1];
-	const content = `The user typed \`/chief ${argv[0]} ${named}\`: ${done.out}`;
+	const typedLine = ["/chief", ...(argv[0] === "cleanup" || argv[0] === "gc" ? argv : argv.slice(0, 2))].join(" ");
+	const content = `The user typed \`${typedLine}\`: ${done.out}`;
 	pi.sendMessage({ customType: KEY, content, display: true }, argv[0] === "approve" ? ANSWERED : undefined);
 }

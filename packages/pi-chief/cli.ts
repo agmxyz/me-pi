@@ -13,7 +13,7 @@ import {
 	withdrawApproval,
 } from "./approvals.ts";
 import { validateBriefText } from "./contract.ts";
-import { automaticCleanup, cleanupTask, gateTask, mergeTask } from "./delivery.ts";
+import { automaticCleanup, cleanupTask, gateTask, gcStreams, mergeTask } from "./delivery.ts";
 import { ForgeUnavailable, readBranchRules, shellWord } from "./forge.ts";
 import {
 	branchName,
@@ -711,6 +711,12 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 	return cleanupTask(dir, runner, repo, by, id);
 }
 
+function gc(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
+	if (argv.length > 0) throw new Refusal("gc takes nothing; usage: cli.ts gc");
+	userOnly(caller, "pruning run streams", "the user types `/chief gc`");
+	return gcStreams(stateDir(runner, cwd), runner, by);
+}
+
 function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id, given } = parse(argv, {}, "gate <task> --review <line>", ["review"]);
 	return gateTask(runner, cwd, forgeOf(runner, cwd), by, id, given.review);
@@ -884,6 +890,7 @@ const SYNTAX: Record<string, string> = {
 	drop: "drop <task>",
 	lift: "lift <task>",
 	cleanup: "cleanup <task>",
+	gc: "gc",
 	release: "release",
 	guard: `guard <${GUARD_STATES.join("|")}>`,
 	state: "state",
@@ -957,6 +964,7 @@ function notChiefs(command: string): string {
 	if (command === "drop" || command === "lift" || command === "cleanup")
 		return `${command} is the user's: call ["propose", "<task>", "${command}"] to put it to the user in a box, or the user types \`/chief ${command} <task>\``;
 	if (command === "approve") return "approve is the user's: the user types `/chief approve <task>`";
+	if (command === "gc") return "gc is the user's: the user types `/chief gc`";
 	if (command === "setup") return SETUP_ONLY_TYPED;
 	if (command === "attach")
 		return `attach is the user's, typed at a terminal of their own: \`node ${shellWord(CHIEF_CLI)} attach <task>\``;
@@ -1025,6 +1033,7 @@ const COMMANDS: Record<string, Command> = {
 	drop,
 	lift,
 	cleanup,
+	gc,
 	release,
 	guard: guardState,
 };
