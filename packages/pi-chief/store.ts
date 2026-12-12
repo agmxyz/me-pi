@@ -1,7 +1,7 @@
 import {
-	appendFileSync,
 	closeSync,
 	existsSync,
+	fsyncSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
@@ -1250,7 +1250,13 @@ export function commit(
 		const append = (body: Unstamped<ChiefEvent>) => {
 			const event = { at: runner.now().toISOString(), ...body } as ChiefEvent;
 			applyEvent(log, event);
-			appendFileSync(join(dir, "events.jsonl"), `${JSON.stringify(event)}\n`, { mode: 0o600 });
+			const fd = openSync(join(dir, "events.jsonl"), "a", 0o600);
+			try {
+				writeFileSync(fd, `${JSON.stringify(event)}\n`);
+				fsyncSync(fd);
+			} finally {
+				closeSync(fd);
+			}
 		};
 		const made = make(log.tasks, log.lease, log.attachedCheckouts);
 		if (made) append(withCheckout(log.tasks, made, inspectCheckout));
