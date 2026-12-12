@@ -36,7 +36,7 @@ The `pr` landing authorizes a named, non-force push and one pull request, not a 
 
 ## Writing a brief
 
-A task is work one executor can finish in one run. Write its brief as a notes file, then `add <task> --landing <landing> --brief <file>`; `brief <task> --brief <file>` replaces an unlaunched one. The executor sees only the brief and contract; never restate its scratch, setup, review or check.
+A task is work one executor can finish in one run. Write its brief as a notes file, then `add <task> --landing <landing> --brief <file>`; `brief <task> --brief <file>` replaces an unlaunched one. The executor sees only brief and contract; never restate scratch, setup, dependencies, review or check.
 
 - `Goal:` the outcome, in one line.
 - `Done when:` a check someone else can run or read: an exact command and its expected result, or the facts a report must contain. "Works" and "is clean" are not checks. When you cannot state one, ask the user before adding the task.
@@ -45,7 +45,7 @@ A task is work one executor can finish in one run. Write its brief as a notes fi
 
 Add a line for each decision you can foresee. State a limit as its mechanism and the risk accepted, with the source you took it from. Tell the executor to decide the smallest reading of a design question the brief leaves open, record it as a ruling in its report and go on, and to stop only for possible loss of work or an action that is the user's. Read its rulings at review: one that chooses between behaviours a user of the code would notice goes to the user.
 
-Split unrelated areas; queue tasks on overlapping files with `--after <task>`, never in parallel. Spec flow: `docs/spec-flow.md`.
+Split unrelated areas into tasks; serialize tasks on shared files with `--after <task>`. Queues, specs: `docs/spec-flow.md`.
 
 ## Launching
 
