@@ -1249,7 +1249,10 @@ test("a run is REPORTED only when exit status, stream and report all say so", as
 		[
 			{
 				stream: [
-					{ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "overloaded" } },
+					{
+						type: "message_end",
+						message: { role: "assistant", stopReason: "error", errorMessage: "400 invalid request" },
+					},
 					{ type: "agent_end" },
 					{ type: "agent_settled", aborted: false },
 				],
@@ -1280,7 +1283,7 @@ test("a provider error in the stream fails the run as provider, though pi exits 
 	assert.equal(readFileSync(join(f.state, "tasks/t/runs/1/exit"), "utf8"), "0\n");
 	assert.deepEqual(f.run("status"), {
 		code: 0,
-		out: "t: FAILED(provider) (landing none, run 1)\n  the last reply stopped with error: 529 overloaded",
+		out: "t: FAILED(provider) (landing none, run 1)\n  the last reply stopped with error: 400 invalid request",
 	});
 	const ended = f.events().at(-1);
 	assert.deepEqual(
@@ -1298,7 +1301,7 @@ test("a provider error in the stream fails the run as provider, though pi exits 
 			"the last reply stopped with aborted: no message",
 		],
 		[[{ type: "agent_start" }, { type: "agent_settled", aborted: false }], "the stream holds no assistant message"],
-		[PROVIDER_ERROR.slice(0, 2), "the last reply stopped with error: 529 overloaded"],
+		[PROVIDER_ERROR.slice(0, 2), "the last reply stopped with error: 400 invalid request"],
 		[
 			[
 				{ type: "message_end", message: { role: "assistant", stopReason: "length" } },
@@ -1307,7 +1310,7 @@ test("a provider error in the stream fails the run as provider, though pi exits 
 			"the last reply stopped with length, not stop",
 		],
 		[[...SETTLED.slice(0, 3), { type: "agent_settled", aborted: true }], "the run settled as aborted"],
-		[[...SETTLED.slice(0, 2), ...PROVIDER_ERROR.slice(1)], "the last reply stopped with error: 529 overloaded"],
+		[[...SETTLED.slice(0, 2), ...PROVIDER_ERROR.slice(1)], "the last reply stopped with error: 400 invalid request"],
 	];
 	for (const [stream, detail] of others) {
 		const g = fixture();

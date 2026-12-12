@@ -345,6 +345,7 @@ export interface Task {
 	startedRun: number;
 	endedRun: number;
 	failures: number;
+	providerRetries?: number;
 	gateFailed?: true;
 	answers: ChiefAnswer[];
 	asking: boolean;

@@ -393,6 +393,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 			leave(e.found);
 			if (e.outcome === "failed" && e.resumeAfter === undefined) task.failures += 1;
 			else if (e.outcome !== "failed" && !task.gateFailed) task.failures = 0;
+			if (e.outcome !== "failed") delete task.providerRetries;
+			else if (e.resumeAfter !== undefined) task.providerRetries = (task.providerRetries ?? 0) + 1;
 			if (e.outcome === "failed") {
 				become("FAILED", e.reason, e.detail);
 				switched();
@@ -445,6 +447,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 				);
 			task.failures = 0;
 			delete task.gateFailed;
+			delete task.providerRetries;
 			break;
 		case "escalate":
 			become("ASKED(user)");
