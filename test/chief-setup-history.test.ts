@@ -200,7 +200,6 @@ test("a two-parent merge titled with the PR title counts as a merge, or as a spe
 	mkdirSync(repo);
 	const g = (...args: string[]) => git(repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args);
 	g("init", "-q", "-b", "main");
-	g("config", "log.showSignature", "true");
 	g("commit", "-q", "--allow-empty", "-m", "root");
 	for (const n of range(1, 10)) {
 		g("checkout", "-q", "-b", `b${n}`);

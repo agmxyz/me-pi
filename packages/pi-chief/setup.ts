@@ -62,10 +62,8 @@ const squashedRef = ({ subject, body }: { subject: string; body: string }) => {
 };
 
 const mergedRef = ({ subject, body }: { subject: string; body: string }) => {
-	const numbered = subject.match(/^Merge pull request #(\d+) /)?.[1] ?? subject.match(/\(#(\d+)\)$/)?.[1];
-	if (numbered) return `#${numbered}`;
-	const request = mergeRequest(body);
-	return request && `!${request}`;
+	const numbered = subject.match(/^Merge pull request #(\d+) /)?.[1];
+	return numbered ? `#${numbered}` : squashedRef({ subject, body });
 };
 
 export function classifyHistory(commits: HistoryCommit[]): HistoryCounts {
