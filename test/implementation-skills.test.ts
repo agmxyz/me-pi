@@ -50,28 +50,52 @@ function assertCoordinatorSkill(source) {
 	assert.match(goal, /the exact check passes on `HEAD`/);
 	assert.match(goal, /`HEAD` is committed with a clean tree/);
 	assert.match(goal, /every acceptance criterion has evidence/);
+	assert.match(
+		goal,
+		/A passing exact check holds for that exact tree: never rerun it without an edit since it passed/,
+	);
 	assert.doesNotMatch(source, /propose a split|do not start a part of it/);
 
 	const ground = sectionBetween(source, "## 1. ", "## 2. ");
 	assert.match(ground, /fixed review point as a SHA \(never a moving `HEAD`\)/);
-	assert.match(ground, /run the exact check once on the untouched tree/);
+	assert.match(ground, /Skip the exact check on the untouched tree/);
+	assert.match(
+		ground,
+		/verify an untouched failing test against the fixed review point only if a later check fails outside your edits/,
+	);
+	assert.doesNotMatch(ground, /run the exact check once on the untouched tree/);
 	assert.match(
 		ground,
 		/Start from a clean tree on a branch other than `main` or `master`, keeping a supplied branch and its commits/,
 	);
 	const loop = sectionBetween(source, "## 2. ", "## 3. ");
-	assert.match(loop, /Run the exact check alone\. When it passes, \*\*commit at once\*\*/);
-	assert.match(loop, /Your first green commit should come early/);
+	assert.match(
+		loop,
+		/Run fast static checks \(such as lint or typecheck\) and focused tests with a per-test timeout, filtering by test name in large test files/,
+	);
+	assert.match(
+		loop,
+		/Run the full exact check alone once criteria pass fast checks \(or at a milestone on multi-part tasks\)\. When it passes, \*\*commit at once\*\*/,
+	);
 	assert.match(loop, /Load `tdd` only when the task or repository requires test-first work/);
 
 	const review = sectionBetween(source, "## 3. ", "## 4. ");
 	assert.match(review, /load `code-review` with `Skill`/);
-	assert.match(review, /\*\*Standards\*\* and \*\*Spec\*\* axes in parallel with read-only reviewers/);
+	assert.match(
+		review,
+		/one independent pass of its \*\*Standards\*\* and \*\*Spec\*\* axes in parallel with read-only reviewers, with no rebuttal rounds/,
+	);
 	assert.match(review, /reviewer from a different provider\/model family whenever your delegate models offer one/);
 	assert.match(review, /record `no cross-family reviewer`/);
-	assert.match(review, /Fix findings of Medium or higher yourself/);
-	assert.match(review, /read-only reviewer check that corrective delta/);
+	assert.match(review, /Fix findings of Medium or higher yourself in one batched corrective commit/);
+	assert.match(review, /list Low findings with dispositions without editing/);
+	assert.match(review, /Skip corrective-delta re-review when a contract assigns it to a chief/);
+	assert.match(
+		review,
+		/have a read-only reviewer check that corrective delta only if it changed production logic \(not tests or docs alone\)/,
+	);
 	assert.match(review, /never turns committed, green work into BLOCKED/);
+	assert.doesNotMatch(source, /npm run|--prefix extensions/);
 	assert.match(sectionBetween(source, "## 4. ", "## Safety"), /re-check the goal/);
 
 	const safety = source.slice(source.indexOf("## Safety"));
