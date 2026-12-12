@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { chiefFacade } from "../packages/pi-chief/cli.ts";
+import { chiefFacade, main } from "../packages/pi-chief/cli.ts";
 import { routeTyped } from "../packages/pi-chief/extensions/chief-commands.ts";
 import type { Guard } from "../packages/pi-chief/extensions/chief-guard.ts";
 import type { ChiefSession, Held } from "../packages/pi-chief/extensions/chief-lease.ts";
-import { completePrRun, fixture, LAUNCHER, remoteRepo, reported, start, userCommand } from "./chief-test-helpers.ts";
+import {
+	completePrRun,
+	fixture,
+	LAUNCHER,
+	readyToMerge,
+	remoteRepo,
+	reported,
+	start,
+	userCommand,
+} from "./chief-test-helpers.ts";
 
 const KEPT = ["report.md", "stderr.log", "checkout.json", "exit"];
 
@@ -176,4 +185,65 @@ test("typed /chief gc runs gc as the user and shows its result", { timeout: 10_0
 	await s.type("gc extra");
 	assert.equal(s.calls.length, 1);
 	assert.match(s.notes.at(-1)!.text, /^usage: .*\| gc \|/);
+});
+
+test("automatic cleanup of a merged pr task prunes its run streams", { timeout: 10_000 }, () => {
+	const r = readyToMerge();
+	const run = join(r.state, "tasks", "t", "runs", "1");
+	assert.equal(existsSync(join(run, "stream.jsonl")), true);
+	r.forge.mergePullRequest = () => {
+		r.gitIn(r.repo, "switch", "-c", "spec", "origin/spec");
+		r.gitIn(r.repo, "merge", "--squash", r.head);
+		r.gitIn(r.repo, "commit", "-q", "--allow-empty", "-m", "squash result");
+		r.pr.state = "MERGED";
+		r.pr.mergeCommit = r.gitIn(r.repo, "rev-parse", "HEAD");
+	};
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.match(readFileSync(join(r.state, "events.jsonl"), "utf8"), /"type":"auto-cleaned"/);
+	assert.equal(existsSync(join(run, "stream.jsonl")), false);
+	for (const name of ["report.md", "stderr.log"]) assert.equal(existsSync(join(run, name)), true, name);
+});
+
+test(
+	"gc follows no symlink out of a task's runs and skips a runs path that is not a directory",
+	{
+		timeout: 10_000,
+	},
+	() => {
+		const f = finishedAndActive();
+		const outside = (name: string) => {
+			const dir = join(f.state, "..", name);
+			mkdirSync(join(dir, "1"), { recursive: true });
+			writeFileSync(join(dir, "stream.jsonl"), "kept");
+			writeFileSync(join(dir, "1", "stream.jsonl"), "kept");
+			return dir;
+		};
+		symlinkSync(outside("outside-run"), join(f.state, "tasks", "acc", "runs", "9"));
+		const drpRuns = join(f.state, "tasks", "drp", "runs");
+		rmSync(drpRuns, { recursive: true });
+		writeFileSync(drpRuns, "runs is a file");
+		const mrgRuns = join(f.state, "tasks", "mrg", "runs");
+		rmSync(mrgRuns, { recursive: true });
+		symlinkSync(outside("outside-runs"), mrgRuns);
+		assert.deepEqual(f.runAsUser("gc"), {
+			code: 0,
+			out: "gc: removed 2 stream.jsonl files, reclaiming 150 bytes, from 3 finished tasks",
+		});
+		for (const name of ["outside-run", "outside-runs"])
+			for (const path of ["stream.jsonl", "1/stream.jsonl"])
+				assert.equal(readFileSync(join(f.state, "..", name, path), "utf8"), "kept", `${name}/${path}`);
+		assert.equal(readFileSync(drpRuns, "utf8"), "runs is a file");
+	},
+);
+
+test("gc from a chief whose generation was taken over is refused and deletes nothing", { timeout: 10_000 }, () => {
+	const f = finishedAndActive();
+	assert.equal(f.run("status").code, 0);
+	const takeover = main(["--session", "b", "claim", "--pid", "3", "--takeover", "1"], f.runner, f.repo, "user");
+	assert.equal(takeover.code, 0, takeover.out);
+	const stale = f.runAsUser("gc");
+	assert.equal(stale.code, 1, stale.out);
+	assert.match(stale.out, /^refused: .*generation/);
+	for (const path of [...f.streams.acc, ...f.streams.drp, ...f.streams.mrg])
+		assert.equal(existsSync(path), true, path);
 });

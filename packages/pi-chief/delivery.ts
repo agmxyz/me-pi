@@ -792,10 +792,14 @@ export function cleanupTask(dir: string, runner: Runner, repo: string, by: Chief
 }
 
 function pruneStreams(dir: string, id: string): { files: number; bytes: number } {
-	const runs = join(dir, "tasks", id, "runs");
+	const task = join(dir, "tasks", id);
+	const runs = join(task, "runs");
 	const pruned = { files: 0, bytes: 0 };
-	for (const run of existsSync(runs) ? readdirSync(runs) : []) {
-		const stream = join(runs, run, "stream.jsonl");
+	const realDir = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+	if (!realDir(task) || !realDir(runs)) return pruned;
+	for (const run of readdirSync(runs, { withFileTypes: true })) {
+		if (!run.isDirectory()) continue;
+		const stream = join(runs, run.name, "stream.jsonl");
 		const stat = lstatSync(stream, { throwIfNoEntry: false });
 		if (!stat?.isFile()) continue;
 		rmSync(stream, { force: true });
