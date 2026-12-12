@@ -36,7 +36,7 @@ The `pr` landing authorizes a named, non-force push and one pull request, not a 
 
 ## Writing a brief
 
-A task is work one executor can finish in one run. Write its brief as a notes file, then `add <task> --landing <landing> --brief <file>`; `brief <task> --brief <file>` replaces an unlaunched one. The executor sees only the brief.
+A task is work one executor can finish in one run. Write its brief as a notes file, then `add <task> --landing <landing> --brief <file>`; `brief <task> --brief <file>` replaces an unlaunched one. The executor sees only brief and contract; never restate scratch, setup, dependencies, review or check.
 
 - `Goal:` the outcome, in one line.
 - `Done when:` a check someone else can run or read: an exact command and its expected result, or the facts a report must contain. "Works" and "is clean" are not checks. When you cannot state one, ask the user before adding the task.
@@ -45,7 +45,7 @@ A task is work one executor can finish in one run. Write its brief as a notes fi
 
 Add a line for each decision you can foresee. State a limit as its mechanism and the risk accepted, with the source you took it from. Tell the executor to decide the smallest reading of a design question the brief leaves open, record it as a ruling in its report and go on, and to stop only for possible loss of work or an action that is the user's. Read its rulings at review: one that chooses between behaviours a user of the code would notice goes to the user.
 
-Split unrelated areas into tasks; queue tasks on the same files with `--after <task>` at `add`. For a spec or a worked ticket loop, read `docs/spec-flow.md`.
+Split unrelated areas into tasks; serialize tasks on shared files with `--after <task>`. Queues, specs: `docs/spec-flow.md`.
 
 ## Launching
 
@@ -71,7 +71,7 @@ The report's first line is `DONE`, `BLOCKED` or `RED` (`pr` only); `RED` is a fa
 
 Gate a reviewed `pr` task with `gate <task> --review <line>`, your one-line judgment of the review; it shows in the merge box. On a `FAIL`: pending checks or `PR mergeable: UNKNOWN` want a wait and a new gate; a PR not open or in conflict, `docs/edge-cases.md`; red CI or anything else, a fix round. Merge only through `merge <task>`; never call the forge's merge command yourself.
 
-- **Unprotected base** (not the default branch and not PR-only, such as a spec branch made with `base`): call `merge <task>` yourself.
+- **Unprotected base** (not the default branch and not PR-only): call `merge <task>` yourself.
 - **Protected base** (the default branch, a PR-only branch, unreadable rules): follow `status`. `merge <task>` merges only on the user's approval of the gated commit or a merge-when-green approval in force; on its refusal file `request <task> --merge --reason <reason>`, tell the user an approval waits in the box, and call `merge <task>` once they approve; a manual approval never unlocks a protected merge.
 
 When the user says up front, in their own words, that named tasks merge when green, file `request <task>[,<task>...] --merge-when-green --words <the user's sentence>` once. Call `hold <task> --reason <why>` yourself, without asking, on such a task as soon as the work grew past its brief or a finding of Medium or above is unresolved; only the user's new approval restores it.
