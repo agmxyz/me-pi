@@ -1658,12 +1658,12 @@ test("quotaResetAt parses provider reset durations and Retry-After, with a fifte
 		["quota exceeded", "2026-11-27T10:15:00.000Z"],
 		["quota exceeded; resets in 999999999999999999999h", "2026-11-27T10:15:00.000Z"],
 		["quota exceeded\nRetry-After: 999999999999999999999", "2026-11-27T10:15:00.000Z"],
-		["529 overloaded", undefined],
+		["400 invalid request", undefined],
 	];
 	for (const [detail, expected] of cases) assert.equal(quotaResetAt(detail, now), expected, detail);
 });
 
-test("a provider quota failure records its cooldown in the event, state, and status, unlike overload", async () => {
+test("a provider quota failure records its cooldown in the event, state, and status, unlike a non-transient provider error", async () => {
 	const f = fixture();
 	f.add("t");
 	f.script({
@@ -1689,7 +1689,7 @@ test("a provider quota failure records its cooldown in the event, state, and sta
 		{ reason: view.reason, detail: view.detail, resumeAfter: view.resumeAfter },
 		{ reason: "provider", detail: ended.detail, resumeAfter: ended.resumeAfter },
 	);
-	assert.match(f.run("status").out, new RegExp(`quota cooldown: resume after ${ended.resumeAfter}`));
+	assert.match(f.run("status").out, new RegExp(`provider retry: resume after ${ended.resumeAfter}`));
 	const overloaded = fixture();
 	overloaded.add("t");
 	overloaded.script({ stream: PROVIDER_ERROR });
