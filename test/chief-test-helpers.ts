@@ -365,7 +365,7 @@ export const attached = { type: "attach", holder: LAUNCHER, group: 3 };
 
 export const PROVIDER_ERROR = [
 	{ type: "agent_start" },
-	{ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "529 overloaded" } },
+	{ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "400 invalid request" } },
 	{ type: "agent_end" },
 	{ type: "agent_settled", aborted: false },
 ];

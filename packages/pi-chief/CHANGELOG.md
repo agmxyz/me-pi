@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- A run that fails with a transient provider or network error (`429`, rate limit, usage limit, overloaded, `ENOTFOUND`, `Connect Timeout` / `UND_ERR_CONNECT_TIMEOUT`, `ECONNRESET`, `ETIMEDOUT`) records `resumeAfter` even without a reset phrase: a parsed `resets in ...` or `Retry-After` still wins, and otherwise the wait is jittered exponential backoff (30 to 60 seconds on the first retry, doubling, capped at 15 minutes), so Chief wakes and retries it without counting it toward the two-failure cap. After 4 such retries in a row with no successful run between, the next provider failure counts toward the cap and does not resume automatically. A provider error such as `529 overloaded` previously counted toward the cap.
 - `/chief setup` explains each merge method in its prompts (its effect on the default branch, its cost, when to pick it), labels each option, and puts the method that the repo's history recommends first, tagged `(recommended: <evidence>)`, or else the built-in default, tagged `(built-in default)`. `/chief setup` and `--check` add a `history:` line read with read-only `git` from the last 200 first-parent commits of `origin/<default branch>`: `taskMergeMethod` is recommended from at least 10 task PRs with 80% agreeing, `specMergeMethod` `merge` from at least one spec merge, each only when the forge allows it; rebase is never inferred. A set or defaulted method that disagrees is a warning.
 
 ## [0.2.1] - 2026-12-11

@@ -52,7 +52,6 @@ import {
 	type FailReason,
 	Held,
 	type Identity,
-	type Landing,
 	type Looked,
 	type Places,
 	REMOTE,
@@ -65,11 +64,20 @@ import {
 	type Unstamped,
 } from "./types.ts";
 
-const QUOTA_LIMIT = /GoUsageLimitError|FreeUsageLimitError|usage limit reached|quota exceeded/i;
+const QUOTA_LIMIT = /GoUsageLimitError|FreeUsageLimitError|usage limit|quota exceeded/i;
+const TRANSIENT =
+	/\b429\b|rate[ _-]?limit|overloaded|ENOTFOUND|connect timeout|UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ETIMEDOUT/i;
 const QUOTA_BUFFER_MS = 60_000;
 const QUOTA_FALLBACK_MS = 15 * 60_000;
+const BACKOFF_BASE_MS = 60_000;
+const PROVIDER_RETRY_CAP = 4;
 
-export function quotaResetAt(detail: string, now: Date): string | undefined {
+export function quotaResetAt(
+	detail: string,
+	now: Date,
+	attempt = 0,
+	random: () => number = Math.random,
+): string | undefined {
 	const isoOrFallback = (milliseconds: number) => {
 		const at = new Date(milliseconds);
 		return Number.isFinite(at.getTime())
@@ -81,7 +89,8 @@ export function quotaResetAt(detail: string, now: Date): string | undefined {
 			detail,
 		);
 	const retry = /\bretry-after\s*:\s*([^\r\n;]+)/i.exec(detail)?.[1].trim();
-	if (!QUOTA_LIMIT.test(detail) && reset === null && retry === undefined) return undefined;
+	const transient = TRANSIENT.test(detail);
+	if (!QUOTA_LIMIT.test(detail) && !transient && reset === null && retry === undefined) return undefined;
 	if (reset?.slice(1).some((part) => part !== undefined)) {
 		const [hours = "0", minutes = "0", seconds = "0"] = reset.slice(1);
 		const duration = (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000;
@@ -93,14 +102,19 @@ export function quotaResetAt(detail: string, now: Date): string | undefined {
 		const at = Date.parse(retry);
 		if (Number.isFinite(at)) return isoOrFallback(at + QUOTA_BUFFER_MS);
 	}
-	return new Date(now.getTime() + QUOTA_FALLBACK_MS).toISOString();
+	if (QUOTA_LIMIT.test(detail) || !transient) return new Date(now.getTime() + QUOTA_FALLBACK_MS).toISOString();
+	const ceiling = Math.min(QUOTA_FALLBACK_MS, BACKOFF_BASE_MS * 2 ** attempt);
+	return new Date(now.getTime() + ceiling / 2 + Math.floor((random() * ceiling) / 2)).toISOString();
 }
 
-function runResult(runDir: string, landing: Landing, now: Date): { exit: number | null } & RunResult {
+function runResult(runDir: string, task: Task, now: Date): { exit: number | null } & RunResult {
+	const { landing } = task;
+	const retries = task.providerRetries ?? 0;
 	const exitText = readFileSync(join(runDir, "exit"), "utf8");
 	const exit = /^\d{1,3}\n$/.test(exitText) ? Number(exitText) : null;
 	const failed = (reason: FailReason, detail: string) => {
-		const resumeAfter = reason === "provider" ? quotaResetAt(detail, now) : undefined;
+		const resumeAfter =
+			reason === "provider" && retries < PROVIDER_RETRY_CAP ? quotaResetAt(detail, now, retries) : undefined;
 		return { exit, outcome: "failed" as const, reason, detail, ...(resumeAfter && { resumeAfter }) };
 	};
 	if (exit === null)
@@ -172,7 +186,7 @@ function evidence(dir: string, task: Task, now: () => Date): Unstamped<ChiefEven
 		type: "run-ended",
 		task: task.id,
 		run: task.run,
-		...runResult(runDir, task.landing, now()),
+		...runResult(runDir, task, now()),
 		found: leftBy(runDir),
 	};
 }
