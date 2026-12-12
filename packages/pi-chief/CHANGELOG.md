@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- `/chief setup` explains each merge method in its prompts (its effect on the default branch, its cost, when to pick it), labels each option, and puts the method that the repo's history recommends first, tagged `(recommended: <evidence>)`, or else the built-in default, tagged `(built-in default)`. `/chief setup` and `--check` add a `history:` line read with read-only `git` from the last 200 first-parent commits of `origin/<default branch>`: `taskMergeMethod` is recommended from at least 10 task PRs with 80% agreeing, `specMergeMethod` `merge` from at least one spec merge, each only when the forge allows it; rebase is never inferred. A set or defaulted method that disagrees is a warning.
+
 ## [0.2.1] - 2026-12-11
 
 - Before sending `SIGTERM` then `SIGKILL`, `cancel` writes `snapshot.md` into the run's directory (live process tree, hung command with output tail, and last 50 stream events) and records the stop cause as `stalled` or `overdue` when applicable (distinct from `cancelled` and `crash`). The chief skill lets the chief `cancel` a `STALLED` run without asking and start one fix round quoting the snapshot and requiring a timeout on the hung command; a second stall hits the existing retry cap and goes to the user. See ADR 0053.
