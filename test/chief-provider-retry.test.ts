@@ -119,3 +119,15 @@ test("a successful run resets the consecutive provider retry count", async () =>
 	}
 	assert.equal((await failRun(f, "round", message)).resumeAfter, undefined);
 });
+
+test("lifting the cap after exhausted provider retries starts the automatic retries again", async () => {
+	const f = fixture();
+	f.add("t");
+	const message = "connect ETIMEDOUT 10.0.0.1:443";
+	for (let attempt = 1; attempt <= 6; attempt++) await failRun(f, attempt === 1 ? "launch" : "round", message);
+	assert.equal(JSON.parse(f.raw("state").out).tasks[0].waitsOnUser, true);
+	assert.equal(f.runAsUser("lift", "t").code, 0);
+	const ended = await failRun(f, "round", message);
+	assert.equal(typeof ended.resumeAfter, "string");
+	assert.equal(JSON.parse(f.raw("state").out).tasks[0].waitsOnUser, false);
+});
