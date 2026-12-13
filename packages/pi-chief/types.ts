@@ -390,7 +390,7 @@ export interface Log {
 	tasks: Map<string, Task>;
 	attachedCheckouts: Set<string>;
 	requestCount: number;
-	trusted: Set<string>;
+	trusted?: string;
 	lease?: Lease;
 }
 

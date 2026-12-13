@@ -4932,13 +4932,13 @@ test("a legacy config.json is refused at /chief, by setup and by the script, eac
 	assert.match(latest(a), /: a problem was found\n/);
 	assert.ok(
 		latest(a).includes(
-			`\nlegacy config: ${r.legacy} is refused; commit this as .pi/chief.json, then delete it:\n${snippet}\n`,
+			`\nlegacy config: ${r.legacy} is refused; commit this as .pi/chief.json, then delete ${r.legacy}:\n${snippet}\n`,
 		),
 	);
 	assert.ok(latest(a).endsWith(`as nothing was written:\n${snippet}`), "the starter is the migration");
 	await a.chief();
 	assert.deepEqual(a.notes.at(-1), {
-		text: `chief: ${r.legacy} is no longer read, and commands that read the config refuse while it exists; commit this as .pi/chief.json, then delete it:\n${snippet}`,
+		text: `chief: ${r.legacy} is no longer read, and commands that read the config refuse while it exists; commit this as .pi/chief.json, then delete ${r.legacy}:\n${snippet}`,
 		type: "error",
 	});
 	mkdirSync(r.notes, { recursive: true });
@@ -4974,7 +4974,7 @@ test("/chief trust shows the committed file with No first, records config-truste
 		a.dialogs.at(-1)!.title,
 		[
 			`Trust .pi/chief.json at HEAD (sha256 ${sha256})?`,
-			"Its setup runs as a shell command in each new worktree, outside guard, and its autoMerge: true lets Chief merge into a protected base. A changed file needs trusting again.",
+			"Its setup runs as a shell command in each new worktree, outside guard, and its autoMerge: true lets Chief merge into a protected base. A changed file needs trusting again, and trusting this one revokes the version trusted before.",
 			'{\n  "setup": "true",\n  "autoMerge": true\n}',
 		].join("\n"),
 	);
@@ -4999,7 +4999,7 @@ test("/chief trust shows the committed file with No first, records config-truste
 	);
 	assert.equal(
 		latest(a),
-		`The user typed \`/chief trust\`: .pi/chief.json at HEAD (sha256 ${sha256}) is trusted: its setup runs and its autoMerge applies until the file changes`,
+		`The user typed \`/chief trust\`: .pi/chief.json at HEAD (sha256 ${sha256}) is trusted: its setup runs and its autoMerge applies until the file changes, and it replaces any version trusted before`,
 	);
 	r.commitConfig({ check: "make" });
 	await a.chief("trust");
@@ -5020,6 +5020,42 @@ test("/chief trust shows the committed file with No first, records config-truste
 		),
 	);
 	await a.shutdown();
+});
+
+test("the trust box escapes every non-ASCII character of the file it shows", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = setupRepo({ env: false });
+	r.commitConfig({ setup: "echo h\u00e9llo", notes: ["caf\u00e9 \u2014 ok"] });
+	const a = session("a", r.repo, { runner: r.runner });
+	await a.chief();
+	a.selects = [ENTER];
+	await a.chief("trust");
+	const shown = a.dialogs.at(-1)!.title;
+	assert.ok(shown.includes('"setup": "echo h\\u00e9llo"'), shown);
+	assert.ok(shown.includes('"caf\\u00e9 \\u2014 ok"'), shown);
+	assert.doesNotMatch(shown, /[^\x20-\x7e\n]/);
+	await a.shutdown();
+});
+
+test("with a legacy config.json that is not valid JSON, /chief setup prints a starter from the repo and says to translate the old file by hand", async () => {
+	const r = setupRepo();
+	mkdirSync(r.state, { recursive: true });
+	writeFileSync(r.legacy, "{ not json");
+	const a = session("a", r.repo, { runner: r.runner });
+	await a.chief("setup");
+	assert.match(
+		latest(a),
+		new RegExp(
+			`\\nlegacy config: ${r.legacy} is refused; it is not valid JSON \\(.*\\), so translate it to \\.pi/chief\\.json by hand, then delete ${r.legacy}\\n`,
+		),
+	);
+	assert.doesNotMatch(latest(a), /\(none:/);
+	assert.ok(
+		latest(a).endsWith(
+			`as nothing was written:\n${JSON.stringify({ setup: 'test -f .env || cp "$CHIEF_MAIN_CHECKOUT/.env" .env', notes: ["Never read, print, or edit .env* files."] }, null, 2)}`,
+		),
+		latest(a),
+	);
 });
 
 function capped(r: ReturnType<typeof repository>, task = "t") {

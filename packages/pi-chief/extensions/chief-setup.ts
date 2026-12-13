@@ -55,6 +55,9 @@ export function routeSetup(session: ChiefSession, runner: Runner, typed: string,
 	ctx.ui.notify(`/chief ${args}: ${level === "info" ? "ok" : level}`, level);
 }
 
+const asciiOnly = (text: string) =>
+	text.replace(/[^\x20-\x7e\n]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 export async function routeTrust(session: ChiefSession, runner: Runner, typed: string, ctx: ExtensionCommandContext) {
 	const [, task, ...rest] = typed.split(/\s+/);
 	if (rest.length > 0) return ctx.ui.notify(TRUST_USAGE, "warning");
@@ -76,8 +79,8 @@ export async function routeTrust(session: ChiefSession, runner: Runner, typed: s
 		picked = await ctx.ui.select(
 			[
 				`Trust ${CONFIG_FILE} at ${config.ref} (sha256 ${config.sha256})?`,
-				"Its setup runs as a shell command in each new worktree, outside guard, and its autoMerge: true lets Chief merge into a protected base. A changed file needs trusting again.",
-				JSON.stringify(JSON.parse(config.text!), null, 2),
+				"Its setup runs as a shell command in each new worktree, outside guard, and its autoMerge: true lets Chief merge into a protected base. A changed file needs trusting again, and trusting this one revokes the version trusted before.",
+				asciiOnly(JSON.stringify(JSON.parse(config.text!), null, 2)),
 			].join("\n"),
 			[TRUST_NO, yes],
 		);

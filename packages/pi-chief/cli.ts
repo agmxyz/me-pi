@@ -406,9 +406,9 @@ function trust(argv: string[], runner: Runner, cwd: string, caller: Caller, by: 
 			`${CONFIG_FILE} at ${config.ref} is now sha256 ${config.sha256}, not the ${sha256} that was confirmed; nothing was trusted`,
 		);
 	commitEvent(stateDir(runner, cwd), runner, by, (_tasks, _lease, _attached, trusted) =>
-		trusted.has(sha256!) ? undefined : { type: "config-trusted", sha256: sha256! },
+		trusted === sha256 ? undefined : { type: "config-trusted", sha256: sha256! },
 	);
-	return `${CONFIG_FILE} at ${config.ref} (sha256 ${sha256}) is trusted: its setup runs and its autoMerge applies until the file changes`;
+	return `${CONFIG_FILE} at ${config.ref} (sha256 ${sha256}) is trusted: its setup runs and its autoMerge applies until the file changes, and it replaces any version trusted before`;
 }
 
 const ANSWER_USAGE = `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`;

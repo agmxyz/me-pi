@@ -232,7 +232,7 @@ export function contract(
 					`- When you changed files, run one independent read-only review of the change before you report: one reviewer, with no multi-round rebuttal unless the brief explicitly requests it. The chief handles any corrective-delta re-review. In your report, name the commit your review covered and list each commit after it with what it changed, or say that none came after it.`,
 					config.check === undefined
 						? "- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line."
-						: `- The repo's check is \`${config.check}\`, from its ${CONFIG_FILE}. Run it alone, with no pipe, and quote in your report its exit code and its result line.`,
+						: `- The repo's check is the command ${quoted(config.check)}, from its ${CONFIG_FILE}. Run it alone, with no pipe, and quote in your report its exit code and its result line.`,
 					untouchedFailureRule(task.base!),
 				]),
 		"- Run every command that can block (tests, installs, servers, network calls) with a timeout, and never wait on a command without a bound.",

@@ -2,7 +2,14 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { type Forge, remoteForge } from "./forge.ts";
-import { commit as commitStore, legacyConfigPath, legacyMigration, parseConfig, writePrivate } from "./store.ts";
+import {
+	commit as commitStore,
+	legacyConfigPath,
+	legacyMigration,
+	migrationAdvice,
+	parseConfig,
+	writePrivate,
+} from "./store.ts";
 import {
 	type Checkout,
 	type Chief,
@@ -56,7 +63,7 @@ function refuseLegacyConfig(dir: string): void {
 	const legacy = legacyConfigPath(dir);
 	if (!existsSync(legacy)) return;
 	throw new Refusal(
-		`${legacy} is no longer read: Chief reads ${CONFIG_FILE}, committed in the repo. Commit this as ${CONFIG_FILE}, then delete ${legacy}:\n${legacyMigration(readFileSync(legacy, "utf8"))}`,
+		`${legacy} is no longer read: Chief reads ${CONFIG_FILE}, committed in the repo; ${migrationAdvice(legacy, legacyMigration(readFileSync(legacy, "utf8")))}`,
 	);
 }
 

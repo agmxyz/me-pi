@@ -182,9 +182,28 @@ test("the committed .pi/chief.json is validated strictly: unknown keys, old spel
 		);
 	};
 	for (const value of [42, "", "  ", "a\nb"])
-		refused({ setup: value }, ".pi/chief.json: setup must be a non-empty string on one line");
-	refused({ check: false }, ".pi/chief.json: check must be a non-empty string on one line");
-	refused({ base: [] }, ".pi/chief.json: base must be a non-empty string on one line");
+		refused(
+			{ setup: value },
+			".pi/chief.json: setup must be a non-empty string on one line, without control or format characters such as bidi overrides",
+		);
+	refused(
+		{ check: false },
+		".pi/chief.json: check must be a non-empty string on one line, without control or format characters such as bidi overrides",
+	);
+	refused(
+		{ base: [] },
+		".pi/chief.json: base must be a non-empty string on one line, without control or format characters such as bidi overrides",
+	);
+	for (const hidden of ["\u202e", "\u2066", "\u200b", "\ufeff"]) {
+		refused(
+			{ setup: `echo safe${hidden}; rm -rf x` },
+			".pi/chief.json: setup must be a non-empty string on one line, without control or format characters such as bidi overrides",
+		);
+		refused(
+			{ notes: [`a${hidden}b`] },
+			/notes must be an array of non-empty strings without control, format or line-separator characters/,
+		);
+	}
 	refused({ autoMerge: "yes" }, ".pi/chief.json: autoMerge must be true or false");
 	for (const value of [0, 5, 1.5, "2"])
 		refused({ maxParallel: value }, ".pi/chief.json: maxParallel must be a whole number from 1 to 4");
@@ -221,7 +240,7 @@ test("a legacy config.json refuses every command that reads the config, printing
 		JSON.stringify({ setupCommand: "make deps", contractNotes: ["Be careful."], liveCap: 2 }),
 	);
 	const message = [
-		`refused: ${join(f.state, "config.json")} is no longer read: Chief reads .pi/chief.json, committed in the repo. Commit this as .pi/chief.json, then delete ${join(f.state, "config.json")}:`,
+		`refused: ${join(f.state, "config.json")} is no longer read: Chief reads .pi/chief.json, committed in the repo; commit this as .pi/chief.json, then delete ${join(f.state, "config.json")}:`,
 		"{",
 		'  "setup": "make deps",',
 		'  "notes": [',
@@ -237,7 +256,7 @@ test("a legacy config.json refuses every command that reads the config, printing
 	writeFileSync(join(f.state, "config.json"), "not json");
 	assert.match(
 		f.run("status").out,
-		/then delete .*config\.json:\n\(none: the old file is not valid JSON, .*; write \.pi\/chief\.json by hand\)\n$/,
+		/committed in the repo; it is not valid JSON \(.*\), so translate it to \.pi\/chief\.json by hand, then delete .*config\.json\n$/,
 	);
 });
 
@@ -272,7 +291,7 @@ test("an untrusted setup or autoMerge: true refuses launch until the user trusts
 	assert.match(f.runAsUser("trust", "--sha256=abc").out, /^refused: give the sha256 in hex; usage: /);
 	assert.deepEqual(f.runAsUser("trust", `--sha256=${first}`), {
 		code: 0,
-		out: `.pi/chief.json at HEAD (sha256 ${first}) is trusted: its setup runs and its autoMerge applies until the file changes`,
+		out: `.pi/chief.json at HEAD (sha256 ${first}) is trusted: its setup runs and its autoMerge applies until the file changes, and it replaces any version trusted before`,
 	});
 	assert.deepEqual(f.allEvents().at(-1), { at: f.allEvents().at(-1).at, type: "config-trusted", sha256: first });
 	const trustEvents = f.allEvents().length;
@@ -289,14 +308,53 @@ test("an untrusted setup or autoMerge: true refuses launch until the user trusts
 	);
 	f.commitConfig({ autoMerge: true });
 	assert.match(f.run("launch", "u", "--model", "m").out, /\) sets autoMerge: true, and the user has not trusted/);
-	f.commitConfig({ setup: "prepare" });
-	assert.equal(f.run("launch", "u", "--model", "m").code, 0, "the earlier hash is still trusted");
-	assert.match(f.runAsUser("trust", `--sha256=${first}`).out, /^\.pi\/chief\.json at HEAD/);
 	f.commitConfig({ notes: ["n"] });
 	assert.deepEqual(f.runAsUser("trust", `--sha256=${first}`), {
 		code: 1,
 		out: "refused: .pi/chief.json at HEAD sets neither setup nor autoMerge: true, so it needs no trust",
 	});
+});
+
+test("only the most recently trusted sha256 counts: trusting B revokes A, so a config brought back to A needs trusting again", () => {
+	const f = fixture();
+	for (const id of ["t", "u"]) assert.equal(f.run("add", id, "--landing", "branch", "--brief", f.brief).code, 0);
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) =>
+		cmd === "sh" ? { code: 0, stdout: "", stderr: "" } : exec(cmd, args, options);
+	const a = f.trustConfig({ setup: "prepare a" });
+	const b = f.trustConfig({ setup: "prepare b" });
+	assert.deepEqual(
+		f
+			.allEvents()
+			.filter((e) => e.type === "config-trusted")
+			.map((e) => e.sha256),
+		[a, b],
+	);
+	f.commitConfig({ setup: "prepare a" });
+	assert.match(
+		f.run("launch", "t", "--model", "m").out,
+		new RegExp(`^refused: \\.pi/chief\\.json at HEAD \\(sha256 ${a}\\) sets setup, and the user has not trusted`),
+	);
+	f.trustConfig({ setup: "prepare a" });
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	f.commitConfig({ setup: "prepare b" });
+	assert.match(
+		f.run("launch", "u", "--model", "m").out,
+		/^refused: .*has not trusted/,
+		"B was revoked by trusting A again",
+	);
+});
+
+test("an old log with two config-trusted events replays with only the last one trusted", () => {
+	const f = fixture();
+	const a = f.commitConfig({ setup: "a" });
+	const b = createHash("sha256")
+		.update(`${JSON.stringify({ setup: "b" })}\n`)
+		.digest("hex");
+	f.seed({ type: "config-trusted", sha256: a }, { type: "config-trusted", sha256: b });
+	assert.match(f.run("status").out, new RegExp(`untrusted: \\.pi/chief\\.json at HEAD \\(sha256 ${a}\\)`));
+	f.commitConfig({ setup: "b" });
+	assert.doesNotMatch(f.run("status").out, /untrusted:/);
 });
 
 test("a config-trusted event replays, and one without a hex sha256 is refused", () => {
@@ -333,11 +391,16 @@ test("check is injected into the contract as the repo check the executor quotes"
 	const rules = rulesOf(f, "t");
 	assert.ok(
 		rules.includes(
-			"\n- The repo's check is `npm run check --prefix extensions`, from its .pi/chief.json. Run it alone, with no pipe, and quote in your report its exit code and its result line.\n",
+			'\n- The repo\'s check is the command "npm run check --prefix extensions", from its .pi/chief.json. Run it alone, with no pipe, and quote in your report its exit code and its result line.\n',
 		),
 		rules,
 	);
 	assert.ok(!rules.includes("- Run the repo's check alone"));
+	const g = fixture();
+	assert.equal(g.run("add", "u", "--landing", "branch", "--brief", g.brief).code, 0);
+	g.commitConfig({ check: 'make` check "x"' });
+	assert.equal(g.run("launch", "u", "--model", "m").code, 0);
+	assert.ok(rulesOf(g, "u").includes(`- The repo's check is the command ${JSON.stringify('make` check "x"')}, from`));
 });
 
 test("setup runs in the new worktree with the main checkout before the wrapper", () => {

@@ -796,7 +796,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	}
 	if (e.type === "config-trusted") {
 		if (!isSha256(e.sha256)) throw new Refusal(`a trust of ${CONFIG_FILE} names its sha256 in hex`);
-		log.trusted.add(e.sha256);
+		log.trusted = e.sha256;
 		return;
 	}
 	const { tasks } = log;
@@ -1022,13 +1022,13 @@ const CONFIG_KEYS = ["base", "setup", "check", "notes", "protect", "autoMerge", 
 const LEGACY_KEYS: Record<string, string> = { setupCommand: "setup", contractNotes: "notes" };
 
 const oneLine = (text: unknown) =>
-	typeof text === "string" && text.trim() !== "" && !/[\p{Cc}\u2028\u2029]/u.test(text);
+	typeof text === "string" && text.trim() !== "" && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text);
 
 function lines(value: unknown, key: string): string[] {
 	const list = value ?? [];
 	if (!Array.isArray(list) || !list.every(oneLine))
 		throw new Refusal(
-			`${CONFIG_FILE}: ${key} must be an array of non-empty strings without control or line-separator characters`,
+			`${CONFIG_FILE}: ${key} must be an array of non-empty strings without control, format or line-separator characters`,
 		);
 	return list;
 }
@@ -1052,7 +1052,9 @@ export function parseConfig(text: string): ChiefConfig {
 	const { base, setup, check, autoMerge, maxParallel } = entries;
 	for (const [key, said] of Object.entries({ base, setup, check }))
 		if (said !== undefined && !oneLine(said))
-			throw new Refusal(`${CONFIG_FILE}: ${key} must be a non-empty string on one line`);
+			throw new Refusal(
+				`${CONFIG_FILE}: ${key} must be a non-empty string on one line, without control or format characters such as bidi overrides`,
+			);
 	if (autoMerge !== undefined && typeof autoMerge !== "boolean")
 		throw new Refusal(`${CONFIG_FILE}: autoMerge must be true or false`);
 	if (
@@ -1079,9 +1081,9 @@ export function parseConfig(text: string): ChiefConfig {
 
 export const needsTrust = (settings: ChiefConfig) => settings.setup !== undefined || settings.autoMerge;
 
-export function untrusted(trusted: Set<string>, config: RepoConfig): string | undefined {
+export function untrusted(trusted: string | undefined, config: RepoConfig): string | undefined {
 	const { settings, sha256, ref } = config;
-	if (!needsTrust(settings) || trusted.has(sha256!)) return undefined;
+	if (!needsTrust(settings) || trusted === sha256) return undefined;
 	const sets = [
 		...(settings.setup === undefined ? [] : ["setup"]),
 		...(settings.autoMerge ? ["autoMerge: true"] : []),
@@ -1089,25 +1091,32 @@ export function untrusted(trusted: Set<string>, config: RepoConfig): string | un
 	return `${CONFIG_FILE} at ${ref} (sha256 ${sha256}) sets ${sets.join(" and ")}, and the user has not trusted this version of it: ask the user, who types \`/chief trust\` (or \`/chief trust <task>\` for a pr task's base) to read and trust it`;
 }
 
-export function refuseUntrusted(trusted: Set<string>, config: RepoConfig): void {
+export function refuseUntrusted(trusted: string | undefined, config: RepoConfig): void {
 	const why = untrusted(trusted, config);
 	if (why) throw new Refusal(why);
 }
 
-export function legacyMigration(text: string): string {
+export type Migration = { snippet: string } | { invalid: string };
+
+export function legacyMigration(text: string): Migration {
 	let value: unknown;
 	try {
 		value = JSON.parse(text);
 	} catch (error) {
 		if (!(error instanceof SyntaxError)) throw error;
-		return `(none: the old file is not valid JSON, ${error.message}; write ${CONFIG_FILE} by hand)\n`;
+		return { invalid: `it is not valid JSON (${error.message})` };
 	}
 	const old = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 	const kept = Object.fromEntries(
 		Object.entries(LEGACY_KEYS).flatMap(([from, to]) => (old[from] === undefined ? [] : [[to, old[from]]])),
 	);
-	return `${JSON.stringify(kept, null, 2)}\n`;
+	return { snippet: `${JSON.stringify(kept, null, 2)}\n` };
 }
+
+export const migrationAdvice = (path: string, migration: Migration) =>
+	"snippet" in migration
+		? `commit this as ${CONFIG_FILE}, then delete ${path}:\n${migration.snippet}`
+		: `${migration.invalid}, so translate it to ${CONFIG_FILE} by hand, then delete ${path}\n`;
 
 export const runDirOf = (dir: string, task: string, run: number) => join(dir, "tasks", task, "runs", String(run));
 
@@ -1173,7 +1182,6 @@ export function replay(dir: string): Log {
 		tasks: new Map<string, Task>(),
 		attachedCheckouts: new Set<string>(),
 		requestCount: 0,
-		trusted: new Set<string>(),
 	};
 	const path = join(dir, "events.jsonl");
 	if (!existsSync(path)) return log;
@@ -1215,7 +1223,7 @@ export function commit(
 		tasks: Map<string, Task>,
 		lease: Lease | undefined,
 		attachedCheckouts: Set<string>,
-		trusted: Set<string>,
+		trusted: string | undefined,
 	) => Unstamped<ChiefEvent> | undefined,
 	inspectCheckout: (checkout: string) => Checkout | undefined,
 ): Map<string, Task> {

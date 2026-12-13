@@ -1,11 +1,19 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { ForgeUnavailable, type MergeMethod, readBranchRules, tryForge } from "./forge.ts";
 import { committedConfig, forgeOf, places } from "./git.ts";
-import { legacyConfigPath, legacyMigration, needsTrust, pickMergeMethod, replay } from "./store.ts";
+import {
+	legacyConfigPath,
+	legacyMigration,
+	type Migration,
+	migrationAdvice,
+	needsTrust,
+	pickMergeMethod,
+	replay,
+} from "./store.ts";
 import { type ChiefConfig, CONFIG_FILE, REMOTE, Refusal, type Runner } from "./types.ts";
 
 export interface SetupFacts {
-	legacy?: { path: string; migration: string };
+	legacy?: { path: string; migration: Migration };
 	config:
 		| { present: false }
 		| { present: true; settings: ChiefConfig; sha256: string; trusted: boolean }
@@ -27,7 +35,7 @@ function readConfig(runner: Runner, at: ReturnType<typeof places>): SetupFacts["
 	try {
 		const { settings, sha256 } = committedConfig(runner, at.kind, at.repo);
 		if (sha256 === undefined) return { present: false };
-		return { present: true, settings, sha256, trusted: replay(at.dir).trusted.has(sha256) };
+		return { present: true, settings, sha256, trusted: replay(at.dir).trusted === sha256 };
 	} catch (error) {
 		if (error instanceof Refusal) return { present: true, invalid: error.message };
 		throw error;
@@ -118,7 +126,7 @@ export function setupReport(facts: SetupFacts): { text: string; level: Level } {
 	const legacyRows = facts.legacy
 		? [
 				{
-					line: `legacy config: ${facts.legacy.path} is refused; commit this as ${CONFIG_FILE}, then delete it:\n${facts.legacy.migration.trimEnd()}`,
+					line: `legacy config: ${facts.legacy.path} is refused; ${migrationAdvice(facts.legacy.path, facts.legacy.migration).trimEnd()}`,
 					level: "error" as Level,
 				},
 			]
@@ -152,7 +160,7 @@ const ENV_SETUP = {
 };
 
 export function starterConfig(facts: Pick<SetupFacts, "envFiles" | "legacy">): string {
-	if (facts.legacy) return facts.legacy.migration;
+	if (facts.legacy && "snippet" in facts.legacy.migration) return facts.legacy.migration.snippet;
 	const starter = facts.envFiles.includes(".env") ? ENV_SETUP : {};
 	return `${JSON.stringify(starter, null, 2)}\n`;
 }
@@ -160,5 +168,5 @@ export function starterConfig(facts: Pick<SetupFacts, "envFiles" | "legacy">): s
 export function legacyHint(dir: string): string | undefined {
 	const legacy = legacyConfig(dir);
 	if (!legacy) return undefined;
-	return `chief: ${legacy.path} is no longer read, and commands that read the config refuse while it exists; commit this as ${CONFIG_FILE}, then delete it:\n${legacy.migration.trimEnd()}`;
+	return `chief: ${legacy.path} is no longer read, and commands that read the config refuse while it exists; ${migrationAdvice(legacy.path, legacy.migration).trimEnd()}`;
 }

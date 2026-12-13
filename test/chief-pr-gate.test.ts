@@ -1468,3 +1468,34 @@ test("base in the committed .pi/chief.json is the default PR base; --base still 
 		],
 	);
 });
+
+test("a round whose base branch was deleted on the remote is refused, naming the base and the fetch failure", () => {
+	const r = remoteRepo();
+	commitConfigOn(r, "spec", { notes: ["From spec."] });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	completePrRun(r, 1, "DONE");
+	r.gitIn(join(r.dir, "other"), "push", "-q", "origin", "--delete", "spec");
+	const message = join(r.dir, "message.md");
+	writeFileSync(message, "Again.\n");
+	const result = r.run("round", "t", "--message", message);
+	assert.equal(result.code, 1, result.out);
+	assert.match(
+		result.out,
+		/^refused: task t's base spec could not be fetched from origin, so its \.pi\/chief\.json cannot be read and no run was started; the branch may be deleted on origin or the network down: git fetch on remote origin failed: /,
+	);
+});
+
+test("status shows an untrusted line for an active pr task whose base config is untrusted", () => {
+	const r = remoteRepo();
+	const sha256 = commitConfigOn(r, "spec", { setup: "true" });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.doesNotMatch(r.run("status").out, /untrusted:/, "origin/spec is not fetched yet: status does not fetch");
+	assert.match(r.run("launch", "t", "--model", "m").out, /has not trusted/);
+	assert.match(
+		r.run("status").out,
+		new RegExp(`^untrusted: \\.pi/chief\\.json at refs/remotes/origin/spec \\(sha256 ${sha256}\\) sets setup`, "m"),
+	);
+	assert.equal(userCommand(r, "trust", "t", `--sha256=${sha256}`).code, 0);
+	assert.doesNotMatch(r.run("status").out, /untrusted:/);
+});

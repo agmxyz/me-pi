@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { isMerge } from "./contract.ts";
 import { allowedMergeMethods, automaticCleanup, baseRules, prStatus, readTaskCi } from "./delivery.ts";
 import type { BranchRules, Forge } from "./forge.ts";
-import { behindCount, landedLine, places, repoConfig, topOf } from "./git.ts";
+import { behindCount, configRef, landedLine, places, repoConfig, topOf } from "./git.ts";
 import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
 import {
@@ -217,7 +217,16 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 	const { repo, dir } = at;
 	const config = repoConfig(runner, at);
 	const { tasks, unexplained, stopping } = settle(dir, runner, by);
-	const settingsLines = configLines(config.settings, untrusted(replay(dir).trusted, config));
+	const { trusted } = replay(dir);
+	const baseDistrust = [...new Set([...tasks.values()].filter((task) => task.pr && !finished(task)).map(configRef))]
+		.filter(
+			(ref) => runner.exec("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: repo }).code === 0,
+		)
+		.flatMap((ref) => {
+			const why = untrusted(trusted, repoConfig(runner, at, ref));
+			return why === undefined ? [] : [`untrusted: ${why}`];
+		});
+	const settingsLines = [...configLines(config.settings, untrusted(trusted, config)), ...baseDistrust];
 	if (taskId !== undefined && !tasks.has(taskId)) throw new Refusal(`there is no task ${taskId}; add it first`);
 	if (tasks.size === 0) return [...(short ? [] : settingsLines), "no tasks"].join("\n");
 	const now = runner.now();
