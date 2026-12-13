@@ -1101,6 +1101,10 @@ test("a legacy log with in-place tasks replays cleanly, shows them, and lets the
 			...e,
 		})),
 		{ task: "done", type: "accept", found: { ...AS, commit: "c1" } },
+		{ ...legacy, task: "asked" },
+		...[{ ...start, session: "asked-1", checkout: "/asked" }, { ...started }, ended({ outcome: "asked" })].map(
+			(e) => ({ task: "asked", ...e }),
+		),
 		{ ...legacy, task: "reported" },
 		...[
 			{ ...start, session: "reported-1", as: { ...AS, commit: "c1" } },
@@ -1114,15 +1118,28 @@ test("a legacy log with in-place tasks replays cleanly, shows them, and lets the
 		out: [
 			"queued: QUEUED (landing in-place)",
 			"done: ACCEPTED (landing in-place, run 1, commit c1)",
+			"asked: ASKED(chief) (landing in-place, run 1)",
 			"reported: REPORTED (landing in-place, run 1)",
 		].join("\n"),
 	});
+	assert.deepEqual(f.run("status", "--short").out.split("\n"), [
+		"needs the user:",
+		"  queued: QUEUED | next: ask: /chief drop queued",
+		"  asked: ASKED(chief), run 1 | next: ask: /chief drop asked",
+		"needs the chief:",
+		"  reported: REPORTED, run 1 | next: accept reported",
+	]);
 	const before = f.log();
-	const refusal = (id: string) =>
-		`refused: task ${id} has landing in-place, which was removed: no run starts for it; accept or drop it`;
+	const refusal = (id: string, accept = "") =>
+		`refused: task ${id} has landing in-place, which was removed: no run starts for it; ${accept}ask the user to drop it`;
 	assert.deepEqual(f.run("launch", "queued", "--model", "m"), { code: 1, out: refusal("queued") });
-	assert.deepEqual(f.run("round", "reported"), { code: 1, out: refusal("reported") });
+	assert.deepEqual(f.run("answer", "asked", ...sourced("Scope: nothing.")), { code: 1, out: refusal("asked") });
+	assert.deepEqual(f.run("round", "reported"), { code: 1, out: refusal("reported", "accept it, or ") });
 	assert.equal(f.log(), before, "a refused run records nothing");
+	assert.deepEqual(f.run("escalate", "asked"), { code: 0, out: "task asked: ASKED(user)" });
+	const escalated = f.log();
+	assert.deepEqual(f.runAsUser("answer", "asked", "--words", "go on"), { code: 1, out: refusal("asked") });
+	assert.equal(f.log(), escalated, "a refused user's answer records nothing");
 	assert.deepEqual(f.wrappers, []);
 	assert.deepEqual(f.run("accept", "reported"), { code: 0, out: "task reported: ACCEPTED at commit c2" });
 	assert.deepEqual(f.runAsUser("drop", "queued"), { code: 0, out: "task queued: DROPPED" });

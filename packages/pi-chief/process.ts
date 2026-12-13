@@ -54,7 +54,6 @@ import {
 	Held,
 	type Identity,
 	LEGACY_LANDING,
-	LIVE_CAP,
 	type Looked,
 	type Places,
 	REMOTE,
@@ -639,7 +638,7 @@ export function startRun(
 		if (before.landing === LEGACY_LANDING) throw new Refusal(legacyLanding(before));
 		brief = usableBrief(dir, id);
 		if (type === "launch") ordered(tasks, before);
-		room(tasks, before, before.checkout, LIVE_CAP);
+		room(tasks, before, before.checkout);
 		let now: Looked | undefined;
 		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
 			free(tasks, before, before.checkout);

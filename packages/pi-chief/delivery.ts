@@ -63,6 +63,8 @@ function readForge<T>(read: () => T): T | undefined {
 	return result instanceof ForgeUnavailable ? undefined : result;
 }
 
+export const baseRules = (forge: Forge, repo: string, base: string) => readForge(() => forge.branchRules(repo, base));
+
 export const allowedMergeMethods = (
 	forge: Forge,
 	repo: string,
@@ -635,11 +637,7 @@ export function prStatus(
 	rulesCache = new Map<string, BranchRules | null | undefined>(),
 ): { task: Task; line: string; pr?: PullRequest | null; unknown?: true } {
 	const rulesOf = (base: string) => {
-		if (!rulesCache.has(base))
-			rulesCache.set(
-				base,
-				readForge(() => forge.branchRules(repo, base)),
-			);
+		if (!rulesCache.has(base)) rulesCache.set(base, baseRules(forge, repo, base));
 		return rulesCache.get(base);
 	};
 	if (task.noAdapter)

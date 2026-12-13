@@ -38,6 +38,7 @@ import {
 	type Lease,
 	type LeaseEvent,
 	LIVE,
+	LIVE_CAP,
 	type LifecycleEvent,
 	type Log,
 	type MergePin,
@@ -145,7 +146,7 @@ const notAccepted = (task: Task) =>
 	`task ${task.id} has landing pr, which accept does not end, so the task stays ${label(task)}`;
 
 export const legacyLanding = (task: Task) =>
-	`task ${task.id} has landing ${LEGACY_LANDING}, which was removed: no run starts for it; accept or drop it`;
+	`task ${task.id} has landing ${LEGACY_LANDING}, which was removed: no run starts for it; ${task.state === "REPORTED" ? "accept it, or " : ""}ask the user to drop it`;
 
 export const noWorktree = (task: Task) =>
 	`task ${task.id} has no worktree that its launch made${task.worktree === "removed" ? " and that is still there: cleanup removed it" : ""}; there is nothing to remove`;
@@ -687,12 +688,12 @@ export function free(
 	);
 }
 
-export function room(tasks: Map<string, Task>, task: Task, checkout: string | undefined, cap: number): void {
+export function room(tasks: Map<string, Task>, task: Task, checkout: string | undefined): void {
 	free(tasks, task, checkout, true);
 	const live = [...tasks.values()].filter((other) => other !== task && LIVE.includes(other.state));
-	if (live.length >= cap)
+	if (live.length >= LIVE_CAP)
 		throw new Refusal(
-			`${live.length} tasks are launching or running (${live.map((other) => other.id).join(", ")}): at most ${cap} run at once`,
+			`${live.length} tasks are launching or running (${live.map((other) => other.id).join(", ")}): at most ${LIVE_CAP} run at once`,
 		);
 }
 

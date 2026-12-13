@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { isMerge } from "./contract.ts";
-import { allowedMergeMethods, automaticCleanup, prStatus, readTaskCi } from "./delivery.ts";
+import { allowedMergeMethods, automaticCleanup, baseRules, prStatus, readTaskCi } from "./delivery.ts";
 import type { BranchRules, Forge } from "./forge.ts";
 import { behindCount, landedLine, places, topOf } from "./git.ts";
 import { blocked, processStatus, settle } from "./process.ts";
@@ -28,11 +28,13 @@ import {
 	GREEN_ACTION_NAME,
 	type GreenVoid,
 	isPlainTask,
+	LEGACY_LANDING,
 	LIVE,
 	type Places,
 	type PrFields,
 	Refusal,
 	type Runner,
+	type State,
 	type StateView,
 	type Task,
 } from "./types.ts";
@@ -83,6 +85,8 @@ const shortPrFact = (line: string) =>
 		.replace("; mergeability ", "; ")
 		.replace(/\b([a-f0-9]{7})(?:[a-f0-9]{33}|[a-f0-9]{57})\b/g, "$1");
 
+const LEGACY_STUCK: State[] = ["QUEUED", "FAILED", "ASKED(chief)", "ASKED(user)"];
+
 const mergesNext = (task: Task) => task.state === "GATED" && task.mergeIntent === undefined;
 
 type MethodOf = (task: Task) => ReturnType<typeof mergeMethodOf>;
@@ -106,6 +110,8 @@ function nextStep(
 	const { id, state } = task;
 	const step = (need: Need, next: string) => ({ need, next });
 	if (unexplained) return step("needs the chief", `status ${id}`);
+	if (task.landing === LEGACY_LANDING && LEGACY_STUCK.includes(state))
+		return step("needs the user", `ask: /chief drop ${id}`);
 	if (waitsOnUser(task))
 		return step("needs the user", `ask: /chief ${state === "ASKED(user)" ? `answer ${id} <words>` : `lift ${id}`}`);
 	if (task.request || greenRequestHolder(tasks, id)) return step("needs the user", "approve in the box");
@@ -229,6 +235,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 	);
 	const allowedCache = new Map<string, ReturnType<typeof allowedMergeMethods>>();
 	const allowedOn = (base: string) => {
+		if (!rulesCache.has(base)) rulesCache.set(base, baseRules(forge, repo, base));
 		if (!allowedCache.has(base)) allowedCache.set(base, allowedMergeMethods(forge, repo, rulesCache.get(base)));
 		return allowedCache.get(base);
 	};
