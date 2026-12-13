@@ -19,8 +19,6 @@ export interface Runner {
 	groupExists(pgid: number): boolean;
 	kill(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
 	sleep(ms: number): void;
-	hasTerminal(): boolean;
-	openSession(session: string, checkout: string): number;
 	now(): Date;
 }
 
@@ -30,8 +28,10 @@ export class Held extends Error {}
 
 export class UncertainRemoval extends Error {}
 
-export const LANDINGS = ["none", "in-place", "branch", "pr"] as const;
-export type Landing = (typeof LANDINGS)[number];
+export const LANDINGS = ["none", "branch", "pr"] as const;
+export type BuiltLanding = (typeof LANDINGS)[number];
+export const LEGACY_LANDING = "in-place";
+export type Landing = BuiltLanding | typeof LEGACY_LANDING;
 
 export type WorkspaceKind = "git" | "plain";
 export const PLAIN_BRANCH = "(plain)";
@@ -58,7 +58,6 @@ export type State =
 	| "GATED"
 	| "MERGED"
 	| "FAILED"
-	| "ATTACHED"
 	| "ACCEPTED"
 	| "DROPPED";
 
@@ -86,14 +85,16 @@ export const STALL_MINUTES = 15;
 
 export const CARRIED = 20_000;
 
+export const CONFIG_FILE = ".pi/chief.json";
+
 export const DETACHED = "(detached)";
 export const UNBORN = "(initial)";
 export const UNTOUCHED = "nothing was reset or restored";
 
 export const IDLE: State[] = ["QUEUED", "ASKED(chief)", "ASKED(user)", "REPORTED", "GATED", "FAILED"];
-export const DEFER_HAND_MERGE: State[] = ["LAUNCHING", "RUNNING", "STOPPING", "ATTACHED"];
+export const DEFER_HAND_MERGE: State[] = ["LAUNCHING", "RUNNING", "STOPPING"];
 export const LIVE: State[] = ["LAUNCHING", "RUNNING"];
-export const WRITING: State[] = ["STOPPING", "ATTACHED"];
+export const WRITING: State[] = ["STOPPING"];
 export const FINISHED: State[] = ["ACCEPTED", "DROPPED", "MERGED"];
 export const UNFENCED = undefined;
 
@@ -130,6 +131,7 @@ export interface MergeIntent {
 	head: string;
 	method: MergeMethod;
 	greenWords?: string;
+	autoMerge?: string;
 }
 
 export interface UpdateIntent {
@@ -196,30 +198,6 @@ export interface ApprovalRequest {
 
 export type MergePin = { pr: number; base: string; head: string };
 
-export const DECISION_KINDS = ["drop", "lift", "cleanup", "answer"] as const;
-
-export type DecisionKind = (typeof DECISION_KINDS)[number];
-
-export const CHIEF_SUGGESTION = "chief-suggestion";
-
-export interface Decision {
-	id: string;
-	kind: DecisionKind;
-	suggestion?: string;
-}
-
-export interface DecisionView extends Decision {
-	task: string;
-	state: string;
-	landing: Landing;
-	detail?: string;
-	pr?: { base: string; head: string; number?: number };
-	worktree?: string;
-	branch?: string;
-	uncommitted?: string[] | string;
-	unpushed?: number | string;
-}
-
 export interface Approval {
 	action: string;
 	target: string;
@@ -258,7 +236,6 @@ export type LifecycleEvent = { at: string; task: string } & (
 			model?: string;
 			found?: Checkout;
 			guard?: GuardSetting;
-			picked?: typeof CHIEF_SUGGESTION;
 	  }
 	| { type: "worktree-created"; run: number }
 	| { type: "wrapper-started"; run: number; wrapper: Identity }
@@ -280,7 +257,6 @@ export type LifecycleEvent = { at: string; task: string } & (
 	| { type: "worktree-fast-forwarded"; found: Checkout }
 	| { type: "gate-ci-failed"; gate: GateEvidence }
 	| { type: "accept"; found: Checkout }
-	| { type: "attach"; holder: Identity; group: number }
 	| { type: "detach"; detail?: string; found?: Checkout }
 	| { type: "escalate" | "drop" | "cap-lifted" | "cleanup" }
 );
@@ -290,6 +266,8 @@ export type LeaseEvent = { at: string } & (
 	| { type: "lease-guard"; session: string; generation: number; guard: GuardSetting }
 	| { type: "lease-released"; session: string; generation: number }
 );
+
+export type ConfigEvent = { at: string; type: "config-trusted"; sha256: string };
 
 export type ChiefEvent =
 	| ({
@@ -313,13 +291,15 @@ export type ChiefEvent =
 			target: string;
 			words: string;
 	  }
-	| ({ at: string; task: string; type: "decision-proposed" } & Decision)
-	| { at: string; task: string; type: "decision-declined"; id: string }
+	| { at: string; task: string; type: "attach" }
+	| { at: string; task: string; type: "decision-proposed" }
+	| { at: string; task: string; type: "decision-declined" }
 	| ({ at: string; task: string; type: "approval" } & Approval)
 	| { at: string; task: string; type: "approval-withdrawn"; action: string; target: string }
-	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string }
+	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string; held?: true }
 	| LifecycleEvent
-	| LeaseEvent;
+	| LeaseEvent
+	| ConfigEvent;
 
 export type Unstamped<E> = E extends unknown ? Omit<E, "at"> : never;
 
@@ -335,8 +315,6 @@ export interface Task {
 	approvals: (Approval & { pin?: MergePin })[];
 	request?: ApprovalRequest;
 	requestOrder?: number;
-	decision?: Decision;
-	decisionOrder?: number;
 	denial?: { action: string; target: string };
 	reason?: FailReason;
 	detail?: string;
@@ -345,13 +323,13 @@ export interface Task {
 	startedRun: number;
 	endedRun: number;
 	failures: number;
+	providerRetries?: number;
 	gateFailed?: true;
 	answers: ChiefAnswer[];
 	asking: boolean;
 	brought?: Brought;
 	session?: string;
 	guarded?: boolean;
-	opened?: string;
 	model?: string;
 	checkout?: string;
 	workspace?: WorkspaceKind;
@@ -371,6 +349,8 @@ export interface Task {
 		voided?: { why: GreenVoid; reason?: string };
 	};
 	boxlessWords?: string;
+	boxlessConfig?: string;
+	held?: { reason: string };
 	mergeIntent?: MergeIntent;
 	updateIntent?: UpdateIntent;
 	forward?: { pr: number; from: string; to: string };
@@ -390,8 +370,6 @@ export interface Task {
 	others?: Identity[];
 	stopCause?: StopCause;
 	stopDetail?: string;
-	prior?: Pick<Task, "state" | "reason" | "detail">;
-	attached?: { holder: Identity; group: number };
 }
 
 export const isPlainTask = (task: Pick<Task, "workspace" | "branch" | "base">) =>
@@ -415,20 +393,25 @@ export interface Log {
 	tasks: Map<string, Task>;
 	attachedCheckouts: Set<string>;
 	requestCount: number;
+	trusted?: string;
 	lease?: Lease;
 }
 
 export interface ChiefConfig {
-	liveCap: number;
-	ciFixCap: number;
-	answerCap: number;
-	setupCommand?: string;
-	teardownCommand?: string;
-	titlePattern?: RegExp;
-	contractNotes: string[];
-	taskMergeMethod: MergeMethod;
-	specMergeMethod: MergeMethod;
-	defaultedMergeMethods: ("taskMergeMethod" | "specMergeMethod")[];
+	base?: string;
+	setup?: string;
+	check?: string;
+	notes: string[];
+	protect: string[];
+	autoMerge: boolean;
+	maxParallel?: number;
+}
+
+export interface RepoConfig {
+	ref: string;
+	settings: ChiefConfig;
+	sha256?: string;
+	text?: string;
 }
 
 export interface StateView {
@@ -466,8 +449,6 @@ export interface StateView {
 		pr?: { base: string; head: string; number?: number };
 		request?: ApprovalRequest;
 		requestOrder?: number;
-		decision?: Decision;
-		decisionOrder?: number;
 		answers?: ChiefAnswer[];
 	}[];
 }

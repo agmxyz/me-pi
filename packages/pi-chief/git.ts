@@ -2,11 +2,20 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { type Forge, remoteForge } from "./forge.ts";
-import { commit as commitStore, config, writePrivate } from "./store.ts";
+import {
+	commit as commitStore,
+	legacyConfigPath,
+	legacyMigration,
+	migrationAdvice,
+	parseConfig,
+	refuseDirectoryPattern,
+	writePrivate,
+} from "./store.ts";
 import {
 	type Checkout,
 	type Chief,
 	type ChiefEvent,
+	CONFIG_FILE,
 	isPlainTask,
 	LIVE,
 	type Looked,
@@ -14,6 +23,7 @@ import {
 	type PrFields,
 	REMOTE,
 	Refusal,
+	type RepoConfig,
 	type Result,
 	type Runner,
 	type Task,
@@ -49,6 +59,60 @@ export function places(runner: Runner, cwd: string): Places {
 }
 
 export const stateDir = (runner: Runner, cwd: string) => places(runner, cwd).dir;
+
+function refuseLegacyConfig(dir: string): void {
+	const legacy = legacyConfigPath(dir);
+	if (!existsSync(legacy)) return;
+	throw new Refusal(
+		`${legacy} is no longer read: Chief reads ${CONFIG_FILE}, committed in the repo; ${migrationAdvice(legacy, legacyMigration(readFileSync(legacy, "utf8")))}`,
+	);
+}
+
+export const configRef = (task: Pick<Task, "pr"> | undefined) =>
+	task?.pr ? `refs/remotes/${REMOTE}/${task.pr.base}` : "HEAD";
+
+export function repoConfig(
+	runner: Runner,
+	{ kind, repo, dir }: Pick<Places, "kind" | "repo" | "dir">,
+	ref = "HEAD",
+): RepoConfig {
+	refuseLegacyConfig(dir);
+	return committedConfig(runner, kind, repo, ref);
+}
+
+export function committedConfig(runner: Runner, kind: Places["kind"], repo: string, ref = "HEAD"): RepoConfig {
+	const empty: RepoConfig = { ref, settings: parseConfig("{}") };
+	if (kind === "plain") return empty;
+	if (
+		ref !== "HEAD" &&
+		runner.exec("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: repo }).code !== 0
+	)
+		throw new Refusal(`${ref} names no commit, so ${CONFIG_FILE} cannot be read from it`);
+	const blob = runner.exec("git", ["rev-parse", "--verify", "--quiet", `${ref}:${CONFIG_FILE}`], { cwd: repo });
+	if (blob.code !== 0) return empty;
+	const shown = runner.exec("git", ["cat-file", "blob", blob.stdout.trim()], { cwd: repo });
+	if (shown.code !== 0)
+		throw new Error(`git could not read ${CONFIG_FILE} at ${ref} of ${repo}: ${shown.stderr.trim()}`);
+	const text = shown.stdout;
+	try {
+		const settings = parseConfig(text);
+		refuseDirectoryPatterns(runner, repo, ref, settings.protect);
+		return { ref, settings, sha256: createHash("sha256").update(text).digest("hex"), text };
+	} catch (error) {
+		if (error instanceof Refusal) throw new Refusal(`${error.message} (at ${ref})`);
+		throw error;
+	}
+}
+
+function refuseDirectoryPatterns(runner: Runner, repo: string, ref: string, protect: string[]): void {
+	for (const pattern of protect) {
+		if (/[*?[]/.test(pattern) || protect.includes(`${pattern}/**`)) continue;
+		const listed = runner.exec("git", ["--literal-pathspecs", "ls-tree", ref, "--", pattern], { cwd: repo });
+		if (listed.code !== 0)
+			throw new Refusal(`git could not list ${pattern} at ${ref} of ${repo}: ${listed.stderr.trim()}`);
+		if (listed.stdout.split("\t")[0].split(" ")[1] === "tree") refuseDirectoryPattern(pattern);
+	}
+}
 
 export const forgeOf = (runner: Runner, cwd: string): Forge =>
 	runner.forge ?? remoteForge(runner.exec.bind(runner), cwd, REMOTE);
@@ -159,15 +223,6 @@ export const checkoutChanged = (id: string, detail: string, now: Looked): Unstam
 export const alreadyAsked = (finding: Task["finding"], detail: string | undefined, moved: string, found?: Checkout) =>
 	!!finding && detail === moved && sameCheckout(finding.shown, found);
 
-export function detached(runner: Runner, task: Task): Unstamped<ChiefEvent> {
-	const now = look(runner, task.checkout!);
-	const moved = changed(task, now);
-	const found = typeof now === "string" ? undefined : now.at;
-	if (moved === undefined || alreadyAsked(task.finding, task.prior?.detail, moved, found))
-		return { type: "detach", task: task.id };
-	return { type: "detach", task: task.id, detail: moved, ...(found ? { found } : {}) };
-}
-
 export function holdsMerges(runner: Runner, repo: string, tasks: Map<string, Task>, task: Task, commit: string): void {
 	for (const dependency of (task.after ?? []).map((id) => tasks.get(id)!)) {
 		const { mergeCommit } = dependency;
@@ -215,12 +270,31 @@ export function branchName(runner: Runner, cwd: string, name: string, what: stri
 		throw new Refusal(`${what}${name} is not a valid branch name`);
 }
 
-export function fetchCut(runner: Runner, repo: string, pr: PrFields): string {
-	const from = onRemote(runner, repo, pr.head) ? pr.head : pr.base;
-	const ref = `refs/remotes/${REMOTE}/${from}`;
-	remoteGit(runner, repo, ["fetch", "--quiet", REMOTE, `+refs/heads/${from}:${ref}`]);
+export function fetchBase(runner: Runner, repo: string, branch: string): string {
+	const ref = `refs/remotes/${REMOTE}/${branch}`;
+	remoteGit(runner, repo, ["fetch", "--quiet", REMOTE, `+refs/heads/${branch}:${ref}`]);
 	return remoteGit(runner, repo, ["rev-parse", "--verify", `${ref}^{commit}`]).trim();
 }
+
+export function fetchForTask(runner: Runner, repo: string, id: string, branch: string, unless: string): string {
+	try {
+		return fetchBase(runner, repo, branch);
+	} catch (error) {
+		if (!(error instanceof Refusal)) throw error;
+		throw new Refusal(
+			`task ${id}'s branch ${branch} could not be fetched from ${REMOTE}, so ${unless}; the branch may be deleted on ${REMOTE} or the network down: ${error.message}`,
+		);
+	}
+}
+
+export const fetchCut = (runner: Runner, repo: string, id: string, pr: PrFields): string =>
+	fetchForTask(
+		runner,
+		repo,
+		id,
+		onRemote(runner, repo, pr.head) ? pr.head : pr.base,
+		"no worktree was made and no run was started",
+	);
 
 function setupFailure(message: string, output: string | undefined, fallback = ""): Error {
 	return new Error(output === undefined ? message : withOutput(message, output, fallback));
@@ -270,7 +344,14 @@ export function worktreePrepared(dir: string, id: string): boolean {
 	return existsSync(marker) && readFileSync(marker, "utf8") === "prepared\n";
 }
 
-export function prepareWorktree(dir: string, runner: Runner, repo: string, by: Chief, task: Task): void {
+export function prepareWorktree(
+	dir: string,
+	runner: Runner,
+	repo: string,
+	by: Chief,
+	task: Task,
+	setup: string | undefined,
+): void {
 	const { id } = task;
 	const marker = join(dir, "tasks", id, "setup-pending");
 	commitEvent(dir, runner, by, (tasks) => {
@@ -282,7 +363,6 @@ export function prepareWorktree(dir: string, runner: Runner, repo: string, by: C
 		writePrivate(marker, "pending\n");
 		return undefined;
 	});
-	const setup = config(dir).setupCommand;
 	const output = setup === undefined ? undefined : join(dir, "tasks", id, `setup-${task.run}.log`);
 	if (setup !== undefined && output !== undefined) {
 		writePrivate(output, "");
@@ -350,25 +430,6 @@ export function removableCheckout(runner: Runner, checkout: string, branch: stri
 			].join("\n"),
 		);
 	return now;
-}
-
-export function runTeardown(dir: string, runner: Runner, repo: string, task: Task, teardown: string): void {
-	const output = join(dir, "tasks", task.id, "teardown.log");
-	writePrivate(output, "");
-	const result = runner.exec("sh", ["-c", teardown], {
-		cwd: repo,
-		env: taskEnv(repo, task),
-		timeout: COMMAND_TIMEOUT_MS,
-		output,
-	});
-	if (result.code !== 0)
-		throw new Refusal(
-			withOutput(
-				`teardown command failed (exit ${result.code}), so worktree ${task.checkout} is kept; ${NOTHING_REMOVED}`,
-				output,
-				result.stderr,
-			),
-		);
 }
 
 export function removeWorktree(runner: Runner, repo: string, checkout: string, before?: Checkout): void {

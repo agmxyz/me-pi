@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	appendFileSync,
 	chmodSync,
@@ -130,8 +131,6 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 	const ancestors = new Set(["c0 c1", "c0 c2", "c1 c2"]);
 	let now = Date.parse("2026-11-27T10:00:00.000Z");
 	const signals: [pid: number, signal: string][] = [];
-	const terminal = { has: true, inSession: (): number => 0 };
-	const opened: { session: string; checkout: string }[] = [];
 	let onKill = (_pid: number, _signal: string) => {};
 	const ok = (stdout = ""): Result => ({ code: 0, stdout, stderr: "" });
 	const checkouts = new Map<
@@ -141,6 +140,7 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 	const branches = new Map<string, string>();
 	const ignored = new Map<string, string[]>();
 	const failing: { add?: string; remove?: string; ignored?: string } = {};
+	const committed = new Map<string, string>();
 	const runner: Runner = {
 		forge: {
 			...githubForge(systemRunner.exec),
@@ -159,11 +159,6 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 			onKill(pid, signal);
 		},
 		sleep: () => {},
-		hasTerminal: () => terminal.has,
-		openSession(session, checkout) {
-			opened.push({ session, checkout });
-			return terminal.inSession();
-		},
 		now: () => {
 			now += 1000;
 			return new Date(now);
@@ -182,6 +177,12 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 				if (failing.ignored) return { code: 1, stdout: "", stderr: failing.ignored };
 				return ok((ignored.get(options?.cwd ?? "") ?? []).map((entry) => `${entry}\0`).join(""));
 			}
+			if (cmd === "git" && args[0] === "rev-parse" && args[1] === "--verify" && args[3].includes(":")) {
+				const ref = args[3].slice(0, args[3].indexOf(":"));
+				return committed.has(ref) ? ok(`blob ${ref}\n`) : { code: 128, stdout: "", stderr: "" };
+			}
+			if (cmd === "git" && args[0] === "cat-file" && args[1] === "blob")
+				return ok(committed.get(args[2].slice("blob ".length)));
 			if (cmd === "git" && args[0] === "rev-parse" && args[1] === "--verify") {
 				const tip = branches.get(args[3].replace("refs/heads/", ""));
 				return { code: tip === undefined ? 1 : 0, stdout: tip === undefined ? "" : `${tip}\n`, stderr: "" };
@@ -249,7 +250,7 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 		if (!rawLog().includes('"lease-claimed"')) main(["--session", "s", "claim"], runner, repo);
 		return ["--session", "s", "--generation", "1", ...argv];
 	};
-	const run = (...argv: string[]) => main(argv[0] === "attach" ? argv : asChief(argv), runner, repo);
+	const run = (...argv: string[]) => main(asChief(argv), runner, repo);
 	const runAsUser = (...argv: string[]) => main(asChief(argv), runner, repo, "user");
 	const raw = (...argv: string[]) => main(argv, runner, repo);
 	function rawLog() {
@@ -321,14 +322,23 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 		wrappers,
 		procs,
 		signals,
-		terminal,
-		opened,
 		checkouts,
 		gits,
 		branches,
 		ignored,
 		failing,
 		worktree: (task: string) => join(`${repo}.worktrees`, task),
+		commitConfig: (config: object | string, ref = "HEAD") => {
+			const text = typeof config === "string" ? config : `${JSON.stringify(config)}\n`;
+			committed.set(ref, text);
+			return createHash("sha256").update(text).digest("hex");
+		},
+		trustConfig(config: object | string, ref = "HEAD") {
+			const sha256 = this.commitConfig(config, ref);
+			const trusted = runAsUser("trust", `--sha256=${sha256}`);
+			assert.equal(trusted.code, 0, trusted.out);
+			return sha256;
+		},
 		checkout: (at: { branch?: string; commit?: string; changes?: string[]; gone?: boolean; top?: string }) => {
 			checkouts.set(repo, { ...CLEAN, ...at });
 		},
@@ -365,7 +375,7 @@ export const attached = { type: "attach", holder: LAUNCHER, group: 3 };
 
 export const PROVIDER_ERROR = [
 	{ type: "agent_start" },
-	{ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "529 overloaded" } },
+	{ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "400 invalid request" } },
 	{ type: "agent_end" },
 	{ type: "agent_settled", aborted: false },
 ];
@@ -614,6 +624,15 @@ export function completePrRun(r: ReturnType<typeof remoteRepo>, run: number, rep
 	assert.equal(r.run("reconcile").code, 0);
 }
 
+export function legacyAttach(r: { state: string }, task: string) {
+	const at = "2026-11-27T10:00:00.000Z";
+	for (const line of [
+		{ at, task, type: "attach", holder: { pid: 3, start: "z" }, group: 3 },
+		{ at, task, type: "detach" },
+	])
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(line)}\n`);
+}
+
 export function reportedForGate(base = "main") {
 	const r = remoteRepo();
 	if (base !== "main") assert.equal(r.run("base", base).code, 0);
@@ -636,6 +655,7 @@ export function reportedForGate(base = "main") {
 		isCrossRepository: false,
 		body: "Closes #12\nCloses #13",
 		files: [],
+		paths: [],
 		mergeCommit: null,
 		mergedAt: new Date(r.runner.now().getTime() + 1000).toISOString(),
 		checks: [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS", attempt: 2 }],

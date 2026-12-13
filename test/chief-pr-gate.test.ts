@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { classify } from "../extensions/guard.ts";
@@ -74,9 +75,9 @@ test("pr landing: add is refused when the repo has no remote", () => {
 	assert.equal(existsSync(join(r.state, "tasks", "t")), false);
 });
 
-test("pr landing: the other three landings are added as before and take no base, head or issue", () => {
+test("pr landing: the other landings are added as before and take no base, head or issue", () => {
 	const r = remoteRepo();
-	for (const landing of ["none", "in-place", "branch"]) {
+	for (const landing of ["none", "branch"]) {
 		assert.deepEqual(r.run("add", landing, "--landing", landing, "--brief", r.brief), {
 			code: 0,
 			out: `task ${landing}: QUEUED`,
@@ -93,7 +94,7 @@ test("pr landing: the other three landings are added as before and take no base,
 	}
 	assert.deepEqual(
 		r.events().map(({ at: _at, ...e }) => e),
-		["none", "in-place", "branch"].map((landing) => ({ type: "task-added", task: landing, landing })),
+		["none", "branch"].map((landing) => ({ type: "task-added", task: landing, landing })),
 	);
 });
 
@@ -118,22 +119,6 @@ test("pr landing: launch fetches and cuts the worktree from the remote's base, w
 	assert.ok(contract.includes("The landing is `pr`:"));
 	assert.ok(contract.includes(`from \`${tip}\``));
 	assert.match(r.run("status").out, new RegExp(`^ {2}worktree ${worktree}, on branch t made from ${tip}$`, "m"));
-});
-
-test("pr landing: a launch is cut from the remote, so a live in-place run in the checkout it is launched from does not hold it", () => {
-	const r = remoteRepo();
-	assert.equal(r.run("add", "local", "--landing", "in-place", "--brief", r.brief).code, 0);
-	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
-	assert.equal(r.run("launch", "local", "--model", "m").code, 0);
-	r.gitIn(r.repo, "commit", "-q", "--allow-empty", "-m", "unaccepted in-place work");
-	const tip = r.advance("main", "landed elsewhere");
-	const launched = r.run("launch", "t", "--model", "m");
-	assert.equal(launched.code, 0, launched.out);
-	assert.deepEqual(r.events().find((e) => e.type === "launch" && e.task === "t").as, {
-		branch: "t",
-		commit: tip,
-		tree: "",
-	});
 });
 
 test("pr landing: a head branch that exists on the remote is used as it is there", () => {
@@ -217,8 +202,6 @@ test("pr landing: status shows the task's base, head branch and issues", () => {
 	r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--issue", "257", "--issue", "258");
 	r.run("add", "final", "--landing", "pr", "--brief", r.brief, "--head", "spec");
 	assert.deepEqual(r.run("status").out.split("\n"), [
-		"taskMergeMethod: squash (built-in default; config.json does not set it)",
-		"specMergeMethod: merge (built-in default; config.json does not set it)",
 		"t: QUEUED (landing pr)",
 		"  base main, head branch t, issues #257, #258",
 		"  PR unknown: CI unknown; mergeability unknown",
@@ -278,7 +261,7 @@ test("pr landing: a launch that cannot read or fetch the remote makes no worktre
 			: exec(cmd, args, options);
 	assert.deepEqual(r.run("launch", "t", "--model", "m"), {
 		code: 1,
-		out: "refused: git fetch on remote origin failed: fetch broke",
+		out: "refused: task t's branch main could not be fetched from origin, so no worktree was made and no run was started; the branch may be deleted on origin or the network down: git fetch on remote origin failed: fetch broke",
 	});
 	assert.equal(existsSync(join(`${r.repo}.worktrees`, "t")), false);
 	r.runner.exec = exec;
@@ -295,7 +278,7 @@ test("every landing's contract requires a timeout on each command that can block
 	assert.equal(f.run("launch", "none", "--model", "m").code, 0);
 	assert.ok(rulesOf(f, "none").includes(BLOCKING_TIMEOUT_RULE), rulesOf(f, "none"));
 
-	for (const landing of ["in-place", "branch"]) {
+	for (const landing of ["branch"]) {
 		const g = fixture();
 		g.checkout({ branch: "feat" });
 		assert.equal(g.run("add", "t", "--landing", landing, "--brief", g.brief).code, 0);
@@ -318,7 +301,7 @@ const untouchedFailureRule = (base: string) =>
 const UNTOUCHED_FAILURE_START = "- When the check fails in a test your change did not touch";
 
 test("git code-changing contracts test an untouched failing test at head, then on the base", { timeout: 10000 }, () => {
-	for (const landing of ["in-place", "branch"]) {
+	for (const landing of ["branch"]) {
 		const g = fixture();
 		g.checkout({ branch: "feat" });
 		assert.equal(g.run("add", "t", "--landing", landing, "--brief", g.brief).code, 0);
@@ -338,65 +321,43 @@ test("git code-changing contracts test an untouched failing test at head, then o
 	assert.ok(rules(prContract(r)).includes(untouchedFailureRule(base)), prContract(r));
 });
 
-test("plain in-place and none contracts carry no untouched-failure rule", { timeout: 10000 }, () => {
+test("none contracts carry no untouched-failure rule", { timeout: 10000 }, () => {
 	const none = fixture();
 	none.add("none");
 	assert.equal(none.run("launch", "none", "--model", "m").code, 0);
 	assert.equal(rulesOf(none, "none").includes(UNTOUCHED_FAILURE_START), false, rulesOf(none, "none"));
-
-	const plain = fixture({ plain: true });
-	assert.equal(plain.run("add", "t", "--landing", "in-place", "--brief", plain.brief).code, 0);
-	assert.equal(plain.run("launch", "t", "--model", "m").code, 0);
-	const rules = rulesOf(plain, "t");
-	assert.ok(rules.includes("Write only in your checkout"), rules);
-	assert.equal(rules.includes(UNTOUCHED_FAILURE_START), false, rules);
 });
 
 const REVIEWED_COMMIT_RULE =
 	"In your report, name the commit your review covered and list each commit after it with what it changed, or say that none came after it.";
 
-const PLAIN_REVIEW_RULE = "In your report, list each change you made after your review, or say that you made none.";
+test("git contracts name the reviewed commit, and none contracts do not", { timeout: 10000 }, () => {
+	for (const landing of ["branch"]) {
+		const g = fixture();
+		g.checkout({ branch: "feat" });
+		assert.equal(g.run("add", "t", "--landing", landing, "--brief", g.brief).code, 0);
+		const launched = g.run("launch", "t", "--model", "m");
+		assert.equal(launched.code, 0, launched.out);
+		assert.ok(rulesOf(g, "t").includes(REVIEWED_COMMIT_RULE), rulesOf(g, "t"));
+	}
 
-test(
-	"git contracts name the reviewed commit, plain ones the changes after review, none neither",
-	{ timeout: 10000 },
-	() => {
-		for (const landing of ["in-place", "branch"]) {
-			const g = fixture();
-			g.checkout({ branch: "feat" });
-			assert.equal(g.run("add", "t", "--landing", landing, "--brief", g.brief).code, 0);
-			const launched = g.run("launch", "t", "--model", "m");
-			assert.equal(launched.code, 0, launched.out);
-			assert.ok(rulesOf(g, "t").includes(REVIEWED_COMMIT_RULE), rulesOf(g, "t"));
-			assert.equal(rulesOf(g, "t").includes(PLAIN_REVIEW_RULE), false, rulesOf(g, "t"));
-		}
+	const r = launchedPr();
+	const rules = (contract: string) => contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
+	assert.ok(rules(prContract(r)).includes(REVIEWED_COMMIT_RULE), prContract(r));
+	completePrRun(r, 1, "RED");
+	assert.equal(r.run("round", "t").code, 0);
+	assert.match(prContract(r), /This run continues your session/);
+	assert.ok(rules(prContract(r)).includes(REVIEWED_COMMIT_RULE), prContract(r));
 
-		const r = launchedPr();
-		const rules = (contract: string) => contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
-		assert.ok(rules(prContract(r)).includes(REVIEWED_COMMIT_RULE), prContract(r));
-		completePrRun(r, 1, "RED");
-		assert.equal(r.run("round", "t").code, 0);
-		assert.match(prContract(r), /This run continues your session/);
-		assert.ok(rules(prContract(r)).includes(REVIEWED_COMMIT_RULE), prContract(r));
-
-		const plain = fixture({ plain: true });
-		assert.equal(plain.run("add", "t", "--landing", "in-place", "--brief", plain.brief).code, 0);
-		assert.equal(plain.run("launch", "t", "--model", "m").code, 0);
-		assert.ok(rulesOf(plain, "t").includes(PLAIN_REVIEW_RULE), rulesOf(plain, "t"));
-		assert.equal(rulesOf(plain, "t").includes(REVIEWED_COMMIT_RULE), false, rulesOf(plain, "t"));
-
-		const none = fixture();
-		none.add("none");
-		assert.equal(none.run("launch", "none", "--model", "m").code, 0);
-		assert.equal(rulesOf(none, "none").includes(REVIEWED_COMMIT_RULE), false, rulesOf(none, "none"));
-		assert.equal(rulesOf(none, "none").includes(PLAIN_REVIEW_RULE), false, rulesOf(none, "none"));
-	},
-);
+	const none = fixture();
+	none.add("none");
+	assert.equal(none.run("launch", "none", "--model", "m").code, 0);
+	assert.equal(rulesOf(none, "none").includes(REVIEWED_COMMIT_RULE), false, rulesOf(none, "none"));
+});
 
 test("pr contract authorizes named delivery and defines the exact-head CI loop", { timeout: 5000 }, () => {
 	const r = remoteRepo();
 	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief, "--issue", "219", "--issue", "220").code, 0);
-	writeFileSync(join(r.state, "config.json"), '{"ciFixCap":5}');
 	const launched = r.run("launch", "t", "--model", "m");
 	assert.equal(launched.code, 0, launched.out);
 	const contract = prContract(r);
@@ -406,7 +367,7 @@ test("pr contract authorizes named delivery and defines the exact-head CI loop",
 		"The title follows the repo's commit convention",
 		"Closes #219\nCloses #220",
 		"No approval is needed for this push or pull request",
-		"up to 5 CI fixes per run",
+		"up to 3 CI fixes per run",
 		"once per head commit, whatever the reason",
 		"Its first line is exactly `DONE`, `BLOCKED` or `RED`.",
 		"five minutes",
@@ -414,7 +375,6 @@ test("pr contract authorizes named delivery and defines the exact-head CI loop",
 		"`git merge --no-edit FETCH_HEAD`",
 	])
 		assert.ok(contract.includes(line), line);
-	assert.match(r.run("status").out, /^ciFixCap: 5$/m);
 });
 
 test("pr launch refuses an adapter that disappeared after add, before creating a worktree", { timeout: 5000 }, () => {
@@ -546,8 +506,8 @@ test("consecutive RED pr reports require the user's lift, but DONE resets the co
 	}
 });
 
-test("none, in-place and branch retain their landing instructions and two report lines", { timeout: 5000 }, () => {
-	for (const landing of ["none", "in-place", "branch"]) {
+test("none and branch retain their landing instructions and two report lines", { timeout: 5000 }, () => {
+	for (const landing of ["none", "branch"]) {
 		const f = fixture();
 		assert.equal(f.run("add", "t", "--landing", landing, "--brief", f.brief).code, 0);
 		const launched = f.run("launch", "t", "--model", "m");
@@ -766,7 +726,7 @@ test(
 		assert.match(
 			passed.out,
 			new RegExp(
-				`^task t: GATED at ${r.head}; merge will use squash \\(taskMergeMethod, built-in default; config.json does not set it\\)$`,
+				`^task t: GATED at ${r.head}; merge would now use an unknown method \\(task PR; the forge's allowed merge methods are unknown\\), and decides it again at merge time$`,
 				"m",
 			),
 		);
@@ -893,24 +853,6 @@ test("gate prints each independently failing fact and leaves non-CI refusals rep
 	}
 });
 
-test("gate checks a configured title pattern and accepts any title without one", { timeout: 5000 }, () => {
-	const r = reportedForGate();
-	r.pr.title = "any title";
-	const file = join(r.state, "config.json");
-	assert.doesNotMatch(r.run("status").out, /titlePattern/);
-	writeFileSync(file, JSON.stringify({ titlePattern: "[" }));
-	assert.match(r.run("status").out, /config.json: titlePattern must be a valid regular expression/);
-	writeFileSync(file, JSON.stringify({ titlePattern: "^feat\\(" }));
-	assert.match(r.run("status").out, /^titlePattern: /m);
-	const failed = r.gate();
-	assert.equal(failed.code, 1);
-	assert.match(failed.out, /FAIL PR title: "any title"/);
-	writeFileSync(file, "{}");
-	const passed = r.gate();
-	assert.equal(passed.code, 0, passed.out);
-	assert.doesNotMatch(passed.out, /PR title/);
-});
-
 test("gate on a base without required checks needs a green check and allows no red check", { timeout: 5000 }, () => {
 	const r = reportedForGate();
 	r.forge.branchRules = () => ({ checks: [], prOnly: false, upToDate: false });
@@ -942,10 +884,10 @@ test("gate records red required CI against the retry cap, but pending checks rec
 	assert.match(r.run("round", "t").out, /FAILED 2 runs in a row/);
 });
 
-test("gate refuses none, in-place and branch landings, and a gated task can start a round", { timeout: 5000 }, () => {
+test("gate refuses none and branch landings, and a gated task can start a round", { timeout: 5000 }, () => {
 	const r = reportedForGate();
 	const other = remoteRepo();
-	for (const landing of ["none", "in-place", "branch"]) {
+	for (const landing of ["none", "branch"]) {
 		assert.equal(other.run("add", landing, "--landing", landing, "--brief", other.brief).code, 0);
 		assert.match(
 			other.run("gate", landing, "--review", "Looks good.").out,
@@ -1046,15 +988,9 @@ test(
 	},
 );
 
-test("a gated task can attach and detach, drop, and then clean up only as the user", { timeout: 5000 }, () => {
+test("a gated task can drop, and then clean up only as the user", { timeout: 5000 }, () => {
 	const r = reportedForGate();
 	assert.equal(r.gate().code, 0);
-	r.runner.hasTerminal = () => true;
-	r.runner.openSession = () => {
-		assert.match(r.run("status").out, /^t: ATTACHED /m);
-		return 0;
-	};
-	assert.match(main(["attach", "t"], r.runner, r.repo).out, /detached.*GATED/);
 	assert.match(r.run("status").out, /^t: GATED .*commit /m);
 	assert.equal(r.run("drop", "t").code, 1);
 	const user = (...args: string[]) => main(["--session", "s", "--generation", "1", ...args], r.runner, r.repo, "user");
@@ -1209,71 +1145,47 @@ for (const [field, value] of [
 	});
 }
 
-for (const [name, key, specHead, method] of [
-	["taskMergeMethod overrides its default and is shown in status", "taskMergeMethod", false, "rebase"],
-	["specMergeMethod overrides its default and is shown in status", "specMergeMethod", true, "rebase"],
-	["a spec-head PR defaults to a merge commit", undefined, true, "merge"],
-] as const) {
-	test(name, { timeout: 5000 }, () => {
-		const r = readyToMerge();
-		if (specHead) {
-			r.gitIn(r.checkout, "push", "-q", "origin", "t");
-			assert.equal(r.run("add", "child", "--landing", "pr", "--base", "t", "--brief", r.brief).code, 0);
-		}
-		if (key) {
-			writeFileSync(join(r.state, "config.json"), JSON.stringify({ [key]: method }));
-			assert.match(r.run("status").out, new RegExp(`^${key}: ${method}$`, "m"));
-		} else {
-			const status = r.run("status").out;
-			assert.match(status, /^taskMergeMethod: squash \(built-in default; config.json does not set it\)$/m);
-			assert.match(status, /^specMergeMethod: merge \(built-in default; config.json does not set it\)$/m);
-		}
-		assert.match(
-			r.run("status", "t").out,
-			new RegExp(
-				`^  merge method: ${method} \\(${specHead ? "spec" : "task"}MergeMethod${key ? "" : ", built-in default; config.json does not set it"}\\)$`,
-				"m",
-			),
-		);
-		Object.assign(r.forge, {
-			mergePullRequest: (...args: unknown[]) => {
-				assert.deepEqual(args, [r.repo, 42, r.head, method]);
-				r.pr.state = "MERGED";
-				r.pr.mergeCommit = mergeSha;
-			},
-		});
-		assert.equal(r.run("merge", "t").code, 0);
-	});
-}
-
-for (const [name, config, specHead, method, source] of [
+for (const [name, specHead, allowed, method, source] of [
 	[
-		"gate names a configured taskMergeMethod, and merge uses it",
-		{ taskMergeMethod: "merge" },
+		"a task PR merges by squash when the forge allows it",
 		false,
-		"merge",
-		"taskMergeMethod",
+		["merge", "squash", "rebase"],
+		"squash",
+		"task PR, chosen from the forge's allowed merge, squash, rebase",
 	],
 	[
-		"gate names a configured specMergeMethod on a spec-head PR, and merge uses it",
-		{ specMergeMethod: "rebase" },
-		true,
+		"a task PR falls back to merge, then rebase, when squash is not allowed",
+		false,
+		["merge", "rebase"],
+		"merge",
+		"task PR, chosen from the forge's allowed merge, rebase",
+	],
+	[
+		"a task PR merges by rebase when only rebase is allowed",
+		false,
+		["rebase"],
 		"rebase",
-		"specMergeMethod",
+		"task PR, chosen from the forge's allowed rebase",
 	],
 	[
-		"gate names the default specMergeMethod on a spec-head PR without config.json, and merge uses it",
-		undefined,
+		"a spec-head PR merges by a merge commit when the forge allows it",
 		true,
+		["merge", "squash", "rebase"],
 		"merge",
-		"specMergeMethod, built-in default; config.json does not set it",
+		"spec PR, chosen from the forge's allowed merge, squash, rebase",
+	],
+	[
+		"a spec-head PR falls back to squash, then rebase, when merge is not allowed",
+		true,
+		["squash", "rebase"],
+		"squash",
+		"spec PR, chosen from the forge's allowed squash, rebase, as the forge does not allow merge",
 	],
 ] as const) {
 	test(name, { timeout: 5000 }, (t) => {
 		const r = reportedForGate("spec");
 		r.forge.branchRules = () => ({ prOnly: false, checks: [], upToDate: false });
-		Object.assign(r.forge, { mergeMethods: () => ["merge", "squash", "rebase"] });
-		if (config) writeFileSync(join(r.state, "config.json"), JSON.stringify(config));
+		Object.assign(r.forge, { mergeMethods: () => [...allowed] });
 		if (specHead) {
 			r.gitIn(r.checkout, "push", "-q", "origin", "t");
 			assert.equal(r.run("add", "child", "--landing", "pr", "--base", "t", "--brief", r.brief).code, 0);
@@ -1281,7 +1193,12 @@ for (const [name, config, specHead, method, source] of [
 		const gated = r.gate();
 		t.diagnostic(gated.out);
 		assert.equal(gated.code, 0, gated.out);
-		assert.equal(gated.out.split("\n")[0], `task t: GATED at ${r.head}; merge will use ${method} (${source})`);
+		assert.equal(
+			gated.out.split("\n")[0],
+			`task t: GATED at ${r.head}; merge would now use ${method} (${source}), and decides it again at merge time`,
+		);
+		assert.doesNotMatch(r.run("status").out, /MergeMethod/);
+		assert.ok(r.run("status", "t").out.split("\n").includes(`  merge method: ${method} (${source})`));
 		Object.assign(r.forge, {
 			mergePullRequest: (...args: unknown[]) => {
 				assert.deepEqual(args, [r.repo, 42, r.head, method]);
@@ -1293,36 +1210,94 @@ for (const [name, config, specHead, method, source] of [
 	});
 }
 
-test("status shows a configured merge method equal to its default without the default note", { timeout: 5000 }, () => {
+test("branch rules that require linear history narrow the forge's methods before the choice", { timeout: 5000 }, () => {
 	const r = readyToMerge();
-	writeFileSync(join(r.state, "config.json"), JSON.stringify({ taskMergeMethod: "squash" }));
-	const status = r.run("status").out;
-	assert.match(status, /^taskMergeMethod: squash$/m);
-	assert.match(status, /^specMergeMethod: merge \(built-in default; config.json does not set it\)$/m);
-	assert.match(status, /^ {2}merge method: squash \(taskMergeMethod\)$/m);
+	r.gitIn(r.checkout, "push", "-q", "origin", "t");
+	assert.equal(r.run("add", "child", "--landing", "pr", "--base", "t", "--brief", r.brief).code, 0);
+	r.forge.branchRules = () => ({ prOnly: false, checks: [], upToDate: false, mergeMethods: ["squash", "rebase"] });
+	assert.match(
+		r.run("status", "t").out,
+		/^ {2}merge method: squash \(spec PR, .*as the forge does not allow merge\)$/m,
+	);
+	Object.assign(r.forge, {
+		mergePullRequest: (...args: unknown[]) => {
+			assert.deepEqual(args, [r.repo, 42, r.head, "squash"]);
+			r.pr.state = "MERGED";
+			r.pr.mergeCommit = mergeSha;
+		},
+	});
+	assert.equal(r.run("merge", "t").code, 0);
 });
 
-test("merge refuses a disallowed configured method and prints the allowed methods", { timeout: 5000 }, (t) => {
+test("merge refuses when the forge allows no method or its methods are unknown", { timeout: 5000 }, (t) => {
 	const r = readyToMerge();
-	writeFileSync(join(r.state, "config.json"), JSON.stringify({ taskMergeMethod: "rebase" }));
 	Object.assign(r.forge, {
-		mergeMethods: () => ["merge", "squash"],
-		mergePullRequest: () => assert.fail("disallowed method"),
+		mergeMethods: () => [],
+		mergePullRequest: () => assert.fail("no method"),
 	});
-	const result = r.run("merge", "t");
-	t.diagnostic(result.out);
-	assert.deepEqual(result, {
+	const none = r.run("merge", "t");
+	t.diagnostic(none.out);
+	assert.deepEqual(none, {
 		code: 1,
-		out: "refused: base spec does not allow rebase; allowed merge methods: merge, squash",
+		out: "refused: no merge method for base spec: task PR; the forge allows no merge method",
 	});
+	assert.match(r.run("status", "t").out, /^ {2}merge method: unknown \(task PR; the forge allows no merge method\)$/m);
+	Object.assign(r.forge, { mergeMethods: () => null });
+	assert.deepEqual(r.run("merge", "t"), { code: 1, out: "refused: allowed merge methods for base spec are unknown" });
 });
+
+test(
+	"unreadable branch rules make the merge method unknown, and merge refuses without a merge intent",
+	{ timeout: 5000 },
+	(t) => {
+		const r = readyToMerge();
+		Object.assign(r.forge, {
+			branchRules: () => {
+				throw new ForgeUnavailable("HTTP 403");
+			},
+			mergePullRequest: () => assert.fail("rules unknown"),
+		});
+		assert.match(
+			r.run("status", "t").out,
+			/^ {2}merge method: unknown \(task PR; the forge's allowed merge methods are unknown\)$/m,
+		);
+		const before = r.events().length;
+		const refused = r.run("merge", "t");
+		t.diagnostic(refused.out);
+		assert.equal(refused.code, 1);
+		assert.match(refused.out, /^refused: base spec is protected or its protection is unknown/);
+		assert.equal(r.events().length, before);
+		assert.equal(
+			r.events().some((e) => e.type === "merge-intent"),
+			false,
+		);
+
+		const approved = readyToMerge();
+		assert.equal(requestMerge(approved).code, 0);
+		assert.equal(resolveMerge(approved, approved.events().at(-1).id).code, 0);
+		Object.assign(approved.forge, {
+			branchRules: () => {
+				throw new ForgeUnavailable("HTTP 403");
+			},
+			mergePullRequest: () => assert.fail("rules unknown"),
+		});
+		assert.deepEqual(approved.run("merge", "t"), {
+			code: 1,
+			out: "refused: allowed merge methods for base spec are unknown",
+		});
+		assert.equal(
+			approved.events().some((e) => e.type === "merge-intent"),
+			false,
+		);
+	},
+);
 
 test("merge refuses other landings and a PR task that is not gated", { timeout: 5000 }, (t) => {
 	const r = reportedForGate();
 	const result = r.run("merge", "t");
 	t.diagnostic(result.out);
 	assert.match(result.out, /REPORTED: merge is not allowed/);
-	for (const landing of ["none", "in-place", "branch"]) {
+	for (const landing of ["none", "branch"]) {
 		const f = fixture();
 		assert.equal(f.run("add", "t", "--landing", landing, "--brief", f.brief).code, 0);
 		const refusal = f.run("merge", "t");
@@ -1409,4 +1384,150 @@ test("merge takes no base override and refuses an adapter without a head pin", {
 	t.diagnostic(unpinnable.out);
 	assert.deepEqual(unpinnable, { code: 1, out: "refused: the forge cannot pin a merge to the gated commit" });
 	assert.ok(!r.events().some((e) => e.type === "merge-intent"));
+});
+
+function commitConfigOn(r: ReturnType<typeof remoteRepo>, branch: string, config: object) {
+	const other = join(r.dir, "other");
+	r.gitIn(other, "fetch", "-q", "origin");
+	r.gitIn(other, "checkout", "-q", "-B", branch, "origin/main");
+	mkdirSync(join(other, ".pi"), { recursive: true });
+	const text = `${JSON.stringify(config)}\n`;
+	writeFileSync(join(other, ".pi", "chief.json"), text);
+	r.gitIn(other, "add", ".pi/chief.json");
+	r.gitIn(other, "commit", "-q", "-m", "config");
+	r.gitIn(other, "push", "-q", "-f", "origin", branch);
+	return createHash("sha256").update(text).digest("hex");
+}
+
+test("a pr task reads .pi/chief.json from its base branch's committed tree, and runs its setup only once the user trusts that hash", () => {
+	const r = remoteRepo();
+	const marker = join(r.dir, "setup-ran");
+	const sha256 = commitConfigOn(r, "spec", { setup: `touch '${marker}'`, notes: ["From spec."] });
+	mkdirSync(join(r.repo, ".pi"), { recursive: true });
+	writeFileSync(join(r.repo, ".pi", "chief.json"), JSON.stringify({ unknown: true }));
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	const refused = r.run("launch", "t", "--model", "m");
+	assert.equal(
+		refused.out,
+		`refused: .pi/chief.json at refs/remotes/origin/spec (sha256 ${sha256}) sets setup, and the user has not trusted this version of it: ask the user, who types \`/chief trust\` (or \`/chief trust <task>\` for a pr task's base) to read and trust it`,
+	);
+	assert.equal(existsSync(marker), false);
+	assert.deepEqual(userCommand(r, "trust", `--sha256=${sha256}`), {
+		code: 1,
+		out: "refused: there is no .pi/chief.json at HEAD to trust",
+	});
+	assert.equal(userCommand(r, "trust", "t", `--sha256=${sha256}`).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	assert.equal(existsSync(marker), true, "the trusted setup ran in the new worktree");
+	assert.match(prContract(r), /\n- From spec\.\n/);
+});
+
+test("each run of a pr task fetches its base again, so a moved local base ref changes no config, and a base ref naming no commit is refused", async () => {
+	const r = remoteRepo();
+	commitConfigOn(r, "spec", { notes: ["From spec."] });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	const checkout = join(`${r.repo}.worktrees`, "t");
+	mkdirSync(join(checkout, ".pi"), { recursive: true });
+	writeFileSync(join(checkout, ".pi", "chief.json"), JSON.stringify({ notes: ["Planted."] }));
+	r.gitIn(checkout, "add", ".pi/chief.json");
+	r.gitIn(checkout, "commit", "-q", "-m", "plant");
+	r.gitIn(r.repo, "update-ref", "refs/remotes/origin/spec", r.gitIn(checkout, "rev-parse", "HEAD"));
+	completePrRun(r, 1, "DONE");
+	const message = join(r.dir, "message.md");
+	writeFileSync(message, "Again.\n");
+	assert.equal(r.run("round", "t", "--message", message).code, 0);
+	assert.match(prContract(r), /\n- From spec\.\n/);
+	assert.doesNotMatch(prContract(r), /Planted/);
+	const { configRef, repoConfig } = await import("../packages/pi-chief/git.ts");
+	assert.throws(
+		() =>
+			repoConfig(
+				r.runner,
+				{ kind: "git", repo: r.repo, dir: r.state },
+				configRef({ pr: { base: "gone", head: "x", issues: [] } }),
+			),
+		{ message: "refs/remotes/origin/gone names no commit, so .pi/chief.json cannot be read from it" },
+	);
+});
+
+test("base in the committed .pi/chief.json is the default PR base; --base still wins", () => {
+	const r = remoteRepo();
+	r.advance("spec", "spec work");
+	mkdirSync(join(r.repo, ".pi"), { recursive: true });
+	writeFileSync(join(r.repo, ".pi", "chief.json"), `${JSON.stringify({ base: "spec" })}\n`);
+	r.gitIn(r.repo, "add", ".pi/chief.json");
+	r.gitIn(r.repo, "commit", "-q", "-m", "config");
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(r.run("add", "u", "--landing", "pr", "--base", "main", "--brief", r.brief).code, 0);
+	assert.deepEqual(
+		r.events().map((e) => [e.task, e.base]),
+		[
+			["t", "spec"],
+			["u", "main"],
+		],
+	);
+});
+
+test("a round whose base branch was deleted on the remote is refused, naming the base and the fetch failure", () => {
+	const r = remoteRepo();
+	commitConfigOn(r, "spec", { notes: ["From spec."] });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	completePrRun(r, 1, "DONE");
+	r.gitIn(join(r.dir, "other"), "push", "-q", "origin", "--delete", "spec");
+	const message = join(r.dir, "message.md");
+	writeFileSync(message, "Again.\n");
+	const result = r.run("round", "t", "--message", message);
+	assert.equal(result.code, 1, result.out);
+	assert.match(
+		result.out,
+		/^refused: task t's branch spec could not be fetched from origin, so its \.pi\/chief\.json cannot be read and no run was started; the branch may be deleted on origin or the network down: git fetch on remote origin failed: /,
+	);
+});
+
+test("status shows an untrusted line for an active pr task whose base config is untrusted", () => {
+	const r = remoteRepo();
+	const sha256 = commitConfigOn(r, "spec", { setup: "true" });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	const unfetched = r.run("status").out;
+	assert.doesNotMatch(unfetched, /untrusted:/, "origin/spec is not fetched yet: status does not fetch");
+	assert.match(
+		unfetched,
+		/^unread: refs\/remotes\/origin\/spec is not fetched, so its \.pi\/chief\.json is unknown until a launch or round fetches it$/m,
+	);
+	assert.match(r.run("launch", "t", "--model", "m").out, /has not trusted/);
+	assert.match(
+		r.run("status").out,
+		new RegExp(`^untrusted: \\.pi/chief\\.json at refs/remotes/origin/spec \\(sha256 ${sha256}\\) sets setup`, "m"),
+	);
+	assert.equal(userCommand(r, "trust", "t", `--sha256=${sha256}`).code, 0);
+	assert.doesNotMatch(r.run("status").out, /untrusted:|unread:/);
+});
+
+test("status shows an invalid base config as one line and still lists every task", () => {
+	const r = remoteRepo();
+	commitConfigOn(r, "spec", { notes: ["ok"] });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.equal(r.run("add", "u", "--landing", "none", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	commitConfigOn(r, "spec", { bogus: 1 });
+	r.gitIn(r.repo, "fetch", "-q", "origin", "+refs/heads/spec:refs/remotes/origin/spec");
+	const status = r.run("status");
+	assert.equal(status.code, 0, status.out);
+	assert.match(status.out, /^invalid: \.pi\/chief\.json: unknown key bogus \(at refs\/remotes\/origin\/spec\)$/m);
+	assert.match(status.out, /^u: QUEUED/m);
+	assert.equal(r.run("status", "--short").code, 0);
+});
+
+test("status shows one untrusted line when a pr task's base holds the same config as HEAD", () => {
+	const r = remoteRepo();
+	mkdirSync(join(r.repo, ".pi"), { recursive: true });
+	writeFileSync(join(r.repo, ".pi", "chief.json"), `${JSON.stringify({ setup: "true" })}\n`);
+	r.gitIn(r.repo, "add", ".pi/chief.json");
+	r.gitIn(r.repo, "commit", "-q", "-m", "config");
+	r.gitIn(r.repo, "push", "-q", "origin", "main");
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.match(r.run("launch", "t", "--model", "m").out, /has not trusted/);
+	assert.equal((r.run("status").out.match(/^untrusted: /gm) ?? []).length, 1);
 });

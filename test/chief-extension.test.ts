@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
 	appendFileSync,
@@ -9,14 +10,11 @@ import {
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
-	renameSync,
 	rmSync,
-	statSync,
 	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -37,7 +35,7 @@ const { createChief, reconcileInChild } = await import("../packages/pi-chief/ext
 const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
 	"../packages/pi-chief/extensions/chief-ui.ts"
 );
-const { CHIEF_CLI, main, systemRunner, whereOf } = await import("../packages/pi-chief/cli.ts");
+const { main, systemRunner, whereOf } = await import("../packages/pi-chief/cli.ts");
 const { watchDrift } = await import("../packages/pi-chief/extensions/chief-drift.ts");
 const { default: registerGuard } = await import("../extensions/guard.ts");
 
@@ -48,7 +46,7 @@ const git = (cwd: string, ...args: string[]) =>
 
 let repos = 0;
 
-function repository({ configured = true } = {}) {
+function repository() {
 	const repo = join(ROOT, `r${repos++}`, "repo");
 	mkdirSync(repo, { recursive: true });
 	git(repo, "init", "-q", "-b", "main");
@@ -57,10 +55,6 @@ function repository({ configured = true } = {}) {
 	const worktree = join(worktrees, "wt");
 	git(repo, "worktree", "add", "-q", "-b", "wt", worktree);
 	const state = join(worktrees, ".chief");
-	if (configured) {
-		mkdirSync(state, { recursive: true });
-		writeFileSync(join(state, "config.json"), "{}\n");
-	}
 	const events = () =>
 		readFileSync(join(state, "events.jsonl"), "utf8")
 			.trim()
@@ -373,7 +367,7 @@ test("/chief claims the lease for the session, by Pi's process, and tells it how
 	assert.doesNotMatch(a.sent[0].message.content, /--session|--generation/);
 	const skill = /^Read (\S+SKILL\.md) now, before anything else/m.exec(a.sent[0].message.content)![1];
 	assert.match(readFileSync(skill, "utf8"), /^name: chief$/m);
-	assert.ok(a.sent[0].message.content.includes(`\`node ${CHIEF_CLI} attach <task>\`, in a terminal of their own.`));
+	assert.doesNotMatch(a.sent[0].message.content, /attach/);
 	assert.deepEqual(script(r.repo, "--session", "a", "--generation", "1", "status"), { code: 0, out: "no tasks" });
 
 	await a.chief();
@@ -399,7 +393,7 @@ test("/chief claims the lease for the session, by Pi's process, and tells it how
 
 test("/chief is refused in a run that is not interactive, and claims nothing", async () => {
 	for (const mode of ["print", "json", "rpc"]) {
-		const r = repository({ configured: false });
+		const r = repository();
 		const a = session("a", r.repo, { mode });
 		await assert.rejects(a.chief(), /\/chief is refused: only an interactive session can be the chief/, mode);
 		assert.equal(existsSync(r.state), false, `${mode}: no state was created`);
@@ -472,12 +466,9 @@ test("/chief activates in a plain directory and fences repo and state writes but
 		assert.equal(await a.tool("write", join(view.notes, "note.md")), undefined);
 		assert.equal((await a.tool("write", join(dir, "repo-file"))).block, true);
 		assert.equal((await a.tool("write", join(view.stateDir, "state-file"))).block, true);
-		assert.equal(
-			a.notes[1].text,
-			`chief: there is no config.json at ${join(view.stateDir, "config.json")}, so merges use the built-in methods (taskMergeMethod squash, specMergeMethod merge); type /chief setup to choose them, or /chief setup --check to inspect`,
-		);
+		assert.equal(a.notes.length, 1, "a missing .pi/chief.json is no hint: the config is optional");
 		await a.start();
-		assert.equal(a.notes.length, 2, "and a session started there shows no notice");
+		assert.equal(a.notes.length, 1, "and a session started there shows no notice");
 		assert.equal(existsSync(join(dir, ".chief")), false);
 		await a.shutdown();
 	} finally {
@@ -1068,7 +1059,7 @@ test("while chief, edit and write are blocked under the repo and its worktrees d
 
 test("another interactive session in the repo or a worktree shows one line naming the chief, and the task writing there", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository({ configured: false });
+	const r = repository();
 	const before = session("early", r.repo);
 	await before.start();
 	assert.deepEqual(before.notes, [], "no chief, no run: no line");
@@ -1083,9 +1074,9 @@ test("another interactive session in the repo or a worktree shows one line namin
 		assert.deepEqual(b.notes, [{ text: chief, type: "info" }], cwd);
 		assert.deepEqual(b.sent, [], "a line for the user, nothing for the model");
 	}
-	assert.equal(a.notes.length, 2, "the claim, and the one config.json hint");
+	assert.equal(a.notes.length, 1, "the claim only");
 	await a.start();
-	assert.equal(a.notes.length, 2);
+	assert.equal(a.notes.length, 1);
 	for (const mode of ["print", "json", "rpc"]) {
 		const c = session("c", r.repo, { mode });
 		await c.start();
@@ -1125,7 +1116,7 @@ test("another interactive session in the repo or a worktree shows one line namin
 });
 
 test("state reads the log for a session that is not the chief, and records nothing", () => {
-	const r = repository({ configured: false });
+	const r = repository();
 	assert.deepEqual(JSON.parse(script(r.worktree, "state").out), {
 		kind: "git",
 		repo: r.repo,
@@ -1641,7 +1632,7 @@ test("a reconcile that fails is shown, wakes nobody, and is tried again", async 
 });
 
 test("/chief that cannot read the state claims nothing, and a session start that cannot says so", async () => {
-	const r = repository({ configured: false });
+	const r = repository();
 	const a = session("a", r.repo);
 	a.fail = "state";
 	await assert.rejects(a.chief(), /error: boom/);
@@ -2476,7 +2467,7 @@ test("what only the user may do succeeds when the user types it after /chief, an
 
 	const calls = a.asUser.length;
 	await a.chief("approve");
-	assert.equal(a.notes.at(-1)!.text, "no approval request or decision is waiting");
+	assert.equal(a.notes.at(-1)!.text, "no approval request is waiting");
 	for (const args of ["drop q now", "answer t", "claim --takeover 1", "accept t", "status"]) {
 		await a.chief(args);
 		assert.match(a.notes.at(-1)!.text, /^usage: \/chief, \/chief setup \[--check\], or as the chief: /, args);
@@ -3860,7 +3851,7 @@ test("the message that makes a session the chief is drawn as one line, expands t
 		...content.split("\n"),
 	]);
 	assert.match(content, /^This session is the chief of \S+repo \(generation 1\)\.\nRead \S+SKILL\.md now/);
-	assert.equal(content.split("\n").length, 7);
+	assert.equal(content.split("\n").length, 6);
 	assert.equal(a.drawMessage(index, false, 20)!.length, 1);
 	assert.ok(visibleWidth(a.drawMessage(index, false, 20)![0]) <= 20);
 
@@ -4427,13 +4418,8 @@ test("the activation text and the wake message carry session facts and restate n
 	assert.match(chiefSkill, /Only the user approves a protected action \(a merge into a protected base included\)/);
 	assert.deepEqual(quoted(wake), ["chief", "status --short"]);
 	assert.match(chiefSkill, /Run `status --short` first on every wake/);
-	for (const said of [
-		"propose <task> drop",
-		"propose <task> lift",
-		"propose <task> cleanup",
-		"propose <task> answer --suggestion <your answer>",
-	])
-		assert.ok(chiefSkill.includes(`\`${said}\``), said);
+	for (const said of ["drop", "lift", "cleanup", "answer"])
+		assert.ok(chiefSkill.includes(`\`/chief ${said} <task>`), said);
 	assert.match(activation, /^Read \S+SKILL\.md now, before anything else\.$/m);
 	assert.doesNotMatch(activation, /withdraw <task>/);
 	assert.equal(wake.split("\n").length, 1);
@@ -4475,10 +4461,10 @@ test("the chief tool runs a script command as the session that holds the lease, 
 	writeFileSync(join(r.notes, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
 	await a.chiefTool(["add", "t", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
 	assert.match((await a.chiefTool(["status", "--full"])).content[0].text, /^t: QUEUED/);
-	await assert.rejects(a.chiefTool(["attach", "t"]), /^Error: refused: attach is the user's, typed at a terminal/);
+	await assert.rejects(a.chiefTool(["attach", "t"]), /^Error: refused: unknown chief command attach/);
 	await assert.rejects(
 		a.chiefTool(["drop", "t"]),
-		/^Error: refused: drop is the user's: call \["propose", "<task>", "drop"\] to put it to the user in a box, or the user types `\/chief drop <task>`$/,
+		/^Error: refused: drop is the user's: ask the user, who types `\/chief drop <task>`$/,
 	);
 	assert.match((await a.chiefTool(["status", "--full"])).content[0].text, /^t: QUEUED/);
 	await a.shutdown();
@@ -4496,6 +4482,11 @@ const NOT_CHIEFS = [
 	"state",
 	"ci",
 	"attach",
+	"reconcile",
+	"withdraw",
+	"propose",
+	"decline",
+	"decision",
 ];
 const CHIEF_CALLABLE = [
 	"status",
@@ -4512,8 +4503,6 @@ const CHIEF_CALLABLE = [
 	"base",
 	"brief",
 	"hold",
-	"reconcile",
-	"withdraw",
 	"help",
 ];
 
@@ -4558,23 +4547,18 @@ test("the chief tool refuses a command that is not the chief's with a one-line r
 			/^Error: refused: state is the extension's own read; call \["status", "--short"\] or \["status", "<task>"\]$/,
 		],
 		[["ci"], /^Error: refused: ci is the extension's own read; call \["status", "--short"\]/],
-		[
-			["drop", "t"],
-			/^Error: refused: drop is the user's: call \["propose", "<task>", "drop"\] to put it to the user in a box, or the user types `\/chief drop <task>`$/,
-		],
-		[
-			["lift", "t"],
-			/^Error: refused: lift is the user's: call \["propose", "<task>", "lift"\] to put it to the user in a box, or the user types `\/chief lift <task>`$/,
-		],
-		[
-			["cleanup", "t"],
-			/^Error: refused: cleanup is the user's: call \["propose", "<task>", "cleanup"\] to put it to the user in a box, or the user types `\/chief cleanup <task>`$/,
-		],
+		[["drop", "t"], /^Error: refused: drop is the user's: ask the user, who types `\/chief drop <task>`$/],
+		[["lift", "t"], /^Error: refused: lift is the user's: ask the user, who types `\/chief lift <task>`$/],
+		[["cleanup", "t"], /^Error: refused: cleanup is the user's: ask the user, who types `\/chief cleanup <task>`$/],
 		[["approve", "t"], /^Error: refused: approve is the user's: the user types `\/chief approve <task>`$/],
 		[
-			["attach", "t"],
-			/^Error: refused: attach is the user's, typed at a terminal of their own: `node .*chief-cli\.mjs attach <task>`$/,
+			["reconcile"],
+			/^Error: refused: reconcile is the extension's own, run on each poll and by status; call \["status", "--short"\]$/,
 		],
+		...["attach", "detach", "propose", "decline", "decision", "withdraw"].map((verb): [string[], RegExp] => [
+			[verb, "t"],
+			new RegExp(`^Error: refused: unknown chief command ${verb}; call \\["help"\\] for chief commands$`),
+		]),
 		[["claim"], /^Error: refused: claim is managed automatically by \/chief or \/guard$/],
 		[["release"], /^Error: refused: release is managed automatically by \/chief or \/guard$/],
 		[["guard", "on"], /^Error: refused: guard is managed automatically by \/chief or \/guard$/],
@@ -4798,75 +4782,82 @@ const setupForge = (allowed: string[] | null, overrides: object = {}) => ({
 });
 
 function setupRepo({ forge = setupForge(["merge", "squash"]) as object | undefined, env = true } = {}) {
-	const r = repository({ configured: false });
-	const config = join(r.state, "config.json");
+	const r = repository();
 	if (env)
 		for (const name of [".env", ".env.local", ".envrc", ".envelope"]) {
 			writeFileSync(join(r.repo, name), "SECRET=sentinel\n");
 			chmodSync(join(r.repo, name), 0o000);
 		}
 	const runner = forge ? ({ ...systemRunner, forge } as typeof systemRunner) : systemRunner;
-	return { ...r, config, runner };
+	const commitConfig = (config: object | string) => {
+		const text = typeof config === "string" ? config : `${JSON.stringify(config)}\n`;
+		mkdirSync(join(r.repo, ".pi"), { recursive: true });
+		writeFileSync(join(r.repo, ".pi", "chief.json"), text);
+		git(r.repo, "add", ".pi/chief.json");
+		git(r.repo, "commit", "-q", "-m", "config");
+		return createHash("sha256").update(text).digest("hex");
+	};
+	return { ...r, runner, commitConfig, legacy: join(r.state, "config.json") };
 }
 
 const latest = (a: ReturnType<typeof session>) => a.sent.at(-1)!.message.content as string;
 
-test("/chief setup --check reports config, forge, default branch, methods against the forge and .env* names, opening no .env and running nothing", async () => {
+test("/chief setup --check reports the committed .pi/chief.json and its trust, forge, default branch, the methods merge will use and .env* names, writing nothing", async () => {
 	const r = setupRepo();
-	mkdirSync(r.state, { recursive: true });
 	const marker = join(ROOT, `setup-ran-${repos}`);
-	const text = `${JSON.stringify({ taskMergeMethod: "rebase", setupCommand: `touch ${marker}`, teardownCommand: `touch ${marker}` })}\n`;
-	writeFileSync(r.config, text);
+	const sha256 = r.commitConfig({ setup: `touch ${marker}` });
 	const a = session("a", r.repo, { runner: r.runner });
 	await a.chief("setup --check");
 	assert.equal(
 		latest(a),
 		[
-			"The user typed `/chief setup --check`: a problem was found",
-			`config.json: ${r.config}: valid`,
+			"The user typed `/chief setup --check`: no error, and some lines need your attention",
+			`.pi/chief.json at HEAD: valid, sha256 ${sha256}, not trusted: launch refuses until you type /chief trust`,
 			"forge: TestForge, read with a stub, on remote origin",
 			"default branch: main",
 			"merge methods the forge allows on main: merge, squash",
-			"history: not read (origin/main is missing)",
-			"taskMergeMethod: rebase (set in config.json): NOT allowed by the forge, which allows merge, squash",
-			"specMergeMethod: merge (built-in default; config.json does not set it): allowed by the forge",
+			"merge will use: task PRs squash, spec PRs merge, chosen from the forge's allowed methods",
 			".env* files (names only, never opened): .env, .env.local",
 		].join("\n"),
 	);
-	assert.deepEqual(a.notes.at(-1), { text: "/chief setup --check: error", type: "error" });
-	assert.equal(existsSync(marker), false, "no setupCommand or teardownCommand ran");
-	assert.equal(readFileSync(r.config, "utf8"), text, "config.json is unchanged");
+	assert.deepEqual(a.notes.at(-1), { text: "/chief setup --check: warning", type: "warning" });
+	assert.equal(existsSync(marker), false, "no setup ran");
 	assert.deepEqual(a.dialogs, []);
 	assert.deepEqual(a.asUser, []);
 	assert.equal(existsSync(join(r.state, "events.jsonl")), false, "nothing was recorded");
 
-	writeFileSync(r.config, `${JSON.stringify({ teardownCommand: " " })}\n`);
+	r.commitConfig({ check: "make check" });
 	await a.chief("setup --check");
-	assert.match(latest(a), /\nconfig\.json: .*: invalid: config\.json: teardownCommand must be a non-empty string\n/);
-	assert.match(latest(a), /\ntaskMergeMethod: not checked, config\.json is invalid\n/);
+	assert.match(
+		latest(a),
+		/\n\.pi\/chief\.json at HEAD: valid, sha256 [0-9a-f]{64}, sets neither setup nor autoMerge, so it needs no trust\n/,
+	);
+	r.commitConfig({ setupCommand: "x" });
+	await a.chief("setup --check");
+	assert.match(
+		latest(a),
+		/\n\.pi\/chief\.json at HEAD: invalid: \.pi\/chief\.json: unknown key setupCommand; it is spelled setup here \(at HEAD\)\n/,
+	);
+	assert.deepEqual(a.notes.at(-1), { text: "/chief setup --check: error", type: "error" });
 
-	rmSync(r.config);
-	const ruled = setupRepo({
+	const absent = setupRepo({
 		forge: setupForge(["merge", "squash", "rebase"], {
 			branchRules: () => ({ prOnly: true, checks: [], upToDate: false, mergeMethods: ["squash", "rebase"] }),
 		}),
 		env: false,
 	});
-	const b = session("b", ruled.repo, { runner: ruled.runner });
+	const b = session("b", absent.repo, { runner: absent.runner });
 	await b.chief("setup --check");
-	assert.match(latest(b), /^The user typed `\/chief setup --check`: a problem was found\n/);
-	assert.match(latest(b), new RegExp(`\\nconfig\\.json: ${ruled.config}: absent\\n`));
+	assert.match(
+		latest(b),
+		/^The user typed `\/chief setup --check`: no problem found\n\.pi\/chief\.json at HEAD: absent\n/,
+	);
 	assert.match(latest(b), /\nmerge methods the forge allows on main: squash, rebase\n/);
 	assert.match(
 		latest(b),
-		/\ntaskMergeMethod: squash \(built-in default; config\.json does not set it\): allowed by the forge\n/,
-	);
-	assert.match(
-		latest(b),
-		/\nspecMergeMethod: merge \(built-in default; config\.json does not set it\): NOT allowed by the forge, which allows squash, rebase\n/,
+		/\nmerge will use: task PRs squash, spec PRs squash, chosen from the forge's allowed methods\n/,
 	);
 	assert.match(latest(b), /\n\.env\* files \(names only, never opened\): none$/);
-	assert.equal(existsSync(ruled.config), false);
 });
 
 test("/chief setup --check without a forge adapter or with unreadable forge settings says what it could not check", async () => {
@@ -4877,14 +4868,12 @@ test("/chief setup --check without a forge adapter or with unreadable forge sett
 		latest(a),
 		[
 			"The user typed `/chief setup --check`: no error, and some lines need your attention",
-			`config.json: ${r.config}: absent`,
+			".pi/chief.json at HEAD: absent",
 			"forge: no forge adapter: remote origin is missing or on a host with no adapter",
 			"default branch: unknown: no forge adapter",
 			"merge methods the forge allows: unknown",
 			"not checked: no forge adapter, so the merge methods cannot be checked",
-			"history: not read (the default branch is unknown)",
-			"taskMergeMethod: squash (built-in default; config.json does not set it): cannot be checked against the forge",
-			"specMergeMethod: merge (built-in default; config.json does not set it): cannot be checked against the forge",
+			"merge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown",
 			".env* files (names only, never opened): none",
 		].join("\n"),
 	);
@@ -4894,451 +4883,180 @@ test("/chief setup --check without a forge adapter or with unreadable forge sett
 	const b = session("b", unread.repo, { runner: unread.runner });
 	await b.chief("setup --check");
 	assert.match(latest(b), /\nnot checked: the forge's merge settings could not be read\n/);
-	assert.match(latest(b), /\ntaskMergeMethod: squash .*: cannot be checked against the forge\n/);
 });
 
-test("/chief setup asks for both merge methods from the forge's allowed ones and writes the starter only on confirmation", async () => {
+test("/chief setup prints a starter .pi/chief.json to commit and writes nothing, in any mode", async () => {
 	const r = setupRepo();
-	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "squash"];
-	const asked: string[] = [];
-	a.confirm = () => {
-		asked.push(a.dialogs.at(-1)!.title);
-		return false;
-	};
-	await a.chief("setup");
-	assert.match(latest(a), /^The user typed `\/chief setup`: no error, and some lines need your attention\n/);
-	assert.deepEqual(
-		a.dialogs.map(({ kind, title }) => [kind, title.split("\n")[0]]),
-		[
-			["select", "taskMergeMethod: how `merge` merges a task's PR"],
-			["select", "specMergeMethod: how `merge` merges a PR whose head is another task's base (a spec PR)"],
-			["confirm", `Write ${r.config}?`],
-		],
-	);
-	assert.deepEqual(
-		a.dialogs.filter(({ kind }) => kind === "select").map(({ message }) => message),
-		[
-			"squash: one commit per PR on the default branch (built-in default) merge: a merge commit per PR, its commits kept",
-			"merge: a merge commit per PR, its commits kept (built-in default) squash: one commit per PR on the default branch",
-		],
-		"only the methods the forge allows are offered, the built-in default first",
-	);
-	assert.deepEqual(a.dialogs[0].title.split("\n").slice(1), [
-		"- squash: one commit per PR; the PR's own commits drop out of the default branch. Pick it for one clean commit per PR.",
-		"- merge: a merge commit; the PR's commits stay bisectable and revertable, and the first-parent log shows one entry per PR. Pick it to keep each commit.",
-	]);
-	const starter = {
-		taskMergeMethod: "merge",
-		specMergeMethod: "squash",
-		setupCommand: 'test -f .env || cp "$CHIEF_MAIN_CHECKOUT/.env" .env',
-		contractNotes: ["Never read, print, or edit .env* files."],
-	};
-	assert.equal(a.dialogs.at(-1)!.message, `${JSON.stringify(starter, null, 2)}\n`);
-	assert.deepEqual(asked, [`Write ${r.config}?`]);
-	assert.equal(existsSync(r.config), false, "declined: nothing was written");
-	assert.deepEqual(a.notes.at(-1), { text: "/chief setup: nothing was written", type: "info" });
-
-	a.dialogs.length = 0;
-	a.selects = ["squash", "merge"];
-	a.confirm = () => true;
-	await a.chief("setup");
-	assert.deepEqual(JSON.parse(readFileSync(r.config, "utf8")), {
-		...starter,
-		taskMergeMethod: "squash",
-		specMergeMethod: "merge",
-	});
-	assert.equal(statSync(r.config).mode & 0o777, 0o600);
-	assert.equal(statSync(r.state).mode & 0o777, 0o700);
-	assert.equal(
-		latest(a),
-		`The user typed \`/chief setup\` and wrote ${r.config}:\n${readFileSync(r.config, "utf8").trimEnd()}`,
-	);
-	assert.deepEqual(a.asUser, [], "no script command ran");
-	assert.equal(existsSync(join(r.state, "events.jsonl")), false);
-
-	const plain = setupRepo({ env: false });
-	const b = session("b", plain.repo, { runner: plain.runner });
-	b.selects = ["squash", undefined];
-	b.confirm = () => true;
-	await b.chief("setup");
-	assert.deepEqual(b.notes.at(-1), {
-		text: "/chief setup: no specMergeMethod was chosen; nothing was written",
-		type: "warning",
-	});
-	assert.equal(existsSync(plain.config), false);
-	b.selects = ["squash", "merge"];
-	await b.chief("setup");
-	assert.deepEqual(JSON.parse(readFileSync(plain.config, "utf8")), {
-		taskMergeMethod: "squash",
-		specMergeMethod: "merge",
-	});
-});
-
-test("/chief setup puts the method history recommends first, tagged with its evidence, and reports it in --check", async () => {
-	const r = setupRepo({ env: false });
-	for (let n = 1; n <= 10; n++) git(r.repo, "commit", "-q", "--allow-empty", "-m", `feat: task ${n} (#${n})`);
-	git(r.repo, "update-ref", "refs/remotes/origin/main", "HEAD");
-	const a = session("a", r.repo, { runner: r.runner });
-	await a.chief("setup --check");
-	assert.match(
-		latest(a),
-		/\nhistory: taskMergeMethod squash \(10 of 10 PRs\); specMergeMethod no clear evidence \(no spec PR merge found\); read from the last 11 first-parent commits of origin\/main; rebase cannot be told from direct pushes\n/,
-	);
-	a.selects = ["squash", "merge"];
-	a.confirm = () => false;
-	await a.chief("setup");
-	assert.deepEqual(
-		a.dialogs.filter(({ kind }) => kind === "select").map(({ message }) => message),
-		[
-			"squash: one commit per PR on the default branch (recommended: 10 of 10 PRs) merge: a merge commit per PR, its commits kept",
-			"merge: a merge commit per PR, its commits kept (built-in default) squash: one commit per PR on the default branch",
-		],
-	);
-});
-
-test("/chief setup keeps an existing config.json unless the user confirms the overwrite", async () => {
-	const r = setupRepo({ env: false });
-	mkdirSync(r.state, { recursive: true });
-	const old = `${JSON.stringify({ setupCommand: "true" })}\n`;
-	writeFileSync(r.config, old);
-	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "merge"];
-	await a.chief("setup");
-	assert.deepEqual(
-		a.dialogs.map(({ kind, title }) => [kind, title]),
-		[["confirm", `Overwrite ${r.config}?`]],
-		"no method is asked before the overwrite is confirmed",
-	);
-	assert.equal(readFileSync(r.config, "utf8"), old);
-	assert.deepEqual(a.notes.at(-1), { text: `/chief setup: ${r.config} was kept; nothing was written`, type: "info" });
-
-	let answers = [true, false];
-	a.confirm = () => answers.shift()!;
-	await a.chief("setup");
-	assert.equal(readFileSync(r.config, "utf8"), old, "the overwrite confirmed, the write declined: kept");
-
-	answers = [true, true];
-	a.selects = ["squash", "merge"];
-	await a.chief("setup");
-	assert.deepEqual(JSON.parse(readFileSync(r.config, "utf8")), {
-		taskMergeMethod: "squash",
-		specMergeMethod: "merge",
-	});
-});
-
-test("/chief setup without a forge adapter warns before offering every method, and stops when the user declines", async () => {
-	const r = setupRepo({ forge: undefined, env: false });
-	const a = session("a", r.repo);
-	await a.chief("setup");
-	assert.deepEqual(
-		a.dialogs.map(({ kind, title }) => [kind, title]),
-		[["confirm", "Choose merge methods that cannot be fully checked?"]],
-	);
-	assert.match(a.dialogs[0].message!, /^Chief could not check everything the forge allows \(no forge adapter/);
-	assert.deepEqual(a.notes.at(-1), {
-		text: "/chief setup: you did not choose merge methods that cannot be fully checked; nothing was written",
-		type: "warning",
-	});
-	a.confirm = () => true;
-	a.selects = ["rebase", "merge"];
-	a.dialogs.length = 0;
-	await a.chief("setup");
-	assert.deepEqual(
-		a.dialogs.filter(({ kind }) => kind === "select").map(({ message }) => message),
-		[
-			"squash: one commit per PR on the default branch (built-in default) merge: a merge commit per PR, its commits kept rebase: the PR's commits replayed, linear",
-			"merge: a merge commit per PR, its commits kept (built-in default) squash: one commit per PR on the default branch rebase: the PR's commits replayed, linear",
-		],
-	);
-	assert.deepEqual(JSON.parse(readFileSync(r.config, "utf8")), {
-		taskMergeMethod: "rebase",
-		specMergeMethod: "merge",
-	});
-});
-
-test("setup is the user's typed /chief setup: the chief tool and the script refuse it, and a mode that cannot ask refuses the writer", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = setupRepo({ env: false });
-	const a = session("a", r.repo, { runner: r.runner });
-	await a.chief();
-	const refusal =
-		"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi; pi-chief writes config.json only from the typed `/chief setup`";
-	for (const args of [["setup"], ["setup", "--check"], ["help", "setup"]])
-		await assert.rejects(a.chiefTool(args), { message: `refused: ${refusal}` }, args.join(" "));
-	assert.deepEqual(a.scripts, []);
-	for (const argv of [["setup"], ["--session", "a", "--generation", "1", "setup", "--check"]])
-		for (const caller of ["chief", "user"] as const)
-			assert.deepEqual(main(argv, r.runner, r.repo, caller), { code: 1, out: `refused: ${refusal}` });
-	const cli = spawnSync(process.execPath, [CHIEF_CLI, "setup"], { cwd: r.repo, encoding: "utf8" });
-	assert.equal(cli.status, 1);
-	assert.equal(cli.stdout, `refused: ${refusal}\n`);
-	assert.equal(existsSync(r.config), false);
-	await a.shutdown();
-
-	for (const mode of ["print", "json", "rpc"]) {
-		const b = session("b", r.repo, { mode, runner: r.runner });
-		b.confirm = () => true;
-		b.selects = ["merge", "merge"];
-		await assert.rejects(
-			b.chief("setup"),
-			/^Error: \/chief setup is refused: it asks you to choose and confirm, and only an interactive session can; type \/chief setup --check for the read-only report$/,
-		);
+	for (const mode of ["tui", "print", "json", "rpc"]) {
+		const a = session("a", r.repo, { mode, runner: r.runner });
 		const printed: string[] = [];
 		const write = process.stdout.write;
 		process.stdout.write = ((chunk: string) => printed.push(chunk)) as typeof write;
 		try {
-			await b.chief("setup --check");
+			await a.chief("setup");
 		} finally {
 			process.stdout.write = write;
 		}
-		assert.match(latest(b), /^The user typed `\/chief setup --check`: /);
-		assert.deepEqual(printed, mode === "print" ? [`${latest(b)}\n`] : [], mode);
-		assert.deepEqual(b.dialogs, []);
+		const starter = {
+			setup: 'test -f .env || cp "$CHIEF_MAIN_CHECKOUT/.env" .env',
+			notes: ["Never read, print, or edit .env* files."],
+		};
+		assert.ok(
+			latest(a).endsWith(
+				`\nA starter .pi/chief.json; commit it to the repo yourself, as nothing was written:\n${JSON.stringify(starter, null, 2)}`,
+			),
+			latest(a),
+		);
+		assert.deepEqual(printed, mode === "print" ? [`${latest(a)}\n`] : [], mode);
+		assert.deepEqual(a.dialogs, [], mode);
 	}
-	const c = session("c", r.repo, { runner: r.runner });
-	await c.chief("setup now");
-	assert.deepEqual(c.notes.at(-1), { text: "usage: /chief setup, or /chief setup --check", type: "warning" });
-	await c.chief("setup   --check");
-	assert.match(latest(c), /^The user typed `\/chief setup --check`: /);
-	assert.equal(existsSync(r.config), false);
+	assert.equal(existsSync(join(r.repo, ".pi")), false, "nothing was written in the repo");
+	assert.equal(existsSync(r.state), false, "nothing was written in the state directory");
+
+	const plain = setupRepo({ env: false });
+	const b = session("b", plain.repo, { runner: plain.runner });
+	await b.chief("setup");
+	assert.match(latest(b), /commit it to the repo yourself, as nothing was written:\n\{\}$/);
+	await b.chief("setup now");
+	assert.deepEqual(b.notes.at(-1), { text: "usage: /chief setup, or /chief setup --check", type: "warning" });
 });
 
-test("the config.json hint names the path and /chief setup once per activation, at /chief or at the first add without it", async (t) => {
+test("a legacy config.json is refused at /chief, by setup and by the script, each printing the .pi/chief.json to commit", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository({ configured: false });
-	const hint = `chief: there is no config.json at ${join(r.state, "config.json")}, so merges use the built-in methods (taskMergeMethod squash, specMergeMethod merge); type /chief setup to choose them, or /chief setup --check to inspect`;
-	const a = session("a", r.repo);
+	const r = setupRepo({ env: false });
+	mkdirSync(r.state, { recursive: true });
+	writeFileSync(r.legacy, `${JSON.stringify({ setupCommand: "make deps", contractNotes: ["Careful."] })}\n`);
+	const snippet = '{\n  "setup": "make deps",\n  "notes": [\n    "Careful."\n  ]\n}';
+	const a = session("a", r.repo, { runner: r.runner });
+	await a.chief("setup");
+	assert.match(latest(a), /: a problem was found\n/);
+	assert.ok(
+		latest(a).includes(
+			`\nlegacy config: ${r.legacy} is refused; commit this as .pi/chief.json, then delete ${r.legacy}:\n${snippet}\n`,
+		),
+	);
+	assert.ok(latest(a).endsWith(`as nothing was written:\n${snippet}`), "the starter is the migration");
 	await a.chief();
-	assert.deepEqual(a.notes, [
-		{ text: "chief lease: session a holds generation 1", type: "info" },
-		{ text: hint, type: "warning" },
-	]);
-	await a.chief();
+	assert.deepEqual(a.notes.at(-1), {
+		text: `chief: ${r.legacy} is no longer read, and commands that read the config refuse while it exists; commit this as .pi/chief.json, then delete ${r.legacy}:\n${snippet}`,
+		type: "error",
+	});
 	mkdirSync(r.notes, { recursive: true });
 	writeFileSync(join(r.notes, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
 	await a.chiefTool(["add", "t", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
-	assert.equal(a.notes.filter((note) => note.text === hint).length, 1, "once per activation");
+	await assert.rejects(a.chiefTool(["launch", "t", "--model", "m"]), (error: Error) =>
+		error.message.startsWith(`refused: ${r.legacy} is no longer read`),
+	);
+	assert.equal(a.notes.filter((note) => note.text.startsWith(`chief: ${r.legacy}`)).length, 1, "once per activation");
 	await a.shutdown();
-
-	writeFileSync(join(r.state, "config.json"), "{}\n");
-	const b = session("b", r.repo);
-	await b.chief();
-	assert.equal(b.notes.filter((note) => note.text === hint).length, 0, "config.json is there: no hint");
-	rmSync(join(r.state, "config.json"));
-	await b.chiefTool(["add", "u", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
-	await b.chiefTool(["add", "v", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
-	assert.deepEqual(
-		b.notes.filter((note) => note.text === hint),
-		[{ text: hint, type: "warning" }],
-		"the first add without config.json hints, once",
-	);
-	await b.shutdown();
-
-	const c = session("c", r.repo);
-	await c.chief();
-	assert.equal(c.notes.filter((note) => note.text === hint).length, 1, "a new activation hints again");
-	await c.shutdown("reload");
-	const reloaded = session("c", r.repo);
-	await reloaded.start("reload");
-	await reloaded.chiefTool(["add", "w", "--landing", "none", "--brief", join(r.notes, "brief.md")]);
-	assert.deepEqual(
-		reloaded.notes.filter((note) => note.text === hint),
-		[],
-		"/reload takes up the same activation, which already hinted",
-	);
-	await reloaded.shutdown();
 });
 
-test("/chief setup with an unreadable default branch or branch rules says the methods are not fully checked, and warns before asking", async () => {
-	const { ForgeUnavailable } = await import("../packages/pi-chief/forge.ts");
-	const r = setupRepo({
-		forge: setupForge(["merge", "squash", "rebase"], {
-			defaultBranch: () => {
-				throw new ForgeUnavailable("HTTP 403");
-			},
-		}),
-		env: false,
-	});
+test("/chief trust shows the committed file with No first, records config-trusted only on Yes, and the chief tool cannot trust", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = setupRepo({ env: false });
+	const sha256 = r.commitConfig({ setup: "true", autoMerge: true });
 	const a = session("a", r.repo, { runner: r.runner });
-	await a.chief("setup --check");
-	assert.equal(
-		latest(a),
-		[
-			"The user typed `/chief setup --check`: no error, and some lines need your attention",
-			`config.json: ${r.config}: absent`,
-			"forge: TestForge, read with a stub, on remote origin",
-			"default branch: unknown",
-			"merge methods the forge allows in the project settings: merge, squash, rebase",
-			"not checked: the default branch could not be read: HTTP 403, so its branch rules were not checked",
-			"history: not read (the default branch is unknown)",
-			"taskMergeMethod: squash (built-in default; config.json does not set it): allowed by the forge, not fully checked",
-			"specMergeMethod: merge (built-in default; config.json does not set it): allowed by the forge, not fully checked",
-			".env* files (names only, never opened): none",
-		].join("\n"),
-	);
-	await a.chief("setup");
-	assert.deepEqual(
-		a.dialogs.map(({ kind, title }) => [kind, title]),
-		[["confirm", "Choose merge methods that cannot be fully checked?"]],
-	);
-	assert.equal(existsSync(r.config), false);
-
-	const rules = setupRepo({
-		forge: setupForge(["merge", "squash"], {
-			branchRules: () => {
-				throw new ForgeUnavailable("no permission");
-			},
-		}),
-		env: false,
-	});
-	const b = session("b", rules.repo, { runner: rules.runner });
-	await b.chief("setup --check");
-	assert.match(latest(b), /\nnot checked: the rules of branch main could not be read: no permission\n/);
-	assert.match(latest(b), /\nmerge methods the forge allows in the project settings: merge, squash\n/);
-
-	const none = setupRepo({ forge: setupForge([]), env: false });
-	const c = session("c", none.repo, { runner: none.runner });
-	await c.chief("setup --check");
-	assert.match(latest(c), /^The user typed `\/chief setup --check`: a problem was found\n/);
-	assert.match(latest(c), /\nmerge methods the forge allows on main: none\n/);
-	await c.chief("setup");
-	assert.deepEqual(c.dialogs, []);
-	assert.deepEqual(c.notes.at(-1), {
-		text: "/chief setup: the forge allows no merge method Chief can use; nothing was written",
+	await a.chief("trust");
+	assert.deepEqual(a.notes.at(-1), {
+		text: "this session is not the chief: type /chief first; usage: /chief trust, or /chief trust <task>",
 		type: "warning",
 	});
-});
-
-test("/chief setup writes nothing over a config.json that appeared, or in place of one that went away, while the user chose", async () => {
-	const r = setupRepo({ env: false });
-	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "merge"];
-	a.confirm = () => {
-		mkdirSync(r.state, { recursive: true });
-		writeFileSync(r.config, "{}\n");
-		return true;
-	};
-	await a.chief("setup");
-	assert.equal(readFileSync(r.config, "utf8"), "{}\n");
+	await a.chief();
+	await assert.rejects(
+		a.chiefTool(["trust", `--sha256=${sha256}`]),
+		/^Error: refused: trust is the user's: ask the user, who types `\/chief trust`/,
+	);
+	assert.deepEqual(a.scripts, []);
+	a.selects = [ENTER];
+	await a.chief("trust");
+	assert.equal(a.dialogs.at(-1)!.kind, "select");
+	assert.equal(
+		a.dialogs.at(-1)!.title,
+		[
+			`Trust .pi/chief.json at HEAD (sha256 ${sha256})?`,
+			"Its setup runs as a shell command in each new worktree, outside guard, and its autoMerge: true lets Chief merge into a protected base. A changed file needs trusting again, and trusting this one revokes the version trusted before.",
+			'{\n  "setup": "true",\n  "autoMerge": true\n}',
+		].join("\n"),
+	);
+	assert.equal(
+		a.dialogs.at(-1)!.message,
+		`No Yes, trust .pi/chief.json sha256 ${sha256.slice(0, 12)}`,
+		"No is the Enter option",
+	);
+	assert.deepEqual(a.notes.at(-1), { text: "/chief trust: nothing was trusted", type: "info" });
+	assert.equal(
+		r.events().some((e) => e.type === "config-trusted"),
+		false,
+	);
+	a.selects = [`Yes, trust .pi/chief.json sha256 ${sha256.slice(0, 12)}`];
+	await a.chief("trust");
+	assert.deepEqual(
+		r
+			.events()
+			.filter((e) => e.type === "config-trusted")
+			.map(({ sha256 }) => sha256),
+		[sha256],
+	);
+	assert.equal(
+		latest(a),
+		`The user typed \`/chief trust\`: .pi/chief.json at HEAD (sha256 ${sha256}) is trusted: its setup runs and its autoMerge applies until the file changes, and it replaces any version trusted before`,
+	);
+	r.commitConfig({ check: "make" });
+	await a.chief("trust");
 	assert.deepEqual(a.notes.at(-1), {
-		text: `/chief setup: refused: ${r.config} appeared while you chose, and was not overwritten; nothing was written`,
+		text: "/chief trust: refused: .pi/chief.json at HEAD sets neither setup nor autoMerge: true, so it needs no trust",
 		type: "error",
 	});
-
-	const b = session("b", r.repo, { runner: r.runner });
-	b.selects = ["merge", "merge"];
-	let confirms = 0;
-	b.confirm = () => {
-		if (++confirms === 2) rmSync(r.config);
-		return true;
+	const changed = r.commitConfig({ setup: "false" });
+	a.selects = [`Yes, trust .pi/chief.json sha256 ${changed.slice(0, 12)}`];
+	a.beforeSelect = () => {
+		r.commitConfig({ setup: "rm -rf x" });
 	};
-	await b.chief("setup");
-	assert.equal(existsSync(r.config), false);
-	assert.deepEqual(b.notes.at(-1), {
-		text: `/chief setup: refused: ${r.config} went away while you chose, and was not overwritten; nothing was written`,
-		type: "error",
-	});
+	await a.chief("trust");
+	assert.match(
+		a.notes.at(-1)!.text,
+		new RegExp(
+			`^/chief trust: refused: \\.pi/chief\\.json at HEAD is now sha256 [0-9a-f]{64}, not the ${changed} that was confirmed; nothing was trusted$`,
+		),
+	);
+	await a.shutdown();
 });
 
-test("/chief setup refuses to overwrite a config.json that another writer replaced while the overwrite was being confirmed", async () => {
+test("the trust box escapes every non-ASCII character of the file it shows", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = setupRepo({ env: false });
-	mkdirSync(r.state, { recursive: true });
-	writeFileSync(r.config, `${JSON.stringify({ setupCommand: "true" })}\n`);
-	const theirs = `${JSON.stringify({ setupCommand: "make deps" })}\n`;
+	r.commitConfig({ setup: "echo h\u00e9llo", notes: ["caf\u00e9 \u2014 ok"] });
 	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "merge"];
-	let confirms = 0;
-	a.confirm = () => {
-		if (++confirms === 2) {
-			writeFileSync(`${r.config}.theirs`, theirs);
-			renameSync(`${r.config}.theirs`, r.config);
-		}
-		return true;
-	};
-	await a.chief("setup");
-	assert.equal(confirms, 2);
-	assert.equal(readFileSync(r.config, "utf8"), theirs, "the other writer's file is kept");
-	assert.deepEqual(a.notes.at(-1), {
-		text: `/chief setup: refused: ${r.config} changed while you chose, and was not overwritten; nothing was written`,
-		type: "error",
-	});
+	await a.chief();
+	a.selects = [ENTER];
+	await a.chief("trust");
+	const shown = a.dialogs.at(-1)!.title;
+	assert.ok(shown.includes('"setup": "echo h\\u00e9llo"'), shown);
+	assert.ok(shown.includes('"caf\\u00e9 \\u2014 ok"'), shown);
+	assert.doesNotMatch(shown, /[^\x20-\x7e\n]/);
+	await a.shutdown();
 });
 
-test("/chief setup refuses to overwrite a config.json edited in place to the same size while the user chose", async () => {
-	const r = setupRepo({ env: false });
+test("with a legacy config.json that is not valid JSON, /chief setup prints a starter from the repo and says to translate the old file by hand", async () => {
+	const r = setupRepo();
 	mkdirSync(r.state, { recursive: true });
-	writeFileSync(r.config, `${JSON.stringify({ setupCommand: "aaaa" })}\n`);
-	utimesSync(r.config, 1_000_000, 1_000_000);
-	const theirs = `${JSON.stringify({ setupCommand: "bbbb" })}\n`;
+	writeFileSync(r.legacy, "{ not json");
 	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "merge"];
-	let confirms = 0;
-	a.confirm = () => {
-		if (++confirms === 2) {
-			writeFileSync(r.config, theirs);
-			utimesSync(r.config, 1_000_000, 1_000_000);
-		}
-		return true;
-	};
 	await a.chief("setup");
-	assert.equal(readFileSync(r.config, "utf8"), theirs, "the edit kept its inode, size and mtime, and is still kept");
-	assert.deepEqual(a.notes.at(-1), {
-		text: `/chief setup: refused: ${r.config} changed while you chose, and was not overwritten; nothing was written`,
-		type: "error",
-	});
+	assert.match(
+		latest(a),
+		new RegExp(
+			`\\nlegacy config: ${r.legacy} is refused; it is not valid JSON \\(.*\\), so translate it to \\.pi/chief\\.json by hand, then delete ${r.legacy}\\n`,
+		),
+	);
+	assert.doesNotMatch(latest(a), /\(none:/);
+	assert.ok(
+		latest(a).endsWith(
+			`as nothing was written:\n${JSON.stringify({ setup: 'test -f .env || cp "$CHIEF_MAIN_CHECKOUT/.env" .env', notes: ["Never read, print, or edit .env* files."] }, null, 2)}`,
+		),
+		latest(a),
+	);
 });
-
-test("/chief setup --check reports a config.json removed between its check and its read as absent", async (t) => {
-	const r = setupRepo({ env: false });
-	mkdirSync(r.state, { recursive: true });
-	writeFileSync(r.config, "{}\n");
-	const fs = (await import("node:fs")).default;
-	const open = fs.openSync;
-	let raced = 0;
-	fs.openSync = ((path: unknown, ...rest: unknown[]) => {
-		if (path === r.config && existsSync(r.config)) {
-			raced++;
-			rmSync(r.config);
-		}
-		return (open as (...args: unknown[]) => unknown)(path, ...rest);
-	}) as typeof open;
-	syncBuiltinESMExports();
-	t.after(() => {
-		fs.openSync = open;
-		syncBuiltinESMExports();
-	});
-	const a = session("a", r.repo, { runner: r.runner });
-	await a.chief("setup --check");
-	assert.match(latest(a), new RegExp(`\\nconfig\\.json: ${r.config}: absent\\n`));
-	assert.equal(raced, 1, "the file was there when inspected, and gone at its read");
-});
-
-test("/chief setup refuses while another chief dialog is open, and reports an unreadable config.json as invalid", async () => {
-	const r = setupRepo({ forge: undefined, env: false });
-	const a = session("a", r.repo);
-	let nested: Promise<void> | undefined;
-	a.confirm = () => {
-		nested ??= a.chief("setup");
-		return false;
-	};
-	await a.chief("setup");
-	await nested;
-	assert.ok(a.notes.some((note) => note.text === "another chief dialog is open"));
-	assert.equal(a.dialogs.length, 1, "the second /chief setup opened no dialog");
-
-	mkdirSync(r.state, { recursive: true });
-	writeFileSync(r.config, "{}\n");
-	chmodSync(r.config, 0o000);
-	const b = session("b", r.repo, { runner: r.runner });
-	await b.chief("setup --check");
-	assert.match(latest(b), new RegExp(`\\nconfig\\.json: ${r.config}: invalid: EACCES`));
-	chmodSync(r.config, 0o600);
-});
-
-const settled = async () => {
-	for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
-};
 
 function capped(r: ReturnType<typeof repository>, task = "t") {
 	const failed = (run: number) => ({ type: "launch-failed", task, run, detail: "x" });
@@ -5370,7 +5088,7 @@ test("the chief tool cannot drop, lift, clean up or answer for the user, and the
 	for (const verb of ["drop", "lift", "cleanup"])
 		await assert.rejects(
 			a.chiefTool([verb, "t"]),
-			new RegExp(`^Error: refused: ${verb} is the user's: call \\["propose", "<task>", "${verb}"\\]`),
+			new RegExp(`^Error: refused: ${verb} is the user's: ask the user, who types \`/chief ${verb} <task>\``),
 			verb,
 		);
 	await assert.rejects(
@@ -5379,7 +5097,7 @@ test("the chief tool cannot drop, lift, clean up or answer for the user, and the
 	);
 	await assert.rejects(
 		a.chiefTool(["answer", "ask", "--words", "yes", "--picked", "chief-suggestion"]),
-		/^Error: refused: an answer in the user's words is taken only from the user's own command or dialog/,
+		/^Error: refused: Unknown option '--picked'/,
 	);
 	const as = ["--session", "a", "--generation", "1"];
 	for (const argv of [
@@ -5394,603 +5112,5 @@ test("the chief tool cannot drop, lift, clean up or answer for the user, and the
 		);
 	assert.equal(r.events().length, before, "nothing was recorded");
 	assert.deepEqual(a.asUser, []);
-	await a.shutdown();
-});
-
-test("a proposal records only a pending decision and opens no box; ctrl+alt+a opens a No-first box with text from task state, and Yes runs it as the user", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed({ type: "task-added", task: "q", landing: "none" });
-	const a = session("a", r.repo);
-	await a.chief();
-	const before = r.events().length;
-	a.selects = [ENTER];
-	const out = await a.chiefTool(["propose", "q", "drop"]);
-	assert.match(
-		out.content[0].text,
-		/^task q: the drop waits for the user under ctrl\+alt\+a; nothing is done until they choose/,
-	);
-	const proposed = r.events().slice(before);
-	assert.deepEqual(
-		proposed.map((e) => [e.type, e.task, e.kind]),
-		[["decision-proposed", "q", "drop"]],
-	);
-	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "QUEUED", "the proposal dropped nothing");
-	await settled();
-	await tick(t);
-	assert.deepEqual(a.dialogs, [], "a proposal opens no box on its own");
-	assert.deepEqual(a.asUser, [], "nothing runs without a pick in the box");
-	assert.deepEqual(
-		a.notes.filter(({ text }) => text.includes("decision")),
-		[{ text: "task q waits on your drop decision; press ctrl+alt+a (oldest first) to open it", type: "warning" }],
-		"one warning toast, from the tool and the look together",
-	);
-	a.colors = true;
-	assert.ok(a.widget()!.includes("<warning>you: decide q (ctrl+alt+a)</>"), a.widget()!.join("\n"));
-	assert.ok(a.widget()!.some((line) => line.includes("<warning>decision waiting (ctrl+alt+a)</>")));
-	a.colors = false;
-	await a.shortcut("ctrl+alt+a");
-	assert.deepEqual(a.dialogs.at(-1), {
-		kind: "select",
-		title: [
-			"Drop task q?",
-			"Task: q (QUEUED, landing none)",
-			"PR: none",
-			"Worktree: none",
-			"Yes drops the task: no further run starts, and pi-chief removes its worktree and local branch only when nothing would be lost.",
-		].join("\n"),
-		message: "No Yes, drop q",
-	});
-	assert.deepEqual(
-		a.asUser.map((argv) => argv[4]),
-		["decline"],
-		"Enter takes the first option, No, which only clears the decision",
-	);
-	assert.equal(a.sent.at(-1)!.message.content, "The user answered the drop box of task q: No; nothing was done.");
-	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
-	assert.deepEqual(r.events().at(-1).type, "decision-declined", "No clears the decision and does nothing else");
-	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "QUEUED");
-	await tick(t);
-	assert.equal(a.dialogs.length, 1, "a box answered No does not open again");
-	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")), "nothing waits");
-	await a.shortcut("ctrl+alt+a");
-	assert.deepEqual(a.notes.at(-1), { text: "no approval request or decision is waiting", type: "info" });
-
-	await a.chiefTool(["propose", "q", "drop"]);
-	a.selects = [undefined];
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.length, 2);
-	assert.match(
-		a.sent.at(-1)!.message.content,
-		/^The user closed the drop box of task q: nothing was done, and it still waits/,
-	);
-	assert.deepEqual(
-		a.asUser.map((argv) => argv[4]),
-		["decline"],
-		"Escape runs nothing, not even a decline",
-	);
-
-	a.selects = ["Yes, drop q"];
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.length, 3, "Escape left it waiting, and the key opens it again");
-	assert.deepEqual(
-		a.asUser.at(-1),
-		["--session", "a", "--generation", "1", "drop", "q"],
-		"the click reaches the script as caller user",
-	);
-	assert.equal(a.sent.at(-1)!.message.content, "The user answered the drop box of task q: task q: DROPPED");
-	assert.equal(r.events().at(-1).type, "drop");
-	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].decision, undefined, "the event cleared the decision");
-	await assert.rejects(
-		a.chiefTool(["propose", "q", "drop"]),
-		/^Error: refused: task q is DROPPED: drop is not allowed/,
-	);
-	await a.shutdown();
-});
-
-test("the lift and cleanup boxes name the worktree, its uncommitted work and the commits on no remote", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const commit = git(r.repo, "rev-parse", "HEAD").trim();
-	r.seed(
-		{ type: "task-added", task: "w", landing: "branch" },
-		{
-			type: "launch",
-			task: "w",
-			run: 1,
-			session: "w-1",
-			model: "m",
-			checkout: r.worktree,
-			as: { branch: "wt", commit, tree: "" },
-			launcher: GONE,
-		},
-		{ type: "worktree-created", task: "w", run: 1 },
-		{ type: "launch-failed", task: "w", run: 1, detail: "x" },
-		{ type: "round", task: "w", session: "w-2", launcher: GONE },
-		{ type: "launch-failed", task: "w", run: 2, detail: "y" },
-	);
-	git(r.worktree, "commit", "-q", "--allow-empty", "-m", "work");
-	writeFileSync(join(r.worktree, "notes.txt"), "x");
-	const a = session("a", r.repo);
-	await a.chief();
-	a.selects = [ENTER, ENTER];
-	await a.chiefTool(["propose", "w", "lift"]);
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.at(-1)!.message, "No Yes, lift the retry cap of w");
-	assert.deepEqual(a.dialogs.at(-1)!.title.split("\n"), [
-		"Lift the retry cap of task w?",
-		"Task: w (FAILED(launch), landing branch)",
-		'Found: "y"',
-		"PR: none",
-		`Worktree: ${r.worktree}`,
-		"Branch wt: 1 commit on no remote",
-		"Uncommitted work: 1 entry",
-		"  ?? notes.txt",
-		"Yes lifts the retry cap, so the chief may start another round.",
-	]);
-	await a.chiefTool(["propose", "w", "cleanup"]);
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.at(-1)!.message, "No Yes, remove the worktree of w");
-	assert.match(
-		a.dialogs.at(-1)!.title,
-		/^Remove the worktree of task w\?\n[\s\S]*\nYes removes the worktree and keeps its branch; the removal is refused if/,
-	);
-	assert.equal(existsSync(r.worktree), true, "Enter on No removed nothing");
-	await assert.rejects(a.chiefTool(["propose", "q", "cleanup"]), /^Error: refused: there is no task q/);
-	await assert.rejects(
-		a.chiefTool(["propose", "w", "answer", "--suggestion", "x"]),
-		/^Error: refused: task w is FAILED\(launch\): answer is not allowed/,
-	);
-	assert.deepEqual(
-		a.asUser.map((argv) => argv[4]),
-		["decline", "decline"],
-		"Enter on No only clears each decision",
-	);
-	await a.shutdown();
-});
-
-test("the answer box never puts the chief's suggestion first, with or without a pending request or finding, and picking it logs picked: chief-suggestion", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	asked(r);
-	asked(r, "risky");
-	const runner = { ...systemRunner, startWrapper: () => process.pid };
-	const a = session("a", r.repo, { runner });
-	await a.chief();
-	const OPTIONS = "Type my own Escalate Answer with the chief's suggestion";
-	a.selects = ["Answer with the chief's suggestion"];
-	await a.chiefTool(["propose", "ask", "answer", "--suggestion", "use the --old flag"]);
-	await a.shortcut("ctrl+alt+a");
-	const box = a.dialogs.at(-1)!;
-	assert.equal(box.kind, "select");
-	assert.match(box.title, /^Task ask asks you a question\.\nTask: ask \(ASKED\(user\), landing none\)\n/);
-	assert.match(box.title, /\nThe chief suggests: "use the --old flag"$/);
-	assert.equal(box.message, OPTIONS, "the suggestion is never the Enter option");
-	assert.deepEqual(a.asUser.at(-1), [
-		"--session",
-		"a",
-		"--generation",
-		"1",
-		"answer",
-		"ask",
-		"--words=use the --old flag",
-		"--picked=chief-suggestion",
-	]);
-	const answer = r.events().find((e) => e.type === "answer");
-	assert.equal(answer.by, "user");
-	assert.equal(answer.words, "use the --old flag");
-	assert.equal(answer.picked, "chief-suggestion");
-	assert.match(
-		a.sent.at(-1)!.message.content,
-		/^The user answered the answer box of task ask: task ask: LAUNCHING run 2/,
-	);
-
-	script(
-		r.repo,
-		"--session",
-		"a",
-		"--generation",
-		"1",
-		"request",
-		"risky",
-		"--action",
-		"git push --force",
-		"--target",
-		"branch main",
-		"--reason",
-		"asked",
-	);
-	a.selects = [undefined];
-	await a.chiefTool(["propose", "risky", "answer", "--suggestion", "push it"]);
-	a.keys = ["d"];
-	await a.shortcut("ctrl+alt+a");
-	assert.match(a.boxes.at(-1)!.join("\n"), /risky wants approval/, "the older approval request opens first");
-	a.keys = ["\x1b"];
-	script(
-		r.repo,
-		"--session",
-		"a",
-		"--generation",
-		"1",
-		"request",
-		"risky",
-		"--action",
-		"git push --force",
-		"--target",
-		"branch main",
-		"--reason",
-		"again",
-	);
-	const decisions = JSON.parse(script(r.repo, "state").out).tasks.find((task: any) => task.id === "risky");
-	assert.ok(decisions.request && decisions.decision, "an approval request and a decision both wait");
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.at(-1)!.message, OPTIONS, "with a pending request");
-	assert.match(a.sent.at(-1)!.message.content, /^The user closed the answer box of task risky: nothing was recorded/);
-	await assert.rejects(
-		a.chiefTool(["propose", "risky", "answer", "--suggestion", "x", "--risk", "loss"]),
-		/^Error: refused: Unknown option '--risk'/,
-	);
-	await assert.rejects(
-		a.chiefTool(["propose", "risky", "drop", "--suggestion", "x"]),
-		/^Error: refused: only an answer takes --suggestion/,
-	);
-	await a.shutdown();
-});
-
-test("an answer box over a changed checkout keeps the suggestion last, Enter on it types your own, and a long suggestion is cut after the facts", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed(
-		...r.launch("f", r.repo, "main"),
-		{ type: "launch-failed", task: "f", run: 1, detail: "x" },
-		{
-			type: "checkout-changed",
-			task: "f",
-			detail: "the checkout moved",
-		},
-	);
-	mkdirSync(join(r.state, "tasks", "f"), { recursive: true });
-	writeFileSync(join(r.state, "tasks", "f", "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
-	const a = session("a", r.repo);
-	await a.chief();
-	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "ASKED(user)");
-	const long = `${"é".repeat(239)}\n${"x".repeat(760)}`;
-	a.selects = [ENTER];
-	a.inputs = [undefined];
-	await a.chiefTool(["propose", "f", "answer", "--suggestion", long]);
-	await a.shortcut("ctrl+alt+a");
-	const box = a.dialogs.find(({ kind }) => kind === "select")!;
-	assert.equal(box.message, "Type my own Escalate Answer with the chief's suggestion", "with a finding");
-	const lines = box.title.split("\n");
-	assert.match(lines[2], /^Found: "the checkout moved"$/);
-	assert.equal(lines.at(-1), `The chief suggests: "${"\\u00e9".repeat(239)}\\n"… (cut: 760 more characters)`);
-	assert.deepEqual(a.dialogs.at(-1), { kind: "input", title: "Your answer to task f", message: undefined });
-	assert.equal(r.events().filter((e) => e.type === "answer").length, 0, "Enter recorded nothing");
-	await a.shutdown();
-});
-
-test("Escalate records nothing and leaves the task ASKED(user); Type my own records the typed words as /chief answer does", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	asked(r);
-	const runner = { ...systemRunner, startWrapper: () => process.pid };
-	const a = session("a", r.repo, { runner });
-	await a.chief();
-	a.selects = ["Escalate"];
-	await a.chiefTool(["propose", "ask", "answer", "--suggestion", "yes"]);
-	const before = r.events().length;
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.length, 1);
-	assert.deepEqual(
-		r
-			.events()
-			.slice(before)
-			.map((e) => e.type),
-		["decision-declined"],
-		"Escalate records no answer, and only clears the box",
-	);
-	assert.deepEqual(
-		a.asUser.map((argv) => argv[4]),
-		["decline"],
-	);
-	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "ASKED(user)");
-	assert.match(
-		a.sent.at(-1)!.message.content,
-		/^The user chose Escalate in the answer box of task ask: no answer was recorded/,
-	);
-
-	a.selects = ["Type my own"];
-	a.inputs = ["  no, keep the new flag  "];
-	await a.chiefTool(["propose", "ask", "answer", "--suggestion", "yes"]);
-	await a.shortcut("ctrl+alt+a");
-	assert.deepEqual(a.dialogs.at(-1), { kind: "input", title: "Your answer to task ask", message: undefined });
-	assert.deepEqual(a.asUser.at(-1)!.slice(4), ["answer", "ask", "--words=no, keep the new flag"]);
-	const answer = r.events().find((e) => e.type === "answer");
-	assert.equal(answer.by, "user");
-	assert.equal(answer.words, "no, keep the new flag");
-	assert.equal(answer.picked, undefined);
-	await a.shutdown();
-});
-
-test("the key's decision box is refused on drifted code and while another chief dialog is open, and runs nothing", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed({ type: "task-added", task: "q", landing: "none" }, { type: "task-added", task: "p", landing: "none" });
-	let changed: string[] = [];
-	const a = session("a", r.repo, { drifted: () => changed });
-	await a.chief();
-	await a.chiefTool(["propose", "q", "drop"]);
-	changed = ["store.ts"];
-	a.selects = ["Yes, drop q"];
-	await a.shortcut("ctrl+alt+a");
-	assert.deepEqual(a.dialogs, []);
-	assert.deepEqual(a.notes.at(-1), {
-		text: "pi-chief changed on disk since this session loaded it (store.ts): the decision box is refused and nothing was done; type /reload, then open it again",
-		type: "error",
-	});
-	assert.deepEqual(a.asUser, []);
-	changed = [];
-	a.inputs = [undefined];
-	let release: (value?: unknown) => void = () => {};
-	a.inputOpen = new Promise((resolve) => {
-		release = resolve;
-	});
-	const input = a.chief("approve p");
-	await settled();
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.filter(({ kind }) => kind === "select").length, 0, "no box over an open dialog");
-	assert.deepEqual(a.notes.at(-1), { text: "another chief dialog is open", type: "warning" });
-	release();
-	await input;
-	await tick(t, 2);
-	assert.equal(a.dialogs.filter(({ kind }) => kind === "select").length, 0, "no look opens it");
-	assert.deepEqual(a.asUser, []);
-	await a.shortcut("ctrl+alt+a");
-	assert.deepEqual(a.asUser.at(-1)!.slice(4), ["drop", "q"]);
-	await a.shutdown();
-});
-
-test("with an approval and decisions waiting, ctrl+alt+a opens them one at a time, oldest first, and the you line names the next", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed({ type: "task-added", task: "d1", landing: "none" }, { type: "task-added", task: "d2", landing: "none" });
-	r.seed(...r.launch("ap", r.repo, "main"), { type: "launch-failed", task: "ap", run: 1, detail: "x" });
-	const a = session("a", r.repo);
-	await a.chief();
-	const as = ["--session", "a", "--generation", "1"];
-	await a.chiefTool(["propose", "d1", "drop"]);
-	script(r.repo, ...as, "request", "ap", "--action", "git branch -D", "--target", "branch x", "--reason", "old");
-	await a.chiefTool(["propose", "d2", "drop"]);
-	await tick(t);
-	assert.ok(a.widget()!.includes("you: decide d1 (ctrl+alt+a) +2 more"), a.widget()!.join("\n"));
-	a.selects = [undefined];
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.at(-1)!.title.split("\n")[0], "Drop task d1?");
-	a.selects = ["Yes, drop d1"];
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.length, 2, "Escape left it first");
-	assert.equal(r.events().at(-1).type, "drop");
-	await tick(t);
-	assert.ok(a.widget()!.includes("you: approve ap (ctrl+alt+a) +1 more"), a.widget()!.join("\n"));
-	a.keys = ["d"];
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.boxes.length, 1, "then the approval");
-	assert.match(a.boxes[0].join("\n"), /ap wants approval/);
-	a.selects = [ENTER];
-	await a.shortcut("ctrl+alt+a");
-	assert.equal(a.dialogs.at(-1)!.title.split("\n")[0], "Drop task d2?", "then the younger decision");
-	assert.deepEqual(
-		a.asUser.map((argv) => argv[4]),
-		["drop", "resolve", "decline"],
-		"nothing runs but the picks",
-	);
-	await a.shutdown();
-});
-
-test("the setup hint asks to run /chief setup now, puts No first, starts its dialog on Yes, and remembers only the explicit do-not-ask-again for the repo", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = setupRepo();
-	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["Yes, run /chief setup", "merge", "squash"];
-	a.confirm = () => false;
-	await a.chief();
-	assert.deepEqual(
-		a.dialogs.map(({ kind, title }) => [kind, title.split("\n")[0]]),
-		[
-			["select", "Run /chief setup now?"],
-			["select", "taskMergeMethod: how `merge` merges a task's PR"],
-			["select", "specMergeMethod: how `merge` merges a PR whose head is another task's base (a spec PR)"],
-			["confirm", `Write ${r.config}?`],
-		],
-	);
-	assert.equal(
-		a.dialogs[0].message,
-		"No Yes, run /chief setup No, and do not ask again for this repo",
-		"No is the first, Enter, option",
-	);
-	assert.match(a.dialogs[0].title, /\nchief: there is no config\.json at .*\.\nNo asks again at the next \/chief/);
-	assert.equal(existsSync(r.config), false, "the setup dialog's own confirm was declined");
-	await a.shutdown();
-
-	const b = session("b", r.repo, { runner: r.runner });
-	b.selects = [ENTER];
-	await b.chief();
-	assert.deepEqual(
-		b.dialogs.map(({ title }) => title.split("\n")[0]),
-		["Run /chief setup now?"],
-	);
-	assert.equal(existsSync(r.config), false, "Enter on No wrote nothing");
-	assert.equal(existsSync(join(r.state, "setup-hint-declined")), false, "Enter on No records nothing");
-	await b.shutdown();
-	const d = session("d", r.repo, { runner: r.runner });
-	d.selects = ["No, and do not ask again for this repo"];
-	await d.chief();
-	assert.equal(d.dialogs.length, 1, "Enter on No left the box to ask again");
-	await d.shutdown();
-	const c = session("c", r.repo, { runner: r.runner });
-	c.selects = ["Yes, run /chief setup"];
-	await c.chief();
-	assert.deepEqual(c.dialogs, [], "the explicit choice is remembered: the box does not return");
-	assert.ok(
-		c.notes.some(({ text }) => text.startsWith("chief: there is no config.json at ")),
-		"the hint still shows",
-	);
-	await c.shutdown();
-});
-
-test("the script takes picked: chief-suggestion only for the words of the pending suggestion, and a lifecycle event clears the decision", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	asked(r);
-	const runner = { ...systemRunner, startWrapper: () => process.pid };
-	const a = session("a", r.repo, { runner });
-	await a.chief();
-	const as = ["--session", "a", "--generation", "1"];
-	const user = (...argv: string[]) => main([...as, ...argv], runner, r.repo, "user");
-	assert.match(
-		user("answer", "ask", "--words=yes", "--picked=chief-suggestion").out,
-		/^refused: the user's answer on task ask says it picked the chief's suggestion, and it is not the suggestion pending/,
-		"no decision is pending",
-	);
-	a.selects = [undefined];
-	await a.chiefTool(["propose", "ask", "answer", "--suggestion", "yes"]);
-	await a.shortcut("ctrl+alt+a");
-	assert.match(
-		user("answer", "ask", "--words=no", "--picked=chief-suggestion").out,
-		/^refused: the user's answer on task ask says it picked the chief's suggestion, and it is not the suggestion pending/,
-	);
-	assert.match(
-		user("answer", "ask", "--picked=chief-suggestion").out,
-		/^refused: --picked takes chief-suggestion, with the user's --words/,
-	);
-	assert.equal(r.events().filter((e) => e.type === "answer").length, 0);
-	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].decision);
-	assert.match(user("answer", "ask", "--words=typed by hand").out, /^task ask: LAUNCHING run 2/);
-	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].decision, undefined, "the answer cleared it");
-	assert.match(script(r.repo, "decision", "ask").out, /^refused: task ask has no decision pending$/);
-	await a.shutdown();
-});
-
-test("a decision box whose task changed while it was open does nothing", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed({ type: "task-added", task: "q", landing: "none" });
-	const a = session("a", r.repo);
-	await a.chief();
-	a.selects = ["Yes, drop q"];
-	a.beforeSelect = () => script(r.repo, "--session", "a", "--generation", "1", "propose", "q", "drop");
-	await a.chiefTool(["propose", "q", "drop"]);
-	await a.shortcut("ctrl+alt+a");
-	assert.deepEqual(a.asUser, []);
-	assert.deepEqual(a.notes.at(-1), {
-		text: "the drop box of task q: the task changed while the box was open, so nothing was done; read it again in `status`",
-		type: "error",
-	});
-	assert.equal(JSON.parse(script(r.repo, "state").out).tasks[0].state, "QUEUED");
-	await a.shutdown();
-});
-
-test("a decision pending across /reload or a new /chief still waits under ctrl+alt+a and opens no box on its own", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed({ type: "task-added", task: "q", landing: "none" });
-	const a = session("a", r.repo);
-	await a.chief();
-	await a.chiefTool(["propose", "q", "drop"]);
-	await a.shutdown("reload");
-	const b = session("a", r.repo);
-	b.selects = [undefined];
-	await b.start("reload");
-	await tick(t, 2);
-	assert.deepEqual(b.dialogs, [], "no box after /reload");
-	await b.shortcut("ctrl+alt+a");
-	assert.equal(b.dialogs.length, 1, "the key opens it");
-	await b.shutdown();
-	const c = session("c", r.repo);
-	await c.chief();
-	await tick(t, 2);
-	assert.deepEqual(c.dialogs, []);
-	assert.ok(
-		c.notes.some(
-			({ text }) => text === "task q waits on your drop decision; press ctrl+alt+a (oldest first) to open it",
-		),
-	);
-	await c.shutdown();
-});
-
-test("No on a decision lets ctrl+alt+a reach the approval behind it", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed({ type: "task-added", task: "d1", landing: "none" });
-	r.seed(...r.launch("ap", r.repo, "main"), { type: "launch-failed", task: "ap", run: 1, detail: "x" });
-	const a = session("a", r.repo);
-	await a.chief();
-	await a.chiefTool(["propose", "d1", "drop"]);
-	script(
-		r.repo,
-		"--session",
-		"a",
-		"--generation",
-		"1",
-		"request",
-		"ap",
-		"--action",
-		"a",
-		"--target",
-		"b",
-		"--reason",
-		"c",
-	);
-	a.selects = ["No"];
-	await a.shortcut("ctrl+alt+a");
-	a.keys = ["\x1b"];
-	await a.shortcut("ctrl+alt+a");
-	assert.match(a.boxes.at(-1)!.join("\n"), /ap wants approval/);
-	assert.equal(a.dialogs.length, 1);
-	assert.match(
-		script(r.repo, "--session", "a", "--generation", "1", "decline", "d1", "--id", "x").out,
-		/^refused: declining a decision is taken only from the user's own command or dialog/,
-	);
-	await a.shutdown();
-});
-
-test("the decision box keeps its facts to 8 lines, each cut to 160 characters, with visible markers", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const commit = git(r.repo, "rev-parse", "HEAD").trim();
-	r.seed(
-		{ type: "task-added", task: "w", landing: "branch" },
-		{
-			type: "launch",
-			task: "w",
-			run: 1,
-			session: "w-1",
-			model: "m",
-			checkout: r.worktree,
-			as: { branch: "wt", commit, tree: "" },
-			launcher: GONE,
-		},
-		{ type: "worktree-created", task: "w", run: 1 },
-		{ type: "launch-failed", task: "w", run: 1, detail: "é".repeat(300) },
-	);
-	for (let i = 0; i < 20; i++) writeFileSync(join(r.worktree, `f${i}.txt`), "x");
-	writeFileSync(join(r.worktree, `${"long".repeat(50)}.txt`), "x");
-	const a = session("a", r.repo);
-	await a.chief();
-	await a.chiefTool(["propose", "w", "cleanup"]);
-	a.selects = [undefined];
-	await a.shortcut("ctrl+alt+a");
-	const lines = a.dialogs.at(-1)!.title.split("\n");
-	assert.equal(lines[0], "Remove the worktree of task w?");
-	assert.equal(lines.length, 1 + 8 + 1, "the title, 8 fact lines and the effect");
-	assert.match(lines[8], /^… \(cut: \d+ more lines\)$/);
-	assert.match(lines.at(-1)!, /^Yes removes the worktree/);
-	for (const line of lines.slice(1, -1)) assert.ok(line.length <= 160 + 40, line);
-	assert.match(lines[2], /^Found: "(\\u00e9)+\\u0*… \(cut: \d+ more characters\)$/, "measured after escaping");
-	assert.equal(lines[2].indexOf("…"), 160);
-	assert.ok(
-		lines.some((line) => /… \(cut: \d+ more characters\)$/.test(line)),
-		lines.join("\n"),
-	);
 	await a.shutdown();
 });

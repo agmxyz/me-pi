@@ -30,7 +30,7 @@ Install the full me-pi rig from this checkout.
 Before changing any files or running install commands:
 1. Inspect `pi list`, `~/.pi/agent/AGENTS.md`, `~/.pi/agent/skills/`, `~/.agents/skills/`, and `~/.pi/agent/extensions/` for collisions with this checkout (such as `npm:@agmxyz/pi-workers`, `npm:@agmxyz/pi-chief`, a `me-pi` Git source, or duplicate rig extensions).
 2. Plan a backup of my existing Pi config files (`settings.json`, `AGENTS.md`, `delegate.json`, and any colliding skills or extensions) into a timestamped backup directory (for example `~/.pi/backup-YYYYMMDD-HHMMSS`). Never touch, read, or copy `auth.json`.
-3. Show me the exact install plan — the backup directory and files to copy, any `pi remove` or `rm` commands needed to clear collisions, and `./install.sh` — and wait for my confirmation before mutating anything.
+3. Show me the exact install plan: the backup directory and files to copy, any `pi remove` or `rm` commands needed to clear collisions, and `./install.sh`; then wait for my confirmation before mutating anything.
 
 After I confirm, create the backup, clear the collisions, run `./install.sh`, and remind me to run `/reload` when finished.
 ```
@@ -46,22 +46,23 @@ After I confirm, create the backup, clear the collisions, run `./install.sh`, an
 
 ## Using `/chief`
 
-Generic `/chief` usage, `config.json` keys, user-only commands, `attach`, and safety live in [`@agmxyz/pi-chief`](../packages/pi-chief/README.md); per-repo recipes for merge methods, `.env` files, dependencies, Git hooks, per-task resources and teardown live in its [Setup recipes](../packages/pi-chief/README.md#setup-recipes).
+Generic `/chief` usage, `.pi/chief.json` keys, user-only commands, and safety live in [`@agmxyz/pi-chief`](../packages/pi-chief/README.md); per-repo recipes for `.env` files, dependencies, Git hooks and per-task resources live in its [Setup recipes](../packages/pi-chief/README.md#setup-recipes).
 
-For this repo's personal rig setup, put the following in `<repo>.worktrees/.chief/config.json` (do not commit it) to share the main checkout's dependencies without installing in each worktree:
+This repo commits no `.pi/chief.json`. A `.pi/chief.json` that shares the main checkout's dependencies without installing in each worktree would read as follows; commit it only on a branch Chief reads, and trust it with `/chief trust`:
 
 ```json
-{"setupCommand":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules","titlePattern":"^(feat|fix|docs|refactor|test|chore|build|ci|perf|style|revert)\\([^)]+\\): .+$",
-"contractNotes":["Treat a linked `node_modules` as read-only: writes reach the main checkout. Report BLOCKED with any missing dependency.","Reviewers: `claude-code/claude-opus-5-5` at medium only; list \"no cross-family reviewer\" under Not verified.","Run tests with `node --test --test-timeout=60000`; stop a run that hangs past it and count the failures already printed.","If only the widget elapsed-time assertion differs by one second, rerun the check once and report both results."]}
+{"setup":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules",
+"check":"npm run check --prefix extensions",
+"notes":["Treat a linked `node_modules` as read-only: writes reach the main checkout. Report BLOCKED with any missing dependency.","Reviewers: `claude-code/claude-opus-5-5` at medium only; list \"no cross-family reviewer\" under Not verified.","Run tests with `node --test --test-timeout=60000`; stop a run that hangs past it and count the failures already printed.","If only the widget elapsed-time assertion differs by one second, rerun the check once and report both results."]}
 ```
 
-`setupCommand` must be safe to run twice. This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
+`setup` must be safe to run twice. This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
 
-### Scheduled quota cooldown wakes (`launchd` / `cron`)
+### Scheduled provider retry wakes (`launchd` / `cron`)
 
-When an executor stops on a provider quota cooldown (`FAILED(provider)` with `resumeAfter`), an interactive `/chief` session wakes it automatically. To wake due quota cooldowns while no interactive Chief session is open (0 MB idle RAM), schedule `scripts/chief-quota-tick.ts` with one or more Git repositories or plain-directory workspaces. On each tick it inspects `state`, skips any workspace with a live Chief lease, leaves idle workspaces untouched with zero writes, and for workspaces with due `FAILED(provider)` tasks (`resumeAfter <= now`) claims a short-lived Chief lease, runs `reconcile`, starts a new `round` per due task, and always releases the lease in `finally`.
+When an executor stops on a provider retry (`FAILED(provider)` with `resumeAfter`, shown in `status` as `provider retry: resume after <time>`), an interactive `/chief` session wakes it automatically. To wake due provider retries while no interactive Chief session is open (0 MB idle RAM), schedule `scripts/chief-quota-tick.ts` with one or more Git repositories or plain-directory workspaces. On each tick it inspects `state`, skips any workspace with a live Chief lease, leaves idle workspaces untouched with zero writes, and for workspaces with due `FAILED(provider)` tasks (`resumeAfter <= now`) claims a short-lived Chief lease, runs `reconcile`, starts a new `round` per due task, and always releases the lease in `finally`.
 
-**macOS (`launchd`)** — save as `~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist` and load with `launchctl load -w ~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist`:
+**macOS (`launchd`)**: save as `~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist` and load with `launchctl load -w ~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -92,7 +93,7 @@ When an executor stops on a provider quota cooldown (`FAILED(provider)` with `re
 </plist>
 ```
 
-**Linux / POSIX (`cron`)** — add to `crontab -e`:
+**Linux / POSIX (`cron`)**: add to `crontab -e`:
 
 ```cron
 PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin

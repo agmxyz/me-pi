@@ -7,4 +7,4 @@ A live holder is displaced only by the user, who is shown the holder and confirm
 ## Consequences
 
 - Runs belong to the repo, not the lease: a run goes on across a takeover, and the new chief sees it end.
-- pi-chief's only path that writes `config.json` is the user's typed `/chief setup` in the TUI, after the user confirms the file; the `chief` tool and the script refuse `setup`.
+- pi-chief writes no config: the user commits `.pi/chief.json`, and trusts a version that sets `setup` or `"autoMerge": true` with the typed `/chief trust` ([ADR 0054](0054-chief-repo-config-trust-and-automerge.md)); the `chief` tool and the script refuse `setup` and `trust`.

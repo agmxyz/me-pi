@@ -18,12 +18,14 @@ import {
 	changed,
 	checkoutChanged,
 	commitEvent,
-	detached,
+	configRef,
+	fetchForTask,
 	holdsMerges,
 	look,
 	NOTHING_REMOVED,
 	prepareWorktree,
 	remoteDefault,
+	repoConfig,
 	worktreePrepared,
 } from "./git.ts";
 import { GUARD_ON, ME_PI_CHIEF_GUARD_CHECK, ME_PI_GUARD, ME_PI_UNATTENDED } from "./guard-protocol.ts";
@@ -32,14 +34,16 @@ import {
 	acquire,
 	asked,
 	type CommandEvent,
-	config,
 	free,
 	guard,
 	isCheckout,
 	label,
+	legacyLanding,
 	nextSession,
 	ordered,
 	ownReport,
+	refuseUntrusted,
+	replay,
 	room,
 	runDirOf,
 	unmade,
@@ -49,10 +53,12 @@ import {
 	type Checkout,
 	type Chief,
 	type ChiefEvent,
+	CI_FIX_CAP,
+	CONFIG_FILE,
 	type FailReason,
 	Held,
 	type Identity,
-	type Landing,
+	LEGACY_LANDING,
 	type Looked,
 	type Places,
 	REMOTE,
@@ -65,11 +71,20 @@ import {
 	type Unstamped,
 } from "./types.ts";
 
-const QUOTA_LIMIT = /GoUsageLimitError|FreeUsageLimitError|usage limit reached|quota exceeded/i;
+const QUOTA_LIMIT = /GoUsageLimitError|FreeUsageLimitError|usage limit|quota exceeded/i;
+const TRANSIENT =
+	/\b429\b|rate[ _-]?limit|overloaded|ENOTFOUND|connect timeout|UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ETIMEDOUT/i;
 const QUOTA_BUFFER_MS = 60_000;
 const QUOTA_FALLBACK_MS = 15 * 60_000;
+const BACKOFF_BASE_MS = 60_000;
+const PROVIDER_RETRY_CAP = 4;
 
-export function quotaResetAt(detail: string, now: Date): string | undefined {
+export function quotaResetAt(
+	detail: string,
+	now: Date,
+	attempt = 0,
+	random: () => number = Math.random,
+): string | undefined {
 	const isoOrFallback = (milliseconds: number) => {
 		const at = new Date(milliseconds);
 		return Number.isFinite(at.getTime())
@@ -81,7 +96,8 @@ export function quotaResetAt(detail: string, now: Date): string | undefined {
 			detail,
 		);
 	const retry = /\bretry-after\s*:\s*([^\r\n;]+)/i.exec(detail)?.[1].trim();
-	if (!QUOTA_LIMIT.test(detail) && reset === null && retry === undefined) return undefined;
+	const transient = TRANSIENT.test(detail);
+	if (!QUOTA_LIMIT.test(detail) && !transient && reset === null && retry === undefined) return undefined;
 	if (reset?.slice(1).some((part) => part !== undefined)) {
 		const [hours = "0", minutes = "0", seconds = "0"] = reset.slice(1);
 		const duration = (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000;
@@ -93,14 +109,19 @@ export function quotaResetAt(detail: string, now: Date): string | undefined {
 		const at = Date.parse(retry);
 		if (Number.isFinite(at)) return isoOrFallback(at + QUOTA_BUFFER_MS);
 	}
-	return new Date(now.getTime() + QUOTA_FALLBACK_MS).toISOString();
+	if (QUOTA_LIMIT.test(detail) || !transient) return new Date(now.getTime() + QUOTA_FALLBACK_MS).toISOString();
+	const ceiling = BACKOFF_BASE_MS * 2 ** attempt;
+	return new Date(now.getTime() + ceiling / 2 + Math.floor((random() * ceiling) / 2)).toISOString();
 }
 
-function runResult(runDir: string, landing: Landing, now: Date): { exit: number | null } & RunResult {
+function runResult(runDir: string, task: Task, now: Date): { exit: number | null } & RunResult {
+	const { landing } = task;
+	const retries = task.providerRetries ?? 0;
 	const exitText = readFileSync(join(runDir, "exit"), "utf8");
 	const exit = /^\d{1,3}\n$/.test(exitText) ? Number(exitText) : null;
 	const failed = (reason: FailReason, detail: string) => {
-		const resumeAfter = reason === "provider" ? quotaResetAt(detail, now) : undefined;
+		const resumeAfter =
+			reason === "provider" && retries < PROVIDER_RETRY_CAP ? quotaResetAt(detail, now, retries) : undefined;
 		return { exit, outcome: "failed" as const, reason, detail, ...(resumeAfter && { resumeAfter }) };
 	};
 	if (exit === null)
@@ -172,7 +193,7 @@ function evidence(dir: string, task: Task, now: () => Date): Unstamped<ChiefEven
 		type: "run-ended",
 		task: task.id,
 		run: task.run,
-		...runResult(runDir, task.landing, now()),
+		...runResult(runDir, task, now()),
 		found: leftBy(runDir),
 	};
 }
@@ -261,19 +282,6 @@ function ownerOf(runner: Runner, task: Task): Owner {
 	return unexplained(
 		`its wrapper (pid ${wrapper.pid}) is gone and ${names} of the run ${pids.length > 1 ? "are" : "is"} still running`,
 	);
-}
-
-function attacherOf(runner: Runner, task: Task): Owner {
-	const { holder, group } = task.attached!;
-	const table = processes(runner);
-	if (!table) return { is: "unexplained", why: "the process table could not be read" };
-	if (seenIn(table, holder) === "live") return { is: "live" };
-	const left = [...table].filter(([, row]) => row.pgid === group).map(([pid]) => `process ${pid}`);
-	if (left.length === 0 && !runner.groupExists(group)) return { is: "gone" };
-	return {
-		is: "unexplained",
-		why: `the attach that opened it (pid ${holder.pid}) is gone, and ${left.join(", ") || "a process"} of its process group ${group} is still running: Pi may still be open`,
-	};
 }
 
 function runProcesses(runner: Runner, table: ProcessTable, task: Task, known: Map<number, string>) {
@@ -385,31 +393,12 @@ function stop(
 	return { tasks, task: tasks.get(id)!, left, signalled };
 }
 
-export function settle(
-	dir: string,
-	runner: Runner,
-	by: Chief | undefined,
-	only?: (task: Task, tasks: Map<string, Task>) => boolean,
-) {
+export function settle(dir: string, runner: Runner, by: Chief | undefined) {
 	const lines: string[] = [];
 	const unexplained = new Map<string, string>();
 	const stoppingNow = new Map<string, string>();
-	const open = new Map<string, string>();
 	let tasks = commitEvent(dir, runner, by, () => undefined);
-	const first = tasks;
-	for (const { id, state } of [...tasks.values()].filter((task) => !only || only(task, first))) {
-		if (state === "ATTACHED") {
-			tasks = commitEvent(dir, runner, by, (tasks) => {
-				const task = tasks.get(id)!;
-				if (task.state !== "ATTACHED") return undefined;
-				const attacher = attacherOf(runner, task);
-				if (attacher.is === "unexplained") open.set(id, attacher.why);
-				if (attacher.is !== "gone") return undefined;
-				lines.push(`task ${id}: detached; the attach that opened its session is gone`);
-				return detached(runner, task);
-			});
-			continue;
-		}
+	for (const { id, state } of [...tasks.values()]) {
 		if (state === "STOPPING") {
 			const stopped = stop(dir, runner, by, id);
 			tasks = stopped.tasks;
@@ -453,20 +442,16 @@ export function settle(
 			return { type: "launch-failed", task: id, run: task.run, detail };
 		});
 	}
-	return { tasks, lines, unexplained, stopping: stoppingNow, open };
+	return { tasks, lines, unexplained, stopping: stoppingNow };
 }
 
-export const stillOpen = (why: string) =>
-	`the session cannot be told to be closed: ${why}; the task stays ATTACHED until it can`;
-
 export const blocked = (task: Task, why: string) =>
-	`run ${task.run} is unexplained: ${why}; round, attach, cleanup and signalling wait until reconcile explains it`;
+	`run ${task.run} is unexplained: ${why}; round, cleanup and signalling wait until status explains it`;
 
 export function reconcile(dir: string, runner: Runner, by: Chief): string {
-	const { tasks, lines, unexplained, stopping, open } = settle(dir, runner, by);
+	const { tasks, lines, unexplained, stopping } = settle(dir, runner, by);
 	for (const [id, why] of unexplained) lines.push(`task ${id}: ${blocked(tasks.get(id)!, why)}`);
 	for (const [id, what] of stopping) lines.push(`task ${id}: ${what}`);
-	for (const [id, why] of open) lines.push(`task ${id}: ${stillOpen(why)}`);
 	return lines.join("\n") || "nothing to reconcile";
 }
 
@@ -547,9 +532,8 @@ export function request(
 	by: Chief | undefined,
 	id: string,
 	command: CommandEvent | "cap-lifted" | "cleanup",
-	only?: Parameters<typeof settle>[3],
 ): Task {
-	const { tasks, unexplained } = settle(dir, runner, by, only);
+	const { tasks, unexplained } = settle(dir, runner, by);
 	const task = tasks.get(id);
 	if (!task) throw new Refusal(`there is no task ${id}; add it first`);
 	guard(task, command);
@@ -632,7 +616,7 @@ async function startPi(
 }
 
 export function startRun(
-	{ repo, dir }: Pick<Places, "repo" | "dir">,
+	{ kind, repo, dir }: Pick<Places, "kind" | "repo" | "dir">,
 	runner: Runner,
 	forge: Forge,
 	by: Chief,
@@ -652,12 +636,19 @@ export function startRun(
 	let afterReport = false;
 	let lost: Round["lost"];
 	let moved: string | undefined;
-	const task = commitEvent(dir, runner, by, (tasks, lease) => {
-		brief = usableBrief(dir, id);
+	const pr = replay(dir).tasks.get(id)?.pr;
+	if (pr && kind === "git")
+		fetchForTask(runner, repo, id, pr.base, `its ${CONFIG_FILE} cannot be read and no run was started`);
+	const config = repoConfig(runner, { kind, repo, dir }, configRef({ pr }));
+	const { settings } = config;
+	const task = commitEvent(dir, runner, by, (tasks, lease, _attached, trusted) => {
 		const before = tasks.get(id)!;
 		guard(before, type);
+		if (before.landing === LEGACY_LANDING) throw new Refusal(legacyLanding(before));
+		brief = usableBrief(dir, id);
 		if (type === "launch") ordered(tasks, before);
-		room(tasks, before, before.checkout, config(dir).liveCap);
+		refuseUntrusted(trusted, config);
+		room(tasks, before, before.checkout, settings.maxParallel);
 		let now: Looked | undefined;
 		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
 			free(tasks, before, before.checkout);
@@ -676,14 +667,18 @@ export function startRun(
 	if (moved !== undefined) throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}`);
 	let pid: number | undefined;
 	try {
-		const { ciFixCap: cap, contractNotes } = config(dir);
 		const defaultBranch = () => remoteDefault(runner, repo);
 		const delivery =
 			task.pr && !task.noAdapter
-				? prDelivery(task, forge.deliveryCommands(repo, REMOTE, task.pr.base, task.pr.head), cap, defaultBranch)
+				? prDelivery(
+						task,
+						forge.deliveryCommands(repo, REMOTE, task.pr.base, task.pr.head),
+						CI_FIX_CAP,
+						defaultBranch,
+					)
 				: undefined;
 		const closing = task.noAdapter ? closingBody(task.pr!, defaultBranch) : [];
-		if (unmade(task)) prepareWorktree(dir, runner, repo, by, task);
+		if (unmade(task)) prepareWorktree(dir, runner, repo, by, task, settings.setup);
 		commitEvent(dir, runner, by, (tasks) => {
 			const now = tasks.get(id)!;
 			if (now.state !== "LAUNCHING" || now.run !== task.run)
@@ -697,10 +692,10 @@ export function startRun(
 			const round = task.run > 1 ? { brought: task.brought, lost } : undefined;
 			const prepared = worktreePrepared(dir, id);
 			const merging = now.noAdapter && afterReport ? mergeApproved(now) : undefined;
-			const lines = now.noAdapter ? fallbackDelivery(now, closing, cap, merging) : delivery;
+			const lines = now.noAdapter ? fallbackDelivery(now, closing, CI_FIX_CAP, merging) : delivery;
 			writePrivate(
 				join(taskDir, "contract.md"),
-				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, contractNotes, round, merging),
+				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, settings, round, merging),
 			);
 			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
 			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };

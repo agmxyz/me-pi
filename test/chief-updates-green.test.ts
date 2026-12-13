@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { CHIEF_COMMANDS, chiefFacade, main, type Runner, systemRunner } from "../packages/pi-chief/cli.ts";
@@ -15,6 +15,7 @@ import {
 	git,
 	gitRepo,
 	LAUNCHER,
+	legacyAttach,
 	mergeSha,
 	PROVIDER_ERROR,
 	prContract,
@@ -468,9 +469,9 @@ test(
 );
 
 test(
-	"update: an attach between the moved head and the fast-forward keeps the fast-forward for status",
+	"update: a legacy attach between the moved head and the fast-forward keeps the fast-forward for status",
 	{ timeout: 10000 },
-	(t) => {
+	() => {
 		const r = behindGated();
 		r.forge.updateBranch = (...args: unknown[]) => {
 			r.writes.push(args);
@@ -481,11 +482,7 @@ test(
 		const newHead = r.mergeBaseIn();
 		const moved = { at: "2026-11-29T10:00:00.000Z", task: "t", type: "head-moved", update: intent.id, to: newHead };
 		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(moved)}\n`);
-		r.runner.hasTerminal = () => true;
-		r.runner.openSession = () => 0;
-		const attached = main(["attach", "t"], r.runner, r.repo);
-		t.diagnostic(attached.out);
-		assert.match(attached.out, /REPORTED/);
+		legacyAttach(r, "t");
 		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), r.gatedHead);
 		assert.match(r.run("status").out, /^t: REPORTED/m);
 		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), newHead);
@@ -651,7 +648,10 @@ test("no adapter: a merge line appears only in a round whose contract quotes the
 	assert.ok(contract.includes("Never force push, rebase a pushed branch, push to its base"));
 	assert.doesNotMatch(contract, /Do not merge the merge request/);
 	completePrRun(r, 2, "DONE");
-	assert.equal(r.run("withdraw", "t", "--action", "merge", "--target", "merge request !7").code, 0);
+	appendFileSync(
+		join(r.state, "events.jsonl"),
+		`${JSON.stringify({ at: "2026-11-29T10:00:00.000Z", task: "t", type: "approval-withdrawn", action: "merge", target: "merge request !7" })}\n`,
+	);
 	assert.equal(noAdapterRound(r).code, 0);
 	assert.doesNotMatch(prContract(r), /Merge it with/);
 	assert.ok(prContract(r).includes("no approval in this contract approves a merge in this run"));
@@ -662,7 +662,7 @@ test("no adapter: gate and merge are refused on such a task, and accept is allow
 	const r = reportedNoAdapter();
 	const refusal = (command: string) => ({
 		code: 1,
-		out: `refused: task t has no forge adapter for remote origin, so ${command} is not allowed: the chief accepts it on its report; allowed commands: round, attach, accept, drop`,
+		out: `refused: task t has no forge adapter for remote origin, so ${command} is not allowed: the chief accepts it on its report; allowed commands: round, accept, drop`,
 	});
 	assert.deepEqual(r.run("gate", "t", "--review", "fine"), refusal("gate"));
 	assert.deepEqual(r.run("merge", "t"), refusal("merge"));
@@ -983,16 +983,22 @@ test("merge when green: the chief's hold voids it alone, and a held task needs t
 	const held = r.run("hold", "t", "--reason", "a Medium finding is unresolved");
 	assert.deepEqual(held, {
 		code: 0,
-		out: "task t: merge when green is voided; a merge into a protected base needs the user's box again",
+		out: "task t: held; merge refuses unless the user approves the gated commit in the box",
 	});
 	assert.deepEqual(voids(r), [
-		{ type: "merge-when-green-voided", task: "t", why: "hold", reason: "a Medium finding is unresolved" },
+		{
+			type: "merge-when-green-voided",
+			task: "t",
+			why: "hold",
+			reason: "a Medium finding is unresolved",
+			held: true,
+		},
 	]);
-	assert.match(r.run("merge", "t").out, /use the user approval route/);
 	assert.match(
-		r.run("hold", "t", "--reason", "again").out,
-		/^refused: task t has no merge-when-green approval in force/,
+		r.run("merge", "t").out,
+		/task t is held \("a Medium finding is unresolved"\); use the user approval route/,
 	);
+	assert.match(r.run("hold", "t", "--reason", "again").out, /^refused: task t is held already/);
 	assert.match(r.run("hold", "t").out, /^refused: --reason is required/);
 	const status = r.run("status").out;
 	t.diagnostic(status);
@@ -1187,17 +1193,26 @@ test(
 	},
 );
 
-test("merge when green: a hold before a retry of a pending intent refuses the retry", { timeout: 5000 }, () => {
-	const r = readyToMerge("main");
-	greenOn(r);
-	r.forge.mergePullRequest = () => {
-		throw new ForgeUnavailable("timed out");
-	};
-	assert.match(r.run("merge", "t").out, /intent pending/);
-	assert.equal(r.run("hold", "t", "--reason", "a High finding").code, 0);
-	r.forge.mergePullRequest = () => assert.fail("a held approval retried a write");
-	assert.match(r.run("merge", "t").out, /use the user approval route/);
-});
+test(
+	"merge when green: a hold is refused while an intent is pending, so the retry still settles it",
+	{ timeout: 5000 },
+	() => {
+		const r = readyToMerge("main");
+		greenOn(r);
+		r.forge.mergePullRequest = () => {
+			throw new ForgeUnavailable("timed out");
+		};
+		assert.match(r.run("merge", "t").out, /intent pending/);
+		assert.match(r.run("hold", "t", "--reason", "a High finding").out, /^refused: task t has a pending merge intent/);
+		r.forge.mergePullRequest = () => {
+			r.pr.state = "MERGED";
+			r.pr.mergeCommit = mergeSha;
+		};
+		const retried = r.run("merge", "t");
+		assert.equal(retried.code, 0, retried.out);
+		assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
+	},
+);
 
 test(
 	"merge when green: an automatic void the log lacks is written by the next command, once",
@@ -1414,10 +1429,10 @@ test("status --short: ten tasks take at most thirteen lines, grouped by who acts
 	assert.equal(short.code, 0);
 	assert.deepEqual(short.out.split("\n"), [
 		"needs the user:",
-		"  asked: ASKED(user), run 1 | next: propose asked answer --suggestion <words>",
-		"  capped: FAILED(provider), run 2 | next: propose capped lift",
-		"  kept: DROPPED, run 1 | next: propose kept cleanup",
-		"  orphan: QUEUED | next: ask: propose orphan drop, or what it waits for instead",
+		"  asked: ASKED(user), run 1 | next: ask: /chief answer asked <words>",
+		"  capped: FAILED(provider), run 2 | next: ask: /chief lift capped",
+		"  kept: DROPPED, run 1 | next: ask: /chief cleanup kept",
+		"  orphan: QUEUED | next: ask: /chief drop orphan, or what it waits for instead",
 		"needs the chief:",
 		"  once: FAILED(provider), run 1 | next: round once",
 		"  question: ASKED(chief), run 1 | next: answer or escalate question",
@@ -1486,7 +1501,10 @@ test("status <task>: one task's block is the block `status --all` prints for it,
 	const g = gitRepo();
 	git(g, "commit", "-q", "--allow-empty", "-m", "first");
 	await g.chief("status");
-	writeFileSync(join(g.state, "config.json"), JSON.stringify({ liveCap: 2 }));
+	mkdirSync(join(g.repo, ".pi"), { recursive: true });
+	writeFileSync(join(g.repo, ".pi", "chief.json"), JSON.stringify({ check: "true" }));
+	git(g, "add", ".pi/chief.json");
+	git(g, "commit", "-q", "-m", "config");
 	shown(g, ...tenTasks());
 	const blocks = new Map<string, string[]>();
 	let id = "";
@@ -1525,13 +1543,14 @@ test("status reads each base's branch rules from the forge once per call", () =>
 
 test("status --short and status <task> on pr tasks: the PR line is a fact, and the task's block equals its block in --all", () => {
 	const r = reportedForGate();
+	Object.assign(r.forge, { mergeMethods: () => ["merge", "squash", "rebase"] });
 	assert.equal(r.gate().code, 0);
 	assert.equal(r.run("add", "next", "--landing", "pr", "--brief", r.brief, "--after", "t").code, 0);
 	r.forge.findPullRequest = (_cwd, head) => (head === "t" ? 42 : null);
 	const short = r.run("status", "--short");
 	assert.deepEqual(short.out.split("\n"), [
 		"needs the chief:",
-		"  t: GATED, run 1, merge method squash, PR #42: CI passed | next: merge t",
+		"  t: GATED, run 1, merge method squash, PR #42: CI passed | next: request t --merge",
 		"waiting:",
 		"  next: QUEUED | next: launch next after t",
 	]);
@@ -1549,7 +1568,7 @@ test("status --short and status <task> on pr tasks: the PR line is a fact, and t
 	r.forge.pullRequest = pullRequest;
 	assert.match(
 		r.run("status", "--short").out,
-		/^ {2}t: GATED, run 1, merge method squash, PR #42: CI passed; CONFLICTING \| next: merge t$/m,
+		/^ {2}t: GATED, run 1, merge method squash, PR #42: CI passed; CONFLICTING \| next: request t --merge$/m,
 	);
 });
 
@@ -1600,7 +1619,6 @@ test("help works globally and per command without a lease, while bare invocation
 		"hold",
 		"resolve",
 		"approve",
-		"withdraw",
 		"drop",
 		"lift",
 		"cleanup",
@@ -1608,7 +1626,6 @@ test("help works globally and per command without a lease, while bare invocation
 		"guard",
 		"state",
 		"ci",
-		"attach",
 		"help",
 	];
 	for (const argv of [["help"], ["--help"], ["-h"]]) {
@@ -1629,7 +1646,11 @@ test("help works globally and per command without a lease, while bare invocation
 		}
 	}
 	assert.equal(f.raw().code, 1);
-	assert.match(f.raw().out, /^usage:.*attach <task>$/);
+	assert.match(f.raw().out, /^usage:.*or cli\.ts ci$/);
+	for (const gone of ["withdraw", "attach", "propose", "decline", "decision"]) {
+		assert.equal(f.raw("help", gone).code, 1, gone);
+		assert.doesNotMatch(f.raw("help").out, new RegExp(`\\b${gone}\\b`), gone);
+	}
 	assert.equal(f.raw("help", "nonsense").code, 1);
 	assert.equal(existsSync(f.state), false, "help reads no repository state");
 });
@@ -1637,7 +1658,7 @@ test("help works globally and per command without a lease, while bare invocation
 test("chiefFacade passes the chief's own commands through to the script, each of which the script knows", () => {
 	const f = fixture();
 	const chiefs = [...CHIEF_COMMANDS.core, ...CHIEF_COMMANDS.situational];
-	assert.equal(new Set(chiefs).size, 18);
+	assert.equal(new Set(chiefs).size, 15);
 	for (const command of chiefs.filter((name) => name !== "help")) {
 		assert.equal(chiefFacade([command, "t"]), undefined, command);
 		assert.equal(f.raw("help", command).code, 0, command);
@@ -1658,12 +1679,12 @@ test("quotaResetAt parses provider reset durations and Retry-After, with a fifte
 		["quota exceeded", "2026-11-27T10:15:00.000Z"],
 		["quota exceeded; resets in 999999999999999999999h", "2026-11-27T10:15:00.000Z"],
 		["quota exceeded\nRetry-After: 999999999999999999999", "2026-11-27T10:15:00.000Z"],
-		["529 overloaded", undefined],
+		["400 invalid request", undefined],
 	];
 	for (const [detail, expected] of cases) assert.equal(quotaResetAt(detail, now), expected, detail);
 });
 
-test("a provider quota failure records its cooldown in the event, state, and status, unlike overload", async () => {
+test("a provider quota failure records its cooldown in the event, state, and status, unlike a non-transient provider error", async () => {
 	const f = fixture();
 	f.add("t");
 	f.script({
@@ -1689,7 +1710,7 @@ test("a provider quota failure records its cooldown in the event, state, and sta
 		{ reason: view.reason, detail: view.detail, resumeAfter: view.resumeAfter },
 		{ reason: "provider", detail: ended.detail, resumeAfter: ended.resumeAfter },
 	);
-	assert.match(f.run("status").out, new RegExp(`quota cooldown: resume after ${ended.resumeAfter}`));
+	assert.match(f.run("status").out, new RegExp(`provider retry: resume after ${ended.resumeAfter}`));
 	const overloaded = fixture();
 	overloaded.add("t");
 	overloaded.script({ stream: PROVIDER_ERROR });
@@ -1746,7 +1767,7 @@ test("the Chief CLI suppresses Node's type-stripping and SQLite experimental war
 test("the chief skill and its edge cases document parallel read-only none runs, brief replacement, and help", () => {
 	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
 	const edges = readFileSync(join(import.meta.dirname, "../packages/pi-chief/docs/edge-cases.md"), "utf8");
-	assert.match(edges, /read-only `none` tasks may run there in parallel/);
+	assert.match(edges, /read-only `none` tasks may run in the main checkout in parallel/i);
 	assert.doesNotMatch(`${skill}${edges}`, /a `none` or `in-place` task runs there alone/);
 	assert.match(skill, /`brief <task> --brief <file>`/);
 	assert.match(skill, /`help <command>`/);

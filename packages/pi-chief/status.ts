@@ -1,13 +1,21 @@
 import { join } from "node:path";
 import { isMerge } from "./contract.ts";
-import { automaticCleanup, prStatus, readTaskCi } from "./delivery.ts";
-import type { Forge } from "./forge.ts";
-import { behindCount, landedLine, look, places, topOf } from "./git.ts";
-import { blocked, processStatus, settle, stillOpen } from "./process.ts";
+import {
+	allowedMergeMethods,
+	automaticCleanup,
+	baseConfig,
+	baseRules,
+	mergeAuthority,
+	protectedBase,
+	prStatus,
+	readTaskCi,
+} from "./delivery.ts";
+import type { BranchRules, Forge } from "./forge.ts";
+import { tryForge } from "./forge.ts";
+import { behindCount, configRef, landedLine, places, repoConfig, topOf } from "./git.ts";
+import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
 import {
-	config,
-	DEFAULTED_METHOD,
 	finished,
 	greenRequestHolder,
 	heldBack,
@@ -16,6 +24,7 @@ import {
 	mergeMethodOf,
 	namesTasks,
 	replay,
+	untrusted,
 	usableMergeApproval,
 	waitLine,
 } from "./store.ts";
@@ -24,23 +33,23 @@ import {
 	type Chief,
 	type ChiefAnswer,
 	type ChiefConfig,
-	CI_FIX_CAP,
 	type CiRead,
-	type DecisionView,
+	CONFIG_FILE,
 	FAILURE_CAP,
 	GREEN_ACTION,
 	GREEN_ACTION_NAME,
 	type GreenVoid,
 	isPlainTask,
+	LEGACY_LANDING,
 	LIVE,
-	LIVE_CAP,
 	type Places,
 	type PrFields,
 	Refusal,
+	type RepoConfig,
 	type Runner,
+	type State,
 	type StateView,
 	type Task,
-	UNBORN,
 } from "./types.ts";
 
 const GREEN_WHY: Record<GreenVoid, string> = {
@@ -89,17 +98,18 @@ const shortPrFact = (line: string) =>
 		.replace("; mergeability ", "; ")
 		.replace(/\b([a-f0-9]{7})(?:[a-f0-9]{33}|[a-f0-9]{57})\b/g, "$1");
 
+const LEGACY_STUCK: State[] = ["QUEUED", "FAILED", "ASKED(chief)", "ASKED(user)"];
+
 const mergesNext = (task: Task) => task.state === "GATED" && task.mergeIntent === undefined;
 
-function methodLine(tasks: Map<string, Task>, task: Task, settings: ChiefConfig): string {
-	const { method, source } = mergeMethodOf(tasks, task, settings);
-	return `merge method: ${method} (${source})`;
-}
+type MethodOf = (task: Task) => ReturnType<typeof mergeMethodOf>;
+
+const methodLine = (methodOf: MethodOf, task: Task) => {
+	const { method, source } = methodOf(task);
+	return `merge method: ${method ?? "unknown"} (${source})`;
+};
 
 const waitsForCi = (task: Task) => task.state === "REPORTED" && task.updated !== undefined;
-
-const attachedLine = (task: Task) =>
-	`the user has session ${task.opened} open in ${task.checkout} (attach pid ${task.attached!.holder.pid}); no round starts on the task until they leave it`;
 
 function nextStep(
 	tasks: Map<string, Task>,
@@ -108,24 +118,25 @@ function nextStep(
 	now: Date,
 	stalls: Map<string, string>,
 	behindMain: (task: Task) => boolean,
+	refusals: Map<string, string>,
 	worktreeGone?: boolean,
 ): { need: Need; next: string } | undefined {
 	const { id, state } = task;
 	const step = (need: Need, next: string) => ({ need, next });
-	if (unexplained) return step("needs the chief", "reconcile");
+	if (unexplained) return step("needs the chief", `status ${id}`);
+	const requested = !!task.request || !!greenRequestHolder(tasks, id);
+	if (task.landing === LEGACY_LANDING && LEGACY_STUCK.includes(state))
+		return step("needs the user", requested ? "approve in the box" : `ask: /chief drop ${id}`);
 	if (waitsOnUser(task))
-		return step(
-			"needs the user",
-			state === "ASKED(user)" ? `propose ${id} answer --suggestion <words>` : `propose ${id} lift`,
-		);
-	if (task.request || greenRequestHolder(tasks, id)) return step("needs the user", "approve in the box");
+		return step("needs the user", `ask: /chief ${state === "ASKED(user)" ? `answer ${id} <words>` : `lift ${id}`}`);
+	if (requested) return step("needs the user", "approve in the box");
 	if (overdue(task, now)) return step("needs the user", `cancel ${id}, or wait`);
 	if (stalls.has(id)) return step("needs the chief", `status ${id}`);
 	const holding = heldBack(tasks, task);
 	if (holding.some((dependency) => dependency.state === "DROPPED" || mergedElsewhere(dependency)))
-		return step("needs the user", `ask: propose ${id} drop, or what it waits for instead`);
+		return step("needs the user", `ask: /chief drop ${id}, or what it waits for instead`);
 	if (finished(task)) {
-		if (task.worktree === "made" && !worktreeGone) return step("needs the user", `propose ${id} cleanup`);
+		if (task.worktree === "made" && !worktreeGone) return step("needs the user", `ask: /chief cleanup ${id}`);
 		return behindMain(task) ? step("needs the chief", `status ${id}`) : undefined;
 	}
 	if (task.mergeIntent || task.updateIntent) return step("needs the chief", `status ${id}, then merge ${id}`);
@@ -135,7 +146,7 @@ function nextStep(
 			: step("needs the chief", `launch ${id} --model <provider/id>`);
 	if (state === "ASKED(chief)") return step("needs the chief", `answer or escalate ${id}`);
 	if (state === "FAILED") return step("needs the chief", `round ${id}`);
-	if (state === "GATED") return step("needs the chief", `merge ${id}`);
+	if (state === "GATED") return step("needs the chief", refusals.has(id) ? `request ${id} --merge` : `merge ${id}`);
 	if (state === "REPORTED")
 		return task.pr && !task.noAdapter
 			? step(waitsForCi(task) ? "waiting" : "needs the chief", `gate ${id}`)
@@ -150,15 +161,16 @@ function shortStatus(
 	now: Date,
 	stalls: Map<string, string>,
 	behindMain: (task: Task) => boolean,
-	settings: ChiefConfig,
+	methodOf: MethodOf,
+	refusals: Map<string, string>,
 ): string {
 	const rows = listed.flatMap(({ task, line, unknown, worktreeGone }) => {
-		const step = nextStep(tasks, task, unexplained.has(task.id), now, stalls, behindMain, worktreeGone);
+		const step = nextStep(tasks, task, unexplained.has(task.id), now, stalls, behindMain, refusals, worktreeGone);
 		if (!step) return [];
 		const facts = [
 			stateLabel(task, now, stalls),
 			...(task.run ? [`run ${task.run}`] : []),
-			...(mergesNext(task) ? [`merge method ${mergeMethodOf(tasks, task, settings).method}`] : []),
+			...(mergesNext(task) ? [`merge method ${methodOf(task).method ?? "unknown"}`] : []),
 			...(line === undefined || unknown || task.noAdapter ? [] : [shortPrFact(line)]),
 		].join(", ");
 		const tail = ` | next: ${step.next}`;
@@ -197,34 +209,49 @@ export function answerLines(
 	}));
 }
 
+function configLines(settings: ChiefConfig, distrust: string | undefined): string[] {
+	const { base, setup, check, maxParallel, autoMerge } = settings;
+	return [
+		...(base === undefined ? [] : [`base: ${base}`]),
+		...(setup === undefined ? [] : [`setup: ${setup}`]),
+		...(check === undefined ? [] : [`check: ${check}`]),
+		...(maxParallel === undefined ? [] : [`maxParallel: ${maxParallel}`]),
+		...(autoMerge ? ["autoMerge: true"] : []),
+		...(distrust === undefined ? [] : [`untrusted: ${distrust}`]),
+	];
+}
+
 export type StatusView = { mode: "default" } | { mode: "all" } | { mode: "short" } | { mode: "task"; taskId: string };
 
 export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chief, view: StatusView): string {
 	const taskId = view.mode === "task" ? view.taskId : undefined;
 	const all = view.mode === "all" || view.mode === "task";
 	const short = view.mode === "short";
-	const { repo, dir } = places(runner, cwd);
-	const settings = config(dir);
-	const { tasks, unexplained, stopping, open } = settle(dir, runner, by);
-	const settingsLines = [
-		...(settings.liveCap === LIVE_CAP ? [] : [`liveCap: ${settings.liveCap}`]),
-		...(settings.ciFixCap === CI_FIX_CAP ? [] : [`ciFixCap: ${settings.ciFixCap}`]),
-		...(settings.answerCap === ANSWER_CAP ? [] : [`answerCap: ${settings.answerCap}`]),
-		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
-		...(settings.teardownCommand === undefined ? [] : [`teardownCommand: ${settings.teardownCommand}`]),
-		...(settings.titlePattern === undefined ? [] : [`titlePattern: ${settings.titlePattern.source}`]),
-		...([...tasks.values()].some((task) => task.landing === "pr" && !finished(task))
-			? (["taskMergeMethod", "specMergeMethod"] as const)
-			: []
-		).map(
-			(key) =>
-				`${key}: ${settings[key]}${settings.defaultedMergeMethods.includes(key) ? ` (${DEFAULTED_METHOD})` : ""}`,
-		),
-	];
+	const at = places(runner, cwd);
+	const { repo, dir } = at;
+	const config = repoConfig(runner, at);
+	const { tasks, unexplained, stopping } = settle(dir, runner, by);
+	const { trusted } = replay(dir);
+	const baseDistrust = [
+		...new Set([...tasks.values()].filter((task) => task.pr && !finished(task)).map(configRef)),
+	].flatMap((ref) => {
+		if (runner.exec("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: repo }).code !== 0)
+			return [`unread: ${ref} is not fetched, so its ${CONFIG_FILE} is unknown until a launch or round fetches it`];
+		let base: RepoConfig;
+		try {
+			base = repoConfig(runner, at, ref);
+		} catch (error) {
+			if (!(error instanceof Refusal)) throw error;
+			return [`invalid: ${error.message}`];
+		}
+		const why = base.sha256 === config.sha256 ? undefined : untrusted(trusted, base);
+		return why === undefined ? [] : [`untrusted: ${why}`];
+	});
+	const settingsLines = [...configLines(config.settings, untrusted(trusted, config)), ...baseDistrust];
 	if (taskId !== undefined && !tasks.has(taskId)) throw new Refusal(`there is no task ${taskId}; add it first`);
 	if (tasks.size === 0) return [...(short ? [] : settingsLines), "no tasks"].join("\n");
 	const now = runner.now();
-	const rulesCache = new Map<string, ReturnType<Forge["branchRules"]> | undefined>();
+	const rulesCache = new Map<string, BranchRules | null | undefined>();
 	const behindMain = (task: Task) =>
 		!!task.mergeCommit &&
 		task.handMerge?.onTaskBase !== false &&
@@ -235,7 +262,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				all ||
 				!finished(task) ||
 				task.worktree === "made" ||
-				(!short && task.boxlessWords !== undefined) ||
+				(!short && (task.boxlessWords !== undefined || task.boxlessConfig !== undefined)) ||
 				behindMain(task),
 		)
 		.map((task) =>
@@ -243,7 +270,12 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				? prStatus(dir, runner, repo, forge, by, task, rulesCache)
 				: { task, line: undefined, pr: undefined, unknown: undefined },
 		)
-		.map(({ task, line, pr, unknown }) => ({ line, unknown, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
+		.map(({ task, line, pr, unknown }) => ({
+			line,
+			unknown,
+			read: pr,
+			...automaticCleanup(dir, runner, repo, by, task, pr),
+		}));
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
 	const stalls = new Map(
 		listed.flatMap(({ task }) => {
@@ -251,7 +283,38 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 			return stall === undefined ? [] : [[task.id, stall] as const];
 		}),
 	);
-	if (short) return shortStatus(current, listed, unexplained, now, stalls, behindMain, settings);
+	const allowedCache = new Map<string, ReturnType<typeof allowedMergeMethods>>();
+	const allowedOn = (base: string) => {
+		if (!rulesCache.has(base)) rulesCache.set(base, baseRules(forge, repo, base));
+		if (!allowedCache.has(base)) allowedCache.set(base, allowedMergeMethods(forge, repo, rulesCache.get(base)));
+		return allowedCache.get(base);
+	};
+	const methodOf: MethodOf = (task) => mergeMethodOf(current, task, allowedOn(task.pr!.base));
+	let defaultBranch: string | null | undefined;
+	const configs = new Map<string, ReturnType<typeof baseConfig>>();
+	const refusals = new Map(
+		listed.flatMap(({ task, read }) => {
+			if (!mergesNext(task) || task.request || task.noAdapter || (!read && !task.held)) return [];
+			if (taskId !== undefined && task.id !== taskId) return [];
+			if (defaultBranch === undefined) {
+				const found = tryForge(() => forge.defaultBranch(repo));
+				defaultBranch = typeof found === "string" ? found : null;
+			}
+			const base = task.pr!.base;
+			if (!rulesCache.has(base)) rulesCache.set(base, baseRules(forge, repo, base));
+			if (!configs.has(base)) configs.set(base, baseConfig(runner, at, task, false));
+			const config = configs.get(base)!;
+			const authority = mergeAuthority(task, {
+				protectedBase: protectedBase(base, defaultBranch, rulesCache.get(base), config),
+				config,
+				trusted,
+				paths: read?.head === task.gated!.head ? read.paths : undefined,
+				evidence: task.gated!.mergeFacts !== undefined,
+			});
+			return "refused" in authority ? [[task.id, authority.refused] as const] : [];
+		}),
+	);
+	if (short) return shortStatus(current, listed, unexplained, now, stalls, behindMain, methodOf, refusals);
 	if (listed.length === 0)
 		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
@@ -262,7 +325,9 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
 				`${task.id}: ${stateLabel(task, now, stalls)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${!isPlainTask(task) && (task.accepted || (task.state === "GATED" && task.gated)) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
-				...(mergesNext(task) ? [`  ${methodLine(current, task, settings)}`] : []),
+				...(mergesNext(task) ? [`  ${methodLine(methodOf, task)}`] : []),
+				...(refusals.has(task.id) ? [`  merge refused: ${refusals.get(task.id)}`] : []),
+				...(task.held && !finished(task) ? [`  held: ${JSON.stringify(task.held.reason)}`] : []),
 				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
 				...(task.mergeCommit
 					? [
@@ -281,7 +346,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				...(cleanupLine?.split("\n").map((line, i) => `  ${i === 0 ? "automatic cleanup: " : ""}${line}`) ?? []),
 				...(task.detail?.split("\n").map((line) => `  ${line}`) ?? []),
 				...(task.state === "FAILED" && task.resumeAfter
-					? [`  quota cooldown: resume after ${task.resumeAfter}`]
+					? [`  provider retry: resume after ${task.resumeAfter}`]
 					: []),
 				...(task.request && !task.request.green
 					? [
@@ -302,6 +367,9 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				...(task.state === "ACCEPTED" && task.landing === "branch" ? [`  ${landedLine(runner, repo, task)}`] : []),
 				...new Set((all || !finished(task) ? task.approvals : []).map((a) => approvalLine(task, a))),
 				...(task.green && (all || !finished(task)) && task.boxlessWords === undefined ? [greenLine(task)] : []),
+				...(task.boxlessConfig === undefined
+					? []
+					: [`  merged without a box, on autoMerge in the trusted ${CONFIG_FILE} (sha256 ${task.boxlessConfig})`]),
 				...(task.boxlessWords === undefined
 					? []
 					: [
@@ -311,14 +379,12 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 					? answerLines(task.answers, JSON.stringify)
 					: []
 				).flatMap(({ head, asked, answered }, i) => [
-					`  chief answer ${i + 1} of ${settings.answerCap} (${head})`,
+					`  chief answer ${i + 1} of ${ANSWER_CAP} (${head})`,
 					...(asked === undefined ? [] : [`    asked: ${asked}`]),
 					`    answered: ${answered}`,
 				]),
 				...(unexplained.has(task.id) ? [`  ${blocked(task, unexplained.get(task.id)!)}`] : []),
 				...(stopping.has(task.id) ? [`  ${stopping.get(task.id)}`] : []),
-				...(task.attached ? [`  ${attachedLine(task)}`] : []),
-				...(open.has(task.id) ? [`  ${stillOpen(open.get(task.id)!)}`] : []),
 			]),
 	].join("\n");
 }
@@ -388,7 +454,6 @@ export function stateView(runner: Runner, cwd: string, at: Where = whereOf(runne
 					},
 				}),
 				...(task.request && { request: task.request, requestOrder: task.requestOrder }),
-				...(task.decision && { decision: task.decision, decisionOrder: task.decisionOrder }),
 				...(task.answers.length && { answers: task.answers }),
 			};
 		}),
@@ -399,37 +464,4 @@ export function readCi(runner: Runner, cwd: string, forge: Forge): CiRead[] {
 	const { repo, dir } = places(runner, cwd);
 	const waiting = [...replay(dir).tasks.values()].filter(waitsForCi);
 	return waiting.map((task) => readTaskCi(forge, repo, task));
-}
-
-function unpushed(runner: Runner, repo: string, branch: string, base: string | undefined): number | string {
-	const from = base === undefined || base === UNBORN ? [] : [base];
-	const counted = runner.exec(
-		"git",
-		["rev-list", "--count", `refs/heads/${branch}`, "--not", "--remotes", ...from, "--"],
-		{ cwd: repo },
-	);
-	return counted.code === 0 ? Number(counted.stdout.trim()) : `unknown: ${counted.stderr.trim()}`;
-}
-
-export function decisionView(runner: Runner, cwd: string, id: string): DecisionView {
-	const { repo, dir } = places(runner, cwd);
-	const task = replay(dir).tasks.get(id);
-	if (!task) throw new Refusal(`there is no task ${id}; add it first`);
-	if (!task.decision) throw new Refusal(`task ${id} has no decision pending`);
-	const kept = task.worktree === "made" && task.checkout !== undefined;
-	const now = task.checkout !== undefined && task.worktree !== "removed" ? look(runner, task.checkout) : undefined;
-	const branch = !isPlainTask(task) && task.branch !== undefined ? task.branch : undefined;
-	return {
-		task: id,
-		...task.decision,
-		state: label(task),
-		landing: task.landing,
-		...(task.detail !== undefined && { detail: task.detail }),
-		...(task.pr && {
-			pr: { base: task.pr.base, head: task.pr.head, ...(task.prNumber !== undefined && { number: task.prNumber }) },
-		}),
-		...(kept && { worktree: task.checkout }),
-		...(branch !== undefined && { branch, unpushed: unpushed(runner, repo, branch, task.base) }),
-		...(now !== undefined && { uncommitted: typeof now === "string" ? `unknown: ${now}` : now.changes }),
-	};
 }

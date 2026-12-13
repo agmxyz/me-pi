@@ -41,11 +41,11 @@ _Avoid_: Turn, attempt (a retry is a new run)
 A further run the chief starts on a task that has already reported, asked, or failed: a fix, a review, an update, an answer, or a retry.
 
 **Landing**:
-The per-task policy, fixed when the task starts, for how accepted work finishes: nothing to integrate, a commit in place, a branch kept for a later local merge, or a pull request, and, for a pull request, its base.
+The per-task policy, fixed when the task starts, for how accepted work finishes: nothing to integrate, a branch kept for a later local merge, or a pull request, and, for a pull request, its base.
 _Avoid_: Finish mode, task mode, batch mode, PR mode
 
 **PR delivery**:
-The landing in which an executor takes a pull request to green and the chief gates and merges it, into a protected base only after the user's approval; on a remote with no forge adapter, the task ends by accept instead.
+The landing in which an executor takes a pull request to green and the chief gates and merges it: into an unprotected base without asking, into a protected base (the default branch, a PR-only branch, or one matching `protect`) only after the user's approval or with trusted opt-in `autoMerge`, and never without the user's approval while it is held or changes a path matching `protect` (`.pi/chief.json` always); on a remote with no forge adapter, the task ends by accept instead.
 _Avoid_: Batch mode, PR mode
 
 **Chief lease**:
@@ -75,9 +75,6 @@ _Avoid_: Merged for a task with no pull request, done
 **Forge**:
 The service that hosts the repo's pull requests and CI.
 _Avoid_: GitHub when any forge is meant
-
-**Attach**:
-The user opening an executor's session themselves while no run is live; the chief starts no round on that task until the user leaves.
 
 **Brief**:
 What the chief gives an executor to define a task: the goal, a "done when" check, the landing, and the files or area in scope.

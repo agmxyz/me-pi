@@ -1,7 +1,7 @@
 import {
-	appendFileSync,
 	closeSync,
 	existsSync,
+	fsyncSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
@@ -12,19 +12,16 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { MERGE_METHODS, type MergeMethod } from "./forge.ts";
+import type { MergeMethod } from "./forge.ts";
 import { GUARD_OFF, GUARD_ON } from "./guard-protocol.ts";
 import {
-	ANSWER_CAP,
 	CARRIED,
-	CHIEF_SUGGESTION,
 	type Checkout,
 	type Chief,
 	type ChiefConfig,
 	type ChiefEvent,
-	CI_FIX_CAP,
+	CONFIG_FILE,
 	DEADLINE_MINUTES,
-	DECISION_KINDS,
 	DEFER_HAND_MERGE,
 	DETACHED,
 	FAILURE_CAP,
@@ -38,6 +35,7 @@ import {
 	IDLE,
 	type Identity,
 	isPlainTask,
+	LEGACY_LANDING,
 	type Lease,
 	type LeaseEvent,
 	LIVE,
@@ -51,6 +49,7 @@ import {
 	type PrFields,
 	REMOTE,
 	Refusal,
+	type RepoConfig,
 	type Runner,
 	SESSION_LOST,
 	SOURCE_KINDS,
@@ -85,13 +84,12 @@ const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	answer: ["ASKED(chief)", "ASKED(user)"],
 	escalate: ["ASKED(chief)"],
 	round: ["REPORTED", "GATED", "FAILED"],
-	attach: IDLE,
-	detach: ["ATTACHED"],
+	detach: IDLE,
 	accept: ["REPORTED", "GATED"],
 	gate: ["REPORTED"],
 	"merge-intent": ["GATED"],
 	merged: IDLE,
-	"hand-merge-observed": DEFER_HAND_MERGE,
+	"hand-merge-observed": [...DEFER_HAND_MERGE, ...IDLE],
 	"merge-rejected": ["GATED"],
 	"head-moved": ["GATED"],
 	"update-intent": ["GATED"],
@@ -112,7 +110,6 @@ const COMMAND_EVENTS = [
 	"answer",
 	"escalate",
 	"round",
-	"attach",
 	"accept",
 	"gate",
 	"merge-intent",
@@ -150,8 +147,8 @@ export function requirePlainNoneUnchanged(task: Task, found: Checkout): void {
 const notAccepted = (task: Task) =>
 	`task ${task.id} has landing pr, which accept does not end, so the task stays ${label(task)}`;
 
-export const noSession = (task: Task) =>
-	`no run of task ${task.id} has started pi, so there is no session of its executor's to open`;
+export const legacyLanding = (task: Task) =>
+	`task ${task.id} has landing ${LEGACY_LANDING}, which was removed: no run starts for it; ${task.state === "REPORTED" ? "accept it, or " : ""}ask the user to drop it`;
 
 export const noWorktree = (task: Task) =>
 	`task ${task.id} has no worktree that its launch made${task.worktree === "removed" ? " and that is still there: cleanup removed it" : ""}; there is nothing to remove`;
@@ -251,8 +248,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (task.request?.merge) delete task.request;
 			delete task.mergeApproval;
 		}
-		if (state !== "GATED" && state !== "ATTACHED" && state !== "MERGED") delete task.gated;
-		if (state !== "REPORTED" && state !== "ATTACHED") {
+		if (state !== "GATED" && state !== "MERGED") delete task.gated;
+		if (state !== "REPORTED") {
 			delete task.forward;
 			delete task.updated;
 		}
@@ -308,14 +305,6 @@ function fold(task: Task, e: LifecycleEvent): void {
 						`the launch of task ${task.id} names a workspace kind that does not match its checkout`,
 					);
 				const workspace = e.workspace ?? (plainShape ? "plain" : "git");
-				if (task.landing === "in-place" && workspace !== "plain" && as.tree !== "")
-					throw new Refusal(
-						`task ${task.id} has landing in-place, which needs a clean tree at launch, and ${e.checkout} has changes; nothing was touched`,
-					);
-				if (task.landing === "in-place" && as.branch === DETACHED)
-					throw new Refusal(
-						`task ${task.id} has landing in-place, which commits to a branch, and ${e.checkout} is on none`,
-					);
 				if (ownWorktree(task.landing) && (as.tree !== "" || as.branch === DETACHED || as.commit === UNBORN))
 					throw new Refusal(
 						`task ${task.id} has landing ${task.landing}: its launch names the worktree it makes, clean, on a branch, at the commit that is the branch's base`,
@@ -376,7 +365,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			task.wrapper = e.wrapper;
 			break;
 		case "run-started":
-			Object.assign(task, { startedRun: e.run, wrapper: e.wrapper, pi: e.pi, opened: task.session });
+			Object.assign(task, { startedRun: e.run, wrapper: e.wrapper, pi: e.pi });
 			become("RUNNING");
 			break;
 		case "launch-failed":
@@ -393,6 +382,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 			leave(e.found);
 			if (e.outcome === "failed" && e.resumeAfter === undefined) task.failures += 1;
 			else if (e.outcome !== "failed" && !task.gateFailed) task.failures = 0;
+			if (e.outcome !== "failed") delete task.providerRetries;
+			else if (e.resumeAfter !== undefined) task.providerRetries = (task.providerRetries ?? 0) + 1;
 			if (e.outcome === "failed") {
 				become("FAILED", e.reason, e.detail);
 				switched();
@@ -445,24 +436,12 @@ function fold(task: Task, e: LifecycleEvent): void {
 				);
 			task.failures = 0;
 			delete task.gateFailed;
+			delete task.providerRetries;
 			break;
 		case "escalate":
 			become("ASKED(user)");
 			break;
-		case "attach":
-			if (!isIdentity(e.holder) || !Number.isInteger(e.group))
-				throw new Refusal(
-					`the attach of task ${task.id} must name the process that opened the session, by pid and start time, and its process group`,
-				);
-			if (task.opened === undefined) throw new Refusal(noSession(task));
-			task.prior = { state: task.state, reason: task.reason, detail: task.detail };
-			task.attached = { holder: e.holder, group: e.group };
-			become("ATTACHED");
-			break;
 		case "detach": {
-			const prior = task.prior!;
-			Object.assign(task, { prior: undefined, attached: undefined });
-			become(prior.state, prior.reason, prior.detail);
 			if (e.detail === undefined) break;
 			if (typeof e.detail !== "string" || e.detail.trim() === "")
 				throw new Refusal(`the detach of task ${task.id} must say what was found, when it found anything`);
@@ -476,7 +455,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 				!task.gated?.head ||
 				task.gated.head !== e.intent.head ||
 				task.gated.pr !== e.intent.pr ||
-				(e.intent.greenWords !== undefined && (typeof e.intent.greenWords !== "string" || !greenInForce(task)))
+				(e.intent.greenWords !== undefined && (typeof e.intent.greenWords !== "string" || !greenInForce(task))) ||
+				(e.intent.autoMerge !== undefined && (!isSha256(e.intent.autoMerge) || e.intent.greenWords !== undefined))
 			)
 				throw new Refusal(`merge intent for task ${task.id} does not match its gate`);
 			task.mergeIntent = e.intent;
@@ -496,6 +476,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 				throw new Refusal(`invalid merge result for task ${task.id}`);
 			if (e.hand === undefined && task.mergeIntent?.greenWords !== undefined)
 				task.boxlessWords = task.mergeIntent.greenWords;
+			if (e.hand === undefined && task.mergeIntent?.autoMerge !== undefined)
+				task.boxlessConfig = task.mergeIntent.autoMerge;
 			delete task.mergeIntent;
 			delete task.updateIntent;
 			task.mergeCommit = e.mergeCommit;
@@ -626,14 +608,6 @@ function takeAnswer(task: Task, e: Extract<LifecycleEvent, { type: "answer" }>):
 		});
 	task.brought = { what: `the ${e.by}'s answer`, text: e.words };
 	if (e.by !== "user") return;
-	const { decision } = task;
-	if (
-		e.picked !== undefined &&
-		(e.picked !== CHIEF_SUGGESTION || decision?.kind !== "answer" || decision.suggestion !== e.words)
-	)
-		throw new Refusal(
-			`the user's answer on task ${task.id} says it picked the chief's suggestion, and it is not the suggestion pending for the task`,
-		);
 	if (!isCheckout(e.found))
 		throw new Refusal(`the user's answer on task ${task.id} must name the checkout it was given for`);
 	if (task.finding) task.brought.about = task.detail;
@@ -715,18 +689,22 @@ export function free(
 	);
 	if (!busy) return;
 	throw new Refusal(
-		busy.state === "ATTACHED"
-			? `checkout ${checkout} has the session of task ${busy.id} that the user has open (ATTACHED): nothing else is started or judged there until they leave it`
-			: `checkout ${checkout} has the live run of task ${busy.id} (${label(busy)}): a checkout takes one run at a time`,
+		`checkout ${checkout} has the live run of task ${busy.id} (${label(busy)}): a checkout takes one run at a time`,
 	);
 }
 
-export function room(tasks: Map<string, Task>, task: Task, checkout: string | undefined, cap: number): void {
+export function room(
+	tasks: Map<string, Task>,
+	task: Task,
+	checkout: string | undefined,
+	maxParallel: number | undefined,
+): void {
 	free(tasks, task, checkout, true);
+	const cap = maxParallel ?? LIVE_CAP;
 	const live = [...tasks.values()].filter((other) => other !== task && LIVE.includes(other.state));
 	if (live.length >= cap)
 		throw new Refusal(
-			`${live.length} tasks are launching or running (${live.map((other) => other.id).join(", ")}): at most ${cap} run at once`,
+			`${live.length} tasks are launching or running (${live.map((other) => other.id).join(", ")}): at most ${cap} run at once${maxParallel === undefined ? "" : `, by maxParallel in ${CONFIG_FILE}`}`,
 		);
 }
 
@@ -812,24 +790,16 @@ function foldApproval(task: Task, e: Extract<ChiefEvent, { type: "approval" | "a
 	task.approvals.push({ action, target, words });
 }
 
-function foldDecision(log: Log, task: Task, e: Extract<ChiefEvent, { type: "decision-proposed" }>): void {
-	const said = (part: unknown) => typeof part === "string" && part.trim() !== "";
-	if (!said(e.id) || !DECISION_KINDS.includes(e.kind))
-		throw new Refusal(
-			`a decision proposed for task ${task.id} must name an id and one of ${DECISION_KINDS.join(", ")}`,
-		);
-	const answer = e.kind === "answer";
-	if (answer !== said(e.suggestion))
-		throw new Refusal(
-			`a decision proposed for task ${task.id} carries a suggestion only when it is an answer, and an answer carries one`,
-		);
-	task.decision = { id: e.id, kind: e.kind, ...(answer && { suggestion: e.suggestion }) };
-	task.decisionOrder = ++log.requestCount;
-}
+export const isSha256 = (text: unknown) => typeof text === "string" && /^[0-9a-f]{64}$/.test(text);
 
 function applyEvent(log: Log, e: ChiefEvent): void {
 	if (e.type === "lease-claimed" || e.type === "lease-released" || e.type === "lease-guard") {
 		foldLease(log, e);
+		return;
+	}
+	if (e.type === "config-trusted") {
+		if (!isSha256(e.sha256)) throw new Refusal(`a trust of ${CONFIG_FILE} names its sha256 in hex`);
+		log.trusted = e.sha256;
 		return;
 	}
 	const { tasks } = log;
@@ -958,26 +928,43 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	}
 	if (e.type === "merge-when-green-voided") {
 		const { green } = task;
-		const held = e.why === "hold";
+		if (e.why === "hold" && e.held === true) {
+			if (
+				!task.pr ||
+				FINISHED.includes(task.state) ||
+				(task.held && !task.mergeApproval) ||
+				typeof e.reason !== "string" ||
+				!e.reason.trim()
+			)
+				throw new Refusal(
+					`task ${e.task} cannot be held: it has no PR, is held already with no approval to revoke, or the hold has no reason`,
+				);
+			task.held = { reason: e.reason };
+			delete task.mergeApproval;
+			if (task.request?.merge) delete task.request;
+			dropGreenRequests(tasks, task.id);
+			if (greenInForce(task)) green!.voided = { why: e.why, reason: e.reason };
+			return;
+		}
+		const legacyHold = e.why === "hold" && e.held === undefined;
 		if (
 			!green ||
 			green.voided ||
 			!GREEN_VOIDS.includes(e.why) ||
-			(held ? !greenInForce(task) || typeof e.reason !== "string" || !e.reason.trim() : green.lapsed !== e.why)
+			(legacyHold
+				? !greenInForce(task) || typeof e.reason !== "string" || !e.reason.trim()
+				: e.held !== undefined || green.lapsed !== e.why)
 		)
 			throw new Refusal(`task ${e.task} has no merge-when-green approval in force for this void`);
-		green.voided = held ? { why: e.why, reason: e.reason } : { why: e.why };
+		green.voided = legacyHold ? { why: e.why, reason: e.reason } : { why: e.why };
 		dropGreenRequests(tasks, task.id);
 		return;
 	}
-	if (e.type === "decision-proposed") {
-		foldDecision(log, task, e);
-		return;
-	}
-	if (e.type === "decision-declined") {
-		if (task.decision?.id !== e.id) throw new Refusal(`decision ${e.id} is no longer pending for task ${e.task}`);
-		delete task.decision;
-		delete task.decisionOrder;
+	if (e.type === "decision-proposed" || e.type === "decision-declined") return;
+	if (e.type === "attach") {
+		if (task.request?.merge) delete task.request;
+		delete task.mergeApproval;
+		if (task.checkout !== undefined) log.attachedCheckouts.add(task.checkout);
 		return;
 	}
 	if (e.type === "approval" || e.type === "approval-withdrawn") {
@@ -994,14 +981,8 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 				`the ${e.type} of task ${e.task} starts its run with guard on, and the chief lease does not say its session has guard on`,
 			);
 	}
-	if (e.type === "attach") {
-		guard(task, e.type);
-		free(tasks, task, task.checkout);
-	}
 	const wasFinished = finished(task);
 	fold(task, e);
-	delete task.decision;
-	delete task.decisionOrder;
 	if (!wasFinished && finished(task)) task.finishedInGeneration = log.lease?.generation;
 	lapse(tasks, task);
 }
@@ -1019,26 +1000,32 @@ export function replacePrivate(path: string, text: string): void {
 	renameSync(temporary, path);
 }
 
-export const MERGE_DEFAULTS = { taskMergeMethod: "squash", specMergeMethod: "merge" } satisfies Record<
-	string,
-	MergeMethod
->;
+const TASK_METHOD_ORDER: readonly MergeMethod[] = ["squash", "merge", "rebase"];
 
-export const DEFAULTED_METHOD = "built-in default; config.json does not set it";
+const SPEC_METHOD_ORDER: readonly MergeMethod[] = ["merge", "squash", "rebase"];
+
+const isSpecPr = (tasks: Map<string, Task>, task: Task) =>
+	[...tasks.values()].some((other) => other.pr?.base === task.pr!.head);
+
+export function pickMergeMethod(
+	spec: boolean,
+	allowed: readonly MergeMethod[] | undefined,
+): { method?: MergeMethod; source: string } {
+	const kind = spec ? "spec PR" : "task PR";
+	if (!allowed) return { source: `${kind}; the forge's allowed merge methods are unknown` };
+	const method = (spec ? SPEC_METHOD_ORDER : TASK_METHOD_ORDER).find((each) => allowed.includes(each));
+	if (!method) return { source: `${kind}; the forge allows no merge method` };
+	const fallback = spec && method !== "merge" ? ", as the forge does not allow merge" : "";
+	return { method, source: `${kind}, chosen from the forge's allowed ${allowed.join(", ")}${fallback}` };
+}
 
 export function mergeMethodOf(
 	tasks: Map<string, Task>,
 	task: Task,
-	settings: ChiefConfig,
-): { method: MergeMethod; source: string } {
+	allowed: readonly MergeMethod[] | undefined,
+): { method?: MergeMethod; source: string } {
 	if (task.mergeIntent) return { method: task.mergeIntent.method, source: "pending merge intent" };
-	const key = [...tasks.values()].some((other) => other.pr?.base === task.pr!.head)
-		? "specMergeMethod"
-		: "taskMergeMethod";
-	return {
-		method: settings[key],
-		source: settings.defaultedMergeMethods.includes(key) ? `${key}, ${DEFAULTED_METHOD}` : key,
-	};
+	return pickMergeMethod(isSpecPr(tasks, task), allowed);
 }
 
 export const notesLines = (notes: string[]) =>
@@ -1046,25 +1033,42 @@ export const notesLines = (notes: string[]) =>
 		? []
 		: [
 				"",
-				"From the user's config; these add to the rules above and lift none of them:",
+				`From the repo's ${CONFIG_FILE}; these add to the rules above and lift none of them:`,
 				"",
 				...notes.map((note) => `- ${note}`),
 			];
 
-export const configPath = (dir: string) => join(dir, "config.json");
+export const legacyConfigPath = (dir: string) => join(dir, "config.json");
 
-export function config(dir: string): ChiefConfig {
-	const path = configPath(dir);
-	if (!existsSync(path))
-		return {
-			liveCap: LIVE_CAP,
-			ciFixCap: CI_FIX_CAP,
-			answerCap: ANSWER_CAP,
-			contractNotes: [],
-			...MERGE_DEFAULTS,
-			defaultedMergeMethods: ["taskMergeMethod", "specMergeMethod"],
-		};
-	return parseConfig(readFileSync(path, "utf8"));
+const CONFIG_KEYS = ["base", "setup", "check", "notes", "protect", "autoMerge", "maxParallel"];
+
+const LEGACY_KEYS: Record<string, string> = { setupCommand: "setup", contractNotes: "notes" };
+
+const oneLine = (text: unknown) =>
+	typeof text === "string" && text.trim() !== "" && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text);
+
+function lines(value: unknown, key: string): string[] {
+	const list = value ?? [];
+	if (!Array.isArray(list) || !list.every(oneLine))
+		throw new Refusal(
+			`${CONFIG_FILE}: ${key} must be an array of non-empty strings without control, format or line-separator characters`,
+		);
+	return list;
+}
+
+export function refuseDirectoryPattern(pattern: string): never {
+	const name = pattern.replace(/^(?:\.?\/)+|\/+$/g, "").replace(/(?:^|\/)\*\*$/, "");
+	throw new Refusal(
+		`${CONFIG_FILE}: protect pattern ${JSON.stringify(pattern)} names a directory, which matches no changed path; patterns are matched against repo-relative paths and base names, so write ${JSON.stringify(name ? `${name}/**` : "**")}, and keep the bare name beside it when it also names a base`,
+	);
+}
+
+function protectPatterns(patterns: string[]): string[] {
+	const directory = patterns.find(
+		(pattern) => pattern.startsWith("/") || pattern.startsWith("./") || pattern.endsWith("/"),
+	);
+	if (directory !== undefined) refuseDirectoryPattern(directory);
+	return patterns;
 }
 
 export function parseConfig(text: string): ChiefConfig {
@@ -1072,77 +1076,106 @@ export function parseConfig(text: string): ChiefConfig {
 	try {
 		value = JSON.parse(text);
 	} catch (error) {
-		if (error instanceof SyntaxError) throw new Refusal(`config.json: invalid JSON: ${error.message}`);
+		if (error instanceof SyntaxError) throw new Refusal(`${CONFIG_FILE}: invalid JSON: ${error.message}`);
 		throw error;
 	}
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Refusal("config.json must be an object");
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		throw new Refusal(`${CONFIG_FILE} must be a JSON object`);
 	const entries = value as Record<string, unknown>;
-	for (const key of Object.keys(entries))
-		if (
-			![
-				"liveCap",
-				"ciFixCap",
-				"answerCap",
-				"setupCommand",
-				"teardownCommand",
-				"titlePattern",
-				"contractNotes",
-			].includes(key) &&
-			!Object.hasOwn(MERGE_DEFAULTS, key)
-		)
-			throw new Refusal(`config.json: unknown key ${key}`);
-	for (const key of ["liveCap", "ciFixCap", "answerCap"])
-		if (entries[key] !== undefined && (!Number.isSafeInteger(entries[key]) || Number(entries[key]) < 1))
-			throw new Refusal(`config.json: ${key} must be a positive integer`);
-	for (const key of ["setupCommand", "teardownCommand"])
-		if (entries[key] !== undefined && (typeof entries[key] !== "string" || !entries[key].trim()))
-			throw new Refusal(`config.json: ${key} must be a non-empty string`);
-	let titlePattern: RegExp | undefined;
-	if (entries.titlePattern !== undefined) {
-		if (typeof entries.titlePattern !== "string" || !entries.titlePattern.trim())
-			throw new Refusal("config.json: titlePattern must be a non-empty string");
-		try {
-			titlePattern = new RegExp(entries.titlePattern);
-		} catch (error) {
-			if (!(error instanceof SyntaxError)) throw error;
-			throw new Refusal("config.json: titlePattern must be a valid regular expression");
-		}
+	for (const key of Object.keys(entries)) {
+		if (Object.hasOwn(LEGACY_KEYS, key))
+			throw new Refusal(`${CONFIG_FILE}: unknown key ${key}; it is spelled ${LEGACY_KEYS[key]} here`);
+		if (!CONFIG_KEYS.includes(key)) throw new Refusal(`${CONFIG_FILE}: unknown key ${key}`);
 	}
-	const contractNotes = entries.contractNotes ?? [];
+	const { base, setup, check, autoMerge, maxParallel } = entries;
+	for (const [key, said] of Object.entries({ base, setup, check }))
+		if (said !== undefined && !oneLine(said))
+			throw new Refusal(
+				`${CONFIG_FILE}: ${key} must be a non-empty string on one line, without control or format characters such as bidi overrides`,
+			);
+	if (autoMerge !== undefined && typeof autoMerge !== "boolean")
+		throw new Refusal(`${CONFIG_FILE}: autoMerge must be true or false`);
 	if (
-		!Array.isArray(contractNotes) ||
-		contractNotes.some((note) => typeof note !== "string" || !note.trim() || /[\p{Cc}\u2028\u2029]/u.test(note))
+		maxParallel !== undefined &&
+		!(Number.isInteger(maxParallel) && (maxParallel as number) >= 1 && (maxParallel as number) <= LIVE_CAP)
 	)
-		throw new Refusal(
-			"config.json: contractNotes must be an array of non-empty strings without control or line-separator characters",
-		);
-	const rendered = notesLines(contractNotes).join("\n").length;
+		throw new Refusal(`${CONFIG_FILE}: maxParallel must be a whole number from 1 to ${LIVE_CAP}`);
+	const notes = lines(entries.notes, "notes");
+	const rendered = notesLines(notes).join("\n").length + ((check as string | undefined)?.length ?? 0);
 	if (rendered > CARRIED)
 		throw new Refusal(
-			`config.json: contractNotes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
+			`${CONFIG_FILE}: check and notes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
 		);
-	const method = (key: keyof typeof MERGE_DEFAULTS): MergeMethod => {
-		const given = entries[key];
-		if (given === undefined) return MERGE_DEFAULTS[key];
-		const match = MERGE_METHODS.find((method) => method === given);
-		if (!match) throw new Refusal(`config.json: ${key} must be one of ${MERGE_METHODS.join(", ")}`);
-		return match;
-	};
 	return {
-		taskMergeMethod: method("taskMergeMethod"),
-		specMergeMethod: method("specMergeMethod"),
-		defaultedMergeMethods: (["taskMergeMethod", "specMergeMethod"] as const).filter(
-			(key) => entries[key] === undefined,
-		),
-		titlePattern,
-		liveCap: (entries.liveCap as number | undefined) ?? LIVE_CAP,
-		ciFixCap: (entries.ciFixCap as number | undefined) ?? CI_FIX_CAP,
-		answerCap: (entries.answerCap as number | undefined) ?? ANSWER_CAP,
-		setupCommand: entries.setupCommand as string | undefined,
-		teardownCommand: entries.teardownCommand as string | undefined,
-		contractNotes,
+		...(base !== undefined && { base: base as string }),
+		...(setup !== undefined && { setup: setup as string }),
+		...(check !== undefined && { check: check as string }),
+		notes,
+		protect: protectPatterns(lines(entries.protect, "protect")),
+		autoMerge: autoMerge === true,
+		...(maxParallel !== undefined && { maxParallel: maxParallel as number }),
 	};
 }
+
+const globPattern = (glob: string) =>
+	new RegExp(
+		`^${glob
+			.split(/(\*\*\/|\*\*|\*|\?)/)
+			.map((part) =>
+				part === "**/"
+					? "(?:.*/)?"
+					: part === "**"
+						? ".*"
+						: part === "*"
+							? "[^/]*"
+							: part === "?"
+								? "[^/]"
+								: part.replace(/[.+^${}()|[\]\\]/g, "\\$&"),
+			)
+			.join("")}$`,
+	);
+
+export const protectedBy = (protect: string[], name: string): boolean =>
+	[CONFIG_FILE, ...protect].some((glob) => globPattern(glob).test(name));
+
+export const needsTrust = (settings: ChiefConfig) => settings.setup !== undefined || settings.autoMerge;
+
+export function untrusted(trusted: string | undefined, config: RepoConfig): string | undefined {
+	const { settings, sha256, ref } = config;
+	if (!needsTrust(settings) || trusted === sha256) return undefined;
+	const sets = [
+		...(settings.setup === undefined ? [] : ["setup"]),
+		...(settings.autoMerge ? ["autoMerge: true"] : []),
+	];
+	return `${CONFIG_FILE} at ${ref} (sha256 ${sha256}) sets ${sets.join(" and ")}, and the user has not trusted this version of it: ask the user, who types \`/chief trust\` (or \`/chief trust <task>\` for a pr task's base) to read and trust it`;
+}
+
+export function refuseUntrusted(trusted: string | undefined, config: RepoConfig): void {
+	const why = untrusted(trusted, config);
+	if (why) throw new Refusal(why);
+}
+
+export type Migration = { snippet: string } | { invalid: string };
+
+export function legacyMigration(text: string): Migration {
+	let value: unknown;
+	try {
+		value = JSON.parse(text);
+	} catch (error) {
+		if (!(error instanceof SyntaxError)) throw error;
+		return { invalid: `it is not valid JSON (${error.message})` };
+	}
+	const old = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+	const kept = Object.fromEntries(
+		Object.entries(LEGACY_KEYS).flatMap(([from, to]) => (old[from] === undefined ? [] : [[to, old[from]]])),
+	);
+	return { snippet: `${JSON.stringify(kept, null, 2)}\n` };
+}
+
+export const migrationAdvice = (path: string, migration: Migration) =>
+	"snippet" in migration
+		? `commit this as ${CONFIG_FILE}, then delete ${path}:\n${migration.snippet}`
+		: `${migration.invalid}, so translate it to ${CONFIG_FILE} by hand, then delete ${path}\n`;
 
 export const runDirOf = (dir: string, task: string, run: number) => join(dir, "tasks", task, "runs", String(run));
 
@@ -1181,9 +1214,11 @@ const NON_LIFECYCLE_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["t
 	"lease-claimed": true,
 	"lease-guard": true,
 	"lease-released": true,
+	"config-trusted": true,
 	"task-added": true,
 	"approval-request": true,
 	"request-resolved": true,
+	attach: true,
 	"decision-proposed": true,
 	"decision-declined": true,
 	approval: true,
@@ -1193,8 +1228,20 @@ const NON_LIFECYCLE_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["t
 
 const EVENT_TYPES = new Set([...Object.keys(ACCEPTS), ...Object.keys(NON_LIFECYCLE_EVENTS)]);
 
+const REPLAY_ONLY: readonly ChiefEvent["type"][] = [
+	"attach",
+	"detach",
+	"decision-proposed",
+	"decision-declined",
+	"approval-withdrawn",
+];
+
 export function replay(dir: string): Log {
-	const log: Log = { tasks: new Map<string, Task>(), attachedCheckouts: new Set<string>(), requestCount: 0 };
+	const log: Log = {
+		tasks: new Map<string, Task>(),
+		attachedCheckouts: new Set<string>(),
+		requestCount: 0,
+	};
 	const path = join(dir, "events.jsonl");
 	if (!existsSync(path)) return log;
 	readFileSync(path, "utf8")
@@ -1206,7 +1253,6 @@ export function replay(dir: string): Log {
 				const event = JSON.parse(line) as ChiefEvent;
 				if (!EVENT_TYPES.has(event.type)) throw new Error(`unknown event type ${JSON.stringify(event.type)}`);
 				applyEvent(log, event);
-				if (event.type === "attach") log.attachedCheckouts.add(log.tasks.get(event.task)!.checkout!);
 			} catch (error) {
 				throw new Error(`${path}:${i + 1} holds an event the task lifecycle refuses: ${(error as Error).message}`);
 			}
@@ -1236,6 +1282,7 @@ export function commit(
 		tasks: Map<string, Task>,
 		lease: Lease | undefined,
 		attachedCheckouts: Set<string>,
+		trusted: string | undefined,
 	) => Unstamped<ChiefEvent> | undefined,
 	inspectCheckout: (checkout: string) => Checkout | undefined,
 ): Map<string, Task> {
@@ -1248,11 +1295,19 @@ export function commit(
 		const log = replay(dir);
 		if (by) fence(log.lease, by);
 		const append = (body: Unstamped<ChiefEvent>) => {
+			if (REPLAY_ONLY.includes(body.type))
+				throw new Error(`a ${body.type} event is only replayed from an old log, never recorded`);
 			const event = { at: runner.now().toISOString(), ...body } as ChiefEvent;
 			applyEvent(log, event);
-			appendFileSync(join(dir, "events.jsonl"), `${JSON.stringify(event)}\n`, { mode: 0o600 });
+			const fd = openSync(join(dir, "events.jsonl"), "a", 0o600);
+			try {
+				writeFileSync(fd, `${JSON.stringify(event)}\n`);
+				fsyncSync(fd);
+			} finally {
+				closeSync(fd);
+			}
 		};
-		const made = make(log.tasks, log.lease, log.attachedCheckouts);
+		const made = make(log.tasks, log.lease, log.attachedCheckouts, log.trusted);
 		if (made) append(withCheckout(log.tasks, made, inspectCheckout));
 		for (const task of log.tasks.values()) {
 			const why = task.green?.lapsed;

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -10,24 +9,24 @@ import {
 	requestMerge,
 	resolveApprovalRequest,
 	validateCommandRequest,
-	withdrawApproval,
 } from "./approvals.ts";
 import { validateBriefText } from "./contract.ts";
-import { automaticCleanup, cleanupTask, gateTask, mergeTask } from "./delivery.ts";
-import { ForgeUnavailable, readBranchRules, shellWord } from "./forge.ts";
+import { automaticCleanup, cleanupTask, gateTask, gcStreams, mergeTask } from "./delivery.ts";
 import {
 	branchName,
 	changed,
 	checkoutChanged,
 	commitEvent,
-	detached,
+	configRef,
 	fetchCut,
+	fetchForTask,
 	forgeOf,
 	look,
 	onRemote,
 	places,
 	remoteDefault,
 	remoteGit,
+	repoConfig,
 	stateDir,
 	topOf,
 	withRemote,
@@ -43,23 +42,21 @@ import {
 	startRun,
 	wrap,
 } from "./process.ts";
-import { CHIEF_CLI, systemRunner } from "./runner.ts";
-import { decisionView, readCi, renderStatus, type StatusView, stateView, type Where } from "./status.ts";
+import { systemRunner } from "./runner.ts";
+import { readCi, renderStatus, type StatusView, stateView, type Where } from "./status.ts";
 import {
-	acquire,
 	carriable,
 	comesAfter,
-	config,
 	free,
 	GUARD_STATES,
 	guard,
 	isMinutes,
 	isSession,
+	isSha256,
 	label,
 	leaseLabel,
 	needsCommit,
-	noSession,
-	noWorktree,
+	needsTrust,
 	ordered,
 	replacePrivate,
 	replay,
@@ -69,17 +66,12 @@ import {
 	writePrivate,
 } from "./store.ts";
 import {
+	ANSWER_CAP,
 	type AnswerSource,
 	type Caller,
-	CHIEF_SUGGESTION,
 	type Chief,
 	type CiRead,
-	DECISION_KINDS,
-	type DecisionKind,
-	type DecisionView,
-	FAILURE_CAP,
-	FINISHED,
-	Held,
+	CONFIG_FILE,
 	isPlainTask,
 	LANDINGS,
 	type Lease,
@@ -88,11 +80,11 @@ import {
 	type Places,
 	REMOTE,
 	Refusal,
+	type RepoConfig,
 	type Result,
 	type Runner,
 	SOURCE_KINDS,
 	type StateView,
-	type Task,
 	UNBORN,
 	UNFENCED,
 } from "./types.ts";
@@ -100,7 +92,7 @@ import {
 export { runDirOf, systemRunner, wrap };
 export { CHIEF_CLI } from "./runner.ts";
 export { answerLines, whereOf } from "./status.ts";
-export type { Caller, CiRead, DecisionView, Result, Runner, StateView, Where };
+export type { Caller, CiRead, Result, Runner, StateView, Where };
 
 const CALLER = "--session <id> --generation <n>";
 
@@ -211,15 +203,6 @@ function parse(
 	}
 }
 
-function checkInPlace(runner: Runner, cwd: string, branch: string): void {
-	const rules = readBranchRules(forgeOf(runner, cwd), cwd, branch);
-	if (rules instanceof ForgeUnavailable)
-		throw new Refusal(
-			`cannot read branch rules for ${branch}: ${rules.message}; the token may lack permission to read branch protection`,
-		);
-	if (rules?.prOnly) throw new Refusal(`branch ${branch} requires a PR; use the pr landing`);
-}
-
 function prTask(
 	runner: Runner,
 	cwd: string,
@@ -231,7 +214,7 @@ function prTask(
 	if (bad !== undefined) throw new Refusal(`--issue ${JSON.stringify(bad)} must be an issue number`);
 	withRemote(runner, cwd);
 	const fallback = remoteDefault(runner, cwd);
-	const base = given.base ?? fallback;
+	const base = given.base ?? repoConfig(runner, places(runner, cwd)).settings.base ?? fallback;
 	const head = given.head ?? task;
 	branchName(runner, cwd, base, "base ");
 	branchName(runner, cwd, head, "head branch ");
@@ -266,24 +249,24 @@ function base(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: 
 	return `branch ${name} is on remote ${REMOTE} at ${tip}, made from ${from}`;
 }
 
+const ADD_USAGE =
+	"add <task> --landing <landing> --brief <file> [--stall <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...";
+
 function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task, values, given, lists } = parse(
 		argv,
 		{ landing: "string", brief: "string" },
-		"add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--stall <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...",
-		["deadline", "stall", "base", "head"],
+		ADD_USAGE,
+		["stall", "base", "head"],
 		["issue", "after"],
 	);
 	const after = [...new Set((lists.after ?? []).flatMap((list) => list.split(",")))];
 	const badAfter = after.find((name) => !/^[a-z0-9][a-z0-9-]*$/.test(name));
 	if (badAfter !== undefined) throw new Refusal(`--after ${JSON.stringify(badAfter)} must name a task id`);
-	const [deadline, stall] = (["deadline", "stall"] as const).map((name) => {
-		const text = given[name];
-		const minutes = text === undefined ? undefined : /^\d+$/.test(text) ? Number(text) : Number.NaN;
-		if (minutes !== undefined && !isMinutes(minutes))
-			throw new Refusal(`--${name} ${JSON.stringify(text)} must be a whole number of minutes above 0`);
-		return minutes;
-	});
+	const text = given.stall;
+	const stall = text === undefined ? undefined : /^\d+$/.test(text) ? Number(text) : Number.NaN;
+	if (stall !== undefined && !isMinutes(stall))
+		throw new Refusal(`--stall ${JSON.stringify(text)} must be a whole number of minutes above 0`);
 	if (!/^[a-z0-9][a-z0-9-]*$/.test(task))
 		throw new Refusal(`task id ${JSON.stringify(task)} must match [a-z0-9][a-z0-9-]*`);
 	const landing = LANDINGS.find((known) => known === values.landing);
@@ -294,11 +277,6 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 	if (at.kind === "plain" && (landing === "branch" || landing === "pr"))
 		throw new Refusal(`--landing ${landing} requires a Git repository; ${at.repo} is a plain non-Git directory`);
 	const pr = landing === "pr" ? prTask(runner, cwd, task, given, lists.issue ?? []) : undefined;
-	if (landing === "in-place") {
-		const now = look(runner, at.kind === "plain" ? at.repo : cwd);
-		if (typeof now === "string") throw new Refusal(`checkout ${cwd} cannot be read: ${now}`);
-		if (at.kind === "git") checkInPlace(runner, cwd, now.at.branch);
-	}
 	if (!existsSync(values.brief)) throw new Refusal(`there is no brief at ${values.brief}`);
 	const brief = validateBriefText(readFileSync(values.brief, "utf8"), task, values.brief);
 	const { dir } = at;
@@ -313,7 +291,6 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 			task,
 			landing,
 			...pr,
-			...(deadline === undefined ? {} : { deadline }),
 			...(stall === undefined ? {} : { stall }),
 			...(after.length ? { after } : {}),
 		};
@@ -350,21 +327,10 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	}
 	const requested = request(at.dir, runner, by, id, "launch");
 	ordered(replay(at.dir).tasks, requested);
-	let checkedBranch: string | undefined;
-	if (requested.landing === "in-place") {
-		const before = look(runner, here);
-		if (typeof before === "string") throw new Refusal(`checkout ${here} cannot be read: ${before}`);
-		checkedBranch = before.at.branch;
-		if (at.kind === "git") checkInPlace(runner, here, checkedBranch);
-	}
-	const cut = requested.pr && fetchCut(runner, at.repo, requested.pr);
-	return startRun(at, runner, forgeOf(runner, cwd), by, id, "launch", ({ task, tasks, session, launcher }) => {
+	const cut = requested.pr && fetchCut(runner, at.repo, id, requested.pr);
+	return startRun(at, runner, forgeOf(runner, cwd), by, id, "launch", ({ task, session, launcher }) => {
 		const now = look(runner, here);
 		if (typeof now === "string") throw new Refusal(`checkout ${here} cannot be read: ${now}`);
-		if (task.landing === "in-place" && now.at.branch !== checkedBranch)
-			throw new Refusal(
-				`branch changed from ${checkedBranch} to ${now.at.branch} after the forge check; no run started`,
-			);
 		const reserved = {
 			type: "launch" as const,
 			task: id,
@@ -382,26 +348,12 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 				`task ${id} has landing ${task.landing}, which is given a new worktree and branch, and ${why}; nothing was touched`,
 			);
 		if (!cut && now.at.commit === UNBORN) throw refused(`${here} has no commit to make them from`);
-		const pending = cut ? undefined : unacceptedInPlace(tasks, here);
-		if (pending)
-			throw refused(
-				`${here}, the checkout it would be made from, has in-place task ${pending.id} (${label(pending)}), not yet accepted or dropped, whose commits it would take as its base`,
-			);
 		if (lstatSync(checkout, { throwIfNoEntry: false })) throw refused(`${checkout} exists already`);
 		if (runner.exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: at.repo }).code === 0)
 			throw refused(`branch ${branch} exists already`);
 		return { ...reserved, checkout, as: { branch, commit: cut || now.at.commit, tree: "" } };
 	});
 }
-
-const unacceptedInPlace = (tasks: Map<string, Task>, checkout: string) =>
-	[...tasks.values()].find(
-		(other) =>
-			other.landing === "in-place" &&
-			other.run > 0 &&
-			other.checkout === checkout &&
-			!FINISHED.includes(other.state),
-	);
 
 function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id, given } = parse(argv, {}, "round <task> [--message <file>]", ["message"]);
@@ -423,12 +375,49 @@ function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 	});
 }
 
+export function configToTrust(runner: Runner, cwd: string, id: string | undefined): RepoConfig {
+	const at = places(runner, cwd);
+	if (at.kind === "plain") throw new Refusal(`a plain directory has no ${CONFIG_FILE} to trust`);
+	const task = id === undefined ? undefined : replay(at.dir).tasks.get(id);
+	if (id !== undefined && !task) throw new Refusal(`there is no task ${id}; add it first`);
+	if (task?.pr)
+		fetchForTask(runner, at.repo, task.id, task.pr.base, `its ${CONFIG_FILE} cannot be read and nothing was trusted`);
+	const config = repoConfig(runner, at, configRef(task));
+	if (config.sha256 === undefined) throw new Refusal(`there is no ${CONFIG_FILE} at ${config.ref} to trust`);
+	if (!needsTrust(config.settings))
+		throw new Refusal(`${CONFIG_FILE} at ${config.ref} sets neither setup nor autoMerge: true, so it needs no trust`);
+	return config;
+}
+
+const TRUST_USAGE = "trust [<task>] --sha256 <hash>";
+
+function trust(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
+	let given: { values: { sha256?: string }; positionals: string[] };
+	try {
+		given = parseArgs({ args: argv, strict: true, allowPositionals: true, options: { sha256: { type: "string" } } });
+		if (given.positionals.length > 1 || !isSha256(given.values.sha256)) throw new Error("give the sha256 in hex");
+	} catch (error) {
+		throw new Refusal(`${(error as Error).message}; usage: cli.ts ${TRUST_USAGE}`);
+	}
+	userOnly(caller, `trusting ${CONFIG_FILE}`, "the user types `/chief trust` and confirms the file it shows");
+	const { sha256 } = given.values;
+	const config = configToTrust(runner, cwd, given.positionals[0]);
+	if (config.sha256 !== sha256)
+		throw new Refusal(
+			`${CONFIG_FILE} at ${config.ref} is now sha256 ${config.sha256}, not the ${sha256} that was confirmed; nothing was trusted`,
+		);
+	commitEvent(stateDir(runner, cwd), runner, by, (_tasks, _lease, _attached, trusted) =>
+		trusted === sha256 ? undefined : { type: "config-trusted", sha256: sha256! },
+	);
+	return `${CONFIG_FILE} at ${config.ref} (sha256 ${sha256}) is trusted: its setup runs and its autoMerge applies until the file changes, and it replaces any version trusted before`;
+}
+
+const ANSWER_USAGE = `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`;
+
 function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
-	const usage = `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer> [--picked ${CHIEF_SUGGESTION}]`;
-	const { task: id, given } = parse(argv, {}, usage, ["question", "answer", "source", "ref", "words", "picked"]);
-	const { words, picked } = given;
-	if (picked !== undefined && (picked !== CHIEF_SUGGESTION || words === undefined))
-		throw new Refusal(`--picked takes ${CHIEF_SUGGESTION}, with the user's --words; usage: cli.ts ${usage}`);
+	const usage = ANSWER_USAGE;
+	const { task: id, given } = parse(argv, {}, usage, ["question", "answer", "source", "ref", "words"]);
+	const { words } = given;
 	const at = places(runner, cwd);
 	request(at.dir, runner, by, id, "answer");
 	const chiefParts = [given.question, given.answer, given.source, given.ref];
@@ -452,7 +441,6 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 			words: text,
 			found,
 			launcher,
-			...(picked !== undefined && { picked: CHIEF_SUGGESTION }),
 		}));
 	}
 	const question = given.question?.trim();
@@ -468,12 +456,11 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 		process.env.PI_PROVIDER && process.env.PI_MODEL
 			? `${process.env.PI_PROVIDER}/${process.env.PI_MODEL}`
 			: "unknown";
-	const cap = config(at.dir).answerCap;
 	return startRun(at, runner, forgeOf(runner, cwd), by, id, "answer", ({ task, session, launcher }) => {
 		const count = task.answers.length;
-		if (task.state === "ASKED(chief)" && count >= cap)
+		if (task.state === "ASKED(chief)" && count >= ANSWER_CAP)
 			throw new Refusal(
-				`the chief has answered task ${id} ${count} ${count === 1 ? "time" : "times"}, its cap (answerCap ${cap}): escalate the question to the user`,
+				`the chief has answered task ${id} ${count} ${count === 1 ? "time" : "times"}, its cap (${ANSWER_CAP}): escalate the question to the user`,
 			);
 		return { type: "answer", task: id, session, by: "chief", words: text, question, source, model, launcher };
 	});
@@ -507,75 +494,6 @@ function namedSource(kind: string | undefined, ref: string | undefined, at: Plac
 		file(notes, `note: a note is a file under ${notes}`);
 	}
 	return { kind: known, ref };
-}
-
-const DECISION_EVENT: Record<DecisionKind, "drop" | "cap-lifted" | "cleanup" | "answer"> = {
-	drop: "drop",
-	lift: "cap-lifted",
-	cleanup: "cleanup",
-	answer: "answer",
-};
-
-const PROPOSE_USAGE =
-	"propose <task> <drop|lift|cleanup> | propose <task> answer --suggestion <the answer you suggest>";
-
-function proposable(task: Task, kind: DecisionKind): void {
-	guard(task, DECISION_EVENT[kind]);
-	if (kind === "answer" && task.state !== "ASKED(user)")
-		throw new Refusal(
-			`task ${task.id} is ${label(task)}: an answer is put to the user once the question is escalated`,
-		);
-	if (kind === "lift" && task.failures < FAILURE_CAP)
-		throw new Refusal(
-			`task ${task.id} has FAILED ${task.failures} runs in a row, under the cap of ${FAILURE_CAP}: there is nothing to lift`,
-		);
-	if (kind === "cleanup" && task.worktree !== "made") throw new Refusal(noWorktree(task));
-}
-
-function propose(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
-	let given: { suggestion?: string };
-	let positionals: string[];
-	try {
-		const options = { suggestion: { type: "string" as const } };
-		({ values: given, positionals } = parseArgs({ args: argv, strict: true, allowPositionals: true, options }));
-		if (positionals.length !== 2) throw new Error("expected one task and one decision");
-	} catch (error) {
-		throw new Refusal(`${(error as Error).message}; usage: cli.ts ${PROPOSE_USAGE}`);
-	}
-	const [id, named] = positionals;
-	const kind = DECISION_KINDS.find((known) => known === named);
-	if (!kind)
-		throw new Refusal(`${JSON.stringify(named)} is not a decision to propose; usage: cli.ts ${PROPOSE_USAGE}`);
-	const answer = kind === "answer";
-	const suggestion = given.suggestion?.trim();
-	if (answer !== !!suggestion)
-		throw new Refusal(
-			`only an answer takes --suggestion, and a proposed answer needs one; usage: cli.ts ${PROPOSE_USAGE}`,
-		);
-	if (suggestion !== undefined) carriable(suggestion, "the chief's suggestion");
-	const dir = stateDir(runner, cwd);
-	proposable(request(dir, runner, by, id, DECISION_EVENT[kind]), kind);
-	commitEvent(dir, runner, by, (tasks) => {
-		proposable(tasks.get(id)!, kind);
-		return {
-			type: "decision-proposed",
-			task: id,
-			id: randomUUID(),
-			kind,
-			...(suggestion !== undefined && { suggestion }),
-		};
-	});
-	return `task ${id}: the ${kind} waits for the user under ctrl+alt+a; nothing is done until they choose, and the choice comes to you as a message`;
-}
-
-function decline(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
-	userOnly(caller, "declining a decision", "the user chooses No or Escalate in the decision box");
-	const { task: id, values } = parse(argv, { id: "string" }, "decline <task> --id <id>");
-	commitEvent(stateDir(runner, cwd), runner, by, (tasks) => {
-		if (!tasks.has(id)) throw new Refusal(`there is no task ${id}; add it first`);
-		return { type: "decision-declined", task: id, id: values.id };
-	});
-	return `task ${id}: the decision is declined; nothing was done`;
 }
 
 function escalate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -676,12 +594,6 @@ function approve(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 	});
 }
 
-function withdraw(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
-	const usage = "withdraw <task> --action <action> --target <target>";
-	const { task: id, values } = parse(argv, { action: "string", target: "string" }, usage);
-	return withdrawApproval(runner, cwd, by, id, values.action, values.target);
-}
-
 function drop(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
 	const { task: id } = parse(argv, {}, "drop <task>");
 	const { dir, repo } = places(runner, cwd);
@@ -709,6 +621,12 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 	request(dir, runner, by, id, "cleanup");
 	userOnly(caller, "removing a worktree", "the user types `/chief cleanup <task>`");
 	return cleanupTask(dir, runner, repo, by, id);
+}
+
+function gc(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
+	if (argv.length > 0) throw new Refusal(`gc takes nothing; usage: cli.ts ${CALLER} gc`);
+	userOnly(caller, "pruning run streams", "the user types `/chief gc`");
+	return gcStreams(stateDir(runner, cwd), runner, by);
 }
 
 function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
@@ -770,11 +688,6 @@ function state(argv: string[], runner: Runner, cwd: string, at?: Where): string 
 	return JSON.stringify(stateView(runner, cwd, at));
 }
 
-function decision(argv: string[], runner: Runner, cwd: string): string {
-	if (argv.length !== 1 || argv[0].startsWith("-")) throw new Refusal("usage: cli.ts decision <task>");
-	return JSON.stringify(decisionView(runner, cwd, argv[0]));
-}
-
 function ciRead(argv: string[], runner: Runner, cwd: string): string {
 	if (argv.length > 0) throw new Refusal("ci takes nothing; usage: cli.ts ci");
 	return JSON.stringify(readCi(runner, cwd, forgeOf(runner, cwd)));
@@ -789,87 +702,19 @@ function cancel(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	return cancelRun(stateDir(runner, cwd), runner, by, id);
 }
 
-function attach(argv: string[], runner: Runner, cwd: string): string {
-	const { task: id } = parse(argv, {}, "attach <task>");
-	if (!runner.hasTerminal())
-		throw new Refusal(
-			`attach opens the session of task ${id} interactively, and this process has no terminal: the user runs \`cli.ts attach ${id}\` in a terminal of their own`,
-		);
-	const dir = stateDir(runner, cwd);
-	if (!existsSync(dir)) throw new Refusal(`there is no task ${id}; add it first`);
-	request(dir, runner, UNFENCED, id, "attach", (task, tasks) => {
-		const checkout = tasks.get(id)?.checkout;
-		return task.id === id || (checkout !== undefined && task.checkout === checkout);
-	});
-	const holder = identity(runner, process.pid);
-	const group = processes(runner)?.get(process.pid)?.pgid;
-	if (holder.start === null || group === undefined)
-		throw new Refusal(
-			`this process is not seen in the process table, so task ${id} could not be told to be attached`,
-		);
-	let release: () => void;
-	mkdirSync(join(dir, "tasks", id), { recursive: true, mode: 0o700 });
-	try {
-		release = acquire(join(dir, "tasks", id, "run.lock"), 0);
-	} catch (error) {
-		if (!(error instanceof Held)) throw error;
-		throw new Refusal(`a process holds the run lock of task ${id}, as a run of it or another attach does`);
-	}
-	try {
-		const task = commitEvent(dir, runner, UNFENCED, (tasks) => {
-			const task = tasks.get(id)!;
-			guard(task, "attach");
-			if (task.opened === undefined) throw new Refusal(noSession(task));
-			free(tasks, task, task.checkout);
-			const now = look(runner, task.checkout!);
-			if (typeof now === "string")
-				throw new Refusal(
-					`checkout ${task.checkout} of task ${id} cannot be read: ${now}; its session is opened nowhere else`,
-				);
-			return { type: "attach", task: id, holder, group };
-		}).get(id)!;
-		const { opened: session, checkout } = task as Required<Task>;
-		let exit: number | undefined;
-		let failure: unknown;
-		try {
-			exit = runner.openSession(session, checkout);
-		} catch (error) {
-			failure = error;
-		}
-		let recorded = false;
-		const after = commitEvent(dir, runner, UNFENCED, (tasks) => {
-			const current = tasks.get(id)!;
-			const mine = current.attached?.holder.pid === holder.pid && current.attached.holder.start === holder.start;
-			recorded = current.state === "ATTACHED" && mine;
-			return recorded ? detached(runner, current) : undefined;
-		}).get(id)!;
-		if (failure) throw failure;
-		if (!recorded)
-			throw new Error(
-				`the session ${session} of task ${id} is over, and its detach was not this command's to record: the log no longer shows this attach; the task is ${label(after)}`,
-			);
-		const how = exit === 0 ? "" : `; pi exited with status ${exit}`;
-		const found = after.state === "ASKED(user)" && after.finding ? `: ${after.detail}` : "";
-		return `task ${id}: detached from session ${session}${how}; the task is ${label(after)}${found}`;
-	} finally {
-		release();
-	}
-}
-
 type Command = (argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief) => string;
 
 const SYNTAX: Record<string, string> = {
 	claim: "claim [--pid <pid>] [--takeover <generation>]",
-	add: "add <task> --landing <landing> --brief <file> [--deadline <minutes>] [--stall <minutes>] [--base <branch>] [--head <branch>] [--issue <n>]... [--after <task>[,<task>]]...",
+	add: ADD_USAGE,
 	brief: "brief <task> --brief <file>",
 	status: "status [--all | --short | <task>]",
 	reconcile: "reconcile",
 	launch: "launch <task> --model <provider/id>",
 	cancel: "cancel <task>",
 	round: "round <task> [--message <file>]",
-	answer: `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer> [--picked ${CHIEF_SUGGESTION}]`,
+	answer: ANSWER_USAGE,
 	escalate: "escalate <task>",
-	propose: PROPOSE_USAGE,
 	accept: "accept <task>",
 	gate: "gate <task> --review <line>",
 	merge: "merge <task>",
@@ -878,27 +723,23 @@ const SYNTAX: Record<string, string> = {
 		"request <task> --merge --reason <reason> | request <task>[,<task>...] --merge-when-green --words <the user's sentence> | request <task> --action <action> --target <target> --reason <reason> [--command <the exact command>]",
 	hold: "hold <task> --reason <why>",
 	resolve: "resolve <task> --id <id> --choice <approve|deny> [--words <note>]",
-	decline: "decline <task> --id <id>",
 	approve: "approve <task> --action <action> --target <target> --words <the user's words>",
-	withdraw: "withdraw <task> --action <action> --target <target>",
 	drop: "drop <task>",
 	lift: "lift <task>",
+	trust: TRUST_USAGE,
 	cleanup: "cleanup <task>",
+	gc: "gc",
 	release: "release",
 	guard: `guard <${GUARD_STATES.join("|")}>`,
 	state: "state",
-	decision: "decision <task>",
 	ci: "ci",
-	attach: "attach <task>",
 	help: "help [command]",
 };
 
 const CALLER_OF: Record<string, string> = {
 	claim: "--session <id>",
 	state: "",
-	decision: "",
 	ci: "",
-	attach: "",
 	help: "",
 };
 
@@ -921,21 +762,8 @@ function help(command?: string): string {
 }
 
 export const CHIEF_COMMANDS = {
-	core: [
-		"status",
-		"add",
-		"launch",
-		"round",
-		"gate",
-		"merge",
-		"request",
-		"accept",
-		"answer",
-		"escalate",
-		"propose",
-		"cancel",
-	],
-	situational: ["base", "brief", "hold", "reconcile", "withdraw", "help"],
+	core: ["status", "add", "launch", "round", "gate", "merge", "request", "accept", "answer", "escalate", "cancel"],
+	situational: ["base", "brief", "hold", "help"],
 } as const;
 
 const CHIEF_CALLABLE: readonly string[] = [...CHIEF_COMMANDS.core, ...CHIEF_COMMANDS.situational];
@@ -949,24 +777,21 @@ const CHIEF_SYNTAX: Record<string, string> = {
 const HELP_FLAGS = ["--help", "-h"];
 
 const SETUP_ONLY_TYPED =
-	"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi; pi-chief writes config.json only from the typed `/chief setup`";
+	"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi; it prints a starter .pi/chief.json for the user to commit, and writes nothing";
 
 function notChiefs(command: string): string {
-	if (command === "state" || command === "ci" || command === "decision")
+	if (command === "state" || command === "ci")
 		return `${command} is the extension's own read; call ["status", "--short"] or ["status", "<task>"]`;
+	if (command === "reconcile")
+		return 'reconcile is the extension\'s own, run on each poll and by status; call ["status", "--short"]';
 	if (command === "drop" || command === "lift" || command === "cleanup")
-		return `${command} is the user's: call ["propose", "<task>", "${command}"] to put it to the user in a box, or the user types \`/chief ${command} <task>\``;
+		return `${command} is the user's: ask the user, who types \`/chief ${command} <task>\``;
 	if (command === "approve") return "approve is the user's: the user types `/chief approve <task>`";
+	if (command === "trust")
+		return `trust is the user's: ask the user, who types \`/chief trust\` (or \`/chief trust <task>\`) and confirms the ${CONFIG_FILE} it shows`;
+	if (command === "gc") return "gc is the user's: the user types `/chief gc`";
 	if (command === "setup") return SETUP_ONLY_TYPED;
-	if (command === "attach")
-		return `attach is the user's, typed at a terminal of their own: \`node ${shellWord(CHIEF_CLI)} attach <task>\``;
-	if (
-		command === "claim" ||
-		command === "release" ||
-		command === "guard" ||
-		command === "resolve" ||
-		command === "decline"
-	)
+	if (command === "claim" || command === "release" || command === "guard" || command === "resolve")
 		return `${command} is managed automatically by /chief or /guard`;
 	return `unknown chief command ${command}; call ["help"] for chief commands`;
 }
@@ -1011,7 +836,6 @@ const COMMANDS: Record<string, Command> = {
 	round,
 	answer,
 	escalate,
-	propose,
 	accept,
 	gate,
 	merge,
@@ -1019,12 +843,12 @@ const COMMANDS: Record<string, Command> = {
 	request: fileRequest,
 	hold,
 	resolve: resolveRequest,
-	decline,
 	approve,
-	withdraw,
 	drop,
 	lift,
+	trust,
 	cleanup,
+	gc,
 	release,
 	guard: guardState,
 };
@@ -1071,20 +895,12 @@ export function main(
 		}
 		if (command === "setup") throw new Refusal(SETUP_ONLY_TYPED);
 		if (command === "state") return { code: 0, out: state(rest, runner, cwd, at) };
-		if (command === "decision") return { code: 0, out: decision(rest, runner, cwd) };
 		if (command === "ci") return { code: 0, out: ciRead(rest, runner, cwd) };
-		if (command === "attach") {
-			if (session !== undefined || generation !== undefined)
-				throw new Refusal(
-					"attach takes no --session and no --generation: it is the user's, typed at a terminal of their own, whoever is the chief",
-				);
-			return { code: 0, out: attach(rest, runner, cwd) };
-		}
 		const handler = command && Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
 		if (!handler)
 			return {
 				code: 1,
-				out: `usage: cli.ts ${CALLER} <claim|${Object.keys(COMMANDS).join("|")}> [options], or cli.ts state, or cli.ts decision <task>, or cli.ts ci, or cli.ts attach <task>`,
+				out: `usage: cli.ts ${CALLER} <claim|${Object.keys(COMMANDS).join("|")}> [options], or cli.ts state, or cli.ts ci`,
 			};
 		if (session === undefined || generation === undefined)
 			throw new Refusal(

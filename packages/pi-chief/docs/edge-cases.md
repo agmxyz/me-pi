@@ -1,10 +1,10 @@
 # Chief: edge cases
 
-Rare paths and details for the chief. `SKILL.md` holds the rules and points here for the no-adapter, merge-failure and attach paths.
+Rare paths and details for the chief. `SKILL.md` holds the rules and points here for the no-adapter and merge-failure paths.
 
 ## Landing details
 
-`pr` takes `--base <branch>` (default the remote's default branch, which must be on the remote), `--head <branch>` (default the task's name) and `--issue <n>` per issue; `base <name>` pushes a new spec branch. The worktree is cut from the remote's head branch if it exists, else its base. For a PR-only branch use `pr`: `add` and `launch` refuse `in-place` on one, or when the forge's rules for it cannot be read. An `in-place` task runs in the main checkout alone; read-only `none` tasks may run there in parallel. For other landings, `accept` refuses when the checkout is not as the run left it, and that goes to the user. Direct pushes to protected branches need the PR route: the script refuses a request to push directly to a PR-only branch.
+`pr` takes `--base <branch>` (default the remote's default branch, which must be on the remote), `--head <branch>` (default the task's name) and `--issue <n>` per issue; `base <name>` pushes a new spec branch. The worktree is cut from the remote's head branch if it exists, else its base. Read-only `none` tasks may run in the main checkout in parallel. For `none` and `branch`, `accept` refuses when the checkout is not as the run left it, and that goes to the user. Direct pushes to protected branches need the PR route: the script refuses a request to push directly to a PR-only branch.
 
 ## Answer references
 
@@ -23,7 +23,7 @@ Until then it stays `REPORTED` and its dependents stay queued. Never merge it yo
 
 ## When `merge` or `status` reports instead of merging
 
-A protected `merge <task>` refuses without an approval, names the request route and merges nothing; while `status` says `approve in the box`, wait. If the gate changes, get a new gate and follow `status` again. Merge when green is voided for a task that waited on the user or failed twice in a row; `status` shows each approval in force or voided, and each merge made without a box.
+A `merge <task>` that needs the user (a protected base, a `protect` path, a hold) refuses without an approval, names why and the request route, and merges nothing; while `status` says `approve in the box`, wait. If the gate changes, get a new gate and follow `status` again. Merge when green is voided for a task that waited on the user or failed twice in a row; `status` shows each approval in force or voided, and each merge made without a box.
 
 - **Behind.** A PR behind a base that requires it up to date is not merged: `merge <task>` updates it by merging the base in and returns the task to `REPORTED`. Review the new head, gate it once CI finishes, and call `merge <task>` again: neither review nor pinned approval carries to the new head, so a protected base refuses until the user approves a new request. Merge when green survives it and needs no new request, unless the update leaves the task `ASKED(user)`, which voids it.
 - **Base reserved.** Merge and update writes take turns per base; different bases proceed independently. If a write is in progress, retry when it finishes. If a reservation names a holder, finish its gate and merge first or retry after the deadline in the refusal. An updated holder keeps its turn while it regates; an unknown outcome can hold it until resolved. The turn expires after one hour, even if the holder retries.
@@ -33,7 +33,3 @@ A protected `merge <task>` refuses without an approval, names the request route 
 - **Merged or closed by hand.** If the user merged a PR by hand, read `status` to see where it merged; if they closed it without merging, ask whether to drop the task or reopen the PR.
 
 After a merge the script removes the task's worktree and local branch itself when nothing can be lost, and fast-forwards the main checkout only when it is on the base, clean and idle; `status` says what it kept and why, and how far the local base is behind. Leave other worktrees to the user's `/chief cleanup`, which keeps the branch; never remove a worktree or branch yourself.
-
-## Attach
-
-When the user wants to look at or continue an executor's session themselves, give them the `node …/chief-cli.mjs attach <task>` command printed by `/chief` activation to run in a terminal of their own. While they are attached no round starts on that task; read `status` once they say they left, since what they changed in the checkout comes back as `ASKED(user)`. A fix they committed there themselves is accepted only after a further run, which their `/chief answer <task> <words>` starts: say so before they attach to fix something by hand.

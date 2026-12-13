@@ -4,7 +4,7 @@ Worked examples for the chief. `SKILL.md` holds the rules; these show them in or
 
 ## Queues and release
 
-`--after <task>` at `add` is repeatable, or comma-separated: `launch` refuses until each listed task is `MERGED` into its base (`pr`) or `ACCEPTED` (other landings), and `status` shows what a queued task waits for. A released task stays queued until you launch it. A `branch` task starts from the commit of the checkout you launch it in, so `launch` refuses it while an `in-place` task launched in that checkout is neither accepted nor dropped; a `pr` task is cut from the remote and is not held by that rule. A `branch` dependent refused because the main checkout lacks its dependency's merge commit needs that checkout brought up to date, which is the user's: ask them.
+`--after <task>` at `add` is repeatable, or comma-separated: `launch` refuses until each listed task is `MERGED` into its base (`pr`) or `ACCEPTED` (other landings), and `status` shows what a queued task waits for. A released task stays queued until you launch it. A `branch` task starts from the commit of the checkout you launch it in; a `pr` task is cut from the remote. A `branch` dependent refused because the main checkout lacks its dependency's merge commit needs that checkout brought up to date, which is the user's: ask them.
 
 ## The ticket loop
 
@@ -26,6 +26,6 @@ The user hands you spec #300 with tickets #301, #302 and #303; #303 is blocked b
 1. `base spec-300` pushes the spec branch from the default branch.
 2. One task per ticket, its base the spec branch and its `--after` the ticket's "Blocked by" links: `add 301-parser --landing pr --base spec-300 --issue 301 --brief <notes>/301-parser.md`, the same for `302-lexer`, and `add 303-errors --landing pr --base spec-300 --issue 303 --after 301-parser --brief <notes>/303-errors.md`.
 3. Launch the frontier at once: `launch 301-parser --model <provider/id>` and `launch 302-lexer --model <provider/id>`.
-4. Review and `gate` each as it reports, then `merge` it yourself: the spec branch is unprotected. `303-errors` launches once `301-parser` is `MERGED`.
+4. Review and `gate` each as it reports, then `merge` it yourself: a spec branch made with `base` is neither the default branch nor PR-only, so it is an unprotected base. `303-errors` launches once `301-parser` is `MERGED`.
 5. A final task on the spec branch itself, its base the remote's default branch: `add 300-final --landing pr --head spec-300 --issue 300 --issue 301 --issue 302 --issue 303 --after 301-parser,302-lexer,303-errors --brief <notes>/300-final.md`, whose brief has the executor review the whole branch against the spec, fix what it finds there, and open the pull request to the default branch; its contract has the body end with a `Closes` line for the spec and every ticket, and the gate checks them.
 6. Launch, review and `gate 300-final --review "<your judgment>"`, then `merge 300-final`, which refuses the protected base: file `request 300-final --merge --reason "<why it is ready>"`. That merge is the user's: once they approve it in the box, `merge 300-final`.
