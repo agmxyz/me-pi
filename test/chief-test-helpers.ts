@@ -130,8 +130,6 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 	const ancestors = new Set(["c0 c1", "c0 c2", "c1 c2"]);
 	let now = Date.parse("2026-11-27T10:00:00.000Z");
 	const signals: [pid: number, signal: string][] = [];
-	const terminal = { has: true, inSession: (): number => 0 };
-	const opened: { session: string; checkout: string }[] = [];
 	let onKill = (_pid: number, _signal: string) => {};
 	const ok = (stdout = ""): Result => ({ code: 0, stdout, stderr: "" });
 	const checkouts = new Map<
@@ -159,11 +157,6 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 			onKill(pid, signal);
 		},
 		sleep: () => {},
-		hasTerminal: () => terminal.has,
-		openSession(session, checkout) {
-			opened.push({ session, checkout });
-			return terminal.inSession();
-		},
 		now: () => {
 			now += 1000;
 			return new Date(now);
@@ -249,7 +242,7 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 		if (!rawLog().includes('"lease-claimed"')) main(["--session", "s", "claim"], runner, repo);
 		return ["--session", "s", "--generation", "1", ...argv];
 	};
-	const run = (...argv: string[]) => main(argv[0] === "attach" ? argv : asChief(argv), runner, repo);
+	const run = (...argv: string[]) => main(asChief(argv), runner, repo);
 	const runAsUser = (...argv: string[]) => main(asChief(argv), runner, repo, "user");
 	const raw = (...argv: string[]) => main(argv, runner, repo);
 	function rawLog() {
@@ -321,8 +314,6 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 		wrappers,
 		procs,
 		signals,
-		terminal,
-		opened,
 		checkouts,
 		gits,
 		branches,
@@ -612,6 +603,15 @@ export function completePrRun(r: ReturnType<typeof remoteRepo>, run: number, rep
 	writeFileSync(join(runDir, "report.md"), `${report}\nCI attempts\n`);
 	writeFileSync(join(runDir, "exit"), "0\n");
 	assert.equal(r.run("reconcile").code, 0);
+}
+
+export function legacyAttach(r: { state: string }, task: string) {
+	const at = "2026-11-27T10:00:00.000Z";
+	for (const line of [
+		{ at, task, type: "attach", holder: { pid: 3, start: "z" }, group: 3 },
+		{ at, task, type: "detach" },
+	])
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(line)}\n`);
 }
 
 export function reportedForGate(base = "main") {

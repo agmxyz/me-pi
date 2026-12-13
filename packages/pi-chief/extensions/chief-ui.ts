@@ -20,7 +20,7 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
-import { answerLines, type DecisionView, type StateView } from "../cli.ts";
+import { answerLines, type StateView } from "../cli.ts";
 import { sanitize, type ToolCall } from "./pi-stream.ts";
 
 export const APPROVE_KEY = "ctrl+alt+a";
@@ -40,7 +40,6 @@ const LABELS: Record<string, string> = {
 	RUNNING: "running",
 	STOPPING: "stopping",
 	"ASKED(chief)": "waiting on the chief",
-	ATTACHED: "attached",
 	REPORTED: "reported",
 	FAILED: "failed",
 	QUEUED: "queued",
@@ -96,7 +95,7 @@ const stateLabel = (state: string) => LABELS[state] ?? sanitize(state.toLowerCas
 
 const waitText = (task: ChiefTask) => WAITS[stateOf(task)] ?? "waits on you";
 
-const waitsOnKey = (task: ChiefTask) => task.request !== undefined || task.decision !== undefined;
+const waitsOnKey = (task: ChiefTask) => task.request !== undefined;
 
 function stageRow(task: ChiefTask, pad: number, warn: (text: string) => string): string {
 	const glyph = task.waitsOnUser || waitsOnKey(task) ? "●" : "·";
@@ -107,30 +106,18 @@ function stageRow(task: ChiefTask, pad: number, warn: (text: string) => string):
 		: task.waitsOnUser
 			? waitText(task)
 			: `${stateLabel(state)}${task.pr?.number === undefined ? "" : ` #${task.pr.number}`}`;
-	const detail = [
-		stage,
-		task.request && warn(`approval waiting (${APPROVE_KEY})`),
-		task.decision && warn(`decision waiting (${APPROVE_KEY})`),
-	];
+	const detail = [stage, task.request && warn(`approval waiting (${APPROVE_KEY})`)];
 	return `  ${glyph} ${sanitize(task.id, MAX_NAME).padEnd(pad)}  ${detail.filter(Boolean).join(" · ")}`;
 }
 
-export type Waiting = { task: ChiefTask; kind: "approval" | "decision" };
-
-export function waitingOnKey(tasks: StateView["tasks"]): Waiting[] {
-	const approvals = tasks.flatMap((task) =>
-		task.request ? [{ task, kind: "approval" as const, order: task.requestOrder! }] : [],
-	);
-	const decisions = tasks.flatMap((task) =>
-		task.decision ? [{ task, kind: "decision" as const, order: task.decisionOrder! }] : [],
-	);
-	return [...approvals, ...decisions].sort((a, b) => a.order - b.order).map(({ task, kind }) => ({ task, kind }));
+export function waitingOnKey(tasks: StateView["tasks"]): ChiefTask[] {
+	return tasks.filter((task) => task.request).sort((a, b) => a.requestOrder! - b.requestOrder!);
 }
 
 function youLine(tasks: StateView["tasks"]): string | undefined {
 	const [next, ...more] = waitingOnKey(tasks);
 	if (next)
-		return `you: ${next.kind === "approval" ? "approve" : "decide"} ${sanitize(next.task.id, MAX_NAME)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
+		return `you: approve ${sanitize(next.id, MAX_NAME)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
 	const waiting = tasks
 		.filter((task) => task.waitsOnUser)
 		.map((task) => `${sanitize(task.id, MAX_NAME)} ${waitText(task)}`);
@@ -390,108 +377,6 @@ function describeApproval(
 			`Reason: ${display(request.reason)}`,
 		],
 	};
-}
-
-const DECISION_TITLES: Record<"drop" | "lift" | "cleanup", (task: string) => string> = {
-	drop: (task) => `Drop task ${task}?`,
-	lift: (task) => `Lift the retry cap of task ${task}?`,
-	cleanup: (task) => `Remove the worktree of task ${task}?`,
-};
-
-const DECISION_YES: Record<"drop" | "lift" | "cleanup", (task: string) => string> = {
-	drop: (task) => `Yes, drop ${task}`,
-	lift: (task) => `Yes, lift the retry cap of ${task}`,
-	cleanup: (task) => `Yes, remove the worktree of ${task}`,
-};
-
-const NO = "No";
-
-const SUGGESTION_CHARS = 240;
-
-const FACT_CHARS = 160;
-
-const MAX_FACTS = 8;
-
-const DECISION_EFFECTS: Record<DecisionView["kind"], string> = {
-	drop: "Yes drops the task: no further run starts, and pi-chief removes its worktree and local branch only when nothing would be lost.",
-	lift: "Yes lifts the retry cap, so the chief may start another round.",
-	cleanup:
-		"Yes removes the worktree and keeps its branch; the removal is refused if the worktree holds work in no commit.",
-	answer: "Your choice is sent to the task's executor as your answer.",
-};
-
-function cut(text: string, room: number, quote: (text: string) => string): string {
-	const chars = [...text];
-	if (chars.length <= room) return quote(text);
-	return `${quote(chars.slice(0, room).join(""))}… (cut: ${chars.length - room} more characters)`;
-}
-
-function bounded(facts: string[]): string[] {
-	const lines = facts.map((line) =>
-		line.length <= FACT_CHARS
-			? line
-			: `${line.slice(0, FACT_CHARS)}… (cut: ${line.length - FACT_CHARS} more characters)`,
-	);
-	if (lines.length <= MAX_FACTS) return lines;
-	return [...lines.slice(0, MAX_FACTS - 1), `… (cut: ${lines.length - MAX_FACTS + 1} more lines)`];
-}
-
-function decisionFacts(view: DecisionView): string[] {
-	const { pr, uncommitted, unpushed } = view;
-	const changes =
-		uncommitted === undefined
-			? []
-			: typeof uncommitted === "string"
-				? [`Uncommitted work: ${displayRaw(uncommitted)}`]
-				: uncommitted.length === 0
-					? ["Uncommitted work: none"]
-					: [
-							`Uncommitted work: ${uncommitted.length} ${uncommitted.length === 1 ? "entry" : "entries"}`,
-							...uncommitted.map((line) => `  ${displayRaw(line)}`),
-						];
-	const pushed =
-		unpushed === undefined
-			? []
-			: [
-					`Branch ${displayRaw(view.branch!)}: ${typeof unpushed === "string" ? `commits on no remote ${displayRaw(unpushed)}` : `${unpushed} ${unpushed === 1 ? "commit" : "commits"} on no remote`}`,
-				];
-	return bounded([
-		`Task: ${displayRaw(view.task)} (${displayRaw(view.state)}, landing ${view.landing})`,
-		...(view.detail === undefined ? [] : [`Found: ${display(view.detail)}`]),
-		pr
-			? `PR: ${pr.number === undefined ? "not opened" : `#${pr.number}`}, from ${displayRaw(pr.head)} into ${displayRaw(pr.base)}`
-			: "PR: none",
-		`Worktree: ${view.worktree === undefined ? "none" : displayRaw(view.worktree)}`,
-		...pushed,
-		...changes,
-	]);
-}
-
-export const ANSWER_OPTIONS = {
-	suggestion: "Answer with the chief's suggestion",
-	own: "Type my own",
-	escalate: "Escalate",
-} as const;
-
-export function decisionBox(view: DecisionView): { title: string; options: string[]; yes?: string } {
-	const facts = decisionFacts(view);
-	const task = displayRaw(view.task);
-	if (view.kind !== "answer") {
-		const yes = DECISION_YES[view.kind](task);
-		return {
-			title: [DECISION_TITLES[view.kind](task), ...facts, DECISION_EFFECTS[view.kind]].join("\n"),
-			options: [NO, yes],
-			yes,
-		};
-	}
-	const { suggestion, own, escalate } = ANSWER_OPTIONS;
-	const title = [
-		`Task ${task} asks you a question.`,
-		...facts,
-		DECISION_EFFECTS.answer,
-		`The chief suggests: ${cut(view.suggestion!, SUGGESTION_CHARS, display)}`,
-	].join("\n");
-	return { title, options: [own, escalate, suggestion] };
 }
 
 export function approvalOverlay(task: Pick<ChiefTask, "id" | "answers">, request: ChiefRequest) {

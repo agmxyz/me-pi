@@ -159,15 +159,6 @@ export const checkoutChanged = (id: string, detail: string, now: Looked): Unstam
 export const alreadyAsked = (finding: Task["finding"], detail: string | undefined, moved: string, found?: Checkout) =>
 	!!finding && detail === moved && sameCheckout(finding.shown, found);
 
-export function detached(runner: Runner, task: Task): Unstamped<ChiefEvent> {
-	const now = look(runner, task.checkout!);
-	const moved = changed(task, now);
-	const found = typeof now === "string" ? undefined : now.at;
-	if (moved === undefined || alreadyAsked(task.finding, task.prior?.detail, moved, found))
-		return { type: "detach", task: task.id };
-	return { type: "detach", task: task.id, detail: moved, ...(found ? { found } : {}) };
-}
-
 export function holdsMerges(runner: Runner, repo: string, tasks: Map<string, Task>, task: Task, commit: string): void {
 	for (const dependency of (task.after ?? []).map((id) => tasks.get(id)!)) {
 		const { mergeCommit } = dependency;

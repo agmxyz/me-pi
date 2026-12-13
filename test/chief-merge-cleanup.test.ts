@@ -21,6 +21,7 @@ import {
 	fixture,
 	LAUNCHER,
 	lastCall,
+	legacyAttach,
 	mergeableAfter,
 	mergeSha,
 	ran,
@@ -312,24 +313,18 @@ test("status waits for stopping to finish before finalising an observed merge", 
 	);
 });
 
-test("status observes a hand merge while attached and finalises after detach", { timeout: 5000 }, () => {
+test("an old log with a hand merge observed while attached replays, and status finalises it", { timeout: 5000 }, () => {
 	const r = reportedForGate();
-	r.runner.hasTerminal = () => true;
-	r.runner.openSession = () => {
-		Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
-		const status = r.run("status");
-		assert.match(status.out, /^t: ATTACHED /m);
-		assert.match(status.out, /PR #42: hand merge observed into main/);
-		assert.equal(r.events().at(-1).type, "hand-merge-observed");
-		return 0;
-	};
-	assert.match(main(["attach", "t"], r.runner, r.repo).out, /detached.*REPORTED/);
-	assert.equal(r.events().filter((e) => e.type === "merged").length, 0);
-	r.pr.mergeCommit = "b".repeat(40);
-	assert.match(r.run("status").out, /hand merge observation not confirmed/);
-	assert.equal(r.events().filter((e) => e.type === "merged").length, 0);
-	r.pr.mergeCommit = mergeSha;
+	const at = "2026-11-28T10:00:00.000Z";
+	for (const line of [
+		{ type: "attach", holder: { pid: 3, start: "z" }, group: 3 },
+		{ type: "hand-merge-observed", hand: { pr: 42, base: "main", onTaskBase: true }, mergeCommit: mergeSha },
+		{ type: "detach" },
+	])
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify({ at, task: "t", ...line })}\n`);
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
 	assert.match(r.run("status").out, /^t: MERGED /m);
+	assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
 });
 
 test("status clears a pending request on hand merge", { timeout: 5000 }, () => {
@@ -879,16 +874,14 @@ test(
 );
 
 test(
-	"on an attached checkout teardown that removes setup files unblocks cleanup, and a user's ignored file still refuses",
+	"on a checkout attached in an old log, teardown that removes setup files unblocks cleanup, and a user's ignored file still refuses",
 	{ timeout: 5000 },
 	() => {
 		const attachedFixture = () => {
 			const r = teardownFixture(`rm -f "$CHIEF_WORKTREE/.env"; ${TEARDOWN_EVIDENCE}`);
 			writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env\nmine.txt\n");
 			writeFileSync(join(r.checkout, ".env"), "SECRET=setup\n");
-			r.runner.hasTerminal = () => true;
-			r.runner.openSession = () => 0;
-			assert.equal(main(["attach", "t"], r.runner, r.repo).code, 0);
+			legacyAttach(r, "t");
 			return r;
 		};
 		const clean = attachedFixture();
@@ -947,7 +940,7 @@ test("teardown does not hold the state lock while it runs, on manual and automat
 });
 
 test(
-	"automatic cleanup of an attached checkout runs teardown before the ignored-file check, and only once",
+	"automatic cleanup of a checkout attached in an old log runs teardown before the ignored-file check, and only once",
 	{ timeout: 5000 },
 	(t) => {
 		const attachedDrop = (userFile: boolean) => {
@@ -955,9 +948,7 @@ test(
 			writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env\nmine.txt\n");
 			writeFileSync(join(r.checkout, ".env"), "SECRET=setup\n");
 			if (userFile) writeFileSync(join(r.checkout, "mine.txt"), "user notes\n");
-			r.runner.hasTerminal = () => true;
-			r.runner.openSession = () => 0;
-			assert.equal(main(["attach", "t"], r.runner, r.repo).code, 0);
+			legacyAttach(r, "t");
 			assert.equal(userCommand(r, "drop", "t").code, 0);
 			return r;
 		};
@@ -988,11 +979,9 @@ for (const [name, change, reason] of [
 	],
 	["unignored untracked files", (r) => writeFileSync(join(r.checkout, "untracked"), "keep\n"), /\?\? untracked/],
 	[
-		"ignored files after the user attached",
+		"ignored files after the user attached in an old log",
 		(r) => {
-			r.runner.hasTerminal = () => true;
-			r.runner.openSession = () => 0;
-			assert.equal(main(["attach", "t"], r.runner, r.repo).code, 0);
+			legacyAttach(r, "t");
 			ignoredIn(r);
 		},
 		/!! build\.log/,
@@ -1065,46 +1054,23 @@ test("status finishes automatic cleanup after a crash removed the worktree", { t
 	assert.equal(localTip(r), "");
 });
 
-for (const occupied of ["live run", "attached session"]) {
-	test(
-		`automatic cleanup defers while ${occupied === "live run" ? "a" : "an"} ${occupied} occupies the checkout`,
-		{ timeout: 5000 },
-		(t) => {
-			const r = emptyForCleanup();
-			assert.equal(r.run("add", "visitor", "--landing", "none", "--brief", r.brief).code, 0);
-			assert.equal(
-				main(["--session", "s", "--generation", "1", "launch", "visitor", "--model", "m"], r.runner, r.checkout)
-					.code,
-				0,
-			);
-			const tip = localTip(r);
-			const verifyRefusal = () => {
-				assert.equal(userCommand(r, "drop", "t").code, 0);
-				assert.match(
-					cleanupStatus(r, t),
-					occupied === "live run" ? /live run of task visitor/ : /user has open \(ATTACHED\)/,
-				);
-				assert.equal(existsSync(r.checkout), true);
-				assert.equal(localTip(r), tip);
-			};
-			if (occupied === "attached session") {
-				completePrRun(r, 1, "DONE", "visitor");
-				r.runner.hasTerminal = () => true;
-				r.runner.openSession = () => {
-					verifyRefusal();
-					return 0;
-				};
-				assert.equal(main(["attach", "visitor"], r.runner, r.repo).code, 0);
-			} else {
-				verifyRefusal();
-				completePrRun(r, 1, "DONE", "visitor");
-			}
-			assert.match(cleanupStatus(r, t), /automatic cleanup: worktree and local branch removed/);
-			assert.equal(existsSync(r.checkout), false);
-			assert.equal(localTip(r), "");
-		},
+test("automatic cleanup defers while a live run occupies the checkout", { timeout: 5000 }, (t) => {
+	const r = emptyForCleanup();
+	assert.equal(r.run("add", "visitor", "--landing", "none", "--brief", r.brief).code, 0);
+	assert.equal(
+		main(["--session", "s", "--generation", "1", "launch", "visitor", "--model", "m"], r.runner, r.checkout).code,
+		0,
 	);
-}
+	const tip = localTip(r);
+	assert.equal(userCommand(r, "drop", "t").code, 0);
+	assert.match(cleanupStatus(r, t), /live run of task visitor/);
+	assert.equal(existsSync(r.checkout), true);
+	assert.equal(localTip(r), tip);
+	completePrRun(r, 1, "DONE", "visitor");
+	assert.match(cleanupStatus(r, t), /automatic cleanup: worktree and local branch removed/);
+	assert.equal(existsSync(r.checkout), false);
+	assert.equal(localTip(r), "");
+});
 
 test("automatic cleanup keeps the checkout if the recorded merge cannot be confirmed", { timeout: 5000 }, (t) => {
 	const r = mergedForCleanup(undefined, true);

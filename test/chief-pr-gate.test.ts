@@ -1046,15 +1046,9 @@ test(
 	},
 );
 
-test("a gated task can attach and detach, drop, and then clean up only as the user", { timeout: 5000 }, () => {
+test("a gated task can drop, and then clean up only as the user", { timeout: 5000 }, () => {
 	const r = reportedForGate();
 	assert.equal(r.gate().code, 0);
-	r.runner.hasTerminal = () => true;
-	r.runner.openSession = () => {
-		assert.match(r.run("status").out, /^t: ATTACHED /m);
-		return 0;
-	};
-	assert.match(main(["attach", "t"], r.runner, r.repo).out, /detached.*GATED/);
 	assert.match(r.run("status").out, /^t: GATED .*commit /m);
 	assert.equal(r.run("drop", "t").code, 1);
 	const user = (...args: string[]) => main(["--session", "s", "--generation", "1", ...args], r.runner, r.repo, "user");

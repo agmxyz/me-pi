@@ -76,9 +76,6 @@ _Avoid_: Merged for a task with no pull request, done
 The service that hosts the repo's pull requests and CI.
 _Avoid_: GitHub when any forge is meant
 
-**Attach**:
-The user opening an executor's session themselves while no run is live; the chief starts no round on that task until the user leaves.
-
 **Brief**:
 What the chief gives an executor to define a task: the goal, a "done when" check, the landing, and the files or area in scope.
 _Avoid_: Prompt, ticket

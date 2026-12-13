@@ -2,8 +2,8 @@ import { join } from "node:path";
 import { isMerge } from "./contract.ts";
 import { automaticCleanup, prStatus, readTaskCi } from "./delivery.ts";
 import type { Forge } from "./forge.ts";
-import { behindCount, landedLine, look, places, topOf } from "./git.ts";
-import { blocked, processStatus, settle, stillOpen } from "./process.ts";
+import { behindCount, landedLine, places, topOf } from "./git.ts";
+import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
 import {
 	config,
@@ -26,7 +26,6 @@ import {
 	type ChiefConfig,
 	CI_FIX_CAP,
 	type CiRead,
-	type DecisionView,
 	FAILURE_CAP,
 	GREEN_ACTION,
 	GREEN_ACTION_NAME,
@@ -40,7 +39,6 @@ import {
 	type Runner,
 	type StateView,
 	type Task,
-	UNBORN,
 } from "./types.ts";
 
 const GREEN_WHY: Record<GreenVoid, string> = {
@@ -98,9 +96,6 @@ function methodLine(tasks: Map<string, Task>, task: Task, settings: ChiefConfig)
 
 const waitsForCi = (task: Task) => task.state === "REPORTED" && task.updated !== undefined;
 
-const attachedLine = (task: Task) =>
-	`the user has session ${task.opened} open in ${task.checkout} (attach pid ${task.attached!.holder.pid}); no round starts on the task until they leave it`;
-
 function nextStep(
 	tasks: Map<string, Task>,
 	task: Task,
@@ -112,20 +107,17 @@ function nextStep(
 ): { need: Need; next: string } | undefined {
 	const { id, state } = task;
 	const step = (need: Need, next: string) => ({ need, next });
-	if (unexplained) return step("needs the chief", "reconcile");
+	if (unexplained) return step("needs the chief", `status ${id}`);
 	if (waitsOnUser(task))
-		return step(
-			"needs the user",
-			state === "ASKED(user)" ? `propose ${id} answer --suggestion <words>` : `propose ${id} lift`,
-		);
+		return step("needs the user", `ask: /chief ${state === "ASKED(user)" ? `answer ${id} <words>` : `lift ${id}`}`);
 	if (task.request || greenRequestHolder(tasks, id)) return step("needs the user", "approve in the box");
 	if (overdue(task, now)) return step("needs the user", `cancel ${id}, or wait`);
 	if (stalls.has(id)) return step("needs the chief", `status ${id}`);
 	const holding = heldBack(tasks, task);
 	if (holding.some((dependency) => dependency.state === "DROPPED" || mergedElsewhere(dependency)))
-		return step("needs the user", `ask: propose ${id} drop, or what it waits for instead`);
+		return step("needs the user", `ask: /chief drop ${id}, or what it waits for instead`);
 	if (finished(task)) {
-		if (task.worktree === "made" && !worktreeGone) return step("needs the user", `propose ${id} cleanup`);
+		if (task.worktree === "made" && !worktreeGone) return step("needs the user", `ask: /chief cleanup ${id}`);
 		return behindMain(task) ? step("needs the chief", `status ${id}`) : undefined;
 	}
 	if (task.mergeIntent || task.updateIntent) return step("needs the chief", `status ${id}, then merge ${id}`);
@@ -205,7 +197,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 	const short = view.mode === "short";
 	const { repo, dir } = places(runner, cwd);
 	const settings = config(dir);
-	const { tasks, unexplained, stopping, open } = settle(dir, runner, by);
+	const { tasks, unexplained, stopping } = settle(dir, runner, by);
 	const settingsLines = [
 		...(settings.liveCap === LIVE_CAP ? [] : [`liveCap: ${settings.liveCap}`]),
 		...(settings.ciFixCap === CI_FIX_CAP ? [] : [`ciFixCap: ${settings.ciFixCap}`]),
@@ -317,8 +309,6 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				]),
 				...(unexplained.has(task.id) ? [`  ${blocked(task, unexplained.get(task.id)!)}`] : []),
 				...(stopping.has(task.id) ? [`  ${stopping.get(task.id)}`] : []),
-				...(task.attached ? [`  ${attachedLine(task)}`] : []),
-				...(open.has(task.id) ? [`  ${stillOpen(open.get(task.id)!)}`] : []),
 			]),
 	].join("\n");
 }
@@ -388,7 +378,6 @@ export function stateView(runner: Runner, cwd: string, at: Where = whereOf(runne
 					},
 				}),
 				...(task.request && { request: task.request, requestOrder: task.requestOrder }),
-				...(task.decision && { decision: task.decision, decisionOrder: task.decisionOrder }),
 				...(task.answers.length && { answers: task.answers }),
 			};
 		}),
@@ -399,37 +388,4 @@ export function readCi(runner: Runner, cwd: string, forge: Forge): CiRead[] {
 	const { repo, dir } = places(runner, cwd);
 	const waiting = [...replay(dir).tasks.values()].filter(waitsForCi);
 	return waiting.map((task) => readTaskCi(forge, repo, task));
-}
-
-function unpushed(runner: Runner, repo: string, branch: string, base: string | undefined): number | string {
-	const from = base === undefined || base === UNBORN ? [] : [base];
-	const counted = runner.exec(
-		"git",
-		["rev-list", "--count", `refs/heads/${branch}`, "--not", "--remotes", ...from, "--"],
-		{ cwd: repo },
-	);
-	return counted.code === 0 ? Number(counted.stdout.trim()) : `unknown: ${counted.stderr.trim()}`;
-}
-
-export function decisionView(runner: Runner, cwd: string, id: string): DecisionView {
-	const { repo, dir } = places(runner, cwd);
-	const task = replay(dir).tasks.get(id);
-	if (!task) throw new Refusal(`there is no task ${id}; add it first`);
-	if (!task.decision) throw new Refusal(`task ${id} has no decision pending`);
-	const kept = task.worktree === "made" && task.checkout !== undefined;
-	const now = task.checkout !== undefined && task.worktree !== "removed" ? look(runner, task.checkout) : undefined;
-	const branch = !isPlainTask(task) && task.branch !== undefined ? task.branch : undefined;
-	return {
-		task: id,
-		...task.decision,
-		state: label(task),
-		landing: task.landing,
-		...(task.detail !== undefined && { detail: task.detail }),
-		...(task.pr && {
-			pr: { base: task.pr.base, head: task.pr.head, ...(task.prNumber !== undefined && { number: task.prNumber }) },
-		}),
-		...(kept && { worktree: task.checkout }),
-		...(branch !== undefined && { branch, unpushed: unpushed(runner, repo, branch, task.base) }),
-		...(now !== undefined && { uncommitted: typeof now === "string" ? `unknown: ${now}` : now.changes }),
-	};
 }

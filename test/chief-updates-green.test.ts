@@ -15,6 +15,7 @@ import {
 	git,
 	gitRepo,
 	LAUNCHER,
+	legacyAttach,
 	mergeSha,
 	PROVIDER_ERROR,
 	prContract,
@@ -468,9 +469,9 @@ test(
 );
 
 test(
-	"update: an attach between the moved head and the fast-forward keeps the fast-forward for status",
+	"update: a legacy attach between the moved head and the fast-forward keeps the fast-forward for status",
 	{ timeout: 10000 },
-	(t) => {
+	() => {
 		const r = behindGated();
 		r.forge.updateBranch = (...args: unknown[]) => {
 			r.writes.push(args);
@@ -481,11 +482,7 @@ test(
 		const newHead = r.mergeBaseIn();
 		const moved = { at: "2026-11-29T10:00:00.000Z", task: "t", type: "head-moved", update: intent.id, to: newHead };
 		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(moved)}\n`);
-		r.runner.hasTerminal = () => true;
-		r.runner.openSession = () => 0;
-		const attached = main(["attach", "t"], r.runner, r.repo);
-		t.diagnostic(attached.out);
-		assert.match(attached.out, /REPORTED/);
+		legacyAttach(r, "t");
 		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), r.gatedHead);
 		assert.match(r.run("status").out, /^t: REPORTED/m);
 		assert.equal(r.gitIn(r.checkout, "rev-parse", "HEAD"), newHead);
@@ -651,7 +648,10 @@ test("no adapter: a merge line appears only in a round whose contract quotes the
 	assert.ok(contract.includes("Never force push, rebase a pushed branch, push to its base"));
 	assert.doesNotMatch(contract, /Do not merge the merge request/);
 	completePrRun(r, 2, "DONE");
-	assert.equal(r.run("withdraw", "t", "--action", "merge", "--target", "merge request !7").code, 0);
+	appendFileSync(
+		join(r.state, "events.jsonl"),
+		`${JSON.stringify({ at: "2026-11-29T10:00:00.000Z", task: "t", type: "approval-withdrawn", action: "merge", target: "merge request !7" })}\n`,
+	);
 	assert.equal(noAdapterRound(r).code, 0);
 	assert.doesNotMatch(prContract(r), /Merge it with/);
 	assert.ok(prContract(r).includes("no approval in this contract approves a merge in this run"));
@@ -662,7 +662,7 @@ test("no adapter: gate and merge are refused on such a task, and accept is allow
 	const r = reportedNoAdapter();
 	const refusal = (command: string) => ({
 		code: 1,
-		out: `refused: task t has no forge adapter for remote origin, so ${command} is not allowed: the chief accepts it on its report; allowed commands: round, attach, accept, drop`,
+		out: `refused: task t has no forge adapter for remote origin, so ${command} is not allowed: the chief accepts it on its report; allowed commands: round, accept, drop`,
 	});
 	assert.deepEqual(r.run("gate", "t", "--review", "fine"), refusal("gate"));
 	assert.deepEqual(r.run("merge", "t"), refusal("merge"));
@@ -1414,10 +1414,10 @@ test("status --short: ten tasks take at most thirteen lines, grouped by who acts
 	assert.equal(short.code, 0);
 	assert.deepEqual(short.out.split("\n"), [
 		"needs the user:",
-		"  asked: ASKED(user), run 1 | next: propose asked answer --suggestion <words>",
-		"  capped: FAILED(provider), run 2 | next: propose capped lift",
-		"  kept: DROPPED, run 1 | next: propose kept cleanup",
-		"  orphan: QUEUED | next: ask: propose orphan drop, or what it waits for instead",
+		"  asked: ASKED(user), run 1 | next: ask: /chief answer asked <words>",
+		"  capped: FAILED(provider), run 2 | next: ask: /chief lift capped",
+		"  kept: DROPPED, run 1 | next: ask: /chief cleanup kept",
+		"  orphan: QUEUED | next: ask: /chief drop orphan, or what it waits for instead",
 		"needs the chief:",
 		"  once: FAILED(provider), run 1 | next: round once",
 		"  question: ASKED(chief), run 1 | next: answer or escalate question",
@@ -1600,7 +1600,6 @@ test("help works globally and per command without a lease, while bare invocation
 		"hold",
 		"resolve",
 		"approve",
-		"withdraw",
 		"drop",
 		"lift",
 		"cleanup",
@@ -1608,7 +1607,6 @@ test("help works globally and per command without a lease, while bare invocation
 		"guard",
 		"state",
 		"ci",
-		"attach",
 		"help",
 	];
 	for (const argv of [["help"], ["--help"], ["-h"]]) {
@@ -1629,7 +1627,11 @@ test("help works globally and per command without a lease, while bare invocation
 		}
 	}
 	assert.equal(f.raw().code, 1);
-	assert.match(f.raw().out, /^usage:.*attach <task>$/);
+	assert.match(f.raw().out, /^usage:.*or cli\.ts ci$/);
+	for (const gone of ["withdraw", "attach", "propose", "decline", "decision"]) {
+		assert.equal(f.raw("help", gone).code, 1, gone);
+		assert.doesNotMatch(f.raw("help").out, new RegExp(`\\b${gone}\\b`), gone);
+	}
 	assert.equal(f.raw("help", "nonsense").code, 1);
 	assert.equal(existsSync(f.state), false, "help reads no repository state");
 });
@@ -1637,7 +1639,7 @@ test("help works globally and per command without a lease, while bare invocation
 test("chiefFacade passes the chief's own commands through to the script, each of which the script knows", () => {
 	const f = fixture();
 	const chiefs = [...CHIEF_COMMANDS.core, ...CHIEF_COMMANDS.situational];
-	assert.equal(new Set(chiefs).size, 18);
+	assert.equal(new Set(chiefs).size, 15);
 	for (const command of chiefs.filter((name) => name !== "help")) {
 		assert.equal(chiefFacade([command, "t"]), undefined, command);
 		assert.equal(f.raw("help", command).code, 0, command);

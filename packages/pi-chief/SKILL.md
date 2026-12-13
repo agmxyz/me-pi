@@ -80,21 +80,21 @@ When `merge` or `status` reports Behind, Base reserved, Conflict, Head moved, Ou
 
 ## Asking the user
 
-Inside assigned work you act without asking on anything that loses no work and does not merge into a protected base: add, launch, review, a fix round, retry a failed run once, `accept`, `gate`, `merge` into an unprotected base, a request, `cancel` a wrong-task or `STALLED` run (one fix round quoting the snapshot and requiring a timeout on the hung command; a second stall goes to the user under the retry cap), `hold`, and `withdraw <task> --action <action> --target <target>` when the user says so.
+Inside assigned work you act without asking on anything that loses no work and does not merge into a protected base: add, launch, review, a fix round, retry a failed run once, `accept`, `gate`, `merge` into an unprotected base, a request, `cancel` a wrong-task or `STALLED` run (one fix round quoting the snapshot and requiring a timeout on the hung command; a second stall goes to the user under the retry cap), and `hold`.
 
 Answer an executor's question yourself only when you can name its source: the brief, the issue or the spec; the repo (code, standards, glossary, ADRs); or the user's earlier words in the notes. Run `answer <task> --question <q> --answer <a> --source <brief|issue|spec|repo|notes> --ref <where>`; that the source supports the answer is your test. Without a source the answer would be your preference: `escalate`, then ask the user. Past `answerCap` (default three), `escalate`. A protected action, possible loss of work, and a choice between behaviours a user of the code would notice always go to the user, whatever a source says.
 
 Only the user approves a protected action (a merge into a protected base included), drops a task, lifts the retry cap, removes a worktree or branch (never you), answers in their own words, or takes over a live lease. Ask, with one recommended action beside each decision, when:
 
-- a task is `ASKED(user)`: quote what was found; `propose <task> answer --suggestion <your answer>`;
+- a task is `ASKED(user)`: quote what was found and suggest an answer; the user types `/chief answer <task> <words>`;
 - the work needs a protected command: file `request <task> --action <action> --target <target> --reason <reason> --command <the exact command>`;
 - `guard` blocked a command only running it would settle: quote the command and guard's reason. An approval does not lift it; only the user sets guard (`/guard on|off`, off by default; `status` marks a `guarded` run), and `/guard off` lifts it for the next round. Answer a guard block yourself only when a named source decides it and the answer is to not run the command; never route around the block yourself;
-- two runs in a row failed: say what each found, then `propose <task> lift`;
+- two runs in a row failed: say what each found; the user types `/chief lift <task>`;
 - a run is `OVERDUE`: nothing stopped; recommend waiting or `cancel`;
-- a run is unexplained: `reconcile` says why; touch nothing of that task until it is explained;
+- a run is unexplained: `status <task>` says why; touch nothing of that task until it is explained;
 - a queued task waits on one that releases nothing, a `branch` dependent needs the main checkout updated, the work grew past its brief or a new task was not asked for, or a result must be merged, pushed or published outside the `pr` flow;
-- a task should be dropped or a worktree removed: `propose <task> drop` or `propose <task> cleanup`.
+- a task should be dropped or a worktree removed: the user types `/chief drop <task>` or `/chief cleanup <task>`.
 
-`propose` only records the decision; then tell the user it waits under `ctrl+alt+a`. Their choice comes as a message. Never tell the user to type these.
+Drop, lift, cleanup and an answer in the user's words are the user's to type; the `chief` tool refuses them. What they typed comes back as a message.
 
-Give each command for the user alone in its own code block, on one short line, never inside a sentence; prefer doing it yourself or the box. When the user wants to enter an executor's session, give them the `attach` command `/chief` printed and read `docs/edge-cases.md` first.
+Give each command for the user alone in its own code block, on one short line, never inside a sentence; prefer doing it yourself or the box.

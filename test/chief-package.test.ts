@@ -322,7 +322,7 @@ test("boundary and layer checks reject escaping specifiers and cross-layer helpe
 	assert.throws(() => assertPackageLayers(cyclic.cwd, declaredPeers), /circular import:/);
 });
 
-test("running CLI entrypoints directly with node works for state and attach with no build step", (t) => {
+test("running CLI entrypoints directly with node works for state and help with no build step", (t) => {
 	const { temp, env } = sandbox(t, "pi-chief-cli.", {
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_CONFIG_NOSYSTEM: "1",
@@ -345,18 +345,15 @@ test("running CLI entrypoints directly with node works for state and attach with
 			execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: work, env, encoding: "utf8" }).trim(),
 		);
 		assert.deepEqual(parsed.tasks, []);
-		const attach = spawnSync(process.execPath, [entry, "attach", "t"], {
+		const help = spawnSync(process.execPath, [entry, "help", "add"], {
 			cwd: work,
 			env,
 			encoding: "utf8",
 			timeout: 10_000,
 		});
-		assert.ifError(attach.error);
-		assert.equal(attach.status, 1, `${entry} attach: ${attach.stderr}`);
-		assert.match(
-			attach.stdout,
-			/^refused: attach opens the session of task t interactively, and this process has no terminal/,
-		);
+		assert.ifError(help.error);
+		assert.equal(help.status, 0, `${entry} help: ${help.stderr}`);
+		assert.match(help.stdout, /^usage: cli\.ts .* add <task> --landing <landing>/);
 	}
 });
 
@@ -377,7 +374,7 @@ test(
 		});
 		assert.ifError(cli.error);
 		assert.equal(cli.status, 1, cli.stderr);
-		assert.match(cli.stdout, /^usage:.*attach <task>\n$/);
+		assert.match(cli.stdout, /^usage:.*or cli\.ts ci\n$/);
 		const workers = join(temp, "node_modules/@agmxyz/pi-workers");
 		for (const combined of [false, true]) {
 			const agent = join(temp, combined ? "combined" : "standalone");

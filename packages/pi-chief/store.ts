@@ -17,14 +17,12 @@ import { GUARD_OFF, GUARD_ON } from "./guard-protocol.ts";
 import {
 	ANSWER_CAP,
 	CARRIED,
-	CHIEF_SUGGESTION,
 	type Checkout,
 	type Chief,
 	type ChiefConfig,
 	type ChiefEvent,
 	CI_FIX_CAP,
 	DEADLINE_MINUTES,
-	DECISION_KINDS,
 	DEFER_HAND_MERGE,
 	DETACHED,
 	FAILURE_CAP,
@@ -85,13 +83,12 @@ const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	answer: ["ASKED(chief)", "ASKED(user)"],
 	escalate: ["ASKED(chief)"],
 	round: ["REPORTED", "GATED", "FAILED"],
-	attach: IDLE,
-	detach: ["ATTACHED"],
+	detach: IDLE,
 	accept: ["REPORTED", "GATED"],
 	gate: ["REPORTED"],
 	"merge-intent": ["GATED"],
 	merged: IDLE,
-	"hand-merge-observed": DEFER_HAND_MERGE,
+	"hand-merge-observed": [...DEFER_HAND_MERGE, ...IDLE],
 	"merge-rejected": ["GATED"],
 	"head-moved": ["GATED"],
 	"update-intent": ["GATED"],
@@ -112,7 +109,6 @@ const COMMAND_EVENTS = [
 	"answer",
 	"escalate",
 	"round",
-	"attach",
 	"accept",
 	"gate",
 	"merge-intent",
@@ -149,9 +145,6 @@ export function requirePlainNoneUnchanged(task: Task, found: Checkout): void {
 
 const notAccepted = (task: Task) =>
 	`task ${task.id} has landing pr, which accept does not end, so the task stays ${label(task)}`;
-
-export const noSession = (task: Task) =>
-	`no run of task ${task.id} has started pi, so there is no session of its executor's to open`;
 
 export const noWorktree = (task: Task) =>
 	`task ${task.id} has no worktree that its launch made${task.worktree === "removed" ? " and that is still there: cleanup removed it" : ""}; there is nothing to remove`;
@@ -251,8 +244,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (task.request?.merge) delete task.request;
 			delete task.mergeApproval;
 		}
-		if (state !== "GATED" && state !== "ATTACHED" && state !== "MERGED") delete task.gated;
-		if (state !== "REPORTED" && state !== "ATTACHED") {
+		if (state !== "GATED" && state !== "MERGED") delete task.gated;
+		if (state !== "REPORTED") {
 			delete task.forward;
 			delete task.updated;
 		}
@@ -376,7 +369,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			task.wrapper = e.wrapper;
 			break;
 		case "run-started":
-			Object.assign(task, { startedRun: e.run, wrapper: e.wrapper, pi: e.pi, opened: task.session });
+			Object.assign(task, { startedRun: e.run, wrapper: e.wrapper, pi: e.pi });
 			become("RUNNING");
 			break;
 		case "launch-failed":
@@ -452,20 +445,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 		case "escalate":
 			become("ASKED(user)");
 			break;
-		case "attach":
-			if (!isIdentity(e.holder) || !Number.isInteger(e.group))
-				throw new Refusal(
-					`the attach of task ${task.id} must name the process that opened the session, by pid and start time, and its process group`,
-				);
-			if (task.opened === undefined) throw new Refusal(noSession(task));
-			task.prior = { state: task.state, reason: task.reason, detail: task.detail };
-			task.attached = { holder: e.holder, group: e.group };
-			become("ATTACHED");
-			break;
 		case "detach": {
-			const prior = task.prior!;
-			Object.assign(task, { prior: undefined, attached: undefined });
-			become(prior.state, prior.reason, prior.detail);
 			if (e.detail === undefined) break;
 			if (typeof e.detail !== "string" || e.detail.trim() === "")
 				throw new Refusal(`the detach of task ${task.id} must say what was found, when it found anything`);
@@ -629,14 +609,6 @@ function takeAnswer(task: Task, e: Extract<LifecycleEvent, { type: "answer" }>):
 		});
 	task.brought = { what: `the ${e.by}'s answer`, text: e.words };
 	if (e.by !== "user") return;
-	const { decision } = task;
-	if (
-		e.picked !== undefined &&
-		(e.picked !== CHIEF_SUGGESTION || decision?.kind !== "answer" || decision.suggestion !== e.words)
-	)
-		throw new Refusal(
-			`the user's answer on task ${task.id} says it picked the chief's suggestion, and it is not the suggestion pending for the task`,
-		);
 	if (!isCheckout(e.found))
 		throw new Refusal(`the user's answer on task ${task.id} must name the checkout it was given for`);
 	if (task.finding) task.brought.about = task.detail;
@@ -718,9 +690,7 @@ export function free(
 	);
 	if (!busy) return;
 	throw new Refusal(
-		busy.state === "ATTACHED"
-			? `checkout ${checkout} has the session of task ${busy.id} that the user has open (ATTACHED): nothing else is started or judged there until they leave it`
-			: `checkout ${checkout} has the live run of task ${busy.id} (${label(busy)}): a checkout takes one run at a time`,
+		`checkout ${checkout} has the live run of task ${busy.id} (${label(busy)}): a checkout takes one run at a time`,
 	);
 }
 
@@ -813,21 +783,6 @@ function foldApproval(task: Task, e: Extract<ChiefEvent, { type: "approval" | "a
 	if (!said(action, target, words))
 		throw new Refusal(`an approval for task ${e.task} must name an action, a target and the user's words`);
 	task.approvals.push({ action, target, words });
-}
-
-function foldDecision(log: Log, task: Task, e: Extract<ChiefEvent, { type: "decision-proposed" }>): void {
-	const said = (part: unknown) => typeof part === "string" && part.trim() !== "";
-	if (!said(e.id) || !DECISION_KINDS.includes(e.kind))
-		throw new Refusal(
-			`a decision proposed for task ${task.id} must name an id and one of ${DECISION_KINDS.join(", ")}`,
-		);
-	const answer = e.kind === "answer";
-	if (answer !== said(e.suggestion))
-		throw new Refusal(
-			`a decision proposed for task ${task.id} carries a suggestion only when it is an answer, and an answer carries one`,
-		);
-	task.decision = { id: e.id, kind: e.kind, ...(answer && { suggestion: e.suggestion }) };
-	task.decisionOrder = ++log.requestCount;
 }
 
 function applyEvent(log: Log, e: ChiefEvent): void {
@@ -973,14 +928,11 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 		dropGreenRequests(tasks, task.id);
 		return;
 	}
-	if (e.type === "decision-proposed") {
-		foldDecision(log, task, e);
-		return;
-	}
-	if (e.type === "decision-declined") {
-		if (task.decision?.id !== e.id) throw new Refusal(`decision ${e.id} is no longer pending for task ${e.task}`);
-		delete task.decision;
-		delete task.decisionOrder;
+	if (e.type === "decision-proposed" || e.type === "decision-declined") return;
+	if (e.type === "attach") {
+		if (task.request?.merge) delete task.request;
+		delete task.mergeApproval;
+		if (task.checkout !== undefined) log.attachedCheckouts.add(task.checkout);
 		return;
 	}
 	if (e.type === "approval" || e.type === "approval-withdrawn") {
@@ -997,14 +949,8 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 				`the ${e.type} of task ${e.task} starts its run with guard on, and the chief lease does not say its session has guard on`,
 			);
 	}
-	if (e.type === "attach") {
-		guard(task, e.type);
-		free(tasks, task, task.checkout);
-	}
 	const wasFinished = finished(task);
 	fold(task, e);
-	delete task.decision;
-	delete task.decisionOrder;
 	if (!wasFinished && finished(task)) task.finishedInGeneration = log.lease?.generation;
 	lapse(tasks, task);
 }
@@ -1187,6 +1133,7 @@ const NON_LIFECYCLE_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["t
 	"task-added": true,
 	"approval-request": true,
 	"request-resolved": true,
+	attach: true,
 	"decision-proposed": true,
 	"decision-declined": true,
 	approval: true,
@@ -1195,6 +1142,14 @@ const NON_LIFECYCLE_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["t
 };
 
 const EVENT_TYPES = new Set([...Object.keys(ACCEPTS), ...Object.keys(NON_LIFECYCLE_EVENTS)]);
+
+const REPLAY_ONLY: readonly ChiefEvent["type"][] = [
+	"attach",
+	"detach",
+	"decision-proposed",
+	"decision-declined",
+	"approval-withdrawn",
+];
 
 export function replay(dir: string): Log {
 	const log: Log = { tasks: new Map<string, Task>(), attachedCheckouts: new Set<string>(), requestCount: 0 };
@@ -1209,7 +1164,6 @@ export function replay(dir: string): Log {
 				const event = JSON.parse(line) as ChiefEvent;
 				if (!EVENT_TYPES.has(event.type)) throw new Error(`unknown event type ${JSON.stringify(event.type)}`);
 				applyEvent(log, event);
-				if (event.type === "attach") log.attachedCheckouts.add(log.tasks.get(event.task)!.checkout!);
 			} catch (error) {
 				throw new Error(`${path}:${i + 1} holds an event the task lifecycle refuses: ${(error as Error).message}`);
 			}
@@ -1251,6 +1205,8 @@ export function commit(
 		const log = replay(dir);
 		if (by) fence(log.lease, by);
 		const append = (body: Unstamped<ChiefEvent>) => {
+			if (REPLAY_ONLY.includes(body.type))
+				throw new Error(`a ${body.type} event is only replayed from an old log, never recorded`);
 			const event = { at: runner.now().toISOString(), ...body } as ChiefEvent;
 			applyEvent(log, event);
 			const fd = openSync(join(dir, "events.jsonl"), "a", 0o600);

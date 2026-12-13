@@ -18,7 +18,6 @@ import {
 	changed,
 	checkoutChanged,
 	commitEvent,
-	detached,
 	holdsMerges,
 	look,
 	NOTHING_REMOVED,
@@ -277,19 +276,6 @@ function ownerOf(runner: Runner, task: Task): Owner {
 	);
 }
 
-function attacherOf(runner: Runner, task: Task): Owner {
-	const { holder, group } = task.attached!;
-	const table = processes(runner);
-	if (!table) return { is: "unexplained", why: "the process table could not be read" };
-	if (seenIn(table, holder) === "live") return { is: "live" };
-	const left = [...table].filter(([, row]) => row.pgid === group).map(([pid]) => `process ${pid}`);
-	if (left.length === 0 && !runner.groupExists(group)) return { is: "gone" };
-	return {
-		is: "unexplained",
-		why: `the attach that opened it (pid ${holder.pid}) is gone, and ${left.join(", ") || "a process"} of its process group ${group} is still running: Pi may still be open`,
-	};
-}
-
 function runProcesses(runner: Runner, table: ProcessTable, task: Task, known: Map<number, string>) {
 	const wrapper = task.wrapper!;
 	const holder = table.get(wrapper.pid);
@@ -399,31 +385,12 @@ function stop(
 	return { tasks, task: tasks.get(id)!, left, signalled };
 }
 
-export function settle(
-	dir: string,
-	runner: Runner,
-	by: Chief | undefined,
-	only?: (task: Task, tasks: Map<string, Task>) => boolean,
-) {
+export function settle(dir: string, runner: Runner, by: Chief | undefined) {
 	const lines: string[] = [];
 	const unexplained = new Map<string, string>();
 	const stoppingNow = new Map<string, string>();
-	const open = new Map<string, string>();
 	let tasks = commitEvent(dir, runner, by, () => undefined);
-	const first = tasks;
-	for (const { id, state } of [...tasks.values()].filter((task) => !only || only(task, first))) {
-		if (state === "ATTACHED") {
-			tasks = commitEvent(dir, runner, by, (tasks) => {
-				const task = tasks.get(id)!;
-				if (task.state !== "ATTACHED") return undefined;
-				const attacher = attacherOf(runner, task);
-				if (attacher.is === "unexplained") open.set(id, attacher.why);
-				if (attacher.is !== "gone") return undefined;
-				lines.push(`task ${id}: detached; the attach that opened its session is gone`);
-				return detached(runner, task);
-			});
-			continue;
-		}
+	for (const { id, state } of [...tasks.values()]) {
 		if (state === "STOPPING") {
 			const stopped = stop(dir, runner, by, id);
 			tasks = stopped.tasks;
@@ -467,20 +434,16 @@ export function settle(
 			return { type: "launch-failed", task: id, run: task.run, detail };
 		});
 	}
-	return { tasks, lines, unexplained, stopping: stoppingNow, open };
+	return { tasks, lines, unexplained, stopping: stoppingNow };
 }
 
-export const stillOpen = (why: string) =>
-	`the session cannot be told to be closed: ${why}; the task stays ATTACHED until it can`;
-
 export const blocked = (task: Task, why: string) =>
-	`run ${task.run} is unexplained: ${why}; round, attach, cleanup and signalling wait until reconcile explains it`;
+	`run ${task.run} is unexplained: ${why}; round, cleanup and signalling wait until status explains it`;
 
 export function reconcile(dir: string, runner: Runner, by: Chief): string {
-	const { tasks, lines, unexplained, stopping, open } = settle(dir, runner, by);
+	const { tasks, lines, unexplained, stopping } = settle(dir, runner, by);
 	for (const [id, why] of unexplained) lines.push(`task ${id}: ${blocked(tasks.get(id)!, why)}`);
 	for (const [id, what] of stopping) lines.push(`task ${id}: ${what}`);
-	for (const [id, why] of open) lines.push(`task ${id}: ${stillOpen(why)}`);
 	return lines.join("\n") || "nothing to reconcile";
 }
 
@@ -561,9 +524,8 @@ export function request(
 	by: Chief | undefined,
 	id: string,
 	command: CommandEvent | "cap-lifted" | "cleanup",
-	only?: Parameters<typeof settle>[3],
 ): Task {
-	const { tasks, unexplained } = settle(dir, runner, by, only);
+	const { tasks, unexplained } = settle(dir, runner, by);
 	const task = tasks.get(id);
 	if (!task) throw new Refusal(`there is no task ${id}; add it first`);
 	guard(task, command);
