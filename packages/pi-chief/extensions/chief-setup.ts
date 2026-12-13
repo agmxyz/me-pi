@@ -77,7 +77,7 @@ export async function routeTrust(session: ChiefSession, runner: Runner, typed: s
 			[
 				`Trust ${CONFIG_FILE} at ${config.ref} (sha256 ${config.sha256})?`,
 				"Its setup runs as a shell command in each new worktree, outside guard, and its autoMerge: true lets Chief merge into a protected base. A changed file needs trusting again.",
-				config.text!.trimEnd(),
+				JSON.stringify(JSON.parse(config.text!), null, 2),
 			].join("\n"),
 			[TRUST_NO, yes],
 		);

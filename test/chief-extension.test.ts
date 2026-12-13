@@ -4975,7 +4975,7 @@ test("/chief trust shows the committed file with No first, records config-truste
 		[
 			`Trust .pi/chief.json at HEAD (sha256 ${sha256})?`,
 			"Its setup runs as a shell command in each new worktree, outside guard, and its autoMerge: true lets Chief merge into a protected base. A changed file needs trusting again.",
-			'{"setup":"true","autoMerge":true}',
+			'{\n  "setup": "true",\n  "autoMerge": true\n}',
 		].join("\n"),
 	);
 	assert.equal(

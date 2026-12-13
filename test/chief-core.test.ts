@@ -235,7 +235,10 @@ test("a legacy config.json refuses every command that reads the config, printing
 	assert.deepEqual(f.run("status"), { code: 1, out: message });
 	assert.equal(f.log(), before, "nothing was recorded");
 	writeFileSync(join(f.state, "config.json"), "not json");
-	assert.match(f.run("status").out, /then delete .*config\.json:\n\{\}\n$/);
+	assert.match(
+		f.run("status").out,
+		/then delete .*config\.json:\n\(none: the old file is not valid JSON, .*; write \.pi\/chief\.json by hand\)\n$/,
+	);
 });
 
 test("an untrusted setup or autoMerge: true refuses launch until the user trusts that sha256; a changed file needs trusting again", () => {
@@ -391,6 +394,32 @@ test("setup cannot switch the task worktree to another branch", () => {
 	};
 	assert.match(f.run("launch", "switch", "--model", "m").out, /branch/);
 	assert.equal(f.wrappers.length, 0);
+});
+
+test("a round refuses a setup changed since the launch until the user trusts the new hash", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "branch", "--brief", f.brief).code, 0);
+	const ran: string[] = [];
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd !== "sh") return exec(cmd, args, options);
+		ran.push(args[1]);
+		return { code: 1, stdout: "", stderr: "failed" };
+	};
+	f.trustConfig({ setup: "prepare" });
+	assert.match(f.run("launch", "t", "--model", "m").out, /setup command failed/);
+	const changed = f.commitConfig({ setup: "prepare --other" });
+	assert.match(
+		f.run("round", "t").out,
+		new RegExp(
+			`^refused: \\.pi/chief\\.json at HEAD \\(sha256 ${changed}\\) sets setup, and the user has not trusted`,
+		),
+	);
+	assert.match(f.run("answer", "t", ...sourced("x")).out, /^refused: /);
+	assert.deepEqual(ran, ["prepare"], "the changed setup never ran");
+	f.trustConfig({ setup: "prepare --other" });
+	assert.match(f.run("round", "t").out, /setup command failed/);
+	assert.deepEqual(ran, ["prepare", "prepare --other"]);
 });
 
 test("a failed setup keeps its branch and worktree and a round runs setup again", () => {

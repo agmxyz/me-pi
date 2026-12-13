@@ -75,6 +75,11 @@ export function repoConfig(
 export function committedConfig(runner: Runner, kind: Places["kind"], repo: string, ref = "HEAD"): RepoConfig {
 	const empty: RepoConfig = { ref, settings: parseConfig("{}") };
 	if (kind === "plain") return empty;
+	if (
+		ref !== "HEAD" &&
+		runner.exec("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: repo }).code !== 0
+	)
+		throw new Refusal(`${ref} names no commit, so ${CONFIG_FILE} cannot be read from it`);
 	const blob = runner.exec("git", ["rev-parse", "--verify", "--quiet", `${ref}:${CONFIG_FILE}`], { cwd: repo });
 	if (blob.code !== 0) return empty;
 	const shown = runner.exec("git", ["cat-file", "blob", blob.stdout.trim()], { cwd: repo });

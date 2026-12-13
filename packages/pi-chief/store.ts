@@ -1098,8 +1098,9 @@ export function legacyMigration(text: string): string {
 	let value: unknown;
 	try {
 		value = JSON.parse(text);
-	} catch {
-		value = undefined;
+	} catch (error) {
+		if (!(error instanceof SyntaxError)) throw error;
+		return `(none: the old file is not valid JSON, ${error.message}; write ${CONFIG_FILE} by hand)\n`;
 	}
 	const old = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 	const kept = Object.fromEntries(

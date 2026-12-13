@@ -1422,6 +1422,35 @@ test("a pr task reads .pi/chief.json from its base branch's committed tree, and 
 	assert.match(prContract(r), /\n- From spec\.\n/);
 });
 
+test("each run of a pr task fetches its base again, so a moved local base ref changes no config, and a base ref naming no commit is refused", async () => {
+	const r = remoteRepo();
+	commitConfigOn(r, "spec", { notes: ["From spec."] });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	const checkout = join(`${r.repo}.worktrees`, "t");
+	mkdirSync(join(checkout, ".pi"), { recursive: true });
+	writeFileSync(join(checkout, ".pi", "chief.json"), JSON.stringify({ notes: ["Planted."] }));
+	r.gitIn(checkout, "add", ".pi/chief.json");
+	r.gitIn(checkout, "commit", "-q", "-m", "plant");
+	r.gitIn(r.repo, "update-ref", "refs/remotes/origin/spec", r.gitIn(checkout, "rev-parse", "HEAD"));
+	completePrRun(r, 1, "DONE");
+	const message = join(r.dir, "message.md");
+	writeFileSync(message, "Again.\n");
+	assert.equal(r.run("round", "t", "--message", message).code, 0);
+	assert.match(prContract(r), /\n- From spec\.\n/);
+	assert.doesNotMatch(prContract(r), /Planted/);
+	const { configRef, repoConfig } = await import("../packages/pi-chief/git.ts");
+	assert.throws(
+		() =>
+			repoConfig(
+				r.runner,
+				{ kind: "git", repo: r.repo, dir: r.state },
+				configRef({ pr: { base: "gone", head: "x", issues: [] } }),
+			),
+		{ message: "refs/remotes/origin/gone names no commit, so .pi/chief.json cannot be read from it" },
+	);
+});
+
 test("base in the committed .pi/chief.json is the default PR base; --base still wins", () => {
 	const r = remoteRepo();
 	r.advance("spec", "spec work");

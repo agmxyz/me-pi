@@ -636,7 +636,7 @@ export function startRun(
 	let lost: Round["lost"];
 	let moved: string | undefined;
 	const pr = replay(dir).tasks.get(id)?.pr;
-	if (pr && kind === "git" && type === "launch") fetchBase(runner, repo, pr.base);
+	if (pr && kind === "git") fetchBase(runner, repo, pr.base);
 	const config = repoConfig(runner, { kind, repo, dir }, configRef({ pr }));
 	const { settings } = config;
 	const task = commitEvent(dir, runner, by, (tasks, lease, _attached, trusted) => {

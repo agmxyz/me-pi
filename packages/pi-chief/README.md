@@ -117,7 +117,7 @@ Commit `.pi/chief.json` to the repo to describe it to Chief. Every key is option
 - `autoMerge`: `true` or `false`. Parsed and validated only, for now; `true` needs [trust](#trust).
 - `maxParallel`: whole number from 1 to 4; at most this many tasks launch or run at once (4 without it).
 
-Chief reads the file from the committed tree with `git`, never from a working tree or a task worktree: a `pr` task's launch fetches its base and reads `origin/<base>:.pi/chief.json`; everything else reads the main checkout's `HEAD`. An uncommitted edit is not read. Any other key or a value of the wrong type is refused, naming the key. A plain directory has no `.pi/chief.json` and runs with none of these keys.
+Chief reads the file from the committed tree with `git`, never from a working tree or a task worktree: each run of a `pr` task fetches its base and reads `origin/<base>:.pi/chief.json`; everything else reads the main checkout's `HEAD`. An uncommitted edit is not read. Any other key or a value of the wrong type is refused, naming the key. A plain directory has no `.pi/chief.json` and runs with none of these keys.
 
 The caps are fixed: at most 4 tasks run at once (fewer with `maxParallel`), 3 red-CI fix rounds per `pr` run, and 3 grounded answers from Chief per task before it escalates.
 
