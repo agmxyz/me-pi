@@ -154,10 +154,10 @@ test("accepting or dropping a task clears its pending request", async () => {
 	assert.equal(JSON.parse(dropped.raw("state").out).tasks[0].request, undefined);
 });
 
-test("config without setupCommand does not run setup", () => {
+test("config without setup does not run setup and needs no trust", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "no-setup", "--landing", "branch", "--brief", f.brief).code, 0);
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ contractNotes: ["n"] }));
+	f.commitConfig({ notes: ["n"], check: "make check", maxParallel: 2, protect: ["migrations/**"], autoMerge: false });
 	const exec = f.runner.exec;
 	f.runner.exec = (cmd, args, options) => {
 		assert.notEqual(cmd, "sh");
@@ -166,39 +166,253 @@ test("config without setupCommand does not run setup", () => {
 	assert.equal(f.run("launch", "no-setup", "--model", "m").code, 0);
 });
 
-test("invalid config names the offending key, a removed key is refused by name, and defaults are omitted from status", () => {
+test("the committed .pi/chief.json is validated strictly: unknown keys, old spellings and invalid types are refused by name", () => {
 	const f = fixture();
 	f.add("config");
-	assert.doesNotMatch(f.run("status").out, /setupCommand/);
-	for (const value of [42, "", "  "]) {
-		writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: value }));
-		assert.match(f.run("status").out, /config\.json: setupCommand must be a non-empty string/);
+	assert.doesNotMatch(f.run("status").out, /setup:/);
+	const refused = (config: object | string, message: string | RegExp) => {
+		f.commitConfig(config);
+		const result = f.run("status");
+		assert.equal(result.code, 1, JSON.stringify(config));
+		assert.match(
+			result.out,
+			typeof message === "string"
+				? new RegExp(`^refused: ${message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(at HEAD\\)$`)
+				: message,
+		);
+	};
+	for (const value of [42, "", "  ", "a\nb"])
+		refused(
+			{ setup: value },
+			".pi/chief.json: setup must be a non-empty string on one line, without control or format characters such as bidi overrides",
+		);
+	refused(
+		{ check: false },
+		".pi/chief.json: check must be a non-empty string on one line, without control or format characters such as bidi overrides",
+	);
+	refused(
+		{ base: [] },
+		".pi/chief.json: base must be a non-empty string on one line, without control or format characters such as bidi overrides",
+	);
+	for (const hidden of ["\u202e", "\u2066", "\u200b", "\ufeff"]) {
+		refused(
+			{ setup: `echo safe${hidden}; rm -rf x` },
+			".pi/chief.json: setup must be a non-empty string on one line, without control or format characters such as bidi overrides",
+		);
+		refused(
+			{ notes: [`a${hidden}b`] },
+			/notes must be an array of non-empty strings without control, format or line-separator characters/,
+		);
+		for (const key of ["base", "check"])
+			refused(
+				{ [key]: `x${hidden}y` },
+				new RegExp(`${key} must be a non-empty string on one line, without control or format characters`),
+			);
+		refused({ protect: [`a${hidden}b`] }, /protect must be an array of non-empty strings without control, format/);
 	}
-	for (const [key, value] of [
-		["liveCap", 2],
-		["ciFixCap", 3],
-		["answerCap", 3],
-		["teardownCommand", "make down"],
-		["titlePattern", "^feat"],
-		["taskMergeMethod", "squash"],
-		["specMergeMethod", "merge"],
-	] as const) {
-		writeFileSync(join(f.state, "config.json"), JSON.stringify({ [key]: value }));
-		assert.deepEqual(f.run("status"), {
-			code: 1,
-			out: `refused: config.json: key ${key} was removed and is no longer read; delete it`,
-		});
-	}
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ somethingElse: 1 }));
-	assert.match(f.run("status").out, /config\.json: unknown key somethingElse/);
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "make up" }));
-	assert.match(f.run("status").out, /setupCommand: make up/);
+	refused({ autoMerge: "yes" }, ".pi/chief.json: autoMerge must be true or false");
+	for (const value of [0, 5, 1.5, "2"])
+		refused({ maxParallel: value }, ".pi/chief.json: maxParallel must be a whole number from 1 to 4");
+	refused({ protect: "migrations/**" }, /protect must be an array of non-empty strings/);
+	refused({ setupCommand: "x" }, ".pi/chief.json: unknown key setupCommand; it is spelled setup here");
+	refused({ contractNotes: [] }, ".pi/chief.json: unknown key contractNotes; it is spelled notes here");
+	refused({ liveCap: 2 }, ".pi/chief.json: unknown key liveCap");
+	refused({ somethingElse: 1 }, ".pi/chief.json: unknown key somethingElse");
+	refused("[]", ".pi/chief.json must be a JSON object");
+	refused("{", /^refused: \.pi\/chief\.json: invalid JSON: /);
+	f.commitConfig({ base: "spec", check: "make check", maxParallel: 1, autoMerge: false });
+	assert.match(f.run("status").out, /^base: spec\ncheck: make check\nmaxParallel: 1\n/);
+	f.commitConfig({ setup: "make up" });
+	assert.match(
+		f.run("status").out,
+		/^setup: make up\nuntrusted: \.pi\/chief\.json at HEAD \(sha256 [0-9a-f]{64}\) sets setup/,
+	);
+});
+
+test("the config is read from the committed tree with git, never from the working tree or a task worktree", () => {
+	const f = fixture();
+	mkdirSync(join(f.repo, ".pi"), { recursive: true });
+	writeFileSync(join(f.repo, ".pi", "chief.json"), JSON.stringify({ unknown: 1 }));
+	f.add("t");
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0, "the uncommitted file on disk is not read");
+	assert.ok(f.gits.includes("git rev-parse --verify --quiet HEAD:.pi/chief.json"));
+});
+
+test("a legacy config.json refuses every command that reads the config, printing the .pi/chief.json to commit", () => {
+	const f = fixture();
+	f.add("t");
+	writeFileSync(
+		join(f.state, "config.json"),
+		JSON.stringify({ setupCommand: "make deps", contractNotes: ["Be careful."], liveCap: 2 }),
+	);
+	const message = [
+		`refused: ${join(f.state, "config.json")} is no longer read: Chief reads .pi/chief.json, committed in the repo; commit this as .pi/chief.json, then delete ${join(f.state, "config.json")}:`,
+		"{",
+		'  "setup": "make deps",',
+		'  "notes": [',
+		'    "Be careful."',
+		"  ]",
+		"}",
+		"",
+	].join("\n");
+	const before = f.log();
+	assert.deepEqual(f.run("launch", "t", "--model", "m"), { code: 1, out: message });
+	assert.deepEqual(f.run("status"), { code: 1, out: message });
+	assert.equal(f.log(), before, "nothing was recorded");
+	writeFileSync(join(f.state, "config.json"), "not json");
+	assert.match(
+		f.run("status").out,
+		/committed in the repo; it is not valid JSON \(.*\), so translate it to \.pi\/chief\.json by hand, then delete .*config\.json\n$/,
+	);
+});
+
+test("an untrusted setup or autoMerge: true refuses launch until the user trusts that sha256; a changed file needs trusting again", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "branch", "--brief", f.brief).code, 0);
+	const ran: string[] = [];
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd !== "sh") return exec(cmd, args, options);
+		ran.push(args[1]);
+		return { code: 0, stdout: "", stderr: "" };
+	};
+	const first = f.commitConfig({ setup: "prepare" });
+	const before = f.log();
+	const refused = f.run("launch", "t", "--model", "m");
+	assert.equal(refused.code, 1);
+	assert.equal(
+		refused.out,
+		`refused: .pi/chief.json at HEAD (sha256 ${first}) sets setup, and the user has not trusted this version of it: ask the user, who types \`/chief trust\` (or \`/chief trust <task>\` for a pr task's base) to read and trust it`,
+	);
+	assert.equal(f.log(), before, "nothing was reserved");
+	assert.deepEqual(ran, []);
+	assert.match(
+		f.run("trust", `--sha256=${first}`).out,
+		/^refused: trusting \.pi\/chief\.json is taken only from the user's own command or dialog/,
+	);
+	assert.match(
+		f.runAsUser("trust", `--sha256=${"0".repeat(64)}`).out,
+		/^refused: \.pi\/chief\.json at HEAD is now sha256 [0-9a-f]{64}, not the 0{64} that was confirmed; nothing was trusted$/,
+	);
+	assert.match(f.runAsUser("trust", "--sha256=abc").out, /^refused: give the sha256 in hex; usage: /);
+	assert.deepEqual(f.runAsUser("trust", `--sha256=${first}`), {
+		code: 0,
+		out: `.pi/chief.json at HEAD (sha256 ${first}) is trusted: its setup runs and its autoMerge applies until the file changes, and it replaces any version trusted before`,
+	});
+	assert.deepEqual(f.allEvents().at(-1), { at: f.allEvents().at(-1).at, type: "config-trusted", sha256: first });
+	const trustEvents = f.allEvents().length;
+	assert.equal(f.runAsUser("trust", `--sha256=${first}`).code, 0);
+	assert.equal(f.allEvents().length, trustEvents, "trusting a trusted hash again records nothing");
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	assert.deepEqual(ran, ["prepare"]);
+
+	assert.equal(f.run("add", "u", "--landing", "branch", "--brief", f.brief).code, 0);
+	const second = f.commitConfig({ setup: "prepare", autoMerge: true });
+	assert.match(
+		f.run("launch", "u", "--model", "m").out,
+		new RegExp(`sha256 ${second}\\) sets setup and autoMerge: true, and the user has not trusted`),
+	);
+	f.commitConfig({ autoMerge: true });
+	assert.match(f.run("launch", "u", "--model", "m").out, /\) sets autoMerge: true, and the user has not trusted/);
+	f.commitConfig({ notes: ["n"] });
+	assert.deepEqual(f.runAsUser("trust", `--sha256=${first}`), {
+		code: 1,
+		out: "refused: .pi/chief.json at HEAD sets neither setup nor autoMerge: true, so it needs no trust",
+	});
+});
+
+test("only the most recently trusted sha256 counts: trusting B revokes A, so a config brought back to A needs trusting again", () => {
+	const f = fixture();
+	for (const id of ["t", "u"]) assert.equal(f.run("add", id, "--landing", "branch", "--brief", f.brief).code, 0);
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) =>
+		cmd === "sh" ? { code: 0, stdout: "", stderr: "" } : exec(cmd, args, options);
+	const a = f.trustConfig({ setup: "prepare a" });
+	const b = f.trustConfig({ setup: "prepare b" });
+	assert.deepEqual(
+		f
+			.allEvents()
+			.filter((e) => e.type === "config-trusted")
+			.map((e) => e.sha256),
+		[a, b],
+	);
+	f.commitConfig({ setup: "prepare a" });
+	assert.match(
+		f.run("launch", "t", "--model", "m").out,
+		new RegExp(`^refused: \\.pi/chief\\.json at HEAD \\(sha256 ${a}\\) sets setup, and the user has not trusted`),
+	);
+	f.trustConfig({ setup: "prepare a" });
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	f.commitConfig({ setup: "prepare b" });
+	assert.match(
+		f.run("launch", "u", "--model", "m").out,
+		/^refused: .*has not trusted/,
+		"B was revoked by trusting A again",
+	);
+});
+
+test("an old log with two config-trusted events replays with only the last one trusted", () => {
+	const f = fixture();
+	const a = f.commitConfig({ setup: "a" });
+	const b = createHash("sha256")
+		.update(`${JSON.stringify({ setup: "b" })}\n`)
+		.digest("hex");
+	f.seed({ type: "config-trusted", sha256: a }, { type: "config-trusted", sha256: b });
+	assert.match(f.run("status").out, new RegExp(`untrusted: \\.pi/chief\\.json at HEAD \\(sha256 ${a}\\)`));
+	f.commitConfig({ setup: "b" });
+	assert.doesNotMatch(f.run("status").out, /untrusted:/);
+});
+
+test("a config-trusted event replays, and one without a hex sha256 is refused", () => {
+	const f = fixture();
+	const sha256 = "a".repeat(64);
+	f.seed({ type: "config-trusted", sha256 });
+	f.commitConfig({ setup: "prepare" });
+	assert.match(f.run("status").out, /untrusted:/, "another hash is trusted, not this one");
+	const g = fixture();
+	g.seed({ type: "config-trusted", sha256: "xyz" });
+	assert.match(
+		g.raw("state").out,
+		/holds an event the task lifecycle refuses: a trust of \.pi\/chief\.json names its sha256 in hex/,
+	);
+});
+
+test("maxParallel caps live runs below LIVE_CAP", () => {
+	const f = fixture();
+	for (const id of ["a", "b", "c"]) f.add(id);
+	f.commitConfig({ maxParallel: 2 });
+	assert.equal(f.run("launch", "a", "--model", "m").code, 0);
+	assert.equal(f.run("launch", "b", "--model", "m").code, 0);
+	assert.match(
+		f.run("launch", "c", "--model", "m").out,
+		/^refused: 2 tasks are launching or running \(a, b\): at most 2 run at once, by maxParallel in \.pi\/chief\.json$/,
+	);
+});
+
+test("check is injected into the contract as the repo check the executor quotes", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "branch", "--brief", f.brief).code, 0);
+	f.commitConfig({ check: "npm run check --prefix extensions" });
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	const rules = rulesOf(f, "t");
+	assert.ok(
+		rules.includes(
+			'\n- The repo\'s check is the command "npm run check --prefix extensions", from its .pi/chief.json. Run it alone, with no pipe, and quote in your report its exit code and its result line.\n',
+		),
+		rules,
+	);
+	assert.ok(!rules.includes("- Run the repo's check alone"));
+	const g = fixture();
+	assert.equal(g.run("add", "u", "--landing", "branch", "--brief", g.brief).code, 0);
+	g.commitConfig({ check: 'make` check "x"' });
+	assert.equal(g.run("launch", "u", "--model", "m").code, 0);
+	assert.ok(rulesOf(g, "u").includes(`- The repo's check is the command ${JSON.stringify('make` check "x"')}, from`));
 });
 
 test("setup runs in the new worktree with the main checkout before the wrapper", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "setup", "--landing", "branch", "--brief", f.brief).code, 0);
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	f.trustConfig({ setup: "prepare" });
 	const exec = f.runner.exec;
 	let called = false;
 	f.runner.exec = (cmd, args, options) => {
@@ -223,7 +437,7 @@ test("setup runs in the new worktree with the main checkout before the wrapper",
 test("setup does not hold the state lock while a user command runs", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "slow", "--landing", "branch", "--brief", f.brief).code, 0);
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	f.trustConfig({ setup: "prepare" });
 	const exec = f.runner.exec;
 	f.runner.exec = (cmd, args, options) => {
 		if (cmd === "sh") {
@@ -238,7 +452,7 @@ test("setup does not hold the state lock while a user command runs", () => {
 test("setup cannot switch the task worktree to another branch", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "switch", "--landing", "branch", "--brief", f.brief).code, 0);
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	f.trustConfig({ setup: "prepare" });
 	const exec = f.runner.exec;
 	f.runner.exec = (cmd, args, options) => {
 		if (cmd === "sh") {
@@ -251,10 +465,36 @@ test("setup cannot switch the task worktree to another branch", () => {
 	assert.equal(f.wrappers.length, 0);
 });
 
+test("a round refuses a setup changed since the launch until the user trusts the new hash", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "branch", "--brief", f.brief).code, 0);
+	const ran: string[] = [];
+	const exec = f.runner.exec;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd !== "sh") return exec(cmd, args, options);
+		ran.push(args[1]);
+		return { code: 1, stdout: "", stderr: "failed" };
+	};
+	f.trustConfig({ setup: "prepare" });
+	assert.match(f.run("launch", "t", "--model", "m").out, /setup command failed/);
+	const changed = f.commitConfig({ setup: "prepare --other" });
+	assert.match(
+		f.run("round", "t").out,
+		new RegExp(
+			`^refused: \\.pi/chief\\.json at HEAD \\(sha256 ${changed}\\) sets setup, and the user has not trusted`,
+		),
+	);
+	assert.match(f.run("answer", "t", ...sourced("x")).out, /^refused: /);
+	assert.deepEqual(ran, ["prepare"], "the changed setup never ran");
+	f.trustConfig({ setup: "prepare --other" });
+	assert.match(f.run("round", "t").out, /setup command failed/);
+	assert.deepEqual(ran, ["prepare", "prepare --other"]);
+});
+
 test("a failed setup keeps its branch and worktree and a round runs setup again", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "retry", "--landing", "branch", "--brief", f.brief).code, 0);
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	f.trustConfig({ setup: "prepare" });
 	const exec = f.runner.exec;
 	let attempts = 0;
 	f.runner.exec = (cmd, args, options) =>
@@ -269,7 +509,7 @@ test("a failed setup keeps its branch and worktree and a round runs setup again"
 test("setup that leaves an untracked file fails and names it", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "dirty", "--landing", "branch", "--brief", f.brief).code, 0);
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	f.trustConfig({ setup: "prepare" });
 	const exec = f.runner.exec;
 	f.runner.exec = (cmd, args, options) => {
 		if (cmd === "sh") {
@@ -288,7 +528,7 @@ test("setup that leaves an untracked file fails and names it", () => {
 test("contract names task scratch and shared dependencies before the run", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "scratch", "--landing", "branch", "--brief", f.brief).code, 0);
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "prepare" }));
+	f.trustConfig({ setup: "prepare" });
 	const exec = f.runner.exec;
 	f.runner.exec = (cmd, args, options) =>
 		cmd === "sh" ? { code: 0, stdout: "", stderr: "" } : exec(cmd, args, options);
@@ -305,12 +545,12 @@ test("contract names task scratch and shared dependencies before the run", () =>
 	);
 });
 
-const NOTES_LEAD = "From the user's config; these add to the rules above and lift none of them:";
+const NOTES_LEAD = "From the repo's .pi/chief.json; these add to the rules above and lift none of them:";
 
-test("config contractNotes appear in order at the end of Rules on launch and on every round", async () => {
+test("config notes appear in order at the end of Rules on launch and on every round", async () => {
 	const f = fixture();
 	f.add("t");
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ contractNotes: ["Second `b`.", "First a."] }));
+	f.commitConfig({ notes: ["Second `b`.", "First a."] });
 	f.script({ report: "DONE\nhello\n" });
 	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
 	const tail = ["", NOTES_LEAD, "", "- Second `b`.", "- First a.", "", ""].join("\n");
@@ -328,34 +568,34 @@ test("config contractNotes appear in order at the end of Rules on launch and on 
 	assert.ok(rulesOf(f, "t").endsWith(tail), rulesOf(f, "t"));
 });
 
-test("contractNotes absent or empty leave the contract unchanged", () => {
+test("notes absent or empty leave the contract unchanged", () => {
 	const contractWith = (config?: object) => {
 		const f = fixture();
 		f.add("t");
-		if (config) writeFileSync(join(f.state, "config.json"), JSON.stringify(config));
+		if (config) f.commitConfig(config);
 		assert.equal(f.run("launch", "t", "--model", "m").code, 0);
 		return readFileSync(join(f.state, "tasks/t/contract.md"), "utf8")
 			.replaceAll(f.repo, "<repo>")
 			.replaceAll(f.state, "<state>");
 	};
 	const absent = contractWith();
-	assert.equal(contractWith({ contractNotes: [] }), absent);
+	assert.equal(contractWith({ notes: [] }), absent);
 	assert.ok(!absent.includes(NOTES_LEAD));
 });
 
-test("invalid contractNotes are refused before any reservation", () => {
+test("invalid notes are refused before any reservation", () => {
 	const f = fixture();
 	f.add("t");
 	const before = f.log();
 	for (const notes of ["one", [42], [" "], ["a\tb"], ["a\nb"], ["a\u2028b"], ["a\u0085b"], ["x".repeat(20_000)]]) {
-		writeFileSync(join(f.state, "config.json"), JSON.stringify({ contractNotes: notes }));
+		f.commitConfig({ notes });
 		const result = f.run("launch", "t", "--model", "m");
 		assert.equal(result.code, 1);
 		assert.match(
 			result.out,
 			typeof notes !== "string" && notes[0] === "x".repeat(20_000)
-				? /config\.json: contractNotes render to \d+ characters, and a contract carries at most 20000/
-				: /config\.json: contractNotes must be an array of non-empty strings/,
+				? /\.pi\/chief\.json: notes render to \d+ characters, and a contract carries at most 20000/
+				: /\.pi\/chief\.json: notes must be an array of non-empty strings/,
 		);
 	}
 	assert.equal(f.log(), before);
@@ -400,7 +640,23 @@ function setupGitRepo(timeout?: number, path?: string) {
 	};
 	assert.equal(main(["--session", "s", "claim"], runner, g.repo).code, 0);
 	const run = (...args: string[]) => main(["--session", "s", "--generation", "1", ...args], runner, g.repo);
-	return { ...g, git, run };
+	const trustSetup = (setup: string) => {
+		mkdirSync(join(g.repo, ".pi"), { recursive: true });
+		const text = `${JSON.stringify({ setup })}\n`;
+		writeFileSync(join(g.repo, ".pi", "chief.json"), text);
+		const ident = ["-c", "user.name=test", "-c", "user.email=test@example.com"];
+		assert.equal(git("add", ".pi/chief.json").status, 0);
+		assert.equal(git(...ident, "commit", "-qm", "config").status, 0);
+		const sha256 = createHash("sha256").update(text).digest("hex");
+		const trusted = main(
+			["--session", "s", "--generation", "1", "trust", `--sha256=${sha256}`],
+			runner,
+			g.repo,
+			"user",
+		);
+		assert.equal(trusted.code, 0, trusted.out);
+	};
+	return { ...g, git, run, trustSetup };
 }
 
 function assertProcessGone(pid: number) {
@@ -416,10 +672,7 @@ test("setup timeout kills its real process group and retains the branch and work
 	const { run } = g;
 	assert.equal(run("add", "timeout", "--landing", "branch", "--brief", g.brief).code, 0);
 	const pidfile = join(g.state, "child-pid");
-	writeFileSync(
-		join(g.state, "config.json"),
-		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; wait` }),
-	);
+	g.trustSetup(`sleep 60 & echo $! > '${pidfile}'; wait`);
 	const result = run("launch", "timeout", "--model", "m");
 	assert.match(result.out, /setup command failed \(exit 124\)/);
 	const pid = Number(readFileSync(pidfile, "utf8"));
@@ -433,10 +686,7 @@ test("setup times out when its shell exits before a background child", () => {
 	const { run } = g;
 	assert.equal(run("add", "background", "--landing", "branch", "--brief", g.brief).code, 0);
 	const pidfile = join(g.state, "background-pid");
-	writeFileSync(
-		join(g.state, "config.json"),
-		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; exit 0` }),
-	);
+	g.trustSetup(`sleep 60 & echo $! > '${pidfile}'; exit 0`);
 	assert.match(run("launch", "background", "--model", "m").out, /setup command failed \(exit 124\)/);
 	const pid = Number(readFileSync(pidfile, "utf8"));
 	assertProcessGone(pid);
@@ -460,10 +710,7 @@ test("setup fails in bounded time after its deadline when the group probe never 
 	const { run } = g;
 	assert.equal(run("add", "stalled", "--landing", "branch", "--brief", g.brief).code, 0);
 	const pidfile = join(g.state, "stalled-pid");
-	writeFileSync(
-		join(g.state, "config.json"),
-		JSON.stringify({ setupCommand: `sleep 60 & echo $! > '${pidfile}'; wait` }),
-	);
+	g.trustSetup(`sleep 60 & echo $! > '${pidfile}'; wait`);
 	const started = Date.now();
 	assert.match(run("launch", "stalled", "--model", "m").out, /setup command failed \(exit 124\)/);
 	assert.ok(Date.now() - started < 10_000, `setup took ${Date.now() - started} ms`);
@@ -478,11 +725,8 @@ test("real setup gets worktree cwd and main checkout environment and handles lar
 	const { run } = g;
 	assert.equal(run("add", "realsetup", "--landing", "branch", "--brief", g.brief).code, 0);
 	const evidence = join(g.state, "setup-evidence");
-	writeFileSync(
-		join(g.state, "config.json"),
-		JSON.stringify({
-			setupCommand: `printf '%s\\n%s\\n%s\\n%s\\n' "$PWD" "$CHIEF_MAIN_CHECKOUT" "$CHIEF_TASK" "$CHIEF_WORKTREE" > '${evidence}'; head -c 1200000 /dev/zero`,
-		}),
+	g.trustSetup(
+		`printf '%s\\n%s\\n%s\\n%s\\n' "$PWD" "$CHIEF_MAIN_CHECKOUT" "$CHIEF_TASK" "$CHIEF_WORKTREE" > '${evidence}'; head -c 1200000 /dev/zero`,
 	);
 	assert.equal(run("launch", "realsetup", "--model", "m").code, 0);
 	assert.deepEqual(readFileSync(evidence, "utf8").trim().split("\n"), [
@@ -497,7 +741,7 @@ test("real setup gets worktree cwd and main checkout environment and handles lar
 test("a failing setup names its output file and quotes its bounded tail", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "output", "--landing", "branch", "--brief", f.brief).code, 0);
-	writeFileSync(join(f.state, "config.json"), JSON.stringify({ setupCommand: "fail" }));
+	f.trustConfig({ setup: "fail" });
 	const exec = f.runner.exec;
 	f.runner.exec = (cmd, args, options) => {
 		if (cmd === "sh") {
@@ -3520,7 +3764,7 @@ test("no drop and no round is accepted while LAUNCHING, RUNNING or STOPPING, as 
 });
 
 const READS =
-	/^git (rev-parse --path-format=absolute --git-common-dir|rev-parse --show-toplevel|--no-optional-locks status --porcelain=v2 --branch --untracked-files=all -z|merge-base --is-ancestor \S+ \S+)$/;
+	/^git (rev-parse --path-format=absolute --git-common-dir|rev-parse --show-toplevel|rev-parse --verify --quiet HEAD:\.pi\/chief\.json|--no-optional-locks status --porcelain=v2 --branch --untracked-files=all -z|merge-base --is-ancestor \S+ \S+)$/;
 
 function launchedAs(landing: string) {
 	const f = fixture();

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	appendFileSync,
 	chmodSync,
@@ -139,6 +140,7 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 	const branches = new Map<string, string>();
 	const ignored = new Map<string, string[]>();
 	const failing: { add?: string; remove?: string; ignored?: string } = {};
+	const committed = new Map<string, string>();
 	const runner: Runner = {
 		forge: {
 			...githubForge(systemRunner.exec),
@@ -175,6 +177,12 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 				if (failing.ignored) return { code: 1, stdout: "", stderr: failing.ignored };
 				return ok((ignored.get(options?.cwd ?? "") ?? []).map((entry) => `${entry}\0`).join(""));
 			}
+			if (cmd === "git" && args[0] === "rev-parse" && args[1] === "--verify" && args[3].includes(":")) {
+				const ref = args[3].slice(0, args[3].indexOf(":"));
+				return committed.has(ref) ? ok(`blob ${ref}\n`) : { code: 128, stdout: "", stderr: "" };
+			}
+			if (cmd === "git" && args[0] === "cat-file" && args[1] === "blob")
+				return ok(committed.get(args[2].slice("blob ".length)));
 			if (cmd === "git" && args[0] === "rev-parse" && args[1] === "--verify") {
 				const tip = branches.get(args[3].replace("refs/heads/", ""));
 				return { code: tip === undefined ? 1 : 0, stdout: tip === undefined ? "" : `${tip}\n`, stderr: "" };
@@ -320,6 +328,17 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 		ignored,
 		failing,
 		worktree: (task: string) => join(`${repo}.worktrees`, task),
+		commitConfig: (config: object | string, ref = "HEAD") => {
+			const text = typeof config === "string" ? config : `${JSON.stringify(config)}\n`;
+			committed.set(ref, text);
+			return createHash("sha256").update(text).digest("hex");
+		},
+		trustConfig(config: object | string, ref = "HEAD") {
+			const sha256 = this.commitConfig(config, ref);
+			const trusted = runAsUser("trust", `--sha256=${sha256}`);
+			assert.equal(trusted.code, 0, trusted.out);
+			return sha256;
+		},
 		checkout: (at: { branch?: string; commit?: string; changes?: string[]; gone?: boolean; top?: string }) => {
 			checkouts.set(repo, { ...CLEAN, ...at });
 		},

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { classify } from "../extensions/guard.ts";
@@ -1383,4 +1384,145 @@ test("merge takes no base override and refuses an adapter without a head pin", {
 	t.diagnostic(unpinnable.out);
 	assert.deepEqual(unpinnable, { code: 1, out: "refused: the forge cannot pin a merge to the gated commit" });
 	assert.ok(!r.events().some((e) => e.type === "merge-intent"));
+});
+
+function commitConfigOn(r: ReturnType<typeof remoteRepo>, branch: string, config: object) {
+	const other = join(r.dir, "other");
+	r.gitIn(other, "fetch", "-q", "origin");
+	r.gitIn(other, "checkout", "-q", "-B", branch, "origin/main");
+	mkdirSync(join(other, ".pi"), { recursive: true });
+	const text = `${JSON.stringify(config)}\n`;
+	writeFileSync(join(other, ".pi", "chief.json"), text);
+	r.gitIn(other, "add", ".pi/chief.json");
+	r.gitIn(other, "commit", "-q", "-m", "config");
+	r.gitIn(other, "push", "-q", "-f", "origin", branch);
+	return createHash("sha256").update(text).digest("hex");
+}
+
+test("a pr task reads .pi/chief.json from its base branch's committed tree, and runs its setup only once the user trusts that hash", () => {
+	const r = remoteRepo();
+	const marker = join(r.dir, "setup-ran");
+	const sha256 = commitConfigOn(r, "spec", { setup: `touch '${marker}'`, notes: ["From spec."] });
+	mkdirSync(join(r.repo, ".pi"), { recursive: true });
+	writeFileSync(join(r.repo, ".pi", "chief.json"), JSON.stringify({ unknown: true }));
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	const refused = r.run("launch", "t", "--model", "m");
+	assert.equal(
+		refused.out,
+		`refused: .pi/chief.json at refs/remotes/origin/spec (sha256 ${sha256}) sets setup, and the user has not trusted this version of it: ask the user, who types \`/chief trust\` (or \`/chief trust <task>\` for a pr task's base) to read and trust it`,
+	);
+	assert.equal(existsSync(marker), false);
+	assert.deepEqual(userCommand(r, "trust", `--sha256=${sha256}`), {
+		code: 1,
+		out: "refused: there is no .pi/chief.json at HEAD to trust",
+	});
+	assert.equal(userCommand(r, "trust", "t", `--sha256=${sha256}`).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	assert.equal(existsSync(marker), true, "the trusted setup ran in the new worktree");
+	assert.match(prContract(r), /\n- From spec\.\n/);
+});
+
+test("each run of a pr task fetches its base again, so a moved local base ref changes no config, and a base ref naming no commit is refused", async () => {
+	const r = remoteRepo();
+	commitConfigOn(r, "spec", { notes: ["From spec."] });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	const checkout = join(`${r.repo}.worktrees`, "t");
+	mkdirSync(join(checkout, ".pi"), { recursive: true });
+	writeFileSync(join(checkout, ".pi", "chief.json"), JSON.stringify({ notes: ["Planted."] }));
+	r.gitIn(checkout, "add", ".pi/chief.json");
+	r.gitIn(checkout, "commit", "-q", "-m", "plant");
+	r.gitIn(r.repo, "update-ref", "refs/remotes/origin/spec", r.gitIn(checkout, "rev-parse", "HEAD"));
+	completePrRun(r, 1, "DONE");
+	const message = join(r.dir, "message.md");
+	writeFileSync(message, "Again.\n");
+	assert.equal(r.run("round", "t", "--message", message).code, 0);
+	assert.match(prContract(r), /\n- From spec\.\n/);
+	assert.doesNotMatch(prContract(r), /Planted/);
+	const { configRef, repoConfig } = await import("../packages/pi-chief/git.ts");
+	assert.throws(
+		() =>
+			repoConfig(
+				r.runner,
+				{ kind: "git", repo: r.repo, dir: r.state },
+				configRef({ pr: { base: "gone", head: "x", issues: [] } }),
+			),
+		{ message: "refs/remotes/origin/gone names no commit, so .pi/chief.json cannot be read from it" },
+	);
+});
+
+test("base in the committed .pi/chief.json is the default PR base; --base still wins", () => {
+	const r = remoteRepo();
+	r.advance("spec", "spec work");
+	mkdirSync(join(r.repo, ".pi"), { recursive: true });
+	writeFileSync(join(r.repo, ".pi", "chief.json"), `${JSON.stringify({ base: "spec" })}\n`);
+	r.gitIn(r.repo, "add", ".pi/chief.json");
+	r.gitIn(r.repo, "commit", "-q", "-m", "config");
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(r.run("add", "u", "--landing", "pr", "--base", "main", "--brief", r.brief).code, 0);
+	assert.deepEqual(
+		r.events().map((e) => [e.task, e.base]),
+		[
+			["t", "spec"],
+			["u", "main"],
+		],
+	);
+});
+
+test("a round whose base branch was deleted on the remote is refused, naming the base and the fetch failure", () => {
+	const r = remoteRepo();
+	commitConfigOn(r, "spec", { notes: ["From spec."] });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	completePrRun(r, 1, "DONE");
+	r.gitIn(join(r.dir, "other"), "push", "-q", "origin", "--delete", "spec");
+	const message = join(r.dir, "message.md");
+	writeFileSync(message, "Again.\n");
+	const result = r.run("round", "t", "--message", message);
+	assert.equal(result.code, 1, result.out);
+	assert.match(
+		result.out,
+		/^refused: task t's base spec could not be fetched from origin, so its \.pi\/chief\.json cannot be read and no run was started; the branch may be deleted on origin or the network down: git fetch on remote origin failed: /,
+	);
+});
+
+test("status shows an untrusted line for an active pr task whose base config is untrusted", () => {
+	const r = remoteRepo();
+	const sha256 = commitConfigOn(r, "spec", { setup: "true" });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.doesNotMatch(r.run("status").out, /untrusted:/, "origin/spec is not fetched yet: status does not fetch");
+	assert.match(r.run("launch", "t", "--model", "m").out, /has not trusted/);
+	assert.match(
+		r.run("status").out,
+		new RegExp(`^untrusted: \\.pi/chief\\.json at refs/remotes/origin/spec \\(sha256 ${sha256}\\) sets setup`, "m"),
+	);
+	assert.equal(userCommand(r, "trust", "t", `--sha256=${sha256}`).code, 0);
+	assert.doesNotMatch(r.run("status").out, /untrusted:/);
+});
+
+test("status shows an invalid base config as one line and still lists every task", () => {
+	const r = remoteRepo();
+	commitConfigOn(r, "spec", { notes: ["ok"] });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.equal(r.run("add", "u", "--landing", "none", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	commitConfigOn(r, "spec", { bogus: 1 });
+	r.gitIn(r.repo, "fetch", "-q", "origin", "+refs/heads/spec:refs/remotes/origin/spec");
+	const status = r.run("status");
+	assert.equal(status.code, 0, status.out);
+	assert.match(status.out, /^invalid: \.pi\/chief\.json: unknown key bogus \(at refs\/remotes\/origin\/spec\)$/m);
+	assert.match(status.out, /^u: QUEUED/m);
+	assert.equal(r.run("status", "--short").code, 0);
+});
+
+test("status shows one untrusted line when a pr task's base holds the same config as HEAD", () => {
+	const r = remoteRepo();
+	mkdirSync(join(r.repo, ".pi"), { recursive: true });
+	writeFileSync(join(r.repo, ".pi", "chief.json"), `${JSON.stringify({ setup: "true" })}\n`);
+	r.gitIn(r.repo, "add", ".pi/chief.json");
+	r.gitIn(r.repo, "commit", "-q", "-m", "config");
+	r.gitIn(r.repo, "push", "-q", "origin", "main");
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.match(r.run("launch", "t", "--model", "m").out, /has not trusted/);
+	assert.equal((r.run("status").out.match(/^untrusted: /gm) ?? []).length, 1);
 });

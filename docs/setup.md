@@ -46,16 +46,17 @@ After I confirm, create the backup, clear the collisions, run `./install.sh`, an
 
 ## Using `/chief`
 
-Generic `/chief` usage, `config.json` keys, user-only commands, and safety live in [`@agmxyz/pi-chief`](../packages/pi-chief/README.md); per-repo recipes for `.env` files, dependencies, Git hooks and per-task resources live in its [Setup recipes](../packages/pi-chief/README.md#setup-recipes).
+Generic `/chief` usage, `.pi/chief.json` keys, user-only commands, and safety live in [`@agmxyz/pi-chief`](../packages/pi-chief/README.md); per-repo recipes for `.env` files, dependencies, Git hooks and per-task resources live in its [Setup recipes](../packages/pi-chief/README.md#setup-recipes).
 
-For this repo's personal rig setup, put the following in `<repo>.worktrees/.chief/config.json` (do not commit it) to share the main checkout's dependencies without installing in each worktree:
+This repo commits no `.pi/chief.json`. A `.pi/chief.json` that shares the main checkout's dependencies without installing in each worktree would read as follows; commit it only on a branch Chief reads, and trust it with `/chief trust`:
 
 ```json
-{"setupCommand":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules",
-"contractNotes":["Treat a linked `node_modules` as read-only: writes reach the main checkout. Report BLOCKED with any missing dependency.","Reviewers: `claude-code/claude-opus-5-5` at medium only; list \"no cross-family reviewer\" under Not verified.","Run tests with `node --test --test-timeout=60000`; stop a run that hangs past it and count the failures already printed.","If only the widget elapsed-time assertion differs by one second, rerun the check once and report both results."]}
+{"setup":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules",
+"check":"npm run check --prefix extensions",
+"notes":["Treat a linked `node_modules` as read-only: writes reach the main checkout. Report BLOCKED with any missing dependency.","Reviewers: `claude-code/claude-opus-5-5` at medium only; list \"no cross-family reviewer\" under Not verified.","Run tests with `node --test --test-timeout=60000`; stop a run that hangs past it and count the failures already printed.","If only the widget elapsed-time assertion differs by one second, rerun the check once and report both results."]}
 ```
 
-`setupCommand` must be safe to run twice. This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
+`setup` must be safe to run twice. This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
 
 ### Scheduled quota cooldown wakes (`launchd` / `cron`)
 

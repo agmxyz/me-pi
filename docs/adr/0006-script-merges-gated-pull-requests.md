@@ -1,5 +1,7 @@
 # The script merges pull requests pinned to their gated commit
 
+> **Amended by [ADR 0054](0054-chief-repo-config-trust-and-automerge.md).** A committed `.pi/chief.json` may set `"autoMerge": true`, which applies only after the user trusts the file's sha256 with `/chief trust`.
+
 On 2026-11-28 we decided that PR delivery is one landing with a base, and that where the forge has an adapter the chief's script, not the chief or a coordinator, merges a gated PR pinned to its head. A coordinator pushes its task branch and opens one PR without approval, because the landing itself authorises that. The chief may merge into an unprotected base such as a spec branch; a merge into a protected base needs the user's approval. Without an adapter, a coordinator merges by contract on the user's explicit words, and the chief accepts the report rather than verifying the merge.
 
 ## Considered options

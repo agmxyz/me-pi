@@ -1,13 +1,13 @@
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Runner, Where } from "../cli.ts";
+import type { Where } from "../cli.ts";
 import type { GuardState } from "../guard-protocol.ts";
 import type { Display } from "./chief-display.ts";
 import { type Guard, onOff } from "./chief-guard.ts";
 import { type ChiefSession, type Held, KEY, ownLease, quotaDue, readState, runOf } from "./chief-lease.ts";
 import type { Poll } from "./chief-poll.ts";
-import { offerSetup } from "./chief-setup.ts";
+import { hintOnce } from "./chief-setup.ts";
 import type { Activation } from "./chief-ui.ts";
 
 const SKILL = fileURLToPath(new URL("../SKILL.md", import.meta.url));
@@ -49,7 +49,6 @@ export async function activate(
 		registerTool,
 		where,
 		pid,
-		runner,
 		rebindOnly = false,
 	}: {
 		display: Display;
@@ -58,7 +57,6 @@ export async function activate(
 		registerTool: () => void;
 		where: (cwd: string) => Where;
 		pid: number;
-		runner: Runner;
 		rebindOnly?: boolean;
 	},
 ) {
@@ -130,5 +128,5 @@ export async function activate(
 	display.showBadge();
 	ctx.ui.notify(claimed.out, "info");
 	if (rebindOnly) held.configHinted = true;
-	else await offerSetup(session, runner, held);
+	else hintOnce(held, ctx.ui);
 }

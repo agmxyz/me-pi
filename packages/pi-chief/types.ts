@@ -85,6 +85,8 @@ export const STALL_MINUTES = 15;
 
 export const CARRIED = 20_000;
 
+export const CONFIG_FILE = ".pi/chief.json";
+
 export const DETACHED = "(detached)";
 export const UNBORN = "(initial)";
 export const UNTOUCHED = "nothing was reset or restored";
@@ -264,6 +266,8 @@ export type LeaseEvent = { at: string } & (
 	| { type: "lease-released"; session: string; generation: number }
 );
 
+export type ConfigEvent = { at: string; type: "config-trusted"; sha256: string };
+
 export type ChiefEvent =
 	| ({
 			at: string;
@@ -293,7 +297,8 @@ export type ChiefEvent =
 	| { at: string; task: string; type: "approval-withdrawn"; action: string; target: string }
 	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string }
 	| LifecycleEvent
-	| LeaseEvent;
+	| LeaseEvent
+	| ConfigEvent;
 
 export type Unstamped<E> = E extends unknown ? Omit<E, "at"> : never;
 
@@ -385,12 +390,25 @@ export interface Log {
 	tasks: Map<string, Task>;
 	attachedCheckouts: Set<string>;
 	requestCount: number;
+	trusted?: string;
 	lease?: Lease;
 }
 
 export interface ChiefConfig {
-	setupCommand?: string;
-	contractNotes: string[];
+	base?: string;
+	setup?: string;
+	check?: string;
+	notes: string[];
+	protect: string[];
+	autoMerge: boolean;
+	maxParallel?: number;
+}
+
+export interface RepoConfig {
+	ref: string;
+	settings: ChiefConfig;
+	sha256?: string;
+	text?: string;
 }
 
 export interface StateView {

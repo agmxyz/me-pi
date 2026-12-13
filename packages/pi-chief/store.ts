@@ -20,6 +20,7 @@ import {
 	type Chief,
 	type ChiefConfig,
 	type ChiefEvent,
+	CONFIG_FILE,
 	DEADLINE_MINUTES,
 	DEFER_HAND_MERGE,
 	DETACHED,
@@ -48,6 +49,7 @@ import {
 	type PrFields,
 	REMOTE,
 	Refusal,
+	type RepoConfig,
 	type Runner,
 	SESSION_LOST,
 	SOURCE_KINDS,
@@ -688,12 +690,18 @@ export function free(
 	);
 }
 
-export function room(tasks: Map<string, Task>, task: Task, checkout: string | undefined): void {
+export function room(
+	tasks: Map<string, Task>,
+	task: Task,
+	checkout: string | undefined,
+	maxParallel: number | undefined,
+): void {
 	free(tasks, task, checkout, true);
+	const cap = maxParallel ?? LIVE_CAP;
 	const live = [...tasks.values()].filter((other) => other !== task && LIVE.includes(other.state));
-	if (live.length >= LIVE_CAP)
+	if (live.length >= cap)
 		throw new Refusal(
-			`${live.length} tasks are launching or running (${live.map((other) => other.id).join(", ")}): at most ${LIVE_CAP} run at once`,
+			`${live.length} tasks are launching or running (${live.map((other) => other.id).join(", ")}): at most ${cap} run at once${maxParallel === undefined ? "" : `, by maxParallel in ${CONFIG_FILE}`}`,
 		);
 }
 
@@ -779,9 +787,16 @@ function foldApproval(task: Task, e: Extract<ChiefEvent, { type: "approval" | "a
 	task.approvals.push({ action, target, words });
 }
 
+export const isSha256 = (text: unknown) => typeof text === "string" && /^[0-9a-f]{64}$/.test(text);
+
 function applyEvent(log: Log, e: ChiefEvent): void {
 	if (e.type === "lease-claimed" || e.type === "lease-released" || e.type === "lease-guard") {
 		foldLease(log, e);
+		return;
+	}
+	if (e.type === "config-trusted") {
+		if (!isSha256(e.sha256)) throw new Refusal(`a trust of ${CONFIG_FILE} names its sha256 in hex`);
+		log.trusted = e.sha256;
 		return;
 	}
 	const { tasks } = log;
@@ -995,62 +1010,113 @@ export const notesLines = (notes: string[]) =>
 		? []
 		: [
 				"",
-				"From the user's config; these add to the rules above and lift none of them:",
+				`From the repo's ${CONFIG_FILE}; these add to the rules above and lift none of them:`,
 				"",
 				...notes.map((note) => `- ${note}`),
 			];
 
-export const configPath = (dir: string) => join(dir, "config.json");
+export const legacyConfigPath = (dir: string) => join(dir, "config.json");
 
-export function config(dir: string): ChiefConfig {
-	const path = configPath(dir);
-	if (!existsSync(path)) return { contractNotes: [] };
-	return parseConfig(readFileSync(path, "utf8"));
+const CONFIG_KEYS = ["base", "setup", "check", "notes", "protect", "autoMerge", "maxParallel"];
+
+const LEGACY_KEYS: Record<string, string> = { setupCommand: "setup", contractNotes: "notes" };
+
+const oneLine = (text: unknown) =>
+	typeof text === "string" && text.trim() !== "" && !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text);
+
+function lines(value: unknown, key: string): string[] {
+	const list = value ?? [];
+	if (!Array.isArray(list) || !list.every(oneLine))
+		throw new Refusal(
+			`${CONFIG_FILE}: ${key} must be an array of non-empty strings without control, format or line-separator characters`,
+		);
+	return list;
 }
-
-const REMOVED_CONFIG_KEYS = [
-	"liveCap",
-	"ciFixCap",
-	"answerCap",
-	"teardownCommand",
-	"titlePattern",
-	"taskMergeMethod",
-	"specMergeMethod",
-];
 
 export function parseConfig(text: string): ChiefConfig {
 	let value: unknown;
 	try {
 		value = JSON.parse(text);
 	} catch (error) {
-		if (error instanceof SyntaxError) throw new Refusal(`config.json: invalid JSON: ${error.message}`);
+		if (error instanceof SyntaxError) throw new Refusal(`${CONFIG_FILE}: invalid JSON: ${error.message}`);
 		throw error;
 	}
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Refusal("config.json must be an object");
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		throw new Refusal(`${CONFIG_FILE} must be a JSON object`);
 	const entries = value as Record<string, unknown>;
 	for (const key of Object.keys(entries)) {
-		if (REMOVED_CONFIG_KEYS.includes(key))
-			throw new Refusal(`config.json: key ${key} was removed and is no longer read; delete it`);
-		if (!["setupCommand", "contractNotes"].includes(key)) throw new Refusal(`config.json: unknown key ${key}`);
+		if (Object.hasOwn(LEGACY_KEYS, key))
+			throw new Refusal(`${CONFIG_FILE}: unknown key ${key}; it is spelled ${LEGACY_KEYS[key]} here`);
+		if (!CONFIG_KEYS.includes(key)) throw new Refusal(`${CONFIG_FILE}: unknown key ${key}`);
 	}
-	const { setupCommand } = entries;
-	if (setupCommand !== undefined && (typeof setupCommand !== "string" || !setupCommand.trim()))
-		throw new Refusal("config.json: setupCommand must be a non-empty string");
-	const contractNotes = entries.contractNotes ?? [];
+	const { base, setup, check, autoMerge, maxParallel } = entries;
+	for (const [key, said] of Object.entries({ base, setup, check }))
+		if (said !== undefined && !oneLine(said))
+			throw new Refusal(
+				`${CONFIG_FILE}: ${key} must be a non-empty string on one line, without control or format characters such as bidi overrides`,
+			);
+	if (autoMerge !== undefined && typeof autoMerge !== "boolean")
+		throw new Refusal(`${CONFIG_FILE}: autoMerge must be true or false`);
 	if (
-		!Array.isArray(contractNotes) ||
-		contractNotes.some((note) => typeof note !== "string" || !note.trim() || /[\p{Cc}\u2028\u2029]/u.test(note))
+		maxParallel !== undefined &&
+		!(Number.isInteger(maxParallel) && (maxParallel as number) >= 1 && (maxParallel as number) <= LIVE_CAP)
 	)
-		throw new Refusal(
-			"config.json: contractNotes must be an array of non-empty strings without control or line-separator characters",
-		);
-	const rendered = notesLines(contractNotes).join("\n").length;
+		throw new Refusal(`${CONFIG_FILE}: maxParallel must be a whole number from 1 to ${LIVE_CAP}`);
+	const notes = lines(entries.notes, "notes");
+	const rendered = notesLines(notes).join("\n").length;
 	if (rendered > CARRIED)
 		throw new Refusal(
-			`config.json: contractNotes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
+			`${CONFIG_FILE}: notes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
 		);
-	return { setupCommand, contractNotes };
+	return {
+		...(base !== undefined && { base: base as string }),
+		...(setup !== undefined && { setup: setup as string }),
+		...(check !== undefined && { check: check as string }),
+		notes,
+		protect: lines(entries.protect, "protect"),
+		autoMerge: autoMerge === true,
+		...(maxParallel !== undefined && { maxParallel: maxParallel as number }),
+	};
 }
+
+export const needsTrust = (settings: ChiefConfig) => settings.setup !== undefined || settings.autoMerge;
+
+export function untrusted(trusted: string | undefined, config: RepoConfig): string | undefined {
+	const { settings, sha256, ref } = config;
+	if (!needsTrust(settings) || trusted === sha256) return undefined;
+	const sets = [
+		...(settings.setup === undefined ? [] : ["setup"]),
+		...(settings.autoMerge ? ["autoMerge: true"] : []),
+	];
+	return `${CONFIG_FILE} at ${ref} (sha256 ${sha256}) sets ${sets.join(" and ")}, and the user has not trusted this version of it: ask the user, who types \`/chief trust\` (or \`/chief trust <task>\` for a pr task's base) to read and trust it`;
+}
+
+export function refuseUntrusted(trusted: string | undefined, config: RepoConfig): void {
+	const why = untrusted(trusted, config);
+	if (why) throw new Refusal(why);
+}
+
+export type Migration = { snippet: string } | { invalid: string };
+
+export function legacyMigration(text: string): Migration {
+	let value: unknown;
+	try {
+		value = JSON.parse(text);
+	} catch (error) {
+		if (!(error instanceof SyntaxError)) throw error;
+		return { invalid: `it is not valid JSON (${error.message})` };
+	}
+	const old = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+	const kept = Object.fromEntries(
+		Object.entries(LEGACY_KEYS).flatMap(([from, to]) => (old[from] === undefined ? [] : [[to, old[from]]])),
+	);
+	return { snippet: `${JSON.stringify(kept, null, 2)}\n` };
+}
+
+export const migrationAdvice = (path: string, migration: Migration) =>
+	"snippet" in migration
+		? `commit this as ${CONFIG_FILE}, then delete ${path}:\n${migration.snippet}`
+		: `${migration.invalid}, so translate it to ${CONFIG_FILE} by hand, then delete ${path}\n`;
 
 export const runDirOf = (dir: string, task: string, run: number) => join(dir, "tasks", task, "runs", String(run));
 
@@ -1089,6 +1155,7 @@ const NON_LIFECYCLE_EVENTS: Record<Exclude<ChiefEvent["type"], LifecycleEvent["t
 	"lease-claimed": true,
 	"lease-guard": true,
 	"lease-released": true,
+	"config-trusted": true,
 	"task-added": true,
 	"approval-request": true,
 	"request-resolved": true,
@@ -1111,7 +1178,11 @@ const REPLAY_ONLY: readonly ChiefEvent["type"][] = [
 ];
 
 export function replay(dir: string): Log {
-	const log: Log = { tasks: new Map<string, Task>(), attachedCheckouts: new Set<string>(), requestCount: 0 };
+	const log: Log = {
+		tasks: new Map<string, Task>(),
+		attachedCheckouts: new Set<string>(),
+		requestCount: 0,
+	};
 	const path = join(dir, "events.jsonl");
 	if (!existsSync(path)) return log;
 	readFileSync(path, "utf8")
@@ -1152,6 +1223,7 @@ export function commit(
 		tasks: Map<string, Task>,
 		lease: Lease | undefined,
 		attachedCheckouts: Set<string>,
+		trusted: string | undefined,
 	) => Unstamped<ChiefEvent> | undefined,
 	inspectCheckout: (checkout: string) => Checkout | undefined,
 ): Map<string, Task> {
@@ -1176,7 +1248,7 @@ export function commit(
 				closeSync(fd);
 			}
 		};
-		const made = make(log.tasks, log.lease, log.attachedCheckouts);
+		const made = make(log.tasks, log.lease, log.attachedCheckouts, log.trusted);
 		if (made) append(withCheckout(log.tasks, made, inspectCheckout));
 		for (const task of log.tasks.values()) {
 			const why = task.green?.lapsed;
