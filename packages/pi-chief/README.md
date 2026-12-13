@@ -84,38 +84,58 @@ User-only commands in the Chief session:
 
 Drop, lift, cleanup and an answer in your words are only typed by you: the `chief` tool refuses them, and the chief asks you, with its recommendation, when one is due.
 
+- `/chief trust` (or `/chief trust <task>` for a `pr` task, whose config is read from its base): opens a box showing the committed `.pi/chief.json` and its sha256, with "No" first, and records `config-trusted` for that hash only on "Yes". See [Trust](#trust).
+
 Setup, in any Pi session in the repo (no lease needed):
 
-- `/chief setup --check`: read-only report of the resolved `config.json` path and whether it is valid, the forge adapter (`gh`, `glab` or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), the method `merge` would use for task PRs and for spec PRs, and the top-level `.env*` file names. It never opens a `.env*` file, runs no `setupCommand`, and writes nothing. It also runs outside an interactive session: in print mode it writes the report to standard output, and in JSON and RPC modes it sends it as a `chief` message.
-- `/chief setup`: shows the same report, then the starter `config.json`, and writes it only when you confirm. An existing `config.json` is replaced only after you confirm the overwrite. The starter holds the `.env` copy `setupCommand` and the `.env*` `contractNotes` line of [Gitignored `.env` files](#gitignored-env-files) when a top-level `.env` exists, and is otherwise empty; add the rest by hand. It needs an interactive (TUI) session; print, JSON and RPC modes refuse it, since a process could answer RPC dialogs.
+- `/chief setup --check`: read-only report of the committed `.pi/chief.json` (absent, invalid, or valid with its sha256 and whether it is trusted), a legacy `config.json` to migrate, the forge adapter (`gh`, `glab` or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), the method `merge` would use for task PRs and for spec PRs, and the top-level `.env*` file names. It never opens a `.env*` file, runs no `setup`, and writes nothing.
+- `/chief setup`: the same report, then a starter `.pi/chief.json` for you to commit. It writes nothing. The starter holds the `.env` copy `setup` and the `.env*` `notes` line of [Gitignored `.env` files](#gitignored-env-files) when a top-level `.env` exists, and is otherwise empty; with a legacy `config.json` it is that file's migration.
 
-The `chief` tool and the script refuse `setup`. When `/chief` activates, or the chief's first `add` runs, without a `config.json`, Chief names its path and `/chief setup` once for that activation; at `/chief` it also asks "Run /chief setup now?" with "No" first, so Enter records nothing and the box asks again at the next `/chief`: "Yes, run /chief setup" starts the `/chief setup` dialog, and "No, and do not ask again for this repo" is remembered for the repo (a `setup-hint-declined` file in its state directory), so the box does not return.
+Both run in any mode: in print mode the report goes to standard output, and in JSON and RPC modes it is sent as a `chief` message. The `chief` tool and the script refuse `setup` and `trust`.
 
-## Configuration (`config.json`)
+## Configuration (`.pi/chief.json`)
 
-Create `<repo>.worktrees/.chief/config.json` to override defaults. In a plain directory, create `config.json` in the external state directory: `/chief setup --check` shows its full path. pi-chief writes this file only from your typed `/chief setup` in the TUI, after you confirm; the `chief` tool and the script refuse `setup`.
+Commit `.pi/chief.json` to the repo to describe it to Chief. Every key is optional:
 
 ```json
 {
-  "setupCommand": "test -d node_modules || npm ci",
-  "contractNotes": ["Run tests with `npm test`; never skip or weaken a test to pass."]
+  "base": "main",
+  "setup": "test -f .env || cp \"$CHIEF_MAIN_CHECKOUT/.env\" .env",
+  "check": "npm run check",
+  "notes": ["Follow docs/coding-standards.md."],
+  "protect": ["migrations/**"],
+  "autoMerge": false,
+  "maxParallel": 4
 }
 ```
 
-Supported keys:
+- `base`: the default base of a `pr` task when `add` has no `--base`; without it, the remote's default branch.
+- `setup`: shell command run in each new worktree with `CHIEF_MAIN_CHECKOUT`, `CHIEF_TASK` (the task ID), and `CHIEF_WORKTREE` (the worktree path) set. Runs with Chief's environment outside `guard` and must be idempotent. Needs [trust](#trust).
+- `check`: the repo's check. Each contract names it as the check the executor runs alone and quotes.
+- `notes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval. A status mapping here opts into chief-only external tracker status sync ([docs/tracker-sync.md](docs/tracker-sync.md)).
+- `protect`: list of path patterns. Parsed and validated only, for now.
+- `autoMerge`: `true` or `false`. Parsed and validated only, for now; `true` needs [trust](#trust).
+- `maxParallel`: whole number from 1 to 4; at most this many tasks launch or run at once (4 without it).
 
-- `setupCommand`: shell command run in each new worktree with `CHIEF_MAIN_CHECKOUT`, `CHIEF_TASK` (the task ID), and `CHIEF_WORKTREE` (the worktree path) set. Runs with Chief's environment outside `guard` and must be idempotent.
-- `contractNotes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval. A status mapping here opts into chief-only external tracker status sync ([docs/tracker-sync.md](docs/tracker-sync.md)).
+Chief reads the file from the committed tree with `git`, never from a working tree or a task worktree: a `pr` task's launch fetches its base and reads `origin/<base>:.pi/chief.json`; everything else reads the main checkout's `HEAD`. An uncommitted edit is not read. Any other key or a value of the wrong type is refused, naming the key. A plain directory has no `.pi/chief.json` and runs with none of these keys.
 
-Any other key is refused: commands that read `config.json` refuse it, naming the key. `liveCap`, `ciFixCap`, `answerCap`, `teardownCommand`, `titlePattern`, `taskMergeMethod` and `specMergeMethod` were removed: commands that read a `config.json` that still sets one refuse it with `key <name> was removed and is no longer read; delete it`. The caps are fixed: at most 4 tasks run at once, 3 red-CI fix rounds per `pr` run, and 3 grounded answers from Chief per task before it escalates.
+The caps are fixed: at most 4 tasks run at once (fewer with `maxParallel`), 3 red-CI fix rounds per `pr` run, and 3 grounded answers from Chief per task before it escalates.
+
+### Trust
+
+Committing `.pi/chief.json` is not consent to run its shell command or to merge on its word, as a clone's file is whatever its authors wrote. While the file sets `setup` or `"autoMerge": true`, `launch`, `round` and `answer` refuse until you type `/chief trust` and choose "Yes" for that file's sha256, which records a `config-trusted` event in `events.jsonl`. Any change to the file changes its hash and needs trusting again; a hash once trusted stays trusted. A file that sets neither needs no trust. `status` shows an untrusted file.
+
+### Legacy `config.json`
+
+`<repo>.worktrees/.chief/config.json` is no longer read. While it exists, every command that reads the config refuses and prints the `.pi/chief.json` to commit (`setupCommand` becomes `setup`, `contractNotes` becomes `notes`, and the removed keys are dropped); `/chief` and `/chief setup` show the same. Commit it, then delete the old file.
 
 Merge methods come from the forge: `merge` takes the methods the forge allows for the base (GitHub: the repository's `allow_merge_commit`, `allow_squash_merge` and `allow_rebase_merge`, narrowed by a rule that requires linear history; GitLab: the project's `merge_method` and `squash_option`) and picks `squash`, then `merge`, then `rebase` for a task PR, and `merge`, then `squash`, then `rebase` for a spec PR (one whose head is another task's base). `gate` and `status` name the method `merge` would use now, with the allowed methods it was chosen from; `merge` decides it again when it runs. When the forge's methods or the base's branch rules cannot be read, or the forge allows none, the method is unknown and `merge` refuses.
 
-See [Setup recipes](#setup-recipes) for per-repo patterns, and [docs/setup.md](https://github.com/agmxyz/me-pi/blob/main/docs/setup.md#using-chief) for an example `me-pi` config.
+See [Setup recipes](#setup-recipes) for per-repo patterns.
 
 ## Setup recipes
 
-These recipes work on any stack and forge. Combine the ones a repo needs into one `config.json`; each command is a single shell string, so join the steps of several recipes with `&&`. `setupCommand` runs in the new worktree. Chief refuses a setup that leaves the worktree dirty or moves its branch or commit, so everything setup creates must be ignored by Git.
+These recipes work on any stack and forge. Combine the ones a repo needs into one `.pi/chief.json`; each command is a single shell string, so join the steps of several recipes with `&&`. `setup` runs in the new worktree. Chief refuses a setup that leaves the worktree dirty or moves its branch or commit, so everything setup creates must be ignored by Git.
 
 ### Gitignored `.env` files
 
@@ -123,44 +143,44 @@ Copy secrets from the main checkout, and tell executors not to touch them:
 
 ```json
 {
-  "setupCommand": "test -f .env || cp \"$CHIEF_MAIN_CHECKOUT/.env\" .env",
-  "contractNotes": ["Never read, print, or edit .env* files."]
+  "setup": "test -f .env || cp \"$CHIEF_MAIN_CHECKOUT/.env\" .env",
+  "notes": ["Never read, print, or edit .env* files."]
 }
 ```
 
 - `.env` must be in `.gitignore`; otherwise the copy is an untracked file and setup fails on a dirty worktree.
-- The `contractNotes` line is instruction-only: `guard` does not block `.env` reads or writes, and Chief is not a sandbox. Do not copy in a secret an executor must not be able to read.
+- The `notes` line is instruction-only: `guard` does not block `.env` reads or writes, and Chief is not a sandbox. Do not copy in a secret an executor must not be able to read.
 
 ### Dependencies
 
 Install per worktree when installs are fast or the tool writes into the dependency directory:
 
 ```json
-{ "setupCommand": "uv sync --frozen" }
+{ "setup": "uv sync --frozen" }
 ```
 
 ```json
-{ "setupCommand": "test -d node_modules || npm ci" }
+{ "setup": "test -d node_modules || npm ci" }
 ```
 
 Or share the main checkout's dependencies read-only through a symlink:
 
 ```json
 {
-  "setupCommand": "test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules",
-  "contractNotes": ["Treat a linked node_modules as read-only: never run npm ci or npm install in this worktree. Report BLOCKED with any missing dependency."]
+  "setup": "test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules",
+  "notes": ["Treat a linked node_modules as read-only: never run npm ci or npm install in this worktree. Report BLOCKED with any missing dependency."]
 }
 ```
 
 - Ignore the link with a pattern without a trailing slash (`node_modules`, not `node_modules/`): a slash pattern matches only directories, so the link shows as untracked and setup fails.
-- An install through the link writes into the main checkout's dependencies, and `npm ci` empties them; use the link only where the `contractNotes` rule holds.
+- An install through the link writes into the main checkout's dependencies, and `npm ci` empties them; use the link only where the `notes` rule holds.
 
 ### Git hooks
 
 Linked worktrees run the main checkout's `.git/hooks/` (or an absolute `core.hooksPath`) without any setup. A relative `core.hooksPath` resolves inside each worktree, so a generated, ignored hooks directory (such as husky's `.husky/_`) is missing there and hooks do not run. Install hooks once in the main checkout, and keep hook installers out of worktrees:
 
 ```json
-{ "contractNotes": ["Never run pre-commit install or another hook installer: hooks are installed in the main checkout."] }
+{ "notes": ["Never run pre-commit install or another hook installer: hooks are installed in the main checkout."] }
 ```
 
 In a worktree, `pre-commit install` overwrites the main checkout's shared `.git/hooks/pre-commit`, or exits 1 when `core.hooksPath` is set.
@@ -171,10 +191,10 @@ To turn hooks off in Chief's worktrees while the main checkout keeps them, enabl
 git config extensions.worktreeConfig true
 ```
 
-Then set the path per worktree in `setupCommand`:
+Then set the path per worktree in `setup`:
 
 ```json
-{ "setupCommand": "git config --worktree core.hooksPath /dev/null" }
+{ "setup": "git config --worktree core.hooksPath /dev/null" }
 ```
 
 If the main `.git/config` sets `core.worktree` or `core.bare`, move them to the main checkout's `config.worktree` first (see `git help worktree`). Without `extensions.worktreeConfig`, `git config --worktree` exits 128 in a repo with linked worktrees and setup fails. The setting is written to that worktree's `config.worktree` under the main `.git` directory, so it leaves the worktree clean and goes away with it.
@@ -185,7 +205,7 @@ Derive per-task names and ports from `CHIEF_TASK`. Task IDs may start with a dig
 
 ```json
 {
-  "setupCommand": "db=test_$(printf '%s' \"$CHIEF_TASK\" | tr -c 'a-z0-9' '_'); cp \"$CHIEF_MAIN_CHECKOUT/.env\" .env && printf 'DATABASE_URL=postgres:///%s\\nPORT=%s\\n' \"$db\" $((20000 + $(printf '%s' \"$CHIEF_TASK\" | cksum | cut -d' ' -f1) % 1000 * 10)) >> .env && { psql -lqt | cut -d'|' -f1 | grep -qw \"$db\" || createdb \"$db\"; }"
+  "setup": "db=test_$(printf '%s' \"$CHIEF_TASK\" | tr -c 'a-z0-9' '_'); cp \"$CHIEF_MAIN_CHECKOUT/.env\" .env && printf 'DATABASE_URL=postgres:///%s\\nPORT=%s\\n' \"$db\" $((20000 + $(printf '%s' \"$CHIEF_TASK\" | cksum | cut -d' ' -f1) % 1000 * 10)) >> .env && { psql -lqt | cut -d'|' -f1 | grep -qw \"$db\" || createdb \"$db\"; }"
 }
 ```
 
@@ -195,21 +215,21 @@ Derive per-task names and ports from `CHIEF_TASK`. Task IDs may start with a dig
 
 ### Check command, test policy, and standing rules
 
-- Put the repo's check command and test policy in `contractNotes`, one rule per line, so every executor contract carries them:
+- Put the repo's check in `check` and its test policy in `notes`, one rule per line, so every executor contract carries them:
 
   ```json
-  { "contractNotes": ["A change is done when `make check` passes; quote its exit code.", "Run tests with `pytest -x`; never skip or weaken a test to pass."] }
+  { "check": "make check", "notes": ["Run tests with `pytest -x`; never skip or weaken a test to pass."] }
   ```
 
-- Choose the branch a task starts from and merges into with `add <task> --base <branch>`; without it, a `pr` task uses the remote's default branch.
+- Choose the branch a task starts from and merges into with `add <task> --base <branch>`; without it, a `pr` task uses `base`, or else the remote's default branch.
 - Keep standing rules that are not one-liners for every executor (decisions, preferences, why a task was split) as files in Chief's notes area (the `/chief` activation message names its path as the one exempt from the `edit` and `write` block), and have the chief copy what applies into each brief.
 
 ### Trusted script paths
 
-`setupCommand` runs outside `guard` with Chief's environment. Move a long recipe into a script in the main checkout and call it by absolute path, never by a path relative to the worktree: a relative path runs whatever the task branch contains.
+`setup` runs outside `guard` with Chief's environment. Move a long recipe into a script in the main checkout and call it by absolute path, never by a path relative to the worktree: a relative path runs whatever the task branch contains.
 
 ```json
-{ "setupCommand": "sh \"$CHIEF_MAIN_CHECKOUT/scripts/chief-setup.sh\"" }
+{ "setup": "sh \"$CHIEF_MAIN_CHECKOUT/scripts/chief-setup.sh\"" }
 ```
 
 ## Architecture
@@ -220,15 +240,15 @@ Modules form a strict acyclic graph with one owning module per invariant:
 
 - **Core engine (Layers 0-8, no Pi TUI imports):**
   - **Layer 0:** `types.ts` (domain types, refusal errors), `guard-protocol.ts` (`pi.events`/env constants), `forge.ts` (`Forge` seam, GitHub and gitlab.com adapters, chosen by the `origin` URL).
-  - **Layer 1:** `store.ts` (SQLite lock, event log, `config.json`), `workspace.ts` (plain-directory places and content hashing).
+  - **Layer 1:** `store.ts` (SQLite lock, event log, `.pi/chief.json` validation and trust), `workspace.ts` (plain-directory places and content hashing).
   - **Layer 2:** `git.ts` (Git and plain checkout inspection, worktrees), `contract.ts` (brief validation, fenced contracts).
-  - **Layer 3:** `process.ts` (process ownership, the poll's reconcile, headless `pi` launch), `setup.ts` (`/chief setup` inspection, report and starter `config.json`).
+  - **Layer 3:** `process.ts` (process ownership, the poll's reconcile, headless `pi` launch), `setup.ts` (`/chief setup` inspection, report and starter `.pi/chief.json`).
   - **Layer 4:** `delivery.ts` (PR gate, per-base merges, cleanup).
   - **Layer 5:** `approvals.ts` (approval requests, merge-when-green), `status.ts` (status views).
   - **Layer 6:** `runner.ts` (`Runner` implementation).
   - **Layer 7:** `cli.ts` (CLI dispatch).
   - **Layer 8:** `chief-cli.mjs` (executable entrypoint).
-- **Extension layer (`extensions/`):** `extensions/chief.ts` (entrypoint: wires the modules below, the write fence, session start and shutdown), `extensions/chief-lease.ts` (the held lease and its cached places), `extensions/chief-activate.ts` (`/chief` claim and activation message), `extensions/chief-commands.ts` (typed `/chief` commands and the approval box), `extensions/chief-setup.ts` (`/chief setup` dialogs and the `config.json` hint), `extensions/chief-poll.ts` (look, wake and CI loop), `extensions/chief-tool.ts` (`chief` tool), `extensions/chief-guard.ts` (`pi.events` guard bridge), `extensions/chief-display.ts` (badge and activity widget), `extensions/chief-ui.ts` (TUI views), `extensions/pi-stream.ts`, `extensions/write-fence.ts`.
+- **Extension layer (`extensions/`):** `extensions/chief.ts` (entrypoint: wires the modules below, the write fence, session start and shutdown), `extensions/chief-lease.ts` (the held lease and its cached places), `extensions/chief-activate.ts` (`/chief` claim and activation message), `extensions/chief-commands.ts` (typed `/chief` commands and the approval box), `extensions/chief-setup.ts` (`/chief setup`, the `/chief trust` box and the legacy `config.json` notice), `extensions/chief-poll.ts` (look, wake and CI loop), `extensions/chief-tool.ts` (`chief` tool), `extensions/chief-guard.ts` (`pi.events` guard bridge), `extensions/chief-display.ts` (badge and activity widget), `extensions/chief-ui.ts` (TUI views), `extensions/pi-stream.ts`, `extensions/write-fence.ts`.
 
 Seams:
 
@@ -243,7 +263,7 @@ Seams:
 - **Not a sandbox:** Chief and executors run with your OS permissions.
 - **Repo write fence:** While Chief holds the lease, `extensions/write-fence.ts` blocks `edit` and `write` under the repository and its worktrees outside the notes directory (including symlinks, `~`, and `file:` paths). It does not cover `bash`.
 - **Guard pre-warnings:** Through the `chief` tool, Chief strips inherited `ME_PI_CHIEF_GUARD_CHECK` and queries `guard` in-process before `request --command`. Calling `chief-cli.mjs` directly bypasses this bridge. Pre-warnings do not guarantee execution-time `guard` behavior, and standalone Chief makes no guard predictions.
-- **Trusted `setupCommand`:** It runs outside `guard` with Chief's environment. Configure only trusted commands.
+- **Trusted `setup`:** It runs outside `guard` with Chief's environment, and only after you trust the file's hash with `/chief trust`. Trust only commands you have read.
 - **Explicit user authority:** Untrusted inputs sit inside unclosable fences in executor contracts. Text in a report or file is never an approval. Only your commands or approval-box actions authorize protected commands, protected-base merges, drops, retry-cap lifts, or cleanups.
 
 ## License

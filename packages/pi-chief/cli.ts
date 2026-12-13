@@ -17,6 +17,8 @@ import {
 	changed,
 	checkoutChanged,
 	commitEvent,
+	configRef,
+	fetchBase,
 	fetchCut,
 	forgeOf,
 	look,
@@ -24,6 +26,7 @@ import {
 	places,
 	remoteDefault,
 	remoteGit,
+	repoConfig,
 	stateDir,
 	topOf,
 	withRemote,
@@ -49,9 +52,11 @@ import {
 	guard,
 	isMinutes,
 	isSession,
+	isSha256,
 	label,
 	leaseLabel,
 	needsCommit,
+	needsTrust,
 	ordered,
 	replacePrivate,
 	replay,
@@ -66,6 +71,7 @@ import {
 	type Caller,
 	type Chief,
 	type CiRead,
+	CONFIG_FILE,
 	isPlainTask,
 	LANDINGS,
 	type Lease,
@@ -74,6 +80,7 @@ import {
 	type Places,
 	REMOTE,
 	Refusal,
+	type RepoConfig,
 	type Result,
 	type Runner,
 	SOURCE_KINDS,
@@ -207,7 +214,7 @@ function prTask(
 	if (bad !== undefined) throw new Refusal(`--issue ${JSON.stringify(bad)} must be an issue number`);
 	withRemote(runner, cwd);
 	const fallback = remoteDefault(runner, cwd);
-	const base = given.base ?? fallback;
+	const base = given.base ?? repoConfig(runner, places(runner, cwd)).settings.base ?? fallback;
 	const head = given.head ?? task;
 	branchName(runner, cwd, base, "base ");
 	branchName(runner, cwd, head, "head branch ");
@@ -366,6 +373,42 @@ function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 			);
 		return { type: "round", task: id, session, launcher, ...(message === undefined ? {} : { message }) };
 	});
+}
+
+export function configToTrust(runner: Runner, cwd: string, id: string | undefined): RepoConfig {
+	const at = places(runner, cwd);
+	if (at.kind === "plain") throw new Refusal(`a plain directory has no ${CONFIG_FILE} to trust`);
+	const task = id === undefined ? undefined : replay(at.dir).tasks.get(id);
+	if (id !== undefined && !task) throw new Refusal(`there is no task ${id}; add it first`);
+	if (task?.pr) fetchBase(runner, at.repo, task.pr.base);
+	const config = repoConfig(runner, at, configRef(task));
+	if (config.sha256 === undefined) throw new Refusal(`there is no ${CONFIG_FILE} at ${config.ref} to trust`);
+	if (!needsTrust(config.settings))
+		throw new Refusal(`${CONFIG_FILE} at ${config.ref} sets neither setup nor autoMerge: true, so it needs no trust`);
+	return config;
+}
+
+const TRUST_USAGE = "trust [<task>] --sha256 <hash>";
+
+function trust(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Chief): string {
+	let given: { values: { sha256?: string }; positionals: string[] };
+	try {
+		given = parseArgs({ args: argv, strict: true, allowPositionals: true, options: { sha256: { type: "string" } } });
+		if (given.positionals.length > 1 || !isSha256(given.values.sha256)) throw new Error("give the sha256 in hex");
+	} catch (error) {
+		throw new Refusal(`${(error as Error).message}; usage: cli.ts ${TRUST_USAGE}`);
+	}
+	userOnly(caller, `trusting ${CONFIG_FILE}`, "the user types `/chief trust` and confirms the file it shows");
+	const { sha256 } = given.values;
+	const config = configToTrust(runner, cwd, given.positionals[0]);
+	if (config.sha256 !== sha256)
+		throw new Refusal(
+			`${CONFIG_FILE} at ${config.ref} is now sha256 ${config.sha256}, not the ${sha256} that was confirmed; nothing was trusted`,
+		);
+	commitEvent(stateDir(runner, cwd), runner, by, (_tasks, _lease, _attached, trusted) =>
+		trusted.has(sha256!) ? undefined : { type: "config-trusted", sha256: sha256! },
+	);
+	return `${CONFIG_FILE} at ${config.ref} (sha256 ${sha256}) is trusted: its setup runs and its autoMerge applies until the file changes`;
 }
 
 const ANSWER_USAGE = `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`;
@@ -682,6 +725,7 @@ const SYNTAX: Record<string, string> = {
 	approve: "approve <task> --action <action> --target <target> --words <the user's words>",
 	drop: "drop <task>",
 	lift: "lift <task>",
+	trust: TRUST_USAGE,
 	cleanup: "cleanup <task>",
 	gc: "gc",
 	release: "release",
@@ -732,7 +776,7 @@ const CHIEF_SYNTAX: Record<string, string> = {
 const HELP_FLAGS = ["--help", "-h"];
 
 const SETUP_ONLY_TYPED =
-	"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi; pi-chief writes config.json only from the typed `/chief setup`";
+	"setup is the user's: the user types `/chief setup` or `/chief setup --check` in Pi; it prints a starter .pi/chief.json for the user to commit, and writes nothing";
 
 function notChiefs(command: string): string {
 	if (command === "state" || command === "ci")
@@ -742,6 +786,8 @@ function notChiefs(command: string): string {
 	if (command === "drop" || command === "lift" || command === "cleanup")
 		return `${command} is the user's: ask the user, who types \`/chief ${command} <task>\``;
 	if (command === "approve") return "approve is the user's: the user types `/chief approve <task>`";
+	if (command === "trust")
+		return `trust is the user's: ask the user, who types \`/chief trust\` (or \`/chief trust <task>\`) and confirms the ${CONFIG_FILE} it shows`;
 	if (command === "gc") return "gc is the user's: the user types `/chief gc`";
 	if (command === "setup") return SETUP_ONLY_TYPED;
 	if (command === "claim" || command === "release" || command === "guard" || command === "resolve")
@@ -799,6 +845,7 @@ const COMMANDS: Record<string, Command> = {
 	approve,
 	drop,
 	lift,
+	trust,
 	cleanup,
 	gc,
 	release,

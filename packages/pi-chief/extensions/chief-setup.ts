@@ -1,58 +1,26 @@
 import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import {
-	configHint,
-	declineSetupHint,
-	inspectSetup,
-	type Level,
-	type SetupFacts,
-	setupHintDeclined,
-	setupReport,
-	starterConfig,
-	writeStarter,
-} from "../setup.ts";
-import { Refusal, type Runner } from "../types.ts";
-import { type ChiefSession, type Held, KEY } from "./chief-lease.ts";
-
-const SETUP_PROMPT = "Run /chief setup now?";
-
-const SETUP_NO = "No";
-
-const SETUP_YES = "Yes, run /chief setup";
-
-const SETUP_NEVER = "No, and do not ask again for this repo";
+import { configToTrust } from "../cli.ts";
+import { inspectSetup, type Level, legacyHint, type SetupFacts, setupReport, starterConfig } from "../setup.ts";
+import { CONFIG_FILE, Refusal, type Runner } from "../types.ts";
+import { asChief, type ChiefSession, type Held, KEY } from "./chief-lease.ts";
 
 const SETUP_USAGE = "usage: /chief setup, or /chief setup --check";
 
+const TRUST_USAGE = "usage: /chief trust, or /chief trust <task>";
+
+const TRUST_NO = "No";
+
 export const setupVerb = (args: string) => args === "setup" || args.startsWith("setup ");
+
+export const trustVerb = (args: string) => args === "trust" || args.startsWith("trust ");
 
 export function hintOnce(chief: Held, ui: ExtensionUIContext | undefined): string | undefined {
 	if (chief.configHinted || !ui) return;
-	const hint = configHint(chief.places.stateDir);
+	const hint = legacyHint(chief.places.stateDir);
 	if (!hint) return;
 	chief.configHinted = true;
-	ui.notify(hint, "warning");
+	ui.notify(hint, "error");
 	return hint;
-}
-
-export async function offerSetup(session: ChiefSession, runner: Runner, chief: Held) {
-	const { ui } = session;
-	const hint = hintOnce(chief, ui);
-	const { stateDir, repo } = chief.places;
-	if (!hint || !ui || setupHintDeclined(stateDir) || session.dialogOpen) return;
-	session.dialogOpen = true;
-	let picked: string | undefined;
-	try {
-		picked = await ui.select(
-			`${SETUP_PROMPT}\n${hint}.\nNo asks again at the next /chief; the last option is remembered for this repo.`,
-			[SETUP_NO, SETUP_YES, SETUP_NEVER],
-		);
-	} finally {
-		session.dialogOpen = false;
-	}
-	if (session.held !== chief) return;
-	if (picked === SETUP_NEVER) return declineSetupHint(stateDir);
-	if (picked !== SETUP_YES) return;
-	await setupDialog(session, runner, repo, ui, "/chief setup");
 }
 
 const VERDICT: Record<Level, string> = {
@@ -61,70 +29,66 @@ const VERDICT: Record<Level, string> = {
 	error: "a problem was found",
 };
 
-function report(session: ChiefSession, mode: string, typed: string, facts: SetupFacts): Level {
+function report(session: ChiefSession, mode: string, typed: string, facts: SetupFacts, starter: boolean): Level {
 	const { text, level } = setupReport(facts);
-	const content = `The user typed \`${typed}\`: ${VERDICT[level]}\n${text}`;
+	const tail = starter
+		? `\nA starter ${CONFIG_FILE}; commit it to the repo yourself, as nothing was written:\n${starterConfig(facts).trimEnd()}`
+		: "";
+	const content = `The user typed \`${typed}\`: ${VERDICT[level]}\n${text}${tail}`;
 	session.pi.sendMessage({ customType: KEY, content, display: true });
 	if (mode === "print") process.stdout.write(`${content}\n`);
 	return level;
 }
 
-async function writer(session: ChiefSession, facts: SetupFacts, ui: ExtensionUIContext) {
-	const existed = facts.config.present;
-	if (existed) {
-		const state = "invalid" in facts.config ? `is invalid (${facts.config.invalid})` : "exists";
-		const overwrite = await ui.confirm(
-			`Overwrite ${facts.path}?`,
-			`It ${state}. Setup writes a new file in its place, and every key of the old one is lost.`,
-		);
-		if (!overwrite) return ui.notify(`/chief setup: ${facts.path} was kept; nothing was written`, "info");
-	}
-	const text = starterConfig(facts.envFiles);
-	const confirmed = await ui.confirm(`Write ${facts.path}?`, text);
-	if (!confirmed) return ui.notify("/chief setup: nothing was written", "info");
-	writeStarter(facts.path, text, facts.stamp);
-	const content = `The user typed \`/chief setup\` and wrote ${facts.path}:\n${text.trimEnd()}`;
-	session.pi.sendMessage({ customType: KEY, content, display: true });
-}
-
-export async function routeSetup(session: ChiefSession, runner: Runner, typed: string, ctx: ExtensionCommandContext) {
+export function routeSetup(session: ChiefSession, runner: Runner, typed: string, ctx: ExtensionCommandContext) {
 	const args = typed.split(/\s+/).join(" ");
 	const check = args === "setup --check";
 	if (!check && args !== "setup") return ctx.ui.notify(SETUP_USAGE, "warning");
-	if (!check && ctx.mode !== "tui")
-		throw new Error(
-			"/chief setup is refused: it asks you to choose and confirm, and only an interactive session can; type /chief setup --check for the read-only report",
-		);
-	if (!check && session.dialogOpen) return ctx.ui.notify("another chief dialog is open", "warning");
-	if (check) {
-		const facts = inspected(runner, ctx.cwd, ctx.ui, `/chief ${args}`);
-		if (!facts) return;
-		const level = report(session, ctx.mode, `/chief ${args}`, facts);
-		return ctx.ui.notify(`/chief setup --check: ${level === "info" ? "ok" : level}`, level);
-	}
-	await setupDialog(session, runner, ctx.cwd, ctx.ui, `/chief ${args}`);
-}
-
-function inspected(runner: Runner, cwd: string, ui: ExtensionUIContext, typed: string): SetupFacts | undefined {
+	let facts: SetupFacts;
 	try {
-		return inspectSetup(runner, cwd);
+		facts = inspectSetup(runner, ctx.cwd);
 	} catch (error) {
 		if (!(error instanceof Refusal)) throw error;
-		ui.notify(`${typed}: refused: ${error.message}`, "error");
+		return ctx.ui.notify(`/chief ${args}: refused: ${error.message}`, "error");
 	}
+	const level = report(session, ctx.mode, `/chief ${args}`, facts, !check);
+	ctx.ui.notify(`/chief ${args}: ${level === "info" ? "ok" : level}`, level);
 }
 
-async function setupDialog(session: ChiefSession, runner: Runner, cwd: string, ui: ExtensionUIContext, typed: string) {
-	const facts = inspected(runner, cwd, ui, typed);
-	if (!facts) return;
-	report(session, "tui", typed, facts);
-	session.dialogOpen = true;
+export async function routeTrust(session: ChiefSession, runner: Runner, typed: string, ctx: ExtensionCommandContext) {
+	const [, task, ...rest] = typed.split(/\s+/);
+	if (rest.length > 0) return ctx.ui.notify(TRUST_USAGE, "warning");
+	if (!session.held)
+		return ctx.ui.notify(`this session is not the chief: type /chief first; ${TRUST_USAGE}`, "warning");
+	if (session.dialogOpen) return ctx.ui.notify("another chief dialog is open", "warning");
+	const chief = session.held;
+	let config: ReturnType<typeof configToTrust>;
 	try {
-		await writer(session, facts, ui);
+		config = configToTrust(runner, chief.places.repo, task);
 	} catch (error) {
-		if (error instanceof Refusal) return ui.notify(`/chief setup: refused: ${error.message}`, "error");
-		throw error;
+		if (!(error instanceof Refusal)) throw error;
+		return ctx.ui.notify(`/chief trust: refused: ${error.message}`, "error");
+	}
+	const yes = `Yes, trust ${CONFIG_FILE} sha256 ${config.sha256!.slice(0, 12)}`;
+	session.dialogOpen = true;
+	let picked: string | undefined;
+	try {
+		picked = await ctx.ui.select(
+			[
+				`Trust ${CONFIG_FILE} at ${config.ref} (sha256 ${config.sha256})?`,
+				"Its setup runs as a shell command in each new worktree, outside guard, and its autoMerge: true lets Chief merge into a protected base. A changed file needs trusting again.",
+				config.text!.trimEnd(),
+			].join("\n"),
+			[TRUST_NO, yes],
+		);
 	} finally {
 		session.dialogOpen = false;
 	}
+	if (session.held !== chief) return;
+	if (picked !== yes) return ctx.ui.notify("/chief trust: nothing was trusted", "info");
+	const argv = ["trust", ...(task ? [task] : []), `--sha256=${config.sha256}`];
+	const done = session.call([...asChief(chief), ...argv], chief.places.repo, "user");
+	if (done.code !== 0) return ctx.ui.notify(`/chief trust: ${done.out}`, "error");
+	const content = `The user typed \`/chief trust${task ? ` ${task}` : ""}\`: ${done.out}`;
+	session.pi.sendMessage({ customType: KEY, content, display: true });
 }

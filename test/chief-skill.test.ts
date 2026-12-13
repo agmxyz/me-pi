@@ -195,10 +195,10 @@ test("the companion docs keep the worked flows and the rare merge and no-adapter
 
 test("the tracker-sync doc allows status-only sync by the chief, only on a user-stated mapping", () => {
 	const sync = companion("docs/tracker-sync.md");
-	assert.match(sync, /no tracker adapter and no tracker key in `config\.json`/);
+	assert.match(sync, /no tracker adapter and no tracker key in `\.pi\/chief\.json`/);
 	assert.match(sync, /through the user's own MCP tools/);
 	assert.match(sync, /Only when the user states the status mapping explicitly:/);
-	assert.match(sync, /in `contractNotes` in `<repo>\.worktrees\/\.chief\/config\.json`/);
+	assert.match(sync, /in `notes` in the repo's committed `\.pi\/chief\.json`/);
 	assert.match(sync, /never write the config/);
 	assert.match(sync, /or in their own words in this session/);
 	assert.match(sync, /a mapping you infer, or a status the user did not name turns nothing on/);

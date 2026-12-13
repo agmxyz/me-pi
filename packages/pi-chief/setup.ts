@@ -1,26 +1,15 @@
-import {
-	closeSync,
-	existsSync,
-	fstatSync,
-	lstatSync,
-	mkdirSync,
-	openSync,
-	readdirSync,
-	readFileSync,
-	type Stats,
-	statSync,
-	writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { ForgeUnavailable, type MergeMethod, readBranchRules, tryForge } from "./forge.ts";
-import { forgeOf, places } from "./git.ts";
-import { configPath, parseConfig, pickMergeMethod, replacePrivate } from "./store.ts";
-import { type ChiefConfig, REMOTE, Refusal, type Runner } from "./types.ts";
+import { committedConfig, forgeOf, places } from "./git.ts";
+import { legacyConfigPath, legacyMigration, needsTrust, pickMergeMethod, replay } from "./store.ts";
+import { type ChiefConfig, CONFIG_FILE, REMOTE, Refusal, type Runner } from "./types.ts";
 
 export interface SetupFacts {
-	path: string;
-	stamp: string | undefined;
-	config: { present: false } | { present: true; settings: ChiefConfig } | { present: true; invalid: string };
+	legacy?: { path: string; migration: string };
+	config:
+		| { present: false }
+		| { present: true; settings: ChiefConfig; sha256: string; trusted: boolean }
+		| { present: true; invalid: string };
 	forge: string;
 	defaultBranch: string;
 	allowed: MergeMethod[] | undefined;
@@ -28,42 +17,19 @@ export interface SetupFacts {
 	envFiles: string[];
 }
 
-const stamp = (stat: Stats | undefined) =>
-	stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+function legacyConfig(dir: string): SetupFacts["legacy"] {
+	const path = legacyConfigPath(dir);
+	if (!existsSync(path)) return undefined;
+	return { path, migration: legacyMigration(readFileSync(path, "utf8")) };
+}
 
-const stampOf = (path: string) => stamp(statSync(path, { throwIfNoEntry: false }));
-
-const invalid = (path: string, error: Error): Pick<SetupFacts, "stamp" | "config"> => ({
-	stamp: stampOf(path),
-	config: { present: true, invalid: error.message },
-});
-
-function readConfig(path: string): Pick<SetupFacts, "stamp" | "config"> {
-	let fd: number;
+function readConfig(runner: Runner, at: ReturnType<typeof places>): SetupFacts["config"] {
 	try {
-		fd = openSync(path, "r");
+		const { settings, sha256 } = committedConfig(runner, at.kind, at.repo);
+		if (sha256 === undefined) return { present: false };
+		return { present: true, settings, sha256, trusted: replay(at.dir).trusted.has(sha256) };
 	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "ENOENT") return { stamp: undefined, config: { present: false } };
-		if (code === "ENOTDIR") throw new Refusal(`${dirname(path)} is not a directory`);
-		if (code === "EACCES") return invalid(path, error as Error);
-		throw error;
-	}
-	let seen: string | undefined;
-	let text: string;
-	try {
-		seen = stamp(fstatSync(fd));
-		text = readFileSync(fd, "utf8");
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EISDIR") return invalid(path, error as Error);
-		throw error;
-	} finally {
-		closeSync(fd);
-	}
-	try {
-		return { stamp: seen, config: { present: true, settings: parseConfig(text) } };
-	} catch (error) {
-		if (error instanceof Refusal) return { stamp: seen, config: { present: true, invalid: error.message } };
+		if (error instanceof Refusal) return { present: true, invalid: error.message };
 		throw error;
 	}
 }
@@ -75,8 +41,11 @@ const failed = (what: string, result: unknown) =>
 
 export function inspectSetup(runner: Runner, cwd: string): SetupFacts {
 	const at = places(runner, cwd);
-	const path = configPath(at.dir);
-	const base = { path, ...readConfig(path), envFiles: readdirSync(at.repo).filter(isEnvFile).sort() };
+	const base = {
+		legacy: legacyConfig(at.dir),
+		config: readConfig(runner, at),
+		envFiles: readdirSync(at.repo).filter(isEnvFile).sort(),
+	};
 	const forge = at.kind === "git" ? forgeOf(runner, at.repo) : undefined;
 	const commands = forge && tryForge(() => forge.deliveryCommands(at.repo, REMOTE, "HEAD", "HEAD"));
 	if (!forge || !commands || commands instanceof ForgeUnavailable) {
@@ -130,13 +99,30 @@ function methodsLine(facts: SetupFacts): { line: string; level: Level } {
 	return { line: `merge will use: ${picked.join(", ")}, chosen from the forge's allowed methods`, level: "info" };
 }
 
+function configRow({ config: found }: SetupFacts): { line: string; level: Level } {
+	const where = `${CONFIG_FILE} at HEAD`;
+	if (!found.present) return { line: `${where}: absent`, level: "info" };
+	if ("invalid" in found) return { line: `${where}: invalid: ${found.invalid}`, level: "error" };
+	const trust = !needsTrust(found.settings)
+		? "sets neither setup nor autoMerge, so it needs no trust"
+		: found.trusted
+			? "trusted"
+			: "not trusted: launch refuses until you type /chief trust";
+	return {
+		line: `${where}: valid, sha256 ${found.sha256}, ${trust}`,
+		level: needsTrust(found.settings) && !found.trusted ? "warning" : "info",
+	};
+}
+
 export function setupReport(facts: SetupFacts): { text: string; level: Level } {
-	const { config: found } = facts;
-	const configLine = !found.present
-		? { line: `config.json: ${facts.path}: absent`, level: "warning" as Level }
-		: "invalid" in found
-			? { line: `config.json: ${facts.path}: invalid: ${found.invalid}`, level: "error" as Level }
-			: { line: `config.json: ${facts.path}: valid`, level: "info" as Level };
+	const legacyRows = facts.legacy
+		? [
+				{
+					line: `legacy config: ${facts.legacy.path} is refused; commit this as ${CONFIG_FILE}, then delete it:\n${facts.legacy.migration.trimEnd()}`,
+					level: "error" as Level,
+				},
+			]
+		: [];
 	const where = facts.unchecked.length ? "in the project settings" : `on ${facts.defaultBranch}`;
 	const allowedLine = facts.allowed
 		? {
@@ -145,7 +131,8 @@ export function setupReport(facts: SetupFacts): { text: string; level: Level } {
 			}
 		: { line: "merge methods the forge allows: unknown", level: "warning" as Level };
 	const rows = [
-		configLine,
+		configRow(facts),
+		...legacyRows,
 		{ line: `forge: ${facts.forge}`, level: "info" as Level },
 		{ line: `default branch: ${facts.defaultBranch}`, level: "info" as Level },
 		allowedLine,
@@ -160,48 +147,18 @@ export function setupReport(facts: SetupFacts): { text: string; level: Level } {
 }
 
 const ENV_SETUP = {
-	setupCommand: 'test -f .env || cp "$CHIEF_MAIN_CHECKOUT/.env" .env',
-	contractNotes: ["Never read, print, or edit .env* files."],
+	setup: 'test -f .env || cp "$CHIEF_MAIN_CHECKOUT/.env" .env',
+	notes: ["Never read, print, or edit .env* files."],
 };
 
-export function starterConfig(envFiles: string[]): string {
-	const starter = envFiles.includes(".env") ? ENV_SETUP : {};
+export function starterConfig(facts: Pick<SetupFacts, "envFiles" | "legacy">): string {
+	if (facts.legacy) return facts.legacy.migration;
+	const starter = facts.envFiles.includes(".env") ? ENV_SETUP : {};
 	return `${JSON.stringify(starter, null, 2)}\n`;
 }
 
-export function writeStarter(path: string, text: string, seen: string | undefined): void {
-	mkdirSync(dirname(dirname(path)), { recursive: true });
-	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	const now = stampOf(path);
-	if (now !== seen) {
-		const what = now === undefined ? "went away" : seen === undefined ? "appeared" : "changed";
-		throw new Refusal(`${path} ${what} while you chose, and was not overwritten; nothing was written`);
-	}
-	if (seen !== undefined) {
-		if (!lstatSync(path, { throwIfNoEntry: false })?.isFile())
-			throw new Refusal(`${path} is not a file, and was not replaced; nothing was written`);
-		replacePrivate(path, text);
-		return;
-	}
-	try {
-		writeFileSync(path, text, { flag: "wx", mode: 0o600 });
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		throw new Refusal(`${path} appeared while you chose, and was not overwritten; nothing was written`);
-	}
-}
-
-const declinedPath = (dir: string) => join(dir, "setup-hint-declined");
-
-export const setupHintDeclined = (dir: string) => existsSync(declinedPath(dir));
-
-export function declineSetupHint(dir: string): void {
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	writeFileSync(declinedPath(dir), "", { mode: 0o600 });
-}
-
-export function configHint(dir: string): string | undefined {
-	const path = configPath(dir);
-	if (existsSync(path)) return undefined;
-	return `chief: there is no config.json at ${path}; type /chief setup to write a starter, or /chief setup --check to inspect`;
+export function legacyHint(dir: string): string | undefined {
+	const legacy = legacyConfig(dir);
+	if (!legacy) return undefined;
+	return `chief: ${legacy.path} is no longer read, and commands that read the config refuse while it exists; commit this as ${CONFIG_FILE}, then delete it:\n${legacy.migration.trimEnd()}`;
 }

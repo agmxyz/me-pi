@@ -18,11 +18,14 @@ import {
 	changed,
 	checkoutChanged,
 	commitEvent,
+	configRef,
+	fetchBase,
 	holdsMerges,
 	look,
 	NOTHING_REMOVED,
 	prepareWorktree,
 	remoteDefault,
+	repoConfig,
 	worktreePrepared,
 } from "./git.ts";
 import { GUARD_ON, ME_PI_CHIEF_GUARD_CHECK, ME_PI_GUARD, ME_PI_UNATTENDED } from "./guard-protocol.ts";
@@ -31,7 +34,6 @@ import {
 	acquire,
 	asked,
 	type CommandEvent,
-	config,
 	free,
 	guard,
 	isCheckout,
@@ -40,6 +42,8 @@ import {
 	nextSession,
 	ordered,
 	ownReport,
+	refuseUntrusted,
+	replay,
 	room,
 	runDirOf,
 	unmade,
@@ -611,7 +615,7 @@ async function startPi(
 }
 
 export function startRun(
-	{ repo, dir }: Pick<Places, "repo" | "dir">,
+	{ kind, repo, dir }: Pick<Places, "kind" | "repo" | "dir">,
 	runner: Runner,
 	forge: Forge,
 	by: Chief,
@@ -631,14 +635,18 @@ export function startRun(
 	let afterReport = false;
 	let lost: Round["lost"];
 	let moved: string | undefined;
-	const { contractNotes } = config(dir);
-	const task = commitEvent(dir, runner, by, (tasks, lease) => {
+	const pr = replay(dir).tasks.get(id)?.pr;
+	if (pr && kind === "git" && type === "launch") fetchBase(runner, repo, pr.base);
+	const config = repoConfig(runner, { kind, repo, dir }, configRef({ pr }));
+	const { settings } = config;
+	const task = commitEvent(dir, runner, by, (tasks, lease, _attached, trusted) => {
 		const before = tasks.get(id)!;
 		guard(before, type);
 		if (before.landing === LEGACY_LANDING) throw new Refusal(legacyLanding(before));
 		brief = usableBrief(dir, id);
 		if (type === "launch") ordered(tasks, before);
-		room(tasks, before, before.checkout);
+		refuseUntrusted(trusted, config);
+		room(tasks, before, before.checkout, settings.maxParallel);
 		let now: Looked | undefined;
 		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
 			free(tasks, before, before.checkout);
@@ -668,7 +676,7 @@ export function startRun(
 					)
 				: undefined;
 		const closing = task.noAdapter ? closingBody(task.pr!, defaultBranch) : [];
-		if (unmade(task)) prepareWorktree(dir, runner, repo, by, task);
+		if (unmade(task)) prepareWorktree(dir, runner, repo, by, task, settings.setup);
 		commitEvent(dir, runner, by, (tasks) => {
 			const now = tasks.get(id)!;
 			if (now.state !== "LAUNCHING" || now.run !== task.run)
@@ -685,7 +693,7 @@ export function startRun(
 			const lines = now.noAdapter ? fallbackDelivery(now, closing, CI_FIX_CAP, merging) : delivery;
 			writePrivate(
 				join(taskDir, "contract.md"),
-				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, contractNotes, round, merging),
+				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, settings, round, merging),
 			);
 			pid = runner.startWrapper(dir, id, task.run, task.checkout!);
 			return { type: "wrapper-started", task: id, run: task.run, wrapper: identity(runner, pid) };

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { CHIEF_COMMANDS, chiefFacade, main, type Runner, systemRunner } from "../packages/pi-chief/cli.ts";
@@ -1486,7 +1486,10 @@ test("status <task>: one task's block is the block `status --all` prints for it,
 	const g = gitRepo();
 	git(g, "commit", "-q", "--allow-empty", "-m", "first");
 	await g.chief("status");
-	writeFileSync(join(g.state, "config.json"), JSON.stringify({ setupCommand: "true" }));
+	mkdirSync(join(g.repo, ".pi"), { recursive: true });
+	writeFileSync(join(g.repo, ".pi", "chief.json"), JSON.stringify({ check: "true" }));
+	git(g, "add", ".pi/chief.json");
+	git(g, "commit", "-q", "-m", "config");
 	shown(g, ...tenTasks());
 	const blocks = new Map<string, string[]>();
 	let id = "";

@@ -2,11 +2,10 @@ import { join } from "node:path";
 import { isMerge } from "./contract.ts";
 import { allowedMergeMethods, automaticCleanup, baseRules, prStatus, readTaskCi } from "./delivery.ts";
 import type { BranchRules, Forge } from "./forge.ts";
-import { behindCount, landedLine, places, topOf } from "./git.ts";
+import { behindCount, landedLine, places, repoConfig, topOf } from "./git.ts";
 import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
 import {
-	config,
 	finished,
 	greenRequestHolder,
 	heldBack,
@@ -15,6 +14,7 @@ import {
 	mergeMethodOf,
 	namesTasks,
 	replay,
+	untrusted,
 	usableMergeApproval,
 	waitLine,
 } from "./store.ts";
@@ -22,6 +22,7 @@ import {
 	ANSWER_CAP,
 	type Chief,
 	type ChiefAnswer,
+	type ChiefConfig,
 	type CiRead,
 	FAILURE_CAP,
 	GREEN_ACTION,
@@ -194,16 +195,29 @@ export function answerLines(
 	}));
 }
 
+function configLines(settings: ChiefConfig, distrust: string | undefined): string[] {
+	const { base, setup, check, maxParallel, autoMerge } = settings;
+	return [
+		...(base === undefined ? [] : [`base: ${base}`]),
+		...(setup === undefined ? [] : [`setup: ${setup}`]),
+		...(check === undefined ? [] : [`check: ${check}`]),
+		...(maxParallel === undefined ? [] : [`maxParallel: ${maxParallel}`]),
+		...(autoMerge ? ["autoMerge: true"] : []),
+		...(distrust === undefined ? [] : [`untrusted: ${distrust}`]),
+	];
+}
+
 export type StatusView = { mode: "default" } | { mode: "all" } | { mode: "short" } | { mode: "task"; taskId: string };
 
 export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chief, view: StatusView): string {
 	const taskId = view.mode === "task" ? view.taskId : undefined;
 	const all = view.mode === "all" || view.mode === "task";
 	const short = view.mode === "short";
-	const { repo, dir } = places(runner, cwd);
-	const settings = config(dir);
+	const at = places(runner, cwd);
+	const { repo, dir } = at;
+	const config = repoConfig(runner, at);
 	const { tasks, unexplained, stopping } = settle(dir, runner, by);
-	const settingsLines = [...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`])];
+	const settingsLines = configLines(config.settings, untrusted(replay(dir).trusted, config));
 	if (taskId !== undefined && !tasks.has(taskId)) throw new Refusal(`there is no task ${taskId}; add it first`);
 	if (tasks.size === 0) return [...(short ? [] : settingsLines), "no tasks"].join("\n");
 	const now = runner.now();
