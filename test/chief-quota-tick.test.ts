@@ -70,7 +70,7 @@ function seedQuotaTask(
 ) {
 	const taskId = options.taskId ?? "t1";
 	const briefPath = join(ws.root, `${taskId}.md`);
-	const landing = kind === "git" ? "in-place" : "none";
+	const landing = "none";
 	writeFileSync(
 		briefPath,
 		`# Brief\n\nGoal: finish task.\n\nDone when: check passes.\n\nLanding: ${landing}\n\nScope: workspace\n`,

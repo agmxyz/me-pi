@@ -29,10 +29,9 @@ You choose the landing; the user is not asked to pick.
 |---|---|---|
 | `pr` | any change, in a repo with an `origin` remote | one green PR from a worktree; you gate it instead of accepting it |
 | `none` | the result is knowledge: research, a review, a diagnosis, a plan | a report; the checkout is left as found |
-| `branch` | a change without a forge, or meant to stay local, beside other tasks | commits on a task branch in its own worktree |
-| `in-place` | a change without a forge, or meant to stay local, alone in the main checkout | commits on the checkout's branch |
+| `branch` | a change without a forge, or meant to stay local | commits on a task branch in its own worktree |
 
-The `pr` landing authorizes a named, non-force push and one pull request, not a merge. Nothing is merged by you or by `accept` on the other three landings: their result waits for the user.
+The `pr` landing authorizes a named, non-force push and one pull request, not a merge. Nothing is merged by you or by `accept` on the other two landings: their result waits for the user.
 
 ## Writing a brief
 
@@ -49,7 +48,7 @@ Split unrelated areas into tasks; serialize tasks on shared files with `--after 
 
 ## Launching
 
-Launch every task that waits for nothing at once, up to the cap (`liveCap`, default four), and write the next briefs while they run.
+Launch every task that waits for nothing at once, up to the cap of four running at once, and write the next briefs while they run.
 
 Before launching a task `--after` released, read its dependency's report and diff; when a name or seam its brief relies on changed, replace the brief with `brief <task>`.
 
@@ -82,7 +81,7 @@ When `merge` or `status` reports Behind, Base reserved, Conflict, Head moved, Ou
 
 Inside assigned work you act without asking on anything that loses no work and does not merge into a protected base: add, launch, review, a fix round, retry a failed run once, `accept`, `gate`, `merge` into an unprotected base, a request, `cancel` a wrong-task or `STALLED` run (one fix round quoting the snapshot and requiring a timeout on the hung command; a second stall goes to the user under the retry cap), and `hold`.
 
-Answer an executor's question yourself only when you can name its source: the brief, the issue or the spec; the repo (code, standards, glossary, ADRs); or the user's earlier words in the notes. Run `answer <task> --question <q> --answer <a> --source <brief|issue|spec|repo|notes> --ref <where>`; that the source supports the answer is your test. Without a source the answer would be your preference: `escalate`, then ask the user. Past `answerCap` (default three), `escalate`. A protected action, possible loss of work, and a choice between behaviours a user of the code would notice always go to the user, whatever a source says.
+Answer an executor's question yourself only when you can name its source: the brief, the issue or the spec; the repo (code, standards, glossary, ADRs); or the user's earlier words in the notes. Run `answer <task> --question <q> --answer <a> --source <brief|issue|spec|repo|notes> --ref <where>`; that the source supports the answer is your test. Without a source the answer would be your preference: `escalate`, then ask the user. After three answers of yours on one task, `escalate`. A protected action, possible loss of work, and a choice between behaviours a user of the code would notice always go to the user, whatever a source says.
 
 Only the user approves a protected action (a merge into a protected base included), drops a task, lifts the retry cap, removes a worktree or branch (never you), answers in their own words, or takes over a live lease. Ask, with one recommended action beside each decision, when:
 

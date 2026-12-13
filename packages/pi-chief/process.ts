@@ -36,6 +36,7 @@ import {
 	guard,
 	isCheckout,
 	label,
+	legacyLanding,
 	nextSession,
 	ordered,
 	ownReport,
@@ -48,9 +49,12 @@ import {
 	type Checkout,
 	type Chief,
 	type ChiefEvent,
+	CI_FIX_CAP,
 	type FailReason,
 	Held,
 	type Identity,
+	LEGACY_LANDING,
+	LIVE_CAP,
 	type Looked,
 	type Places,
 	REMOTE,
@@ -628,12 +632,14 @@ export function startRun(
 	let afterReport = false;
 	let lost: Round["lost"];
 	let moved: string | undefined;
+	const { contractNotes } = config(dir);
 	const task = commitEvent(dir, runner, by, (tasks, lease) => {
-		brief = usableBrief(dir, id);
 		const before = tasks.get(id)!;
 		guard(before, type);
+		if (before.landing === LEGACY_LANDING) throw new Refusal(legacyLanding(before));
+		brief = usableBrief(dir, id);
 		if (type === "launch") ordered(tasks, before);
-		room(tasks, before, before.checkout, config(dir).liveCap);
+		room(tasks, before, before.checkout, LIVE_CAP);
 		let now: Looked | undefined;
 		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
 			free(tasks, before, before.checkout);
@@ -652,11 +658,15 @@ export function startRun(
 	if (moved !== undefined) throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}`);
 	let pid: number | undefined;
 	try {
-		const { ciFixCap: cap, contractNotes } = config(dir);
 		const defaultBranch = () => remoteDefault(runner, repo);
 		const delivery =
 			task.pr && !task.noAdapter
-				? prDelivery(task, forge.deliveryCommands(repo, REMOTE, task.pr.base, task.pr.head), cap, defaultBranch)
+				? prDelivery(
+						task,
+						forge.deliveryCommands(repo, REMOTE, task.pr.base, task.pr.head),
+						CI_FIX_CAP,
+						defaultBranch,
+					)
 				: undefined;
 		const closing = task.noAdapter ? closingBody(task.pr!, defaultBranch) : [];
 		if (unmade(task)) prepareWorktree(dir, runner, repo, by, task);
@@ -673,7 +683,7 @@ export function startRun(
 			const round = task.run > 1 ? { brought: task.brought, lost } : undefined;
 			const prepared = worktreePrepared(dir, id);
 			const merging = now.noAdapter && afterReport ? mergeApproved(now) : undefined;
-			const lines = now.noAdapter ? fallbackDelivery(now, closing, cap, merging) : delivery;
+			const lines = now.noAdapter ? fallbackDelivery(now, closing, CI_FIX_CAP, merging) : delivery;
 			writePrivate(
 				join(taskDir, "contract.md"),
 				contract(now, brief, join(runDir, "report.md"), scratch, prepared, lines, contractNotes, round, merging),

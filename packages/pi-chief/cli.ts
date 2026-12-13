@@ -12,7 +12,6 @@ import {
 } from "./approvals.ts";
 import { validateBriefText } from "./contract.ts";
 import { automaticCleanup, cleanupTask, gateTask, gcStreams, mergeTask } from "./delivery.ts";
-import { ForgeUnavailable, readBranchRules } from "./forge.ts";
 import {
 	branchName,
 	changed,
@@ -45,7 +44,6 @@ import { readCi, renderStatus, type StatusView, stateView, type Where } from "./
 import {
 	carriable,
 	comesAfter,
-	config,
 	free,
 	GUARD_STATES,
 	guard,
@@ -63,11 +61,11 @@ import {
 	writePrivate,
 } from "./store.ts";
 import {
+	ANSWER_CAP,
 	type AnswerSource,
 	type Caller,
 	type Chief,
 	type CiRead,
-	FINISHED,
 	isPlainTask,
 	LANDINGS,
 	type Lease,
@@ -80,7 +78,6 @@ import {
 	type Runner,
 	SOURCE_KINDS,
 	type StateView,
-	type Task,
 	UNBORN,
 	UNFENCED,
 } from "./types.ts";
@@ -199,15 +196,6 @@ function parse(
 	}
 }
 
-function checkInPlace(runner: Runner, cwd: string, branch: string): void {
-	const rules = readBranchRules(forgeOf(runner, cwd), cwd, branch);
-	if (rules instanceof ForgeUnavailable)
-		throw new Refusal(
-			`cannot read branch rules for ${branch}: ${rules.message}; the token may lack permission to read branch protection`,
-		);
-	if (rules?.prOnly) throw new Refusal(`branch ${branch} requires a PR; use the pr landing`);
-}
-
 function prTask(
 	runner: Runner,
 	cwd: string,
@@ -282,11 +270,6 @@ function add(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: C
 	if (at.kind === "plain" && (landing === "branch" || landing === "pr"))
 		throw new Refusal(`--landing ${landing} requires a Git repository; ${at.repo} is a plain non-Git directory`);
 	const pr = landing === "pr" ? prTask(runner, cwd, task, given, lists.issue ?? []) : undefined;
-	if (landing === "in-place") {
-		const now = look(runner, at.kind === "plain" ? at.repo : cwd);
-		if (typeof now === "string") throw new Refusal(`checkout ${cwd} cannot be read: ${now}`);
-		if (at.kind === "git") checkInPlace(runner, cwd, now.at.branch);
-	}
 	if (!existsSync(values.brief)) throw new Refusal(`there is no brief at ${values.brief}`);
 	const brief = validateBriefText(readFileSync(values.brief, "utf8"), task, values.brief);
 	const { dir } = at;
@@ -337,21 +320,10 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	}
 	const requested = request(at.dir, runner, by, id, "launch");
 	ordered(replay(at.dir).tasks, requested);
-	let checkedBranch: string | undefined;
-	if (requested.landing === "in-place") {
-		const before = look(runner, here);
-		if (typeof before === "string") throw new Refusal(`checkout ${here} cannot be read: ${before}`);
-		checkedBranch = before.at.branch;
-		if (at.kind === "git") checkInPlace(runner, here, checkedBranch);
-	}
 	const cut = requested.pr && fetchCut(runner, at.repo, requested.pr);
-	return startRun(at, runner, forgeOf(runner, cwd), by, id, "launch", ({ task, tasks, session, launcher }) => {
+	return startRun(at, runner, forgeOf(runner, cwd), by, id, "launch", ({ task, session, launcher }) => {
 		const now = look(runner, here);
 		if (typeof now === "string") throw new Refusal(`checkout ${here} cannot be read: ${now}`);
-		if (task.landing === "in-place" && now.at.branch !== checkedBranch)
-			throw new Refusal(
-				`branch changed from ${checkedBranch} to ${now.at.branch} after the forge check; no run started`,
-			);
 		const reserved = {
 			type: "launch" as const,
 			task: id,
@@ -369,26 +341,12 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 				`task ${id} has landing ${task.landing}, which is given a new worktree and branch, and ${why}; nothing was touched`,
 			);
 		if (!cut && now.at.commit === UNBORN) throw refused(`${here} has no commit to make them from`);
-		const pending = cut ? undefined : unacceptedInPlace(tasks, here);
-		if (pending)
-			throw refused(
-				`${here}, the checkout it would be made from, has in-place task ${pending.id} (${label(pending)}), not yet accepted or dropped, whose commits it would take as its base`,
-			);
 		if (lstatSync(checkout, { throwIfNoEntry: false })) throw refused(`${checkout} exists already`);
 		if (runner.exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: at.repo }).code === 0)
 			throw refused(`branch ${branch} exists already`);
 		return { ...reserved, checkout, as: { branch, commit: cut || now.at.commit, tree: "" } };
 	});
 }
-
-const unacceptedInPlace = (tasks: Map<string, Task>, checkout: string) =>
-	[...tasks.values()].find(
-		(other) =>
-			other.landing === "in-place" &&
-			other.run > 0 &&
-			other.checkout === checkout &&
-			!FINISHED.includes(other.state),
-	);
 
 function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Chief): string {
 	const { task: id, given } = parse(argv, {}, "round <task> [--message <file>]", ["message"]);
@@ -454,12 +412,11 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 		process.env.PI_PROVIDER && process.env.PI_MODEL
 			? `${process.env.PI_PROVIDER}/${process.env.PI_MODEL}`
 			: "unknown";
-	const cap = config(at.dir).answerCap;
 	return startRun(at, runner, forgeOf(runner, cwd), by, id, "answer", ({ task, session, launcher }) => {
 		const count = task.answers.length;
-		if (task.state === "ASKED(chief)" && count >= cap)
+		if (task.state === "ASKED(chief)" && count >= ANSWER_CAP)
 			throw new Refusal(
-				`the chief has answered task ${id} ${count} ${count === 1 ? "time" : "times"}, its cap (answerCap ${cap}): escalate the question to the user`,
+				`the chief has answered task ${id} ${count} ${count === 1 ? "time" : "times"}, its cap (${ANSWER_CAP}): escalate the question to the user`,
 			);
 		return { type: "answer", task: id, session, by: "chief", words: text, question, source, model, launcher };
 	});

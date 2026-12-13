@@ -1,7 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { type BranchRules, type Forge, ForgeUnavailable, type PullRequest, tryForge } from "./forge.ts";
+import {
+	type BranchRules,
+	type Forge,
+	ForgeUnavailable,
+	type MergeMethod,
+	type PullRequest,
+	tryForge,
+} from "./forge.ts";
 import {
 	behindBase,
 	checkoutMerged,
@@ -11,19 +18,16 @@ import {
 	fastForwardMain,
 	fastForwardTask,
 	look,
-	NOTHING_REMOVED,
 	originMoved,
 	originPin,
 	originUrl,
 	places,
 	removableCheckout,
 	removeWorktree,
-	runTeardown,
 } from "./git.ts";
 import { lockCleanup, request } from "./process.ts";
 import {
 	acquire,
-	config,
 	finished,
 	free,
 	greenInForce,
@@ -58,6 +62,13 @@ function readForge<T>(read: () => T): T | undefined {
 	const result = tryForge(read);
 	return result instanceof ForgeUnavailable ? undefined : result;
 }
+
+export const allowedMergeMethods = (
+	forge: Forge,
+	repo: string,
+	rules: BranchRules | null | undefined,
+): MergeMethod[] | undefined =>
+	readForge(() => forge.mergeMethods?.(repo))?.filter((method) => rules?.mergeMethods?.includes(method) ?? true);
 
 export const boxLine = (text: string) => (text.length <= 160 ? text : `${text.slice(0, 157)}...`);
 
@@ -172,7 +183,6 @@ export function gateTask(
 	const origin = originUrl(runner, repo);
 	const link = remote && readForge(() => forge.pullRequestUrl(repo, remote.number));
 	const defaultBranch = issues.length > 0 ? readForge(() => forge.defaultBranch(repo)) : undefined;
-	const settings = config(dir);
 	const facts: string[] = [];
 	let passed = true;
 	const fact = (ok: boolean, text: string) => {
@@ -204,12 +214,6 @@ export function gateTask(
 			`PR head branch: ${JSON.stringify(pr?.headBranch ?? "unknown")}${pr?.isCrossRepository ? " (fork)" : ""}, expected ${JSON.stringify(head)}`,
 		);
 		fact(pr?.mergeable === "MERGEABLE", `PR mergeable: ${pr?.mergeable ?? "unknown"}`);
-		const { titlePattern } = settings;
-		if (titlePattern)
-			fact(
-				!!pr && titlePattern.test(pr.title),
-				`PR title: ${JSON.stringify(pr?.title ?? "unknown")}, expected /${titlePattern.source}/`,
-			);
 		if (!defaultBranch || defaultBranch === base) {
 			const closed = closingLines(pr?.body ?? "");
 			for (const issue of issues)
@@ -262,8 +266,11 @@ export function gateTask(
 		const failed = task.state === "FAILED" ? `; task is now ${label(task)}` : "";
 		throw new Refusal(`gate for task ${id} did not pass${failed}\n${facts.join("\n")}`);
 	}
-	const { method, source } = mergeMethodOf(tasks, task, settings);
-	return [`task ${id}: GATED at ${task.gated!.head}; merge will use ${method} (${source})`, ...facts].join("\n");
+	const { method, source } = mergeMethodOf(tasks, task, allowedMergeMethods(forge, repo, rules));
+	return [
+		`task ${id}: GATED at ${task.gated!.head}; merge will use ${method ?? "an unknown method"} (${source})`,
+		...facts,
+	].join("\n");
 }
 
 function recordMerge(
@@ -399,9 +406,7 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 				!rules ||
 				rules.prOnly !== false ||
 				base === defaultBranch;
-			const methods = readForge(() => forge.mergeMethods?.(repo))?.filter(
-				(method) => rules?.mergeMethods?.includes(method) ?? true,
-			);
+			const methods = allowedMergeMethods(forge, repo, rules);
 			const remote = taskPullRequest(forge, repo, head, {
 				pinned: gate.pr,
 				attempts: false,
@@ -478,7 +483,8 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 					throw new Refusal(
 						`PR #${gate.pr} retry requires a mergeable PR with passing CI on the gated commit; intent pending`,
 					);
-				const { method } = mergeMethodOf(tasks, current, config(dir));
+				const { method, source } = mergeMethodOf(tasks, current, methods);
+				if (!method) throw new Refusal(`no merge method for base ${base}: ${source}`);
 				if (!methods.includes(method))
 					throw new Refusal(
 						`base ${base} does not allow ${method}; allowed merge methods: ${methods.join(", ") || "none"}`,
@@ -736,57 +742,29 @@ export function prStatus(
 const cleanupMissing = (task: Task, checkout: string) =>
 	task.autoCleanup === "started" && !lstatSync(checkout, { throwIfNoEntry: false });
 
-function cleanupLock(dir: string, runner: Runner, tasks: Map<string, Task>, task: Task, held: boolean) {
-	if (!held) return lockCleanup(dir, runner, tasks, task);
-	free(tasks, task, task.checkout);
-	return () => {};
-}
-
 export function cleanupTask(dir: string, runner: Runner, repo: string, by: Chief, id: string): string {
-	const teardown = config(dir).teardownCommand;
-	let held: (() => void) | undefined;
-	let torn: Task | undefined;
-	const step = (remove: boolean) =>
-		commitEvent(dir, runner, by, (tasks, _lease, attachedCheckouts) => {
-			const task = tasks.get(id)!;
-			if (torn && (task.state !== torn.state || task.run !== torn.run))
-				throw new Refusal(
-					`task ${id} changed to ${label(task)} while the teardown command ran (output ${join(dir, "tasks", id, "teardown.log")}), so worktree ${task.checkout} is kept; ${NOTHING_REMOVED}`,
+	const task = commitEvent(dir, runner, by, (tasks, _lease, attachedCheckouts) => {
+		const task = tasks.get(id)!;
+		guard(task, "cleanup");
+		if (task.worktree !== "made") throw new Refusal(noWorktree(task));
+		const { checkout, branch } = task as Required<Task>;
+		const release = lockCleanup(dir, runner, tasks, task);
+		try {
+			const gone =
+				cleanupMissing(task, checkout) &&
+				!cleanupWorktrees(runner, repo).some((entry) => entry[0] === `worktree ${checkout}`);
+			if (!gone)
+				removeWorktree(
+					runner,
+					repo,
+					checkout,
+					removableCheckout(runner, checkout, branch, attachedCheckouts.has(checkout)).at,
 				);
-			guard(task, "cleanup");
-			if (task.worktree !== "made") throw new Refusal(noWorktree(task));
-			const { checkout, branch } = task as Required<Task>;
-			let release: (() => void) | undefined = cleanupLock(dir, runner, tasks, task, held !== undefined);
-			try {
-				const gone =
-					cleanupMissing(task, checkout) &&
-					!cleanupWorktrees(runner, repo).some((entry) => entry[0] === `worktree ${checkout}`);
-				if (gone) return remove ? { type: "cleanup", task: id } : undefined;
-				const before = removableCheckout(runner, checkout, branch, remove && attachedCheckouts.has(checkout)).at;
-				if (!remove) {
-					held = release;
-					release = undefined;
-					return undefined;
-				}
-				removeWorktree(runner, repo, checkout, before);
-			} finally {
-				release?.();
-			}
-			return { type: "cleanup", task: id };
-		}).get(id)!;
-	let task: Task;
-	try {
-		if (teardown !== undefined) {
-			const ready = step(false);
-			if (held) {
-				torn = ready;
-				runTeardown(dir, runner, repo, ready, teardown);
-			}
+		} finally {
+			release();
 		}
-		task = step(true);
-	} finally {
-		held?.();
-	}
+		return { type: "cleanup", task: id };
+	}).get(id)!;
 	const moved = task.state === "ASKED(user)" ? "; the task is now ASKED(user)" : "";
 	return `task ${id}: worktree ${task.checkout} is removed, and branch ${task.branch} is kept${moved}`;
 }
@@ -858,9 +836,6 @@ export function automaticCleanup(
 		snapshot.state === "DROPPED"
 			? "dropped branch tip differs from its base"
 			: "local branch tip differs from the merged PR head";
-	const teardown = config(dir).teardownCommand;
-	const teardownLog = join(dir, "tasks", id, "teardown.log");
-	let held: (() => void) | undefined;
 	const update = (finish: boolean) =>
 		commitEvent(dir, runner, by, (tasks, _lease, attachedCheckouts) => {
 			const task = tasks.get(id)!;
@@ -876,7 +851,7 @@ export function automaticCleanup(
 				task.gated?.pr !== gated?.pr
 			)
 				return undefined;
-			let release: (() => void) | undefined = cleanupLock(dir, runner, tasks, task, held !== undefined);
+			const release = lockCleanup(dir, runner, tasks, task);
 			try {
 				const [main, ...linked] = cleanupWorktrees(runner, repo);
 				if (main[0] === `worktree ${checkout}`) throw new Refusal("the task checkout is the main checkout");
@@ -888,7 +863,7 @@ export function automaticCleanup(
 				const tip = cleanupTip(runner, repo, ref);
 				if (tip === undefined && !worktreeGone) throw new Refusal("local branch tip cannot be read");
 				if (tip !== undefined && tip !== expected) throw new Refusal(tipMismatch);
-				const ignoredCheck = attachedCheckouts.has(checkout) && (teardown === undefined || finish);
+				const ignoredCheck = attachedCheckouts.has(checkout);
 				const before = missing ? undefined : removableCheckout(runner, checkout, branch, ignoredCheck).at;
 				if (before && before.commit !== expected) throw new Refusal(tipMismatch);
 				if (tip !== undefined && task.state === "DROPPED") {
@@ -911,17 +886,7 @@ export function automaticCleanup(
 					if (shared.code !== 0 || shared.stderr.trim() || !retained)
 						throw new Refusal("dropped branch base is not known to be reachable from another ref");
 				}
-				if (!finish) {
-					if (teardown !== undefined && before) {
-						if (task.autoCleanup === "started" && existsSync(teardownLog))
-							throw new Refusal(
-								`automatic cleanup ran the teardown command once and did not finish (output ${teardownLog}): removing worktree ${checkout} is now the user's \`/chief cleanup ${id}\`; ${NOTHING_REMOVED}`,
-							);
-						held = release;
-						release = undefined;
-					}
-					return task.autoCleanup === "started" ? undefined : { type: "auto-cleanup-started", task: id };
-				}
+				if (!finish) return task.autoCleanup === "started" ? undefined : { type: "auto-cleanup-started", task: id };
 				if (task.autoCleanup !== "started") return undefined;
 				if (!worktreeGone) {
 					removeWorktree(runner, repo, checkout, before);
@@ -936,13 +901,12 @@ export function automaticCleanup(
 				}
 				return { type: "auto-cleaned", task: id };
 			} finally {
-				release?.();
+				release();
 			}
 		}).get(id)!;
 	try {
-		const pending = snapshot.autoCleanup === "started" && teardown === undefined ? snapshot : update(false);
+		const pending = snapshot.autoCleanup === "started" ? snapshot : update(false);
 		if (pending.autoCleanup !== "started") return { task: pending, cleanupLine: undefined };
-		if (held && teardown !== undefined) runTeardown(dir, runner, repo, pending, teardown);
 		const cleaned = update(true);
 		if (cleaned.autoCleanup === "done") pruneStreams(dir, id);
 		return { task: cleaned, cleanupLine: undefined };
@@ -950,7 +914,5 @@ export function automaticCleanup(
 		if (error instanceof UncertainRemoval) return refuse(error.message, true);
 		if (!(error instanceof Refusal)) throw error;
 		return refuse(error.message);
-	} finally {
-		held?.();
 	}
 }

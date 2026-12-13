@@ -1,14 +1,5 @@
 import assert from "node:assert/strict";
-import {
-	appendFileSync,
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	realpathSync,
-	renameSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { main } from "../packages/pi-chief/cli.ts";
@@ -129,7 +120,7 @@ for (const checkout of ["clean and idle", "dirty", "on another branch", "running
 		const r = readyToMerge("main");
 		if (checkout === "on another branch") r.gitIn(r.repo, "switch", "-c", "other");
 		if (checkout === "running a task") {
-			assert.equal(r.run("add", "busy", "--landing", "in-place", "--brief", r.brief).code, 0);
+			assert.equal(r.run("add", "busy", "--landing", "none", "--brief", r.brief).code, 0);
 			const launched = r.run("launch", "busy", "--model", "m");
 			assert.equal(launched.code, 0, launched.out);
 		}
@@ -653,14 +644,18 @@ test("after: a hand merge into another base does not release the dependent", { t
 test("after: gated tasks hold no slot of the cap of running tasks", { timeout: 5000 }, (t) => {
 	const r = mergeableAfter("spec");
 	assert.equal(r.gate().code, 0);
-	writeFileSync(join(r.state, "config.json"), JSON.stringify({ liveCap: 1 }));
-	assert.equal(r.run("add", "o", "--landing", "branch", "--brief", r.brief).code, 0);
-	assert.equal(r.run("add", "p", "--landing", "branch", "--brief", r.brief).code, 0);
-	const launched = r.run("launch", "o", "--model", "m");
-	assert.equal(launched.code, 0, launched.out);
+	const live = ["o1", "o2", "o3", "o4"];
+	for (const id of [...live, "p"]) assert.equal(r.run("add", id, "--landing", "branch", "--brief", r.brief).code, 0);
+	for (const id of live) {
+		const launched = r.run("launch", id, "--model", "m");
+		assert.equal(launched.code, 0, launched.out);
+	}
 	const full = r.run("launch", "p", "--model", "m");
 	t.diagnostic(full.out);
-	assert.deepEqual(full, { code: 1, out: "refused: 1 tasks are launching or running (o): at most 1 run at once" });
+	assert.deepEqual(full, {
+		code: 1,
+		out: `refused: 4 tasks are launching or running (${live.join(", ")}): at most 4 run at once`,
+	});
 	assert.match(r.run("status").out, /^t: GATED /m);
 });
 
@@ -760,52 +755,7 @@ test("automatic cleanup removes scratch but preserves the task report", { timeou
 	assert.equal(existsSync(join(task, "runs", "1", "report.md")), true);
 });
 
-function teardownFixture(teardownCommand: string) {
-	const r = emptyForCleanup();
-	const evidence = join(r.state, "teardown-evidence");
-	writeFileSync(
-		join(r.state, "config.json"),
-		JSON.stringify({ teardownCommand: teardownCommand.replaceAll("EVIDENCE", evidence) }),
-	);
-	const runs = () => (existsSync(evidence) ? readFileSync(evidence, "utf8").trim().split("\n").filter(Boolean) : []);
-	return { ...r, evidence, runs, log: join(r.state, "tasks", "t", "teardown.log") };
-}
-
-const TEARDOWN_EVIDENCE = `printf '%s|%s|%s|%s\\n' "$PWD" "$CHIEF_MAIN_CHECKOUT" "$CHIEF_TASK" "$CHIEF_WORKTREE" >> 'EVIDENCE'`;
-
-test("teardown runs once from the main checkout with task identity on manual cleanup", { timeout: 5000 }, () => {
-	const r = teardownFixture(TEARDOWN_EVIDENCE);
-	assert.equal(userCommand(r, "cleanup", "t").code, 0);
-	assert.equal(existsSync(r.checkout), false);
-	assert.deepEqual(r.runs(), [[realpathSync(r.repo), r.repo, "t", r.checkout].join("|")]);
-	assert.equal(existsSync(r.log), true);
-});
-
-test("teardown runs once from the main checkout with task identity on automatic cleanup", { timeout: 5000 }, (t) => {
-	const r = teardownFixture(TEARDOWN_EVIDENCE);
-	assert.equal(userCommand(r, "drop", "t").code, 0);
-	assert.match(cleanupStatus(r, t, true), /automatic cleanup: worktree and local branch removed/);
-	assert.equal(existsSync(r.checkout), false);
-	assert.deepEqual(r.runs(), [[realpathSync(r.repo), r.repo, "t", r.checkout].join("|")]);
-});
-
-test("teardown runs the main checkout's script, not one the task branch changed", { timeout: 5000 }, () => {
-	const r = remoteRepo();
-	writeFileSync(join(r.repo, "teardown.sh"), `echo main >> '${join(r.state, "..", "ran")}'\n`);
-	r.gitIn(r.repo, "add", "teardown.sh");
-	r.gitIn(r.repo, "commit", "-q", "-m", "teardown script");
-	assert.equal(r.run("add", "t", "--landing", "branch", "--brief", r.brief).code, 0);
-	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
-	completePrRun(r, 1, "DONE");
-	const checkout = join(`${r.repo}.worktrees`, "t");
-	writeFileSync(join(checkout, "teardown.sh"), `echo hijacked >> '${join(r.state, "..", "ran")}'\n`);
-	r.gitIn(checkout, "commit", "-q", "-am", "hijack");
-	writeFileSync(join(r.state, "config.json"), JSON.stringify({ teardownCommand: "sh ./teardown.sh" }));
-	assert.equal(userCommand(r, "cleanup", "t").code, 0);
-	assert.equal(readFileSync(join(r.state, "..", "ran"), "utf8"), "main\n");
-});
-
-test("tracked or untracked changes refuse cleanup before teardown runs", { timeout: 5000 }, (t) => {
+test("tracked or untracked changes refuse manual and automatic cleanup", { timeout: 5000 }, (t) => {
 	for (const [what, change] of [
 		["untracked", (checkout: string) => writeFileSync(join(checkout, "notes.txt"), "keep\n")],
 		[
@@ -816,155 +766,20 @@ test("tracked or untracked changes refuse cleanup before teardown runs", { timeo
 			},
 		],
 	] as const) {
-		const manual = teardownFixture(TEARDOWN_EVIDENCE);
+		const manual = emptyForCleanup();
 		change(manual.checkout, manual);
 		const refused = userCommand(manual, "cleanup", "t");
 		assert.equal(refused.code, 1, what);
 		assert.match(refused.out, /which a removal would lose; nothing was removed/, what);
-		assert.deepEqual(manual.runs(), [], what);
-		assert.equal(existsSync(manual.log), false, what);
 		assert.equal(existsSync(manual.checkout), true, what);
 
-		const automatic = teardownFixture(TEARDOWN_EVIDENCE);
+		const automatic = emptyForCleanup();
 		change(automatic.checkout, automatic);
 		assert.equal(userCommand(automatic, "drop", "t").code, 0);
 		assert.match(cleanupStatus(automatic, t), /kept: worktree .* holds changes/, what);
-		assert.deepEqual(automatic.runs(), [], what);
 		assert.equal(existsSync(automatic.checkout), true, what);
 	}
 });
-
-test(
-	"a failing teardown keeps the worktree and names its log on manual and automatic cleanup",
-	{ timeout: 5000 },
-	(t) => {
-		const manual = teardownFixture("echo dropping database; exit 3");
-		const refused = userCommand(manual, "cleanup", "t");
-		assert.equal(refused.code, 1);
-		assert.match(refused.out, /teardown command failed \(exit 3\), so worktree .* is kept; nothing was removed/);
-		assert.ok(refused.out.includes(manual.log));
-		assert.match(refused.out, /dropping database$/);
-		assert.equal(readFileSync(manual.log, "utf8"), "dropping database\n");
-		assert.equal(existsSync(manual.checkout), true);
-		assert.equal(localTip(manual), manual.gitIn(manual.checkout, "rev-parse", "HEAD"));
-
-		const automatic = teardownFixture(`echo dropping database; ${TEARDOWN_EVIDENCE}; exit 3`);
-		assert.equal(userCommand(automatic, "drop", "t").code, 0);
-		assert.equal(automatic.runs().length, 1);
-		assert.match(readFileSync(automatic.log, "utf8"), /^dropping database\n/);
-		for (const _ of [1, 2]) {
-			const status = cleanupStatus(automatic, t);
-			assert.match(
-				status,
-				/automatic cleanup: kept: automatic cleanup ran the teardown command once and did not finish/,
-			);
-			assert.ok(status.includes(automatic.log));
-		}
-		assert.equal(automatic.runs().length, 1);
-		assert.equal(existsSync(automatic.checkout), true);
-		assert.notEqual(localTip(automatic), "");
-		writeFileSync(
-			join(automatic.state, "config.json"),
-			JSON.stringify({ teardownCommand: TEARDOWN_EVIDENCE.replaceAll("EVIDENCE", automatic.evidence) }),
-		);
-		assert.equal(userCommand(automatic, "cleanup", "t").code, 0);
-		assert.equal(automatic.runs().length, 2);
-		assert.equal(existsSync(automatic.checkout), false);
-	},
-);
-
-test(
-	"on a checkout attached in an old log, teardown that removes setup files unblocks cleanup, and a user's ignored file still refuses",
-	{ timeout: 5000 },
-	() => {
-		const attachedFixture = () => {
-			const r = teardownFixture(`rm -f "$CHIEF_WORKTREE/.env"; ${TEARDOWN_EVIDENCE}`);
-			writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env\nmine.txt\n");
-			writeFileSync(join(r.checkout, ".env"), "SECRET=setup\n");
-			legacyAttach(r, "t");
-			return r;
-		};
-		const clean = attachedFixture();
-		assert.equal(userCommand(clean, "cleanup", "t").code, 0);
-		assert.equal(existsSync(clean.checkout), false);
-		assert.equal(clean.runs().length, 1);
-
-		const kept = attachedFixture();
-		writeFileSync(join(kept.checkout, "mine.txt"), "user notes\n");
-		const refused = userCommand(kept, "cleanup", "t");
-		assert.equal(refused.code, 1);
-		assert.match(refused.out, /`git status --ignored` lists:\n!! mine\.txt$/);
-		assert.equal(kept.runs().length, 1);
-		assert.equal(existsSync(join(kept.checkout, ".env")), false);
-		assert.equal(existsSync(join(kept.checkout, "mine.txt")), true);
-	},
-);
-
-test("manual cleanup keeps the worktree when the task changes while teardown runs", { timeout: 5000 }, () => {
-	const r = teardownFixture(TEARDOWN_EVIDENCE);
-	const exec = r.runner.exec;
-	r.runner.exec = (cmd, args, opts) => {
-		if (cmd === "sh") {
-			const message = join(r.state, "..", "message.md");
-			writeFileSync(message, "Go on.\n");
-			assert.equal(r.run("round", "t", "--message", message).code, 0);
-		}
-		return exec(cmd, args, opts);
-	};
-	const refused = userCommand(r, "cleanup", "t");
-	assert.equal(refused.code, 1);
-	assert.match(
-		refused.out,
-		/^refused: task t changed to LAUNCHING while the teardown command ran \(output .*teardown\.log\), so worktree .* is kept; nothing was removed$/,
-	);
-	assert.equal(r.runs().length, 1);
-	assert.equal(existsSync(r.checkout), true);
-});
-
-test("teardown does not hold the state lock while it runs, on manual and automatic cleanup", { timeout: 5000 }, (t) => {
-	for (const command of ["cleanup", "drop"]) {
-		const r = teardownFixture(TEARDOWN_EVIDENCE);
-		const exec = r.runner.exec;
-		let seen = "";
-		r.runner.exec = (cmd, args, opts) => {
-			if (cmd === "sh") seen = r.run("status").out;
-			return exec(cmd, args, opts);
-		};
-		assert.equal(userCommand(r, command, "t").code, 0, command);
-		assert.match(seen, /^t: /m, command);
-		assert.equal(r.runs().length, 1, command);
-		if (command === "drop")
-			assert.match(cleanupStatus(r, t, true), /automatic cleanup: worktree and local branch removed/);
-		assert.equal(existsSync(r.checkout), false, command);
-	}
-});
-
-test(
-	"automatic cleanup of a checkout attached in an old log runs teardown before the ignored-file check, and only once",
-	{ timeout: 5000 },
-	(t) => {
-		const attachedDrop = (userFile: boolean) => {
-			const r = teardownFixture(`rm -f "$CHIEF_WORKTREE/.env"; ${TEARDOWN_EVIDENCE}`);
-			writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env\nmine.txt\n");
-			writeFileSync(join(r.checkout, ".env"), "SECRET=setup\n");
-			if (userFile) writeFileSync(join(r.checkout, "mine.txt"), "user notes\n");
-			legacyAttach(r, "t");
-			assert.equal(userCommand(r, "drop", "t").code, 0);
-			return r;
-		};
-		const clean = attachedDrop(false);
-		assert.match(cleanupStatus(clean, t, true), /automatic cleanup: worktree and local branch removed/);
-		assert.equal(clean.runs().length, 1);
-
-		const kept = attachedDrop(true);
-		assert.equal(kept.runs().length, 1);
-		assert.match(cleanupStatus(kept, t), /automatic cleanup: kept: automatic cleanup ran the teardown command once/);
-		assert.equal(kept.runs().length, 1);
-		assert.equal(existsSync(join(kept.checkout, "mine.txt")), true);
-		assert.match(userCommand(kept, "cleanup", "t").out, /`git status --ignored` lists:\n!! mine\.txt$/);
-		assert.equal(existsSync(kept.checkout), true);
-	},
-);
 
 for (const [name, change, reason] of [
 	[
@@ -1352,7 +1167,7 @@ test("a chief answer without a named source is refused, records nothing and star
 	assert.deepEqual(f.wrappers, [], "a refused answer starts nothing");
 });
 
-test("a chief answer past the cap from config is refused, and escalation still brings the user's answer", async (t) => {
+test("a chief answer past the fixed cap is refused, and escalation still brings the user's answer", async (t) => {
 	asChiefModel(t, "prov", "chief-m");
 	const f = await ran("BLOCKED\nwhich greeting?\n");
 	for (let run = 2; run <= 4; run++) {
@@ -1364,7 +1179,7 @@ test("a chief answer past the cap from config is refused, and escalation still b
 	const before = f.log();
 	assert.deepEqual(f.run("answer", "t", ...sourced("answer 4")), {
 		code: 1,
-		out: "refused: the chief has answered task t 3 times, its cap (answerCap 3): escalate the question to the user",
+		out: "refused: the chief has answered task t 3 times, its cap (3): escalate the question to the user",
 	});
 	assert.equal(f.log(), before);
 	assert.deepEqual(f.wrappers, []);
@@ -1373,26 +1188,6 @@ test("a chief answer past the cap from config is refused, and escalation still b
 	assert.equal(f.runAsUser("answer", "t", "--words", "in French").code, 0);
 	await f.runWrapper();
 	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 5)");
-
-	const g = await ran("BLOCKED\nwhich greeting?\n");
-	writeFileSync(join(g.state, "config.json"), JSON.stringify({ answerCap: 1 }));
-	assert.match(g.run("status").out, /^answerCap: 1$/m);
-	g.script({ report: "BLOCKED\nand which language?\n" });
-	assert.equal(g.run("answer", "t", ...sourced("say hello")).code, 0);
-	await g.runWrapper();
-	assert.equal(
-		g.run("answer", "t", ...sourced("in French")).out,
-		"refused: the chief has answered task t 1 time, its cap (answerCap 1): escalate the question to the user",
-	);
-	writeFileSync(join(g.state, "config.json"), JSON.stringify({ answerCap: 2 }));
-	g.script({});
-	assert.equal(g.run("answer", "t", ...sourced("in French")).code, 0, "the cap is read for each command");
-	writeFileSync(join(g.state, "config.json"), JSON.stringify({ answerCap: 3 }));
-	assert.doesNotMatch(g.run("status").out, /answerCap/, "the default is not shown");
-	for (const value of [0, 1.5, "3"]) {
-		writeFileSync(join(g.state, "config.json"), JSON.stringify({ answerCap: value }));
-		assert.equal(g.run("status").out, "refused: config.json: answerCap must be a positive integer");
-	}
 });
 
 test("status lists the chief's answers under their task, and the state view carries them", async (t) => {

@@ -12,16 +12,14 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { MERGE_METHODS, type MergeMethod } from "./forge.ts";
+import type { MergeMethod } from "./forge.ts";
 import { GUARD_OFF, GUARD_ON } from "./guard-protocol.ts";
 import {
-	ANSWER_CAP,
 	CARRIED,
 	type Checkout,
 	type Chief,
 	type ChiefConfig,
 	type ChiefEvent,
-	CI_FIX_CAP,
 	DEADLINE_MINUTES,
 	DEFER_HAND_MERGE,
 	DETACHED,
@@ -36,10 +34,10 @@ import {
 	IDLE,
 	type Identity,
 	isPlainTask,
+	LEGACY_LANDING,
 	type Lease,
 	type LeaseEvent,
 	LIVE,
-	LIVE_CAP,
 	type LifecycleEvent,
 	type Log,
 	type MergePin,
@@ -145,6 +143,9 @@ export function requirePlainNoneUnchanged(task: Task, found: Checkout): void {
 
 const notAccepted = (task: Task) =>
 	`task ${task.id} has landing pr, which accept does not end, so the task stays ${label(task)}`;
+
+export const legacyLanding = (task: Task) =>
+	`task ${task.id} has landing ${LEGACY_LANDING}, which was removed: no run starts for it; accept or drop it`;
 
 export const noWorktree = (task: Task) =>
 	`task ${task.id} has no worktree that its launch made${task.worktree === "removed" ? " and that is still there: cleanup removed it" : ""}; there is nothing to remove`;
@@ -301,14 +302,6 @@ function fold(task: Task, e: LifecycleEvent): void {
 						`the launch of task ${task.id} names a workspace kind that does not match its checkout`,
 					);
 				const workspace = e.workspace ?? (plainShape ? "plain" : "git");
-				if (task.landing === "in-place" && workspace !== "plain" && as.tree !== "")
-					throw new Refusal(
-						`task ${task.id} has landing in-place, which needs a clean tree at launch, and ${e.checkout} has changes; nothing was touched`,
-					);
-				if (task.landing === "in-place" && as.branch === DETACHED)
-					throw new Refusal(
-						`task ${task.id} has landing in-place, which commits to a branch, and ${e.checkout} is on none`,
-					);
 				if (ownWorktree(task.landing) && (as.tree !== "" || as.branch === DETACHED || as.commit === UNBORN))
 					throw new Refusal(
 						`task ${task.id} has landing ${task.landing}: its launch names the worktree it makes, clean, on a branch, at the commit that is the branch's base`,
@@ -968,26 +961,32 @@ export function replacePrivate(path: string, text: string): void {
 	renameSync(temporary, path);
 }
 
-export const MERGE_DEFAULTS = { taskMergeMethod: "squash", specMergeMethod: "merge" } satisfies Record<
-	string,
-	MergeMethod
->;
+const TASK_METHOD_ORDER: readonly MergeMethod[] = ["squash", "merge", "rebase"];
 
-export const DEFAULTED_METHOD = "built-in default; config.json does not set it";
+const SPEC_METHOD_ORDER: readonly MergeMethod[] = ["merge", "squash", "rebase"];
+
+const isSpecPr = (tasks: Map<string, Task>, task: Task) =>
+	[...tasks.values()].some((other) => other.pr?.base === task.pr!.head);
+
+export function pickMergeMethod(
+	spec: boolean,
+	allowed: readonly MergeMethod[] | undefined,
+): { method?: MergeMethod; source: string } {
+	const kind = spec ? "spec PR" : "task PR";
+	if (!allowed) return { source: `${kind}; the forge's allowed merge methods are unknown` };
+	const method = (spec ? SPEC_METHOD_ORDER : TASK_METHOD_ORDER).find((each) => allowed.includes(each));
+	if (!method) return { source: `${kind}; the forge allows no merge method` };
+	const fallback = spec && method !== "merge" ? ", as the forge does not allow merge" : "";
+	return { method, source: `${kind}, chosen from the forge's allowed ${allowed.join(", ")}${fallback}` };
+}
 
 export function mergeMethodOf(
 	tasks: Map<string, Task>,
 	task: Task,
-	settings: ChiefConfig,
-): { method: MergeMethod; source: string } {
+	allowed: readonly MergeMethod[] | undefined,
+): { method?: MergeMethod; source: string } {
 	if (task.mergeIntent) return { method: task.mergeIntent.method, source: "pending merge intent" };
-	const key = [...tasks.values()].some((other) => other.pr?.base === task.pr!.head)
-		? "specMergeMethod"
-		: "taskMergeMethod";
-	return {
-		method: settings[key],
-		source: settings.defaultedMergeMethods.includes(key) ? `${key}, ${DEFAULTED_METHOD}` : key,
-	};
+	return pickMergeMethod(isSpecPr(tasks, task), allowed);
 }
 
 export const notesLines = (notes: string[]) =>
@@ -1004,17 +1003,19 @@ export const configPath = (dir: string) => join(dir, "config.json");
 
 export function config(dir: string): ChiefConfig {
 	const path = configPath(dir);
-	if (!existsSync(path))
-		return {
-			liveCap: LIVE_CAP,
-			ciFixCap: CI_FIX_CAP,
-			answerCap: ANSWER_CAP,
-			contractNotes: [],
-			...MERGE_DEFAULTS,
-			defaultedMergeMethods: ["taskMergeMethod", "specMergeMethod"],
-		};
+	if (!existsSync(path)) return { contractNotes: [] };
 	return parseConfig(readFileSync(path, "utf8"));
 }
+
+const REMOVED_CONFIG_KEYS = [
+	"liveCap",
+	"ciFixCap",
+	"answerCap",
+	"teardownCommand",
+	"titlePattern",
+	"taskMergeMethod",
+	"specMergeMethod",
+];
 
 export function parseConfig(text: string): ChiefConfig {
 	let value: unknown;
@@ -1026,37 +1027,14 @@ export function parseConfig(text: string): ChiefConfig {
 	}
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Refusal("config.json must be an object");
 	const entries = value as Record<string, unknown>;
-	for (const key of Object.keys(entries))
-		if (
-			![
-				"liveCap",
-				"ciFixCap",
-				"answerCap",
-				"setupCommand",
-				"teardownCommand",
-				"titlePattern",
-				"contractNotes",
-			].includes(key) &&
-			!Object.hasOwn(MERGE_DEFAULTS, key)
-		)
-			throw new Refusal(`config.json: unknown key ${key}`);
-	for (const key of ["liveCap", "ciFixCap", "answerCap"])
-		if (entries[key] !== undefined && (!Number.isSafeInteger(entries[key]) || Number(entries[key]) < 1))
-			throw new Refusal(`config.json: ${key} must be a positive integer`);
-	for (const key of ["setupCommand", "teardownCommand"])
-		if (entries[key] !== undefined && (typeof entries[key] !== "string" || !entries[key].trim()))
-			throw new Refusal(`config.json: ${key} must be a non-empty string`);
-	let titlePattern: RegExp | undefined;
-	if (entries.titlePattern !== undefined) {
-		if (typeof entries.titlePattern !== "string" || !entries.titlePattern.trim())
-			throw new Refusal("config.json: titlePattern must be a non-empty string");
-		try {
-			titlePattern = new RegExp(entries.titlePattern);
-		} catch (error) {
-			if (!(error instanceof SyntaxError)) throw error;
-			throw new Refusal("config.json: titlePattern must be a valid regular expression");
-		}
+	for (const key of Object.keys(entries)) {
+		if (REMOVED_CONFIG_KEYS.includes(key))
+			throw new Refusal(`config.json: key ${key} was removed and is no longer read; delete it`);
+		if (!["setupCommand", "contractNotes"].includes(key)) throw new Refusal(`config.json: unknown key ${key}`);
 	}
+	const { setupCommand } = entries;
+	if (setupCommand !== undefined && (typeof setupCommand !== "string" || !setupCommand.trim()))
+		throw new Refusal("config.json: setupCommand must be a non-empty string");
 	const contractNotes = entries.contractNotes ?? [];
 	if (
 		!Array.isArray(contractNotes) ||
@@ -1070,27 +1048,7 @@ export function parseConfig(text: string): ChiefConfig {
 		throw new Refusal(
 			`config.json: contractNotes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
 		);
-	const method = (key: keyof typeof MERGE_DEFAULTS): MergeMethod => {
-		const given = entries[key];
-		if (given === undefined) return MERGE_DEFAULTS[key];
-		const match = MERGE_METHODS.find((method) => method === given);
-		if (!match) throw new Refusal(`config.json: ${key} must be one of ${MERGE_METHODS.join(", ")}`);
-		return match;
-	};
-	return {
-		taskMergeMethod: method("taskMergeMethod"),
-		specMergeMethod: method("specMergeMethod"),
-		defaultedMergeMethods: (["taskMergeMethod", "specMergeMethod"] as const).filter(
-			(key) => entries[key] === undefined,
-		),
-		titlePattern,
-		liveCap: (entries.liveCap as number | undefined) ?? LIVE_CAP,
-		ciFixCap: (entries.ciFixCap as number | undefined) ?? CI_FIX_CAP,
-		answerCap: (entries.answerCap as number | undefined) ?? ANSWER_CAP,
-		setupCommand: entries.setupCommand as string | undefined,
-		teardownCommand: entries.teardownCommand as string | undefined,
-		contractNotes,
-	};
+	return { setupCommand, contractNotes };
 }
 
 export const runDirOf = (dir: string, task: string, run: number) => join(dir, "tasks", task, "runs", String(run));

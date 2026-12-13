@@ -343,25 +343,6 @@ export function removableCheckout(runner: Runner, checkout: string, branch: stri
 	return now;
 }
 
-export function runTeardown(dir: string, runner: Runner, repo: string, task: Task, teardown: string): void {
-	const output = join(dir, "tasks", task.id, "teardown.log");
-	writePrivate(output, "");
-	const result = runner.exec("sh", ["-c", teardown], {
-		cwd: repo,
-		env: taskEnv(repo, task),
-		timeout: COMMAND_TIMEOUT_MS,
-		output,
-	});
-	if (result.code !== 0)
-		throw new Refusal(
-			withOutput(
-				`teardown command failed (exit ${result.code}), so worktree ${task.checkout} is kept; ${NOTHING_REMOVED}`,
-				output,
-				result.stderr,
-			),
-		);
-}
-
 export function removeWorktree(runner: Runner, repo: string, checkout: string, before?: Checkout): void {
 	const removed = runner.exec("git", ["worktree", "remove", checkout], { cwd: repo });
 	if (removed.code === 0) return;

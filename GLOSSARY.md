@@ -41,7 +41,7 @@ _Avoid_: Turn, attempt (a retry is a new run)
 A further run the chief starts on a task that has already reported, asked, or failed: a fix, a review, an update, an answer, or a retry.
 
 **Landing**:
-The per-task policy, fixed when the task starts, for how accepted work finishes: nothing to integrate, a commit in place, a branch kept for a later local merge, or a pull request, and, for a pull request, its base.
+The per-task policy, fixed when the task starts, for how accepted work finishes: nothing to integrate, a branch kept for a later local merge, or a pull request, and, for a pull request, its base.
 _Avoid_: Finish mode, task mode, batch mode, PR mode
 
 **PR delivery**:

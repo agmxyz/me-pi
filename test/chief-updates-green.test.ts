@@ -1486,7 +1486,7 @@ test("status <task>: one task's block is the block `status --all` prints for it,
 	const g = gitRepo();
 	git(g, "commit", "-q", "--allow-empty", "-m", "first");
 	await g.chief("status");
-	writeFileSync(join(g.state, "config.json"), JSON.stringify({ liveCap: 2 }));
+	writeFileSync(join(g.state, "config.json"), JSON.stringify({ setupCommand: "true" }));
 	shown(g, ...tenTasks());
 	const blocks = new Map<string, string[]>();
 	let id = "";
@@ -1525,6 +1525,7 @@ test("status reads each base's branch rules from the forge once per call", () =>
 
 test("status --short and status <task> on pr tasks: the PR line is a fact, and the task's block equals its block in --all", () => {
 	const r = reportedForGate();
+	Object.assign(r.forge, { mergeMethods: () => ["merge", "squash", "rebase"] });
 	assert.equal(r.gate().code, 0);
 	assert.equal(r.run("add", "next", "--landing", "pr", "--brief", r.brief, "--after", "t").code, 0);
 	r.forge.findPullRequest = (_cwd, head) => (head === "t" ? 42 : null);
@@ -1748,7 +1749,7 @@ test("the Chief CLI suppresses Node's type-stripping and SQLite experimental war
 test("the chief skill and its edge cases document parallel read-only none runs, brief replacement, and help", () => {
 	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-chief/SKILL.md"), "utf8");
 	const edges = readFileSync(join(import.meta.dirname, "../packages/pi-chief/docs/edge-cases.md"), "utf8");
-	assert.match(edges, /read-only `none` tasks may run there in parallel/);
+	assert.match(edges, /read-only `none` tasks may run in the main checkout in parallel/i);
 	assert.doesNotMatch(`${skill}${edges}`, /a `none` or `in-place` task runs there alone/);
 	assert.match(skill, /`brief <task> --brief <file>`/);
 	assert.match(skill, /`help <command>`/);
