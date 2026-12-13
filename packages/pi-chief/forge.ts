@@ -17,6 +17,7 @@ export interface PullRequest {
 	mergeable: string;
 	body: string;
 	files: string[];
+	paths?: string[];
 	mergeCommit: string | null;
 	mergedAt?: string;
 	checks: { name: string; status: string; conclusion: string | null; attempt: number | null; appId?: number }[];
@@ -52,7 +53,7 @@ export interface Forge {
 	pullRequest(
 		checkout: string,
 		number: number,
-		options?: { sources?: boolean; attempts?: boolean },
+		options?: { sources?: boolean; attempts?: boolean; paths?: boolean },
 	): PullRequest | null;
 }
 
@@ -296,7 +297,7 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 			const name = remoteRepo(cwd, taskRemote);
 			return name ? `https://github.com/${name}/pull/${number}` : null;
 		},
-		pullRequest(cwd, number, { sources = false, attempts = true } = {}) {
+		pullRequest(cwd, number, { sources = false, attempts = true, paths: wantsPaths = false } = {}) {
 			const name = repo(cwd);
 			if (!name) return null;
 			const pr = json<{
@@ -366,6 +367,30 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 					checkSourcesUnknown = true;
 				}
 			}
+			let paths: string[] | undefined;
+			if (wantsPaths) {
+				try {
+					const changed = json<{ filename?: unknown; previous_filename?: unknown }[][]>(cwd, [
+						"api",
+						"--paginate",
+						"--slurp",
+						`repos/${name}/pulls/${number}/files?per_page=100`,
+					]).flat();
+					const after = json<{ head?: { sha?: unknown } }>(cwd, ["api", `repos/${name}/pulls/${number}`]);
+					if (
+						after?.head?.sha === pr.headRefOid &&
+						changed.length < GITHUB_FILES_CAP &&
+						changed.every(
+							(file) =>
+								typeof file?.filename === "string" &&
+								(file.previous_filename === undefined || typeof file.previous_filename === "string"),
+						)
+					)
+						paths = changedPaths(changed.map((file) => [file.filename, file.previous_filename]));
+				} catch (error) {
+					if (!(error instanceof ForgeUnavailable)) throw error;
+				}
+			}
 			const checks = pr.statusCheckRollup.map((check) => {
 				if (check.__typename === "StatusContext")
 					return {
@@ -423,6 +448,7 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 				mergeable: pr.mergeable,
 				body: pr.body,
 				files: pr.files.map((file) => file.path),
+				...(paths && { paths }),
 				mergeCommit: pr.mergeCommit?.oid ?? null,
 				...(typeof pr.mergedAt === "string" && { mergedAt: pr.mergedAt }),
 				checks,
@@ -430,6 +456,12 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 		},
 	};
 }
+
+const GITHUB_FILES_CAP = 3000;
+
+const changedPaths = (pairs: unknown[][]): string[] => [
+	...new Set(pairs.flat().filter((path): path is string => typeof path === "string")),
+];
 
 export const gitlabProject = (url: string): string | null =>
 	/^(?:https:\/\/(?:[^/@]+@)?gitlab\.com\/|ssh:\/\/git@gitlab\.com\/|git@gitlab\.com:)((?:[\w.-]+\/)+[\w.-]+?)(?:\.git)?\/?$/.exec(
@@ -647,7 +679,7 @@ export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
 			const path = project(cwd);
 			return path ? `https://gitlab.com/${path}/-/merge_requests/${number}` : null;
 		},
-		pullRequest(cwd, number) {
+		pullRequest(cwd, number, { paths = false } = {}) {
 			const path = project(cwd);
 			if (!path) return null;
 			const mr = get<{
@@ -678,7 +710,7 @@ export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
 				[mr.merge_commit_sha, mr.squash_commit_sha].some((sha) => sha != null && typeof sha !== "string")
 			)
 				throw new ForgeUnavailable("glab returned invalid merge request evidence");
-			const files = list<{ new_path?: unknown }>(
+			const files = list<{ new_path?: unknown; old_path?: unknown }>(
 				cwd,
 				`${encoded(path)}/merge_requests/${number}/diffs?per_page=100`,
 				"diff",
@@ -714,6 +746,11 @@ export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
 					(mr.detailed_merge_status as string).toUpperCase(),
 				body: (mr.description as string | null | undefined) ?? "",
 				files: files.map((file) => file.new_path as string),
+				...(paths &&
+					get<{ sha?: unknown }>(cwd, `${encoded(path)}/merge_requests/${number}`, "merge request").sha ===
+						mr.sha && {
+						paths: changedPaths(files.map((file) => [file.new_path, file.old_path])),
+					}),
 				mergeCommit,
 				...(typeof mr.merged_at === "string" && { mergedAt: mr.merged_at }),
 				checks,

@@ -4,7 +4,7 @@ import { boxLine, matchingMergePr, taskPullRequest } from "./delivery.ts";
 import { type Forge, ForgeUnavailable, readBranchRules } from "./forge.ts";
 import { commitEvent, look, originMoved, places, stateDir } from "./git.ts";
 import { settle } from "./process.ts";
-import { carriable, gatedOn, greenInForce, namesTasks, refuseOverBatch, replay, UNCHECKED } from "./store.ts";
+import { carriable, gatedOn, namesTasks, refuseOverBatch, replay, UNCHECKED } from "./store.ts";
 import { type ApprovalRequest, type Chief, FINISHED, GREEN_ACTION, Refusal, type Runner } from "./types.ts";
 
 const replacedLine = (pending: ApprovalRequest | undefined) =>
@@ -213,11 +213,12 @@ export function holdGreen(runner: Runner, cwd: string, by: Chief, id: string, ra
 	commitEvent(dir, runner, by, (tasks) => {
 		const task = tasks.get(id);
 		if (!task) throw new Refusal(`there is no task ${id}; add it first`);
-		if (!greenInForce(task))
-			throw new Refusal(`task ${id} has no merge-when-green approval in force; there is nothing to hold`);
+		if (!task.pr) throw new Refusal(`task ${id} has landing ${task.landing}: hold is only for pr tasks`);
+		if (FINISHED.includes(task.state)) throw new Refusal(`task ${id} is ${task.state}`);
+		if (task.held) throw new Refusal(`task ${id} is held already; only the user's new approval lifts it`);
 		return { type: "merge-when-green-voided", task: id, why: "hold", reason };
 	});
-	return `task ${id}: merge when green is voided; a merge into a protected base needs the user's box again`;
+	return `task ${id}: held; merge refuses until the user approves the merge in the box`;
 }
 
 export function requestApproval(

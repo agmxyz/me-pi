@@ -70,10 +70,15 @@ The report's first line is `DONE`, `BLOCKED` or `RED` (`pr` only); `RED` is a fa
 
 Gate a reviewed `pr` task with `gate <task> --review <line>`, your one-line judgment of the review; it shows in the merge box. On a `FAIL`: pending checks or `PR mergeable: UNKNOWN` want a wait and a new gate; a PR not open or in conflict, `docs/edge-cases.md`; red CI or anything else, a fix round. Merge only through `merge <task>`; never call the forge's merge command yourself.
 
-- **Unprotected base** (not the default branch and not PR-only): call `merge <task>` yourself.
-- **Protected base** (the default branch, a PR-only branch, unreadable rules): follow `status`. `merge <task>` merges only on the user's approval of the gated commit or a merge-when-green approval in force; on its refusal file `request <task> --merge --reason <reason>`, tell the user an approval waits in the box, and call `merge <task>` once they approve; a manual approval never unlocks a protected merge.
+Call `merge <task>` after a passing gate; the script decides if it needs the user:
 
-When the user says up front, in their own words, that named tasks merge when green, file `request <task>[,<task>...] --merge-when-green --words <the user's sentence>` once. Call `hold <task> --reason <why>` yourself, without asking, on such a task as soon as the work grew past its brief or a finding of Medium or above is unresolved; only the user's new approval restores it.
+- **Unprotected base** (not the default branch, not PR-only, not matching `protect`): it merges.
+- **Protected base** (the default branch, a PR-only branch, unreadable rules, a base matching `protect`): it merges on the user's approval of the gated commit, merge when green in force, or a trusted `"autoMerge": true`.
+- Either way it refuses, short of the user's approval, while the task is held or the PR changes a `protect` path (`.pi/chief.json` always).
+
+On a refusal, `status` names why and says `request <task> --merge`: file `request <task> --merge --reason <reason>`, tell the user an approval waits in the box, and call `merge <task>` once they approve; a manual approval unlocks no merge.
+
+When the user says up front, in their own words, that named tasks merge when green, file `request <task>[,<task>...] --merge-when-green --words <the user's sentence>` once. Call `hold <task> --reason <why>` yourself, without asking, on any `pr` task as soon as the work grew past its brief or a finding of Medium or above is unresolved: it voids merge when green and blocks every merge until the user approves the gated commit.
 
 When `merge` or `status` reports Behind, Base reserved, Conflict, Head moved, Outcome unknown, or a PR merged or closed by hand, read `docs/edge-cases.md`.
 

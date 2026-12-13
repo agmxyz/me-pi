@@ -1,0 +1,266 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { main } from "../packages/pi-chief/cli.ts";
+import { githubForge } from "../packages/pi-chief/forge.ts";
+import { protectedBy } from "../packages/pi-chief/store.ts";
+import { mergeSha, readyToMerge, requestMerge, resolveMerge } from "./chief-test-helpers.ts";
+
+type Ready = ReturnType<typeof readyToMerge>;
+
+const asUser = (r: Ready, ...args: string[]) =>
+	main(["--session", "s", "--generation", "1", ...args], r.runner, r.repo, "user");
+
+function commitConfig(r: Ready, base: string, config: object) {
+	const other = join(r.dir, "other");
+	r.gitIn(other, "fetch", "-q", "origin");
+	r.gitIn(other, "checkout", "-q", "-B", base, `origin/${base}`);
+	mkdirSync(join(other, ".pi"), { recursive: true });
+	writeFileSync(join(other, ".pi/chief.json"), `${JSON.stringify(config)}\n`);
+	r.gitIn(other, "add", ".pi/chief.json");
+	r.gitIn(other, "commit", "-q", "-m", "chief config");
+	r.gitIn(other, "push", "-q", "origin", base);
+}
+
+function trust(r: Ready) {
+	r.gitIn(r.repo, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main");
+	const text = `${r.gitIn(r.repo, "show", "origin/main:.pi/chief.json")}\n`;
+	const hash = createHash("sha256").update(text).digest("hex");
+	const trusted = asUser(r, "trust", "t", `--sha256=${hash}`);
+	assert.equal(trusted.code, 0, trusted.out);
+}
+
+function merging(r: Ready) {
+	const writes: unknown[][] = [];
+	r.forge.mergePullRequest = (...args: unknown[]) => {
+		writes.push(args);
+		r.pr.state = "MERGED";
+		r.pr.mergeCommit = mergeSha;
+		return undefined;
+	};
+	return writes;
+}
+
+function statusOf(r: Ready) {
+	return r.run("status", "t").out;
+}
+
+test("protect globs match base names and paths, and .pi/chief.json is always protected", () => {
+	assert.ok(protectedBy([], ".pi/chief.json"));
+	assert.ok(!protectedBy([], "src/a.ts"));
+	assert.ok(protectedBy(["migrations/**"], "migrations/2026/a.sql"));
+	assert.ok(protectedBy(["**/*.sql"], "a.sql"));
+	assert.ok(protectedBy(["**/*.sql"], "db/a.sql"));
+	assert.ok(!protectedBy(["*.md"], "docs/a.md"));
+	assert.ok(protectedBy(["release/*"], "release/1.0"));
+	assert.ok(!protectedBy(["release/*"], "release/1/x"));
+	assert.ok(!protectedBy(["a.b"], "aXb"));
+});
+
+test("a gated green PR into an unprotected spec branch merges without asking the user", { timeout: 10000 }, (t) => {
+	const r = readyToMerge("spec");
+	const writes = merging(r);
+	r.pr.paths = ["packages/pi-chief/delivery.ts"];
+	assert.match(r.run("status", "--short").out, /next: merge t$/m);
+	const result = r.run("merge", "t");
+	t.diagnostic(result.out);
+	assert.deepEqual(result, { code: 0, out: `task t: MERGED PR #42 at ${mergeSha}` });
+	assert.deepEqual(writes, [[r.repo, 42, r.head, "squash"]]);
+});
+
+for (const [name, paths, config] of [
+	["a path matching protect", ["migrations/001.sql", "src/a.ts"], { protect: ["migrations/**"] }],
+	["the implicitly protected .pi/chief.json", [".pi/chief.json"], {}],
+] as const) {
+	test(`an unprotected spec PR touching ${name} needs the user's approval`, { timeout: 10000 }, (t) => {
+		const r = readyToMerge("spec");
+		if (Object.keys(config).length) commitConfig(r, "spec", config);
+		const writes = merging(r);
+		r.pr.paths = [...paths];
+		const refused = r.run("merge", "t");
+		t.diagnostic(refused.out);
+		assert.equal(refused.code, 1);
+		assert.match(refused.out, new RegExp(`changes protected path ${paths[0].replace(".", "\\.")}`));
+		assert.match(refused.out, /use the user approval route: request t --merge/);
+		assert.match(statusOf(r), /merge refused: PR #42 changes protected path/);
+		assert.match(r.run("status", "--short").out, /next: request t --merge$/m);
+		assert.deepEqual(writes, []);
+		assert.equal(requestMerge(r).code, 0);
+		assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+		assert.equal(r.run("merge", "t").code, 0);
+		assert.equal(writes.length, 1);
+	});
+}
+
+test("unreadable changed paths count as touching a protected path", { timeout: 10000 }, (t) => {
+	const r = readyToMerge("spec");
+	const writes = merging(r);
+	delete r.pr.paths;
+	const refused = r.run("merge", "t");
+	t.diagnostic(refused.out);
+	assert.match(refused.out, /changed paths of PR #42 could not be read.*request t --merge/);
+	assert.deepEqual(writes, []);
+});
+
+test("a base listed in protect is a protected base", { timeout: 10000 }, (t) => {
+	const r = readyToMerge("spec");
+	commitConfig(r, "spec", { protect: ["sp*"] });
+	const writes = merging(r);
+	const refused = r.run("merge", "t");
+	t.diagnostic(refused.out);
+	assert.match(refused.out, /base spec is protected or its protection is unknown; use the user approval route/);
+	assert.deepEqual(writes, []);
+});
+
+test("a hold blocks the merge into an unprotected base until the user approves it", { timeout: 10000 }, (t) => {
+	const r = readyToMerge("spec");
+	const writes = merging(r);
+	assert.deepEqual(r.run("hold", "t", "--reason", "scope grew"), {
+		code: 0,
+		out: "task t: held; merge refuses until the user approves the merge in the box",
+	});
+	const refused = r.run("merge", "t");
+	t.diagnostic(refused.out);
+	assert.match(refused.out, /task t is held \("scope grew"\); use the user approval route: request t --merge/);
+	assert.match(statusOf(r), /^ {2}held: "scope grew"$/m);
+	assert.match(statusOf(r), /merge refused: task t is held/);
+	assert.deepEqual(writes, []);
+	assert.equal(requestMerge(r).code, 0);
+	assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+	assert.doesNotMatch(statusOf(r), /held:/);
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.equal(writes.length, 1);
+});
+
+test(
+	"a protected default base needs approval when autoMerge is absent or false, whatever protect lists",
+	{
+		timeout: 10000,
+	},
+	(t) => {
+		for (const config of [{}, { autoMerge: false, protect: ["migrations/**"] }]) {
+			const r = readyToMerge("main");
+			if (Object.keys(config).length) commitConfig(r, "main", config);
+			const writes = merging(r);
+			const refused = r.run("merge", "t");
+			t.diagnostic(refused.out);
+			assert.match(refused.out, /base main is protected or its protection is unknown; use the user approval route/);
+			assert.deepEqual(writes, []);
+		}
+	},
+);
+
+test("trusted autoMerge: true merges into the protected default base without a box", { timeout: 10000 }, (t) => {
+	const r = readyToMerge("main");
+	commitConfig(r, "main", { autoMerge: true });
+	const writes = merging(r);
+	const untrusted = r.run("merge", "t");
+	t.diagnostic(untrusted.out);
+	assert.match(untrusted.out, /base main is protected/);
+	assert.deepEqual(writes, []);
+	trust(r);
+	const merged = r.run("merge", "t");
+	t.diagnostic(merged.out);
+	assert.deepEqual(merged, {
+		code: 0,
+		out: `task t: MERGED PR #42 at ${mergeSha}, without a box, on autoMerge in the trusted .pi/chief.json`,
+	});
+	assert.deepEqual(writes, [[r.repo, 42, r.head, "squash"]]);
+});
+
+for (const [name, block] of [
+	["hold", (r: Ready) => assert.equal(r.run("hold", "t", "--reason", "a High finding").code, 0)],
+	[
+		"a path matching protect",
+		(r: Ready) => {
+			r.pr.paths = ["migrations/1.sql"];
+		},
+	],
+	[
+		"the implicitly protected .pi/chief.json",
+		(r: Ready) => {
+			r.pr.paths = [".pi/chief.json"];
+		},
+	],
+] as const) {
+	test(`trusted autoMerge: true is blocked by ${name}`, { timeout: 10000 }, (t) => {
+		const r = readyToMerge("main");
+		commitConfig(r, "main", { autoMerge: true, protect: ["migrations/**"] });
+		trust(r);
+		const writes = merging(r);
+		block(r);
+		const refused = r.run("merge", "t");
+		t.diagnostic(refused.out);
+		assert.equal(refused.code, 1);
+		assert.match(refused.out, /use the user approval route: request t --merge/);
+		assert.deepEqual(writes, []);
+	});
+}
+
+test(
+	"autoMerge is read from the base at merge time: a changed config needs trusting again",
+	{ timeout: 10000 },
+	(t) => {
+		const r = readyToMerge("main");
+		commitConfig(r, "main", { autoMerge: true });
+		trust(r);
+		commitConfig(r, "main", { autoMerge: true, notes: ["changed"] });
+		const writes = merging(r);
+		const refused = r.run("merge", "t");
+		t.diagnostic(refused.out);
+		assert.match(refused.out, /base main is protected/);
+		assert.deepEqual(writes, []);
+	},
+);
+
+test("an unreadable base config means no autoMerge and an unknown protect list", { timeout: 10000 }, (t) => {
+	const r = readyToMerge("spec");
+	const other = join(r.dir, "other");
+	r.gitIn(other, "fetch", "-q", "origin");
+	r.gitIn(other, "checkout", "-q", "-B", "spec", "origin/spec");
+	mkdirSync(join(other, ".pi"), { recursive: true });
+	writeFileSync(join(other, ".pi/chief.json"), "{ not json");
+	r.gitIn(other, "add", ".pi/chief.json");
+	r.gitIn(other, "commit", "-q", "-m", "broken config");
+	r.gitIn(other, "push", "-q", "origin", "spec");
+	const writes = merging(r);
+	const refused = r.run("merge", "t");
+	t.diagnostic(refused.out);
+	assert.match(refused.out, /\.pi\/chief\.json of base spec could not be read.*request t --merge/);
+	assert.deepEqual(writes, []);
+});
+
+test("GitHub reads changed paths, old names included, only while the head stays put", () => {
+	let head = "h1";
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin\n", stderr: "" };
+		if (cmd === "git") return { code: 0, stdout: "git@github.com:owner/repo.git\n", stderr: "" };
+		const path = args.find((arg) => arg.startsWith("repos/")) ?? "";
+		const json = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+		if (path.includes("/files")) {
+			const files = [[{ filename: "b.ts", previous_filename: "migrations/a.sql" }, { filename: "c.ts" }]];
+			return json(files);
+		}
+		if (path === "repos/owner/repo/pulls/42") return json({ head: { sha: head } });
+		return json({
+			state: "OPEN",
+			headRefOid: "h1",
+			headRefName: "t",
+			baseRefName: "spec",
+			mergeable: "MERGEABLE",
+			title: "x",
+			isCrossRepository: false,
+			body: "",
+			files: [{ path: "b.ts" }],
+			mergeCommit: null,
+			mergedAt: null,
+			statusCheckRollup: [],
+		});
+	});
+	assert.deepEqual(forge.pullRequest("/repo", 42, { paths: true })?.paths, ["b.ts", "migrations/a.sql", "c.ts"]);
+	assert.equal(forge.pullRequest("/repo", 42)?.paths, undefined);
+	head = "h2";
+	assert.equal(forge.pullRequest("/repo", 42, { paths: true })?.paths, undefined);
+});

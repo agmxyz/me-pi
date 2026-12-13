@@ -113,8 +113,8 @@ Commit `.pi/chief.json` to the repo to describe it to Chief. Every key is option
 - `setup`: shell command run in each new worktree with `CHIEF_MAIN_CHECKOUT`, `CHIEF_TASK` (the task ID), and `CHIEF_WORKTREE` (the worktree path) set. Runs with Chief's environment outside `guard` and must be idempotent. Needs [trust](#trust).
 - `check`: the repo's check. Each contract names it as the check the executor runs alone and quotes.
 - `notes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval. A status mapping here opts into chief-only external tracker status sync ([docs/tracker-sync.md](docs/tracker-sync.md)).
-- `protect`: list of path patterns. Parsed and validated only, for now.
-- `autoMerge`: `true` or `false`. Parsed and validated only, for now; `true` needs [trust](#trust).
+- `protect`: list of glob patterns (`*` within a path segment, `**` across segments, `?` one character). A base whose name matches is a protected base, and a PR that changes a path matching one (old or new name) needs your approval, whatever its base. `.pi/chief.json` is always protected.
+- `autoMerge`: `true` or `false`. `true` lets `merge` take a gated green PR into a protected base without your approval, as merge when green does; it needs [trust](#trust), and a `protect` path or a hold still blocks it.
 - `maxParallel`: whole number from 1 to 4; at most this many tasks launch or run at once (4 without it).
 
 Chief reads the file from the committed tree with `git`, never from a working tree or a task worktree: each run of a `pr` task fetches its base and reads `origin/<base>:.pi/chief.json`; everything else reads the main checkout's `HEAD`, and `status` also reads the last fetched base of each active `pr` task. An uncommitted edit is not read. Any other key or a value of the wrong type is refused, naming the key. A plain directory has no `.pi/chief.json` and runs with none of these keys.
@@ -130,6 +130,16 @@ Committing `.pi/chief.json` is not consent to run its shell command or to merge 
 `<repo>.worktrees/.chief/config.json` is no longer read. While it exists, every command that reads the config refuses and prints the `.pi/chief.json` to commit (`setupCommand` becomes `setup`, `contractNotes` becomes `notes`, and the removed keys are dropped); `/chief` and `/chief setup` show the same. Commit it, then delete the old file.
 
 Merge methods come from the forge: `merge` takes the methods the forge allows for the base (GitHub: the repository's `allow_merge_commit`, `allow_squash_merge` and `allow_rebase_merge`, narrowed by a rule that requires linear history; GitLab: the project's `merge_method` and `squash_option`) and picks `squash`, then `merge`, then `rebase` for a task PR, and `merge`, then `squash`, then `rebase` for a spec PR (one whose head is another task's base). `gate` and `status` name the method `merge` would use now, with the allowed methods it was chosen from; `merge` decides it again when it runs. When the forge's methods or the base's branch rules cannot be read, or the forge allows none, the method is unknown and `merge` refuses.
+
+### Merge authority
+
+`merge <task>` decides at merge time, from the forge and the `.pi/chief.json` committed on the PR's base (fetched first), whether it needs your approval:
+
+- A **protected base** is the default branch, a PR-only branch, a base whose rules cannot be read, a base matching `protect`, or any base whose `.pi/chief.json` cannot be read. It merges on your approval of the gated commit, on merge when green in force, or when the base's `.pi/chief.json` sets `"autoMerge": true` and that exact file is trusted.
+- Any other base is **unprotected**: a gated green PR merges when the chief calls `merge`, without asking you.
+- Either way, a PR whose changed paths match `protect` or include `.pi/chief.json`, or whose changed paths cannot be read at the gated commit, and a task the chief put on `hold`, need your approval of the gated commit. `hold` works on any `pr` task, voids merge when green, and lasts until you approve a merge for it.
+
+On a refusal, `merge` and `status` name the reason (`merge refused: ...`) and route to `request <task> --merge`, whose box you approve.
 
 See [Setup recipes](#setup-recipes) for per-repo patterns.
 

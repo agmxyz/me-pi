@@ -348,6 +348,7 @@ export interface Task {
 		voided?: { why: GreenVoid; reason?: string };
 	};
 	boxlessWords?: string;
+	held?: { reason: string };
 	mergeIntent?: MergeIntent;
 	updateIntent?: UpdateIntent;
 	forward?: { pr: number; from: string; to: string };

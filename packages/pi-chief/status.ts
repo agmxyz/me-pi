@@ -1,7 +1,17 @@
 import { join } from "node:path";
 import { isMerge } from "./contract.ts";
-import { allowedMergeMethods, automaticCleanup, baseRules, prStatus, readTaskCi } from "./delivery.ts";
+import {
+	allowedMergeMethods,
+	automaticCleanup,
+	baseConfig,
+	baseRules,
+	mergeAuthority,
+	protectedBase,
+	prStatus,
+	readTaskCi,
+} from "./delivery.ts";
 import type { BranchRules, Forge } from "./forge.ts";
+import { tryForge } from "./forge.ts";
 import { behindCount, configRef, landedLine, places, repoConfig, topOf } from "./git.ts";
 import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
@@ -107,6 +117,7 @@ function nextStep(
 	now: Date,
 	stalls: Map<string, string>,
 	behindMain: (task: Task) => boolean,
+	refusals: Map<string, string>,
 	worktreeGone?: boolean,
 ): { need: Need; next: string } | undefined {
 	const { id, state } = task;
@@ -134,7 +145,7 @@ function nextStep(
 			: step("needs the chief", `launch ${id} --model <provider/id>`);
 	if (state === "ASKED(chief)") return step("needs the chief", `answer or escalate ${id}`);
 	if (state === "FAILED") return step("needs the chief", `round ${id}`);
-	if (state === "GATED") return step("needs the chief", `merge ${id}`);
+	if (state === "GATED") return step("needs the chief", refusals.has(id) ? `request ${id} --merge` : `merge ${id}`);
 	if (state === "REPORTED")
 		return task.pr && !task.noAdapter
 			? step(waitsForCi(task) ? "waiting" : "needs the chief", `gate ${id}`)
@@ -150,9 +161,10 @@ function shortStatus(
 	stalls: Map<string, string>,
 	behindMain: (task: Task) => boolean,
 	methodOf: MethodOf,
+	refusals: Map<string, string>,
 ): string {
 	const rows = listed.flatMap(({ task, line, unknown, worktreeGone }) => {
-		const step = nextStep(tasks, task, unexplained.has(task.id), now, stalls, behindMain, worktreeGone);
+		const step = nextStep(tasks, task, unexplained.has(task.id), now, stalls, behindMain, refusals, worktreeGone);
 		if (!step) return [];
 		const facts = [
 			stateLabel(task, now, stalls),
@@ -272,7 +284,29 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 		return allowedCache.get(base);
 	};
 	const methodOf: MethodOf = (task) => mergeMethodOf(current, task, allowedOn(task.pr!.base));
-	if (short) return shortStatus(current, listed, unexplained, now, stalls, behindMain, methodOf);
+	let defaultBranch: string | null | undefined;
+	const refusals = new Map(
+		listed.flatMap(({ task }) => {
+			if (!mergesNext(task) || task.request || task.noAdapter) return [];
+			if (defaultBranch === undefined) {
+				const read = tryForge(() => forge.defaultBranch(repo));
+				defaultBranch = typeof read === "string" ? read : null;
+			}
+			const base = task.pr!.base;
+			if (!rulesCache.has(base)) rulesCache.set(base, baseRules(forge, repo, base));
+			const config = baseConfig(runner, at, task, false);
+			const pr = tryForge(() => forge.pullRequest(repo, task.gated!.pr, { attempts: false, paths: true }));
+			const authority = mergeAuthority(task, {
+				protectedBase: protectedBase(base, defaultBranch, rulesCache.get(base), config),
+				config,
+				trusted,
+				paths: pr && !(pr instanceof Error) && pr.head === task.gated!.head ? pr.paths : undefined,
+				evidence: task.gated!.mergeFacts !== undefined,
+			});
+			return "refused" in authority ? [[task.id, authority.refused] as const] : [];
+		}),
+	);
+	if (short) return shortStatus(current, listed, unexplained, now, stalls, behindMain, methodOf, refusals);
 	if (listed.length === 0)
 		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
@@ -284,6 +318,8 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				`${task.id}: ${stateLabel(task, now, stalls)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${!isPlainTask(task) && (task.accepted || (task.state === "GATED" && task.gated)) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
 				...(mergesNext(task) ? [`  ${methodLine(methodOf, task)}`] : []),
+				...(refusals.has(task.id) ? [`  merge refused: ${refusals.get(task.id)}`] : []),
+				...(task.held && !finished(task) ? [`  held: ${JSON.stringify(task.held.reason)}`] : []),
 				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
 				...(task.mergeCommit
 					? [

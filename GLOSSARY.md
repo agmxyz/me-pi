@@ -45,7 +45,7 @@ The per-task policy, fixed when the task starts, for how accepted work finishes:
 _Avoid_: Finish mode, task mode, batch mode, PR mode
 
 **PR delivery**:
-The landing in which an executor takes a pull request to green and the chief gates and merges it, into a protected base only after the user's approval; on a remote with no forge adapter, the task ends by accept instead.
+The landing in which an executor takes a pull request to green and the chief gates and merges it: into an unprotected base without asking, into a protected base (the default branch, a PR-only branch, or one matching `protect`) only after the user's approval or with trusted opt-in `autoMerge`, and never without the user's approval while it is held or changes a path matching `protect` (`.pi/chief.json` always); on a remote with no forge adapter, the task ends by accept instead.
 _Avoid_: Batch mode, PR mode
 
 **Chief lease**:

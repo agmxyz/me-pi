@@ -655,6 +655,7 @@ export function reportedForGate(base = "main") {
 		isCrossRepository: false,
 		body: "Closes #12\nCloses #13",
 		files: [],
+		paths: [],
 		mergeCommit: null,
 		mergedAt: new Date(r.runner.now().getTime() + 1000).toISOString(),
 		checks: [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS", attempt: 2 }],

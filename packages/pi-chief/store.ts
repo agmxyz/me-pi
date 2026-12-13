@@ -900,11 +900,13 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 				if (!gatedOn(task, { pr, base, head }))
 					throw new Refusal(`task ${task.id} is no longer gated on the requested commit`);
 				task.mergeApproval = { pr, base, head };
+				delete task.held;
 			}
 			if (pending.green) {
 				if (!e.words.trim()) throw new Refusal(`an approval for task ${e.task} must carry the user's words`);
 				for (const named of greenTasks(tasks, { task: e.task, green: pending.green })) {
 					named.green = { words: e.words };
+					delete named.held;
 					lapse(tasks, named);
 				}
 				delete task.request;
@@ -925,15 +927,21 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	}
 	if (e.type === "merge-when-green-voided") {
 		const { green } = task;
-		const held = e.why === "hold";
-		if (
-			!green ||
-			green.voided ||
-			!GREEN_VOIDS.includes(e.why) ||
-			(held ? !greenInForce(task) || typeof e.reason !== "string" || !e.reason.trim() : green.lapsed !== e.why)
-		)
+		if (e.why === "hold") {
+			if (!task.pr || FINISHED.includes(task.state) || task.held || typeof e.reason !== "string" || !e.reason.trim())
+				throw new Refusal(
+					`task ${e.task} cannot be held: it has no PR, is held already, or the hold has no reason`,
+				);
+			task.held = { reason: e.reason };
+			delete task.mergeApproval;
+			if (!greenInForce(task)) return;
+			green!.voided = { why: e.why, reason: e.reason };
+			dropGreenRequests(tasks, task.id);
+			return;
+		}
+		if (!green || green.voided || !GREEN_VOIDS.includes(e.why) || green.lapsed !== e.why)
 			throw new Refusal(`task ${e.task} has no merge-when-green approval in force for this void`);
-		green.voided = held ? { why: e.why, reason: e.reason } : { why: e.why };
+		green.voided = { why: e.why };
 		dropGreenRequests(tasks, task.id);
 		return;
 	}
@@ -1078,6 +1086,27 @@ export function parseConfig(text: string): ChiefConfig {
 		...(maxParallel !== undefined && { maxParallel: maxParallel as number }),
 	};
 }
+
+const globPattern = (glob: string) =>
+	new RegExp(
+		`^${glob
+			.split(/(\*\*\/|\*\*|\*|\?)/)
+			.map((part) =>
+				part === "**/"
+					? "(?:.*/)?"
+					: part === "**"
+						? ".*"
+						: part === "*"
+							? "[^/]*"
+							: part === "?"
+								? "[^/]"
+								: part.replace(/[.+^${}()|[\]\\]/g, "\\$&"),
+			)
+			.join("")}$`,
+	);
+
+export const protectedBy = (protect: string[], name: string): boolean =>
+	[CONFIG_FILE, ...protect].some((glob) => globPattern(glob).test(name));
 
 export const needsTrust = (settings: ChiefConfig) => settings.setup !== undefined || settings.autoMerge;
 
