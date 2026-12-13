@@ -983,7 +983,7 @@ test("merge when green: the chief's hold voids it alone, and a held task needs t
 	const held = r.run("hold", "t", "--reason", "a Medium finding is unresolved");
 	assert.deepEqual(held, {
 		code: 0,
-		out: "task t: held; merge refuses until the user approves the merge in the box",
+		out: "task t: held; merge refuses unless the user approves the gated commit in the box",
 	});
 	assert.deepEqual(voids(r), [
 		{

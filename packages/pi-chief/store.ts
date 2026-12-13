@@ -903,13 +903,11 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 				if (!gatedOn(task, { pr, base, head }))
 					throw new Refusal(`task ${task.id} is no longer gated on the requested commit`);
 				task.mergeApproval = { pr, base, head };
-				delete task.held;
 			}
 			if (pending.green) {
 				if (!e.words.trim()) throw new Refusal(`an approval for task ${e.task} must carry the user's words`);
 				for (const named of greenTasks(tasks, { task: e.task, green: pending.green })) {
 					named.green = { words: e.words };
-					delete named.held;
 					lapse(tasks, named);
 				}
 				delete task.request;
@@ -1052,6 +1050,17 @@ function lines(value: unknown, key: string): string[] {
 	return list;
 }
 
+function protectPatterns(patterns: string[]): string[] {
+	const directory = patterns.find((pattern) => pattern.startsWith("/") || pattern.endsWith("/"));
+	if (directory !== undefined) {
+		const name = directory.replace(/^\/+|\/+$/g, "").replace(/\/\*\*$/, "");
+		throw new Refusal(
+			`${CONFIG_FILE}: protect pattern ${JSON.stringify(directory)} names a directory, which matches no changed path; patterns are matched against repo-relative paths and base names, so write ${JSON.stringify(`${name}/**`)}`,
+		);
+	}
+	return patterns;
+}
+
 export function parseConfig(text: string): ChiefConfig {
 	let value: unknown;
 	try {
@@ -1092,7 +1101,7 @@ export function parseConfig(text: string): ChiefConfig {
 		...(setup !== undefined && { setup: setup as string }),
 		...(check !== undefined && { check: check as string }),
 		notes,
-		protect: lines(entries.protect, "protect"),
+		protect: protectPatterns(lines(entries.protect, "protect")),
 		autoMerge: autoMerge === true,
 		...(maxParallel !== undefined && { maxParallel: maxParallel as number }),
 	};

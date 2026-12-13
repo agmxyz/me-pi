@@ -4,9 +4,9 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { main } from "../packages/pi-chief/cli.ts";
-import { githubForge } from "../packages/pi-chief/forge.ts";
-import { protectedBy } from "../packages/pi-chief/store.ts";
-import { mergeSha, readyToMerge, requestMerge, resolveMerge } from "./chief-test-helpers.ts";
+import { githubForge, gitlabForge } from "../packages/pi-chief/forge.ts";
+import { parseConfig, protectedBy } from "../packages/pi-chief/store.ts";
+import { behindGated, mergeSha, readyToMerge, requestMerge, resolveMerge } from "./chief-test-helpers.ts";
 
 type Ready = ReturnType<typeof readyToMerge>;
 
@@ -119,7 +119,7 @@ test("a hold blocks the merge into an unprotected base until the user approves i
 	const writes = merging(r);
 	assert.deepEqual(r.run("hold", "t", "--reason", "scope grew"), {
 		code: 0,
-		out: "task t: held; merge refuses until the user approves the merge in the box",
+		out: "task t: held; merge refuses unless the user approves the gated commit in the box",
 	});
 	const refused = r.run("merge", "t");
 	t.diagnostic(refused.out);
@@ -129,7 +129,7 @@ test("a hold blocks the merge into an unprotected base until the user approves i
 	assert.deepEqual(writes, []);
 	assert.equal(requestMerge(r).code, 0);
 	assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
-	assert.doesNotMatch(statusOf(r), /held:/);
+	assert.doesNotMatch(statusOf(r), /merge refused/);
 	assert.equal(r.run("merge", "t").code, 0);
 	assert.equal(writes.length, 1);
 });
@@ -323,4 +323,231 @@ test("a held task keeps its refusal in status while its PR cannot be read", { ti
 	assert.equal(r.run("hold", "t", "--reason", "scope grew").code, 0);
 	r.forge.pullRequest = () => null;
 	assert.match(r.run("status", "--short").out, /next: request t --merge$/m);
+});
+
+test("protect glob: mid-pattern **/ and regex metacharacters match literally", () => {
+	assert.ok(protectedBy(["src/**/gen/*.ts"], "src/gen/a.ts"));
+	assert.ok(protectedBy(["src/**/gen/*.ts"], "src/a/b/gen/a.ts"));
+	assert.ok(!protectedBy(["src/**/gen/*.ts"], "src/agen/a.ts"));
+	assert.ok(protectedBy(["a+b/(x)/[y]/$z^.md"], "a+b/(x)/[y]/$z^.md"));
+	assert.ok(!protectedBy(["a+b"], "aab"));
+	assert.ok(!protectedBy(["(x)"], "x"));
+	assert.ok(!protectedBy(["[ab]"], "a"));
+	assert.ok(!protectedBy(["a|b"], "a"));
+	assert.ok(protectedBy(["{a}"], "{a}"));
+});
+
+test("protect refuses directory patterns and names the ** form", { timeout: 10000 }, () => {
+	for (const [pattern, fix] of [
+		["migrations/", "migrations/**"],
+		["/migrations/**", "migrations/**"],
+		["/migrations", "migrations/**"],
+	]) {
+		assert.throws(() => parseConfig(JSON.stringify({ protect: [pattern] })), {
+			message: new RegExp(
+				`protect pattern "${pattern.replace(/[*/]/g, "\\$&")}" names a directory.*write "${fix.replace(/[*/]/g, "\\$&")}"`,
+			),
+		});
+	}
+	assert.deepEqual(parseConfig(JSON.stringify({ protect: ["migrations/**", "release"] })).protect, [
+		"migrations/**",
+		"release",
+	]);
+	const r = readyToMerge("spec");
+	const other = join(r.dir, "other");
+	r.gitIn(other, "fetch", "-q", "origin");
+	r.gitIn(other, "checkout", "-q", "-B", "spec", "origin/spec");
+	mkdirSync(join(other, "migrations"), { recursive: true });
+	writeFileSync(join(other, "migrations/1.sql"), "x\n");
+	r.gitIn(other, "add", "migrations/1.sql");
+	r.gitIn(other, "commit", "-q", "-m", "migrations");
+	r.gitIn(other, "push", "-q", "origin", "spec");
+	commitConfig(r, "spec", { protect: ["migrations"] });
+	const writes = merging(r);
+	const refused = r.run("merge", "t");
+	assert.match(
+		refused.out,
+		/protect pattern "migrations" names a directory.*write "migrations\/\*\*".*request t --merge/,
+	);
+	assert.deepEqual(writes, []);
+});
+
+test(
+	"a hold is lifted only by an approval pinned to the gated commit: a moved head needs a new approval",
+	{
+		timeout: 15000,
+	},
+	(t) => {
+		const r = behindGated("spec");
+		r.forge.branchRules = () => ({ prOnly: false, checks: [], upToDate: true });
+		assert.equal(r.run("hold", "t", "--reason", "scope grew").code, 0);
+		assert.equal(requestMerge(r).code, 0);
+		assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+		const updated = r.run("merge", "t");
+		t.diagnostic(updated.out);
+		assert.equal(r.writes.length, 1);
+		assert.equal(r.gate().code, 0);
+		r.forge.mergePullRequest = () => assert.fail("a hold was lifted by an approval of an earlier commit");
+		const refused = r.run("merge", "t");
+		t.diagnostic(refused.out);
+		assert.match(refused.out, /task t is held \("scope grew"\); use the user approval route/);
+		assert.match(r.run("status", "t").out, /^ {2}held: "scope grew"$/m);
+	},
+);
+
+test(
+	"a merge-when-green approval never lifts a hold, and a held task refuses a new green request",
+	{
+		timeout: 10000,
+	},
+	() => {
+		const r = readyToMerge("spec");
+		const writes = merging(r);
+		const filed = r.run("request", "t", "--merge-when-green", "--words=merge t when green");
+		assert.equal(filed.code, 0, filed.out);
+		const pending = r.events().at(-1).id;
+		assert.equal(r.run("hold", "t", "--reason", "scope grew").code, 0);
+		assert.notEqual(asUser(r, "resolve", "t", `--id=${pending}`, "--choice=approve").code, 0);
+		const again = r.run("request", "t", "--merge-when-green", "--words=merge t when green");
+		assert.match(again.out, /^refused: task t is held \("scope grew"\): merge when green never lifts a hold/);
+		assert.match(r.run("merge", "t").out, /task t is held/);
+		assert.deepEqual(writes, []);
+	},
+);
+
+test("a green approval recorded after a hold does not lift it", { timeout: 10000 }, () => {
+	const r = readyToMerge("main");
+	const writes = merging(r);
+	assert.equal(r.run("hold", "t", "--reason", "scope grew").code, 0);
+	const green = {
+		at: "2026-11-27T10:00:00.000Z",
+		task: "t",
+		type: "approval-request",
+		id: "g1",
+		action: "merge when green",
+		target: "task t",
+		reason: "merge t when green",
+		green: { tasks: [{ id: "t", base: "main", head: "t" }], words: "merge t when green" },
+	};
+	const resolved = {
+		at: "2026-11-27T10:00:01.000Z",
+		task: "t",
+		type: "request-resolved",
+		id: "g1",
+		choice: "approve",
+		action: "merge when green",
+		target: "task t",
+		words: "merge t when green",
+	};
+	appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify(green)}\n${JSON.stringify(resolved)}\n`);
+	assert.match(r.run("status", "t").out, /merge when green: approved by the user/);
+	assert.match(r.run("merge", "t").out, /task t is held \("scope grew"\)/);
+	assert.deepEqual(writes, []);
+});
+
+const gitlabRemote = "git@gitlab.com:group/project.git\n";
+const gitlabMr = "projects/group%2Fproject/merge_requests/7";
+
+function gitlabPaths(routes: Record<string, unknown>) {
+	const json = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+	const ndjson = (rows: unknown[]) => ({
+		code: 0,
+		stdout: rows.map((row) => JSON.stringify(row)).join("\n"),
+		stderr: "",
+	});
+	const forge = gitlabForge((cmd, args) => {
+		if (cmd === "git") return { code: 0, stdout: gitlabRemote, stderr: "" };
+		const path = args.find((arg) => arg.startsWith("projects/")) ?? "";
+		if (path === gitlabMr)
+			return json({
+				title: "x",
+				state: "opened",
+				sha: "h1",
+				source_branch: "t",
+				target_branch: "spec",
+				detailed_merge_status: "mergeable",
+				source_project_id: 1,
+				target_project_id: 1,
+			});
+		if (path === `${gitlabMr}/diffs?per_page=100`)
+			return ndjson([{ new_path: "b.ts", old_path: "migrations/a.sql" }]);
+		if (!(path in routes)) return { code: 1, stdout: "", stderr: `glab: ${path} (HTTP 404)` };
+		const value = routes[path];
+		return Array.isArray(value) ? ndjson(value) : json(value);
+	});
+	return forge.pullRequest("/repo", 7, { paths: true })?.paths;
+}
+
+const versions = { [`${gitlabMr}/versions?per_page=100`]: [{ id: 3 }, { id: 9 }, { id: 5 }] };
+const renamed = [
+	{ new_path: "b.ts", old_path: "migrations/a.sql" },
+	{ new_path: "c.ts", old_path: "c.ts" },
+];
+
+test("GitLab keeps changed paths, rename sources included, only from the latest collected version at the head", () => {
+	assert.deepEqual(
+		gitlabPaths({
+			...versions,
+			[`${gitlabMr}/versions/9`]: { head_commit_sha: "h1", state: "collected", diffs: renamed },
+		}),
+		["b.ts", "migrations/a.sql", "c.ts"],
+	);
+	assert.equal(
+		gitlabPaths({
+			...versions,
+			[`${gitlabMr}/versions/9`]: { head_commit_sha: "h0", state: "collected", diffs: renamed },
+		}),
+		undefined,
+	);
+	assert.equal(
+		gitlabPaths({
+			...versions,
+			[`${gitlabMr}/versions/9`]: { head_commit_sha: "h1", state: "overflow", diffs: renamed },
+		}),
+		undefined,
+	);
+	assert.equal(
+		gitlabPaths({
+			...versions,
+			[`${gitlabMr}/versions/9`]: { head_commit_sha: "h1", state: "collected", diffs: [{ new_path: "b.ts" }] },
+		}),
+		undefined,
+	);
+	assert.equal(gitlabPaths({ [`${gitlabMr}/versions?per_page=100`]: [] }), undefined);
+	assert.equal(gitlabPaths({}), undefined);
+});
+
+function githubPaths(pages: unknown[][]) {
+	return githubForge((cmd, args) => {
+		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin\n", stderr: "" };
+		if (cmd === "git") return { code: 0, stdout: "git@github.com:owner/repo.git\n", stderr: "" };
+		const path = args.find((arg) => arg.startsWith("repos/")) ?? "";
+		const json = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+		if (path.includes("/files")) return json(pages);
+		if (path === "repos/owner/repo/pulls/42") return json({ head: { sha: "h1" } });
+		return json({
+			state: "OPEN",
+			headRefOid: "h1",
+			headRefName: "t",
+			baseRefName: "spec",
+			mergeable: "MERGEABLE",
+			title: "x",
+			isCrossRepository: false,
+			body: "",
+			files: [],
+			mergeCommit: null,
+			mergedAt: null,
+			statusCheckRollup: [],
+		});
+	}).pullRequest("/repo", 42, { paths: true })?.paths;
+}
+
+test("GitHub joins every page of changed paths and drops them at the 3000-file cap", () => {
+	const page = (from: number, count: number) =>
+		Array.from({ length: count }, (_, i) => ({ filename: `f${from + i}.ts` }));
+	const two = githubPaths([page(0, 100), page(100, 50)]);
+	assert.equal(two?.length, 150);
+	assert.equal(two?.at(-1), "f149.ts");
+	assert.equal(githubPaths(Array.from({ length: 30 }, (_, i) => page(i * 100, 100))), undefined);
+	assert.equal(githubPaths([page(0, 100), page(100, 99)])?.length, 199);
 });

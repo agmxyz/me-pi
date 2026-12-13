@@ -94,10 +94,23 @@ export function committedConfig(runner: Runner, kind: Places["kind"], repo: stri
 		throw new Error(`git could not read ${CONFIG_FILE} at ${ref} of ${repo}: ${shown.stderr.trim()}`);
 	const text = shown.stdout;
 	try {
-		return { ref, settings: parseConfig(text), sha256: createHash("sha256").update(text).digest("hex"), text };
+		const settings = parseConfig(text);
+		refuseDirectoryPatterns(runner, repo, ref, settings.protect);
+		return { ref, settings, sha256: createHash("sha256").update(text).digest("hex"), text };
 	} catch (error) {
 		if (error instanceof Refusal) throw new Refusal(`${error.message} (at ${ref})`);
 		throw error;
+	}
+}
+
+function refuseDirectoryPatterns(runner: Runner, repo: string, ref: string, protect: string[]): void {
+	for (const pattern of protect) {
+		if (/[*?]/.test(pattern)) continue;
+		const kind = runner.exec("git", ["cat-file", "-t", `${ref}:${pattern}`], { cwd: repo });
+		if (kind.code === 0 && kind.stdout.trim() === "tree")
+			throw new Refusal(
+				`${CONFIG_FILE}: protect pattern ${JSON.stringify(pattern)} names a directory, which matches no changed path; write ${JSON.stringify(`${pattern}/**`)}`,
+			);
 	}
 }
 

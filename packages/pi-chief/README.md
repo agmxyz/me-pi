@@ -113,7 +113,7 @@ Commit `.pi/chief.json` to the repo to describe it to Chief. Every key is option
 - `setup`: shell command run in each new worktree with `CHIEF_MAIN_CHECKOUT`, `CHIEF_TASK` (the task ID), and `CHIEF_WORKTREE` (the worktree path) set. Runs with Chief's environment outside `guard` and must be idempotent. Needs [trust](#trust).
 - `check`: the repo's check. Each contract names it as the check the executor runs alone and quotes.
 - `notes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval. A status mapping here opts into chief-only external tracker status sync ([docs/tracker-sync.md](docs/tracker-sync.md)).
-- `protect`: list of glob patterns (`*` within a path segment, `**` across segments, `?` one character). A base whose name matches is a protected base, and a PR that changes a path matching one (old or new name) needs your approval, whatever its base. `.pi/chief.json` is always protected.
+- `protect`: list of glob patterns (`*` within a path segment, `**` across segments, `?` one character), matched against repo-relative paths with no leading `/`. A pattern starting or ending with `/`, or naming a directory of the base's tree without a wildcard, is refused: write `migrations/**`. A base whose name matches is a protected base, and a PR that changes a path matching one (old or new name) needs your approval, whatever its base. `.pi/chief.json` is always protected.
 - `autoMerge`: `true` or `false`. `true` lets `merge` take a gated green PR into a protected base without your approval, as merge when green does; it needs [trust](#trust), and a `protect` path or a hold still blocks it.
 - `maxParallel`: whole number from 1 to 4; at most this many tasks launch or run at once (4 without it).
 
@@ -135,9 +135,9 @@ Merge methods come from the forge: `merge` takes the methods the forge allows fo
 
 `merge <task>` decides at merge time, from the forge and the `.pi/chief.json` committed on the PR's base (fetched first), whether it needs your approval:
 
-- A **protected base** is the default branch, a PR-only branch, a base whose rules cannot be read, a base matching `protect`, or any base whose `.pi/chief.json` cannot be read. It merges on your approval of the gated commit, on merge when green in force, or when the base's `.pi/chief.json` sets `"autoMerge": true` and that exact file is trusted.
+- A **protected base** is the default branch, a PR-only branch, a base whose rules cannot be read, or a base matching `protect`. It merges on your approval of the gated commit, on merge when green in force, or when the base's `.pi/chief.json` sets `"autoMerge": true` and that exact file is trusted.
 - Any other base is **unprotected**: a gated green PR merges when the chief calls `merge`, without asking you.
-- Either way, a PR whose changed paths match `protect` or include `.pi/chief.json`, or whose changed paths cannot be read at the gated commit, and a task the chief put on `hold`, need your approval of the gated commit. `hold` works on any `pr` task, voids merge when green, and lasts until you approve a merge for it.
+- On any base, only your approval of the gated commit merges a PR when the base's `.pi/chief.json` cannot be read (its `protect` list is unknown), when the PR's changed paths match `protect` or include `.pi/chief.json`, when they cannot be read at the gated commit, or while the task is held. `hold` works on any `pr` task and voids merge when green; merge when green never lifts it, and `request --merge-when-green` refuses a held task. The hold stays: an approval pinned to an earlier commit no longer merges after the head moves.
 
 On a refusal, `merge` and `status` name the reason (`merge refused: ...`) and route to `request <task> --merge`, whose box you approve.
 

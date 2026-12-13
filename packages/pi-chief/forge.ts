@@ -542,6 +542,29 @@ export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
 			.map((line) => object<T>(parse(line), what));
 	}
 	const encoded = (path: string) => `projects/${encodeURIComponent(path)}`;
+	function versionPaths(cwd: string, path: string, number: number, head: string): { paths?: string[] } {
+		const read = tryForge(() => {
+			const mr = `${encoded(path)}/merge_requests/${number}`;
+			const versions = list<{ id?: unknown }>(cwd, `${mr}/versions?per_page=100`, "merge request version");
+			if (!versions.length || versions.some((version) => typeof version.id !== "number")) return undefined;
+			const latest = Math.max(...versions.map((version) => version.id as number));
+			const version = get<{ head_commit_sha?: unknown; state?: unknown; diffs?: unknown }>(
+				cwd,
+				`${mr}/versions/${latest}`,
+				"merge request version",
+			);
+			const diffs = version.diffs;
+			if (
+				version.head_commit_sha !== head ||
+				version.state !== "collected" ||
+				!Array.isArray(diffs) ||
+				diffs.some((diff) => typeof diff?.new_path !== "string" || typeof diff?.old_path !== "string")
+			)
+				return undefined;
+			return changedPaths(diffs.map((diff) => [diff.new_path, diff.old_path]));
+		});
+		return read instanceof ForgeUnavailable || read === undefined ? {} : { paths: read };
+	}
 	function settings(cwd: string, path: string) {
 		const found = get<{
 			merge_method?: unknown;
@@ -710,7 +733,7 @@ export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
 				[mr.merge_commit_sha, mr.squash_commit_sha].some((sha) => sha != null && typeof sha !== "string")
 			)
 				throw new ForgeUnavailable("glab returned invalid merge request evidence");
-			const files = list<{ new_path?: unknown; old_path?: unknown }>(
+			const files = list<{ new_path?: unknown }>(
 				cwd,
 				`${encoded(path)}/merge_requests/${number}/diffs?per_page=100`,
 				"diff",
@@ -746,12 +769,7 @@ export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
 					(mr.detailed_merge_status as string).toUpperCase(),
 				body: (mr.description as string | null | undefined) ?? "",
 				files: files.map((file) => file.new_path as string),
-				...(paths &&
-					tryForge(
-						() => get<{ sha?: unknown }>(cwd, `${encoded(path)}/merge_requests/${number}`, "merge request").sha,
-					) === mr.sha && {
-						paths: changedPaths(files.map((file) => [file.new_path, file.old_path])),
-					}),
+				...(paths && versionPaths(cwd, path, number, mr.sha as string)),
 				mergeCommit,
 				...(typeof mr.merged_at === "string" && { mergedAt: mr.merged_at }),
 				checks,

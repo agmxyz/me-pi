@@ -78,7 +78,7 @@ Call `merge <task>` after a passing gate; the script decides if it needs the use
 
 On a refusal, `status` names why and says `request <task> --merge`: file `request <task> --merge --reason <reason>`, tell the user an approval waits in the box, and call `merge <task>` once they approve; a manual approval unlocks no merge.
 
-When the user says up front, in their own words, that named tasks merge when green, file `request <task>[,<task>...] --merge-when-green --words <the user's sentence>` once. Call `hold <task> --reason <why>` yourself, without asking, on any `pr` task as soon as the work grew past its brief or a finding of Medium or above is unresolved: it voids merge when green and blocks every merge until the user approves the gated commit.
+When the user says up front, in their own words, that named tasks merge when green, file `request <task>[,<task>...] --merge-when-green --words <the user's sentence>` once. Call `hold <task> --reason <why>` yourself, without asking, on any `pr` task as soon as the work grew past its brief or a finding of Medium or above is unresolved: it voids merge when green and blocks every merge but one the user approves at the gated commit.
 
 When `merge` or `status` reports Behind, Base reserved, Conflict, Head moved, Outcome unknown, or a PR merged or closed by hand, read `docs/edge-cases.md`.
 
