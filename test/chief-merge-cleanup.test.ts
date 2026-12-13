@@ -168,6 +168,9 @@ test("an unresolved merge intent cannot be displaced by a second merge box", { t
 	};
 	assert.match(r.run("merge", "t").out, /intent pending/);
 	assert.match(requestMerge(r).out, /pending merge intent/);
+	const events = r.events().length;
+	assert.match(r.run("hold", "t", "--reason", "scope grew").out, /^refused: task t has a pending merge intent/);
+	assert.equal(r.events().length, events);
 	assert.match(r.run("status").out, /merge intent pending/);
 	const short = r.run("status", "--short").out.split("\n");
 	assert.match(

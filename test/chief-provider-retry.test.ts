@@ -29,7 +29,7 @@ test("each transient provider and network error shape gets a resumeAfter without
 	assert.equal(quotaResetAt("the last reply stopped with error: usage limit", NOW), after(15 * 60_000));
 });
 
-test("transient backoff doubles per attempt, is jittered within its upper half, and is capped at fifteen minutes", () => {
+test("transient backoff doubles per attempt and is jittered within its upper half", () => {
 	const detail = "read ECONNRESET";
 	const cases: [attempt: number, random: number, expected: number][] = [
 		[0, 0, 30_000],
@@ -37,8 +37,6 @@ test("transient backoff doubles per attempt, is jittered within its upper half, 
 		[1, 0, 60_000],
 		[2, 0.999, 239_880],
 		[3, 1, 480_000],
-		[4, 0, 450_000],
-		[10, 1, 900_000],
 	];
 	for (const [attempt, random, expected] of cases)
 		assert.equal(

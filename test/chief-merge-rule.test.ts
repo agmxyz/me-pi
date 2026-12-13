@@ -374,6 +374,26 @@ test("protect refuses directory patterns and names the ** form", { timeout: 1000
 	assert.deepEqual(writes, []);
 });
 
+test("a protect directory check that git cannot list makes the base config unreadable", { timeout: 10000 }, () => {
+	const r = readyToMerge("spec");
+	commitConfig(r, "spec", { protect: ["migrations"] });
+	const writes = merging(r);
+	const exec = r.runner.exec;
+	const listed: string[][] = [];
+	r.runner.exec = (cmd, args, options) => {
+		if (cmd === "git" && args.includes("ls-tree")) {
+			listed.push(args);
+			return { code: 128, stdout: "", stderr: "ls-tree broke" };
+		}
+		return exec(cmd, args, options);
+	};
+	const refused = r.run("merge", "t");
+	r.runner.exec = exec;
+	assert.match(refused.out, /could not be read, so its protect list is unknown: .*ls-tree broke/);
+	assert.ok(listed.length > 0 && listed.every((args) => args[0] === "--literal-pathspecs"));
+	assert.deepEqual(writes, []);
+});
+
 test(
 	"a hold is lifted only by an approval pinned to the gated commit: a moved head needs a new approval",
 	{

@@ -107,9 +107,9 @@ export function committedConfig(runner: Runner, kind: Places["kind"], repo: stri
 function refuseDirectoryPatterns(runner: Runner, repo: string, ref: string, protect: string[]): void {
 	for (const pattern of protect) {
 		if (/[*?[]/.test(pattern) || protect.includes(`${pattern}/**`)) continue;
-		const listed = runner.exec("git", ["ls-tree", ref, "--", pattern], { cwd: repo });
+		const listed = runner.exec("git", ["--literal-pathspecs", "ls-tree", ref, "--", pattern], { cwd: repo });
 		if (listed.code !== 0)
-			throw new Error(`git could not list ${pattern} at ${ref} of ${repo}: ${listed.stderr.trim()}`);
+			throw new Refusal(`git could not list ${pattern} at ${ref} of ${repo}: ${listed.stderr.trim()}`);
 		if (listed.stdout.split("\t")[0].split(" ")[1] === "tree") refuseDirectoryPattern(pattern);
 	}
 }
@@ -276,8 +276,25 @@ export function fetchBase(runner: Runner, repo: string, branch: string): string 
 	return remoteGit(runner, repo, ["rev-parse", "--verify", `${ref}^{commit}`]).trim();
 }
 
-export const fetchCut = (runner: Runner, repo: string, pr: PrFields): string =>
-	fetchBase(runner, repo, onRemote(runner, repo, pr.head) ? pr.head : pr.base);
+export function fetchForTask(runner: Runner, repo: string, id: string, branch: string, unless: string): string {
+	try {
+		return fetchBase(runner, repo, branch);
+	} catch (error) {
+		if (!(error instanceof Refusal)) throw error;
+		throw new Refusal(
+			`task ${id}'s branch ${branch} could not be fetched from ${REMOTE}, so ${unless}; the branch may be deleted on ${REMOTE} or the network down: ${error.message}`,
+		);
+	}
+}
+
+export const fetchCut = (runner: Runner, repo: string, id: string, pr: PrFields): string =>
+	fetchForTask(
+		runner,
+		repo,
+		id,
+		onRemote(runner, repo, pr.head) ? pr.head : pr.base,
+		"no worktree was made and no run was started",
+	);
 
 function setupFailure(message: string, output: string | undefined, fallback = ""): Error {
 	return new Error(output === undefined ? message : withOutput(message, output, fallback));

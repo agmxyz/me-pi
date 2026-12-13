@@ -594,10 +594,15 @@ test("invalid notes are refused before any reservation", () => {
 		assert.match(
 			result.out,
 			typeof notes !== "string" && notes[0] === "x".repeat(20_000)
-				? /\.pi\/chief\.json: notes render to \d+ characters, and a contract carries at most 20000/
+				? /\.pi\/chief\.json: check and notes render to \d+ characters, and a contract carries at most 20000/
 				: /\.pi\/chief\.json: notes must be an array of non-empty strings/,
 		);
 	}
+	f.commitConfig({ check: "x".repeat(19_990), notes: ["y".repeat(100)] });
+	assert.match(
+		f.run("launch", "t", "--model", "m").out,
+		/\.pi\/chief\.json: check and notes render to \d+ characters, and a contract carries at most 20000/,
+	);
 	assert.equal(f.log(), before);
 	assert.deepEqual(f.wrappers, []);
 });

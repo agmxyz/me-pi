@@ -19,7 +19,7 @@ import {
 	checkoutChanged,
 	commitEvent,
 	configRef,
-	fetchBase,
+	fetchForTask,
 	holdsMerges,
 	look,
 	NOTHING_REMOVED,
@@ -110,7 +110,7 @@ export function quotaResetAt(
 		if (Number.isFinite(at)) return isoOrFallback(at + QUOTA_BUFFER_MS);
 	}
 	if (QUOTA_LIMIT.test(detail) || !transient) return new Date(now.getTime() + QUOTA_FALLBACK_MS).toISOString();
-	const ceiling = Math.min(QUOTA_FALLBACK_MS, BACKOFF_BASE_MS * 2 ** attempt);
+	const ceiling = BACKOFF_BASE_MS * 2 ** attempt;
 	return new Date(now.getTime() + ceiling / 2 + Math.floor((random() * ceiling) / 2)).toISOString();
 }
 
@@ -638,14 +638,7 @@ export function startRun(
 	let moved: string | undefined;
 	const pr = replay(dir).tasks.get(id)?.pr;
 	if (pr && kind === "git")
-		try {
-			fetchBase(runner, repo, pr.base);
-		} catch (error) {
-			if (!(error instanceof Refusal)) throw error;
-			throw new Refusal(
-				`task ${id}'s base ${pr.base} could not be fetched from ${REMOTE}, so its ${CONFIG_FILE} cannot be read and no run was started; the branch may be deleted on ${REMOTE} or the network down: ${error.message}`,
-			);
-		}
+		fetchForTask(runner, repo, id, pr.base, `its ${CONFIG_FILE} cannot be read and no run was started`);
 	const config = repoConfig(runner, { kind, repo, dir }, configRef({ pr }));
 	const { settings } = config;
 	const task = commitEvent(dir, runner, by, (tasks, lease, _attached, trusted) => {

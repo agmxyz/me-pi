@@ -219,6 +219,8 @@ export function holdGreen(runner: Runner, cwd: string, by: Chief, id: string, ra
 		if (!task) throw new Refusal(`there is no task ${id}; add it first`);
 		if (!task.pr) throw new Refusal(`task ${id} has landing ${task.landing}: hold is only for pr tasks`);
 		if (FINISHED.includes(task.state)) throw new Refusal(`task ${id} is ${task.state}`);
+		if (task.mergeIntent)
+			throw new Refusal(`task ${id} has a pending merge intent; see status, and hold it after merge settles it`);
 		if (task.held && !task.mergeApproval)
 			throw new Refusal(`task ${id} is held already; only the user's approval of the gated commit merges it`);
 		return { type: "merge-when-green-voided", task: id, why: "hold", reason, held: true };

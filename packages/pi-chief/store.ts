@@ -1101,10 +1101,10 @@ export function parseConfig(text: string): ChiefConfig {
 	)
 		throw new Refusal(`${CONFIG_FILE}: maxParallel must be a whole number from 1 to ${LIVE_CAP}`);
 	const notes = lines(entries.notes, "notes");
-	const rendered = notesLines(notes).join("\n").length;
+	const rendered = notesLines(notes).join("\n").length + ((check as string | undefined)?.length ?? 0);
 	if (rendered > CARRIED)
 		throw new Refusal(
-			`${CONFIG_FILE}: notes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
+			`${CONFIG_FILE}: check and notes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
 		);
 	return {
 		...(base !== undefined && { base: base as string }),

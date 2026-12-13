@@ -232,21 +232,21 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 	const config = repoConfig(runner, at);
 	const { tasks, unexplained, stopping } = settle(dir, runner, by);
 	const { trusted } = replay(dir);
-	const baseDistrust = [...new Set([...tasks.values()].filter((task) => task.pr && !finished(task)).map(configRef))]
-		.filter(
-			(ref) => runner.exec("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: repo }).code === 0,
-		)
-		.flatMap((ref) => {
-			let base: RepoConfig;
-			try {
-				base = repoConfig(runner, at, ref);
-			} catch (error) {
-				if (!(error instanceof Refusal)) throw error;
-				return [`invalid: ${error.message}`];
-			}
-			const why = base.sha256 === config.sha256 ? undefined : untrusted(trusted, base);
-			return why === undefined ? [] : [`untrusted: ${why}`];
-		});
+	const baseDistrust = [
+		...new Set([...tasks.values()].filter((task) => task.pr && !finished(task)).map(configRef)),
+	].flatMap((ref) => {
+		if (runner.exec("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: repo }).code !== 0)
+			return [`unread: ${ref} is not fetched, so its ${CONFIG_FILE} is unknown until a launch or round fetches it`];
+		let base: RepoConfig;
+		try {
+			base = repoConfig(runner, at, ref);
+		} catch (error) {
+			if (!(error instanceof Refusal)) throw error;
+			return [`invalid: ${error.message}`];
+		}
+		const why = base.sha256 === config.sha256 ? undefined : untrusted(trusted, base);
+		return why === undefined ? [] : [`untrusted: ${why}`];
+	});
 	const settingsLines = [...configLines(config.settings, untrusted(trusted, config)), ...baseDistrust];
 	if (taskId !== undefined && !tasks.has(taskId)) throw new Refusal(`there is no task ${taskId}; add it first`);
 	if (tasks.size === 0) return [...(short ? [] : settingsLines), "no tasks"].join("\n");

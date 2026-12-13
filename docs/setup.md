@@ -58,9 +58,9 @@ This repo commits no `.pi/chief.json`. A `.pi/chief.json` that shares the main c
 
 `setup` must be safe to run twice. This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
 
-### Scheduled quota cooldown wakes (`launchd` / `cron`)
+### Scheduled provider retry wakes (`launchd` / `cron`)
 
-When an executor stops on a provider quota cooldown (`FAILED(provider)` with `resumeAfter`), an interactive `/chief` session wakes it automatically. To wake due quota cooldowns while no interactive Chief session is open (0 MB idle RAM), schedule `scripts/chief-quota-tick.ts` with one or more Git repositories or plain-directory workspaces. On each tick it inspects `state`, skips any workspace with a live Chief lease, leaves idle workspaces untouched with zero writes, and for workspaces with due `FAILED(provider)` tasks (`resumeAfter <= now`) claims a short-lived Chief lease, runs `reconcile`, starts a new `round` per due task, and always releases the lease in `finally`.
+When an executor stops on a provider retry (`FAILED(provider)` with `resumeAfter`, shown in `status` as `provider retry: resume after <time>`), an interactive `/chief` session wakes it automatically. To wake due provider retries while no interactive Chief session is open (0 MB idle RAM), schedule `scripts/chief-quota-tick.ts` with one or more Git repositories or plain-directory workspaces. On each tick it inspects `state`, skips any workspace with a live Chief lease, leaves idle workspaces untouched with zero writes, and for workspaces with due `FAILED(provider)` tasks (`resumeAfter <= now`) claims a short-lived Chief lease, runs `reconcile`, starts a new `round` per due task, and always releases the lease in `finally`.
 
 **macOS (`launchd`)**: save as `~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist` and load with `launchctl load -w ~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist`:
 

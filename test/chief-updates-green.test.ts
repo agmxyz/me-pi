@@ -1193,17 +1193,26 @@ test(
 	},
 );
 
-test("merge when green: a hold before a retry of a pending intent refuses the retry", { timeout: 5000 }, () => {
-	const r = readyToMerge("main");
-	greenOn(r);
-	r.forge.mergePullRequest = () => {
-		throw new ForgeUnavailable("timed out");
-	};
-	assert.match(r.run("merge", "t").out, /intent pending/);
-	assert.equal(r.run("hold", "t", "--reason", "a High finding").code, 0);
-	r.forge.mergePullRequest = () => assert.fail("a held approval retried a write");
-	assert.match(r.run("merge", "t").out, /use the user approval route/);
-});
+test(
+	"merge when green: a hold is refused while an intent is pending, so the retry still settles it",
+	{ timeout: 5000 },
+	() => {
+		const r = readyToMerge("main");
+		greenOn(r);
+		r.forge.mergePullRequest = () => {
+			throw new ForgeUnavailable("timed out");
+		};
+		assert.match(r.run("merge", "t").out, /intent pending/);
+		assert.match(r.run("hold", "t", "--reason", "a High finding").out, /^refused: task t has a pending merge intent/);
+		r.forge.mergePullRequest = () => {
+			r.pr.state = "MERGED";
+			r.pr.mergeCommit = mergeSha;
+		};
+		const retried = r.run("merge", "t");
+		assert.equal(retried.code, 0, retried.out);
+		assert.equal(r.events().filter((e) => e.type === "merged").length, 1);
+	},
+);
 
 test(
 	"merge when green: an automatic void the log lacks is written by the next command, once",

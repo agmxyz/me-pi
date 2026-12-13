@@ -172,7 +172,7 @@ function typedSession(answer: { code: number; out: string }) {
 	} as unknown as ChiefSession;
 	const ctx = { ui: { notify: (text: string, type: string) => notes.push({ text, type }) } } as never;
 	const guard: Guard = { now: () => undefined, record: () => undefined };
-	const type = (args: string) => routeTyped(session, guard, args, ctx, async () => {});
+	const type = (args: string) => routeTyped(session, guard, args, ctx);
 	return { calls, sent, notes, type };
 }
 

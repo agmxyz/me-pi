@@ -261,7 +261,7 @@ test("pr landing: a launch that cannot read or fetch the remote makes no worktre
 			: exec(cmd, args, options);
 	assert.deepEqual(r.run("launch", "t", "--model", "m"), {
 		code: 1,
-		out: "refused: git fetch on remote origin failed: fetch broke",
+		out: "refused: task t's branch main could not be fetched from origin, so no worktree was made and no run was started; the branch may be deleted on origin or the network down: git fetch on remote origin failed: fetch broke",
 	});
 	assert.equal(existsSync(join(`${r.repo}.worktrees`, "t")), false);
 	r.runner.exec = exec;
@@ -1482,7 +1482,7 @@ test("a round whose base branch was deleted on the remote is refused, naming the
 	assert.equal(result.code, 1, result.out);
 	assert.match(
 		result.out,
-		/^refused: task t's base spec could not be fetched from origin, so its \.pi\/chief\.json cannot be read and no run was started; the branch may be deleted on origin or the network down: git fetch on remote origin failed: /,
+		/^refused: task t's branch spec could not be fetched from origin, so its \.pi\/chief\.json cannot be read and no run was started; the branch may be deleted on origin or the network down: git fetch on remote origin failed: /,
 	);
 });
 
@@ -1490,14 +1490,19 @@ test("status shows an untrusted line for an active pr task whose base config is 
 	const r = remoteRepo();
 	const sha256 = commitConfigOn(r, "spec", { setup: "true" });
 	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
-	assert.doesNotMatch(r.run("status").out, /untrusted:/, "origin/spec is not fetched yet: status does not fetch");
+	const unfetched = r.run("status").out;
+	assert.doesNotMatch(unfetched, /untrusted:/, "origin/spec is not fetched yet: status does not fetch");
+	assert.match(
+		unfetched,
+		/^unread: refs\/remotes\/origin\/spec is not fetched, so its \.pi\/chief\.json is unknown until a launch or round fetches it$/m,
+	);
 	assert.match(r.run("launch", "t", "--model", "m").out, /has not trusted/);
 	assert.match(
 		r.run("status").out,
 		new RegExp(`^untrusted: \\.pi/chief\\.json at refs/remotes/origin/spec \\(sha256 ${sha256}\\) sets setup`, "m"),
 	);
 	assert.equal(userCommand(r, "trust", "t", `--sha256=${sha256}`).code, 0);
-	assert.doesNotMatch(r.run("status").out, /untrusted:/);
+	assert.doesNotMatch(r.run("status").out, /untrusted:|unread:/);
 });
 
 test("status shows an invalid base config as one line and still lists every task", () => {

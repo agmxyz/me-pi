@@ -18,8 +18,8 @@ import {
 	checkoutChanged,
 	commitEvent,
 	configRef,
-	fetchBase,
 	fetchCut,
+	fetchForTask,
 	forgeOf,
 	look,
 	onRemote,
@@ -327,7 +327,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	}
 	const requested = request(at.dir, runner, by, id, "launch");
 	ordered(replay(at.dir).tasks, requested);
-	const cut = requested.pr && fetchCut(runner, at.repo, requested.pr);
+	const cut = requested.pr && fetchCut(runner, at.repo, id, requested.pr);
 	return startRun(at, runner, forgeOf(runner, cwd), by, id, "launch", ({ task, session, launcher }) => {
 		const now = look(runner, here);
 		if (typeof now === "string") throw new Refusal(`checkout ${here} cannot be read: ${now}`);
@@ -380,7 +380,8 @@ export function configToTrust(runner: Runner, cwd: string, id: string | undefine
 	if (at.kind === "plain") throw new Refusal(`a plain directory has no ${CONFIG_FILE} to trust`);
 	const task = id === undefined ? undefined : replay(at.dir).tasks.get(id);
 	if (id !== undefined && !task) throw new Refusal(`there is no task ${id}; add it first`);
-	if (task?.pr) fetchBase(runner, at.repo, task.pr.base);
+	if (task?.pr)
+		fetchForTask(runner, at.repo, task.id, task.pr.base, `its ${CONFIG_FILE} cannot be read and nothing was trusted`);
 	const config = repoConfig(runner, at, configRef(task));
 	if (config.sha256 === undefined) throw new Refusal(`there is no ${CONFIG_FILE} at ${config.ref} to trust`);
 	if (!needsTrust(config.settings))

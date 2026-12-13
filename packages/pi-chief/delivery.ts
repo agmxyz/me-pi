@@ -81,7 +81,7 @@ export const allowedMergeMethods = (
 		? readForge(() => forge.mergeMethods?.(repo))?.filter((method) => rules.mergeMethods?.includes(method) ?? true)
 		: undefined;
 
-export type BaseConfig = RepoConfig | { unreadable: string };
+type BaseConfig = RepoConfig | { unreadable: string };
 
 export function baseConfig(runner: Runner, at: ReturnType<typeof places>, task: Task, fetch: boolean): BaseConfig {
 	try {
@@ -107,7 +107,7 @@ export const protectedBase = (
 	"unreadable" in config ||
 	protectedBy(config.settings.protect, base);
 
-export type MergeAuthority =
+type MergeAuthority =
 	| { by: "approval" | "unprotected" }
 	| { by: "autoMerge"; sha256: string }
 	| { by: "green"; words: string }
