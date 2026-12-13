@@ -4,7 +4,7 @@ Rare paths and details for the chief. `SKILL.md` holds the rules and points here
 
 ## Landing details
 
-`pr` takes `--base <branch>` (default the remote's default branch, which must be on the remote), `--head <branch>` (default the task's name) and `--issue <n>` per issue; `base <name>` pushes a new spec branch. The worktree is cut from the remote's head branch if it exists, else its base. For a PR-only branch use `pr`: `add` and `launch` refuse `in-place` on one, or when the forge's rules for it cannot be read. An `in-place` task runs in the main checkout alone; read-only `none` tasks may run there in parallel. For other landings, `accept` refuses when the checkout is not as the run left it, and that goes to the user. Direct pushes to protected branches need the PR route: the script refuses a request to push directly to a PR-only branch.
+`pr` takes `--base <branch>` (default the remote's default branch, which must be on the remote), `--head <branch>` (default the task's name) and `--issue <n>` per issue; `base <name>` pushes a new spec branch. The worktree is cut from the remote's head branch if it exists, else its base. Read-only `none` tasks may run in the main checkout in parallel. For `none` and `branch`, `accept` refuses when the checkout is not as the run left it, and that goes to the user. Direct pushes to protected branches need the PR route: the script refuses a request to push directly to a PR-only branch.
 
 ## Answer references
 

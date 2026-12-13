@@ -1,13 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type DeliveryCommands, shellWord } from "./forge.ts";
-import { notesLines, ownReport, runDirOf } from "./store.ts";
+import { legacyLanding, notesLines, ownReport, runDirOf } from "./store.ts";
 import {
 	type Approval,
 	type Brought,
+	type BuiltLanding,
 	CARRIED,
 	isPlainTask,
-	type Landing,
+	LEGACY_LANDING,
 	type PrFields,
 	REMOTE,
 	Refusal,
@@ -39,15 +40,11 @@ export function usableBrief(dir: string, id: string): string {
 	return validateBriefText(readFileSync(path, "utf8"), id, path);
 }
 
-const LANDING_REQUIRES: Record<Exclude<Landing, "pr">, (task: Task) => string> = {
+const LANDING_REQUIRES: Record<Exclude<BuiltLanding, "pr">, (task: Task) => string> = {
 	none: (task) =>
 		isPlainTask(task)
 			? "there is nothing to integrate, and the result is your report. Leave the plain directory's contents as you found them."
 			: "there is nothing to integrate, and the result is your report. Leave the checkout as you found it: the same branch and commit, and a clean tree.",
-	"in-place": (task) =>
-		isPlainTask(task)
-			? "your work is changes to this plain directory, which has no Git branch or commit. Keep every change you mean to keep in the directory: the task is accepted with those changes, provided nothing outside the run changed them afterwards."
-			: `your work is one or more commits on \`${task.branch}\`, the branch this checkout is on. Stay on that branch, commit everything you mean to keep, and leave a clean tree: the task is accepted only with a clean tree and a commit on that branch that was not there at launch (\`${task.base}\`).`,
 	branch: (task) =>
 		`your work is one or more commits on \`${task.branch}\`, the branch of this worktree; both were made for this task, from \`${task.base}\`. Stay on that branch, commit everything you mean to keep, and leave a clean worktree: the task is accepted only with a clean worktree and that branch ahead of its base. Do not merge the branch anywhere, and do not remove the worktree: the branch is kept for a later local merge.`,
 };
@@ -182,7 +179,9 @@ export function contract(
 	round?: Round,
 	merging?: Approval,
 ): string {
-	const chiefs = task.landing === "pr" && !task.noAdapter;
+	const { landing } = task;
+	if (landing === LEGACY_LANDING) throw new Error(legacyLanding(task));
+	const chiefs = landing === "pr" && !task.noAdapter;
 	const line = (a: Approval) =>
 		`- action ${quoted(a.action)} on target ${quoted(a.target)}; the user's words: ${quoted(a.words)}${task.noAdapter && isMerge(a) && a !== merging ? "; it approves no merge in this run" : ""}`;
 	const approvals = task.approvals.filter((a) => !chiefs || !isMerge(a)).map(line);
@@ -194,7 +193,7 @@ export function contract(
 		"",
 		"## Landing",
 		"",
-		`Work in \`${task.checkout}\`. The landing is \`${task.landing}\`: ${task.landing === "pr" ? `deliver one green pull request from \`${task.branch}\` against \`${task.pr?.base}\`. The worktree was made for this task from \`${task.base}\`.` : LANDING_REQUIRES[task.landing](task)}`,
+		`Work in \`${task.checkout}\`. The landing is \`${landing}\`: ${landing === "pr" ? `deliver one green pull request from \`${task.branch}\` against \`${task.pr?.base}\`. The worktree was made for this task from \`${task.base}\`.` : LANDING_REQUIRES[landing](task)}`,
 		...(delivery ?? []),
 		"",
 		"## Approvals",
@@ -222,15 +221,15 @@ export function contract(
 					"- Write your report file directly and finish; do not run `git status`, `git log`, `head`, `cat`, or `od` to inspect or verify the checkout or report.",
 				]
 			: [
-					`- Write only in your checkout, \`${task.checkout}\`, your report, and your task scratch directory \`${scratch}\`. Put temporary files there, such as a diff for a reviewer, so ${isPlainTask(task) ? "no temporary files are left in the directory" : "the worktree is left clean"}.`,
+					`- Write only in your checkout, \`${task.checkout}\`, your report, and your task scratch directory \`${scratch}\`. Put temporary files there, such as a diff for a reviewer, so the worktree is left clean.`,
 					...(prepared
 						? [
 								"- The worktree's dependencies were prepared by the repo's setup command and may be shared with other checkouts. Do not install, upgrade or remove dependencies through what it prepared. If the task changes a dependency manifest or lockfile, first replace what it prepared with a real, private copy and say so in the report.",
 							]
 						: []),
-					`- When you changed files, run one independent read-only review of the change before you report: one reviewer, with no multi-round rebuttal unless the brief explicitly requests it. The chief handles any corrective-delta re-review. ${isPlainTask(task) ? "In your report, list each change you made after your review, or say that you made none." : "In your report, name the commit your review covered and list each commit after it with what it changed, or say that none came after it."}`,
+					`- When you changed files, run one independent read-only review of the change before you report: one reviewer, with no multi-round rebuttal unless the brief explicitly requests it. The chief handles any corrective-delta re-review. In your report, name the commit your review covered and list each commit after it with what it changed, or say that none came after it.`,
 					"- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line.",
-					...(isPlainTask(task) ? [] : [untouchedFailureRule(task.base!)]),
+					untouchedFailureRule(task.base!),
 				]),
 		"- Run every command that can block (tests, installs, servers, network calls) with a timeout, and never wait on a command without a bound.",
 		"- Collect the result of everything you started before your final reply: the run ends there.",

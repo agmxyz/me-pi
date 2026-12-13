@@ -28,8 +28,10 @@ export class Held extends Error {}
 
 export class UncertainRemoval extends Error {}
 
-export const LANDINGS = ["none", "in-place", "branch", "pr"] as const;
-export type Landing = (typeof LANDINGS)[number];
+export const LANDINGS = ["none", "branch", "pr"] as const;
+export type BuiltLanding = (typeof LANDINGS)[number];
+export const LEGACY_LANDING = "in-place";
+export type Landing = BuiltLanding | typeof LEGACY_LANDING;
 
 export type WorkspaceKind = "git" | "plain";
 export const PLAIN_BRANCH = "(plain)";
@@ -387,16 +389,8 @@ export interface Log {
 }
 
 export interface ChiefConfig {
-	liveCap: number;
-	ciFixCap: number;
-	answerCap: number;
 	setupCommand?: string;
-	teardownCommand?: string;
-	titlePattern?: RegExp;
 	contractNotes: string[];
-	taskMergeMethod: MergeMethod;
-	specMergeMethod: MergeMethod;
-	defaultedMergeMethods: ("taskMergeMethod" | "specMergeMethod")[];
 }
 
 export interface StateView {

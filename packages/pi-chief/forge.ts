@@ -36,7 +36,7 @@ export interface DeliveryCommands {
 export const shellWord = (word: string) =>
 	/^[a-zA-Z0-9_./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 
-export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
+const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
 export type MergeMethod = (typeof MERGE_METHODS)[number];
 
 export interface Forge {

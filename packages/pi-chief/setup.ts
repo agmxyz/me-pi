@@ -14,12 +14,8 @@ import {
 import { dirname, join } from "node:path";
 import { ForgeUnavailable, type MergeMethod, readBranchRules, tryForge } from "./forge.ts";
 import { forgeOf, places } from "./git.ts";
-import { configPath, DEFAULTED_METHOD, MERGE_DEFAULTS, parseConfig, replacePrivate } from "./store.ts";
+import { configPath, parseConfig, pickMergeMethod, replacePrivate } from "./store.ts";
 import { type ChiefConfig, REMOTE, Refusal, type Runner } from "./types.ts";
-
-export type MethodKey = keyof typeof MERGE_DEFAULTS;
-
-export const METHOD_KEYS = Object.keys(MERGE_DEFAULTS) as MethodKey[];
 
 export interface SetupFacts {
 	path: string;
@@ -30,164 +26,6 @@ export interface SetupFacts {
 	allowed: MergeMethod[] | undefined;
 	unchecked: string[];
 	envFiles: string[];
-	history: History;
-}
-
-export const HISTORY_DEPTH = 200;
-
-const GIT_TIMEOUT = 15_000;
-
-export interface HistoryCommit {
-	parents: number;
-	subject: string;
-	body: string;
-	side: { subject: string; body: string }[];
-}
-
-export interface HistoryCounts {
-	squash: number;
-	merge: number;
-	specs: string[];
-}
-
-export type History = { read: false; why: string } | ({ read: true; ref: string; commits: number } & HistoryCounts);
-
-const mergeRequest = (body: string) => body.match(/See merge request \S*!(\d+)/)?.[1];
-
-const squashedRef = ({ subject, body }: { subject: string; body: string }) => {
-	const numbered = subject.match(/\(#(\d+)\)$/)?.[1];
-	if (numbered) return `#${numbered}`;
-	const request = mergeRequest(body);
-	return request && `!${request}`;
-};
-
-const mergedRef = ({ subject, body }: { subject: string; body: string }) => {
-	const numbered = subject.match(/^Merge pull request #(\d+) /)?.[1];
-	return numbered ? `#${numbered}` : squashedRef({ subject, body });
-};
-
-export function classifyHistory(commits: HistoryCommit[]): HistoryCounts {
-	const counts: HistoryCounts = { squash: 0, merge: 0, specs: [] };
-	for (const commit of commits) {
-		if (commit.parents < 2) {
-			if (squashedRef(commit)) counts.squash++;
-			continue;
-		}
-		const pr = mergedRef(commit);
-		if (!pr) continue;
-		if (commit.side.some((side) => squashedRef(side))) counts.specs.push(pr);
-		else counts.merge++;
-	}
-	return counts;
-}
-
-const BODY_TAIL = 200;
-
-const HISTORY_DEADLINE = 30_000;
-
-const records = (text: string, fields: number) =>
-	text
-		.split("\0")
-		.map((record) => record.replace(/^\n/, "").split("\x1f"))
-		.filter((record) => record.length >= fields)
-		.map((record) => [...record.slice(0, fields - 1), record.slice(fields - 1).join("\x1f")]);
-
-const gitFailed = (what: string, result: { code: number; stderr: string }) =>
-	`${what} failed with exit ${result.code}${result.stderr.trim() ? `: ${result.stderr.trim().split("\n")[0]}` : ""}`;
-
-export function readHistory(runner: Runner, repo: string, branch: string | undefined): History {
-	if (!branch) return { read: false, why: "the default branch is unknown" };
-	const ref = `refs/remotes/${REMOTE}/${branch}`;
-	const name = `${REMOTE}/${branch}`;
-	const deadline = Date.now() + HISTORY_DEADLINE;
-	const git = (args: string[]) =>
-		runner.exec("git", args, { cwd: repo, timeout: Math.max(1, Math.min(GIT_TIMEOUT, deadline - Date.now())) });
-	const body = `%<(${BODY_TAIL},ltrunc)%b`;
-	const found = git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
-	if (found.code === 1) return { read: false, why: `${name} is missing` };
-	if (found.code !== 0) return { read: false, why: gitFailed("git rev-parse", found) };
-	const log = git([
-		"log",
-		"-z",
-		"--no-show-signature",
-		"--first-parent",
-		`--max-count=${HISTORY_DEPTH}`,
-		`--format=%H%x1f%P%x1f%s%x1f${body}`,
-		ref,
-	]);
-	if (log.code !== 0) return { read: false, why: gitFailed("git log", log) };
-	const commits: HistoryCommit[] = [];
-	for (const [hash, parents, subject, text] of records(log.stdout, 4)) {
-		const count = parents.split(" ").filter(Boolean).length;
-		let side: HistoryCommit["side"] = [];
-		if (count >= 2 && mergedRef({ subject, body: text })) {
-			if (Date.now() >= deadline) return { read: false, why: `reading took over ${HISTORY_DEADLINE / 1000} s` };
-			const range = `${hash}^1..${hash}^2`;
-			const sides = git([
-				"log",
-				"-z",
-				"--no-show-signature",
-				"--no-merges",
-				`--max-count=${HISTORY_DEPTH}`,
-				`--format=%s%x1f${body}`,
-				range,
-			]);
-			if (sides.code !== 0) return { read: false, why: gitFailed(`git log ${range}`, sides) };
-			side = records(sides.stdout, 2).map(([s, b]) => ({ subject: s, body: b }));
-		}
-		commits.push({ parents: count, subject, body: text, side });
-	}
-	return { read: true, ref: name, commits: commits.length, ...classifyHistory(commits) };
-}
-
-export interface Advice {
-	method: MergeMethod;
-	why: string;
-}
-
-export const TASK_SAMPLES = 10;
-
-export const TASK_AGREEMENT = { agree: 4, of: 5 };
-
-function adviseKey(facts: Pick<SetupFacts, "history" | "allowed">, key: MethodKey): Advice | string {
-	const { history, allowed } = facts;
-	if (!history.read) return "no clear evidence";
-	let advice: Advice;
-	if (key === "taskMergeMethod") {
-		const total = history.squash + history.merge;
-		const method: MergeMethod = history.squash >= history.merge ? "squash" : "merge";
-		const top = Math.max(history.squash, history.merge);
-		if (total < TASK_SAMPLES) return `no clear evidence (${total} task PRs found, ${TASK_SAMPLES} needed)`;
-		if (top * TASK_AGREEMENT.of < TASK_AGREEMENT.agree * total)
-			return `no clear evidence (${history.squash} squash, ${history.merge} merge of ${total} task PRs)`;
-		advice = { method, why: `${top} of ${total} PRs` };
-	} else {
-		const count = history.specs.length;
-		if (count === 0) return "no clear evidence (no spec PR merge found)";
-		advice = { method: "merge", why: `${count} spec PR${count === 1 ? "" : "s"}: ${history.specs.join(", ")}` };
-	}
-	if (allowed && !allowed.includes(advice.method))
-		return `no clear evidence (${advice.method} fits ${advice.why}, and the forge does not allow it)`;
-	return advice;
-}
-
-export function adviseMethods(facts: Pick<SetupFacts, "history" | "allowed">): Partial<Record<MethodKey, Advice>> {
-	const advice: Partial<Record<MethodKey, Advice>> = {};
-	for (const key of METHOD_KEYS) {
-		const found = adviseKey(facts, key);
-		if (typeof found !== "string") advice[key] = found;
-	}
-	return advice;
-}
-
-function historyLine(facts: SetupFacts): string {
-	const { history } = facts;
-	if (!history.read) return `history: not read (${history.why})`;
-	const parts = METHOD_KEYS.map((key) => {
-		const found = adviseKey(facts, key);
-		return typeof found === "string" ? `${key} ${found}` : `${key} ${found.method} (${found.why})`;
-	});
-	return `history: ${parts.join("; ")}; read from the last ${history.commits} first-parent commits of ${history.ref}; rebase cannot be told from direct pushes`;
 }
 
 const stamp = (stat: Stats | undefined) =>
@@ -253,7 +91,6 @@ export function inspectSetup(runner: Runner, cwd: string): SetupFacts {
 			defaultBranch: "unknown: no forge adapter",
 			allowed: undefined,
 			unchecked: ["no forge adapter, so the merge methods cannot be checked"],
-			history: readHistory(runner, at.repo, undefined),
 		};
 	}
 	const unchecked: string[] = [];
@@ -272,7 +109,6 @@ export function inspectSetup(runner: Runner, cwd: string): SetupFacts {
 		defaultBranch: named ?? "unknown",
 		allowed: Array.isArray(methods) ? methods.filter((method) => ruled?.includes(method) ?? true) : undefined,
 		unchecked,
-		history: readHistory(runner, at.repo, named),
 	};
 }
 
@@ -281,39 +117,17 @@ export type Level = "info" | "warning" | "error";
 const worst = (levels: Level[]): Level =>
 	levels.includes("error") ? "error" : levels.includes("warning") ? "warning" : "info";
 
-export const fullyChecked = (facts: SetupFacts) => facts.allowed !== undefined && facts.unchecked.length === 0;
-
-function methodLine(facts: SetupFacts, key: MethodKey): { line: string; level: Level } {
-	if (facts.config.present && "invalid" in facts.config)
-		return { line: `${key}: not checked, config.json is invalid`, level: "error" };
-	const settings = facts.config.present && "settings" in facts.config ? facts.config.settings : undefined;
-	const method = settings ? settings[key] : MERGE_DEFAULTS[key];
-	const defaulted = !settings || settings.defaultedMergeMethods.includes(key);
-	const source = defaulted ? DEFAULTED_METHOD : "set in config.json";
-	const advice = adviseMethods(facts)[key];
-	const found = forgeVerdict(facts, method, source, defaulted);
-	if (!advice || advice.method === method) return { line: `${key}: ${found.line}`, level: found.level };
-	return {
-		line: `${key}: ${found.line}; history recommends ${advice.method} (${advice.why})`,
-		level: found.level === "error" ? "error" : "warning",
-	};
-}
-
-function forgeVerdict(
-	facts: SetupFacts,
-	method: MergeMethod,
-	source: string,
-	defaulted: boolean,
-): { line: string; level: Level } {
-	if (!facts.allowed) return { line: `${method} (${source}): cannot be checked against the forge`, level: "warning" };
-	if (!facts.allowed.includes(method))
+function methodsLine(facts: SetupFacts): { line: string; level: Level } {
+	const { allowed } = facts;
+	if (!allowed || facts.unchecked.length > 0)
 		return {
-			line: `${method} (${source}): NOT allowed by the forge, which allows ${facts.allowed.join(", ") || "none"}`,
-			level: "error",
+			line: "merge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown",
+			level: "warning",
 		};
-	if (!fullyChecked(facts))
-		return { line: `${method} (${source}): allowed by the forge, not fully checked`, level: "warning" };
-	return { line: `${method} (${source}): allowed by the forge`, level: defaulted ? "warning" : "info" };
+	const picked = [false, true].map(
+		(spec) => `${spec ? "spec" : "task"} PRs ${pickMergeMethod(spec, allowed).method ?? "none"}`,
+	);
+	return { line: `merge will use: ${picked.join(", ")}, chosen from the forge's allowed methods`, level: "info" };
 }
 
 export function setupReport(facts: SetupFacts): { text: string; level: Level } {
@@ -336,8 +150,7 @@ export function setupReport(facts: SetupFacts): { text: string; level: Level } {
 		{ line: `default branch: ${facts.defaultBranch}`, level: "info" as Level },
 		allowedLine,
 		...facts.unchecked.map((line) => ({ line: `not checked: ${line}`, level: "warning" as Level })),
-		{ line: historyLine(facts), level: "info" as Level },
-		...METHOD_KEYS.map((key) => methodLine(facts, key)),
+		methodsLine(facts),
 		{
 			line: `.env* files (names only, never opened): ${facts.envFiles.join(", ") || "none"}`,
 			level: "info" as Level,
@@ -351,8 +164,8 @@ const ENV_SETUP = {
 	contractNotes: ["Never read, print, or edit .env* files."],
 };
 
-export function starterConfig(methods: Record<MethodKey, MergeMethod>, envFiles: string[]): string {
-	const starter = { ...methods, ...(envFiles.includes(".env") && ENV_SETUP) };
+export function starterConfig(envFiles: string[]): string {
+	const starter = envFiles.includes(".env") ? ENV_SETUP : {};
 	return `${JSON.stringify(starter, null, 2)}\n`;
 }
 
@@ -390,5 +203,5 @@ export function declineSetupHint(dir: string): void {
 export function configHint(dir: string): string | undefined {
 	const path = configPath(dir);
 	if (existsSync(path)) return undefined;
-	return `chief: there is no config.json at ${path}, so merges use the built-in methods (${METHOD_KEYS.map((key) => `${key} ${MERGE_DEFAULTS[key]}`).join(", ")}); type /chief setup to choose them, or /chief setup --check to inspect`;
+	return `chief: there is no config.json at ${path}; type /chief setup to write a starter, or /chief setup --check to inspect`;
 }

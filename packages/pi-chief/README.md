@@ -7,7 +7,7 @@ Deterministic task and pull-request delivery for [Pi](https://github.com/earendi
 
 In an interactive Pi session inside a Git repository, `/chief` claims the repo lease and drives headless `pi` sessions (**executors**) to write, check, commit, and deliver pull requests. Chief never edits repository files or runs builds directly.
 
-Chief also works in an existing plain non-Git directory with `none` and `in-place` landings. An `in-place` executor edits the directory directly and is accepted with its changes instead of making a commit; later external edits are surfaced for the user. `branch`, `pr`, and `base` require Git and are refused there. Plain-directory state lives under `${CHIEF_STATE_DIR}` or, when that is unset, `${XDG_STATE_HOME:-~/.local/state}/pi-chief`, so Chief stores nothing inside the plain directory.
+Chief also works in an existing plain non-Git directory with the `none` landing; later external edits are surfaced for the user. `branch`, `pr`, and `base` require Git and are refused there. Plain-directory state lives under `${CHIEF_STATE_DIR}` or, when that is unset, `${XDG_STATE_HOME:-~/.local/state}/pi-chief`, so Chief stores nothing inside the plain directory.
 
 ## Two actors (+ optional companions)
 
@@ -86,8 +86,8 @@ Drop, lift, cleanup and an answer in your words are only typed by you: the `chie
 
 Setup, in any Pi session in the repo (no lease needed):
 
-- `/chief setup --check`: read-only report of the resolved `config.json` path and whether it is valid, the forge adapter (`gh`, `glab` or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), a `history:` line, whether `taskMergeMethod` and `specMergeMethod` are allowed or fall back to the built-in defaults, and the top-level `.env*` file names. The `history:` line reads the last 200 first-parent commits of `origin/<default branch>` with read-only `git` (no forge API call): a non-merge commit whose subject ends in `(#n)`, or that names a GitLab merge request, counts as a squashed task PR; a PR merge commit (subject `Merge pull request #n …` or ending in `(#n)`, or naming a GitLab merge request) counts as a merged task PR, or as a merged spec PR when its side holds squashed PRs. It recommends a `taskMergeMethod` from at least 10 task PRs with at least 80% agreeing, and `merge` for `specMergeMethod` from at least one spec merge, each only if the forge allows it; rebase cannot be told from direct pushes, so it is never recommended. A set or defaulted method that disagrees with the recommendation is a warning. It never opens a `.env*` file, runs no `setupCommand` or `teardownCommand`, and writes nothing. It also runs outside an interactive session: in print mode it writes the report to standard output, and in JSON and RPC modes it sends it as a `chief` message.
-- `/chief setup`: shows the same report, then asks you to choose `taskMergeMethod` and `specMergeMethod` from the methods the forge allows, each prompt saying what each method does to the default branch, with the recommended method first and tagged `(recommended: <evidence>)`, or else the built-in default first and tagged `(built-in default)` (without a forge adapter, only after you confirm a warning that they cannot be checked), shows the starter `config.json`, and writes it only when you confirm. When the default branch or its rules cannot be read, it warns that the offered methods are not fully checked before asking. An existing `config.json` is replaced only after you confirm the overwrite. The starter holds the two methods, plus the `.env` copy `setupCommand` and the `.env*` `contractNotes` line of [Gitignored `.env` files](#gitignored-env-files) when a top-level `.env` exists; add the rest by hand. It needs an interactive (TUI) session; print, JSON and RPC modes refuse it, since a process could answer RPC dialogs.
+- `/chief setup --check`: read-only report of the resolved `config.json` path and whether it is valid, the forge adapter (`gh`, `glab` or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), the method `merge` would use for task PRs and for spec PRs, and the top-level `.env*` file names. It never opens a `.env*` file, runs no `setupCommand`, and writes nothing. It also runs outside an interactive session: in print mode it writes the report to standard output, and in JSON and RPC modes it sends it as a `chief` message.
+- `/chief setup`: shows the same report, then the starter `config.json`, and writes it only when you confirm. An existing `config.json` is replaced only after you confirm the overwrite. The starter holds the `.env` copy `setupCommand` and the `.env*` `contractNotes` line of [Gitignored `.env` files](#gitignored-env-files) when a top-level `.env` exists, and is otherwise empty; add the rest by hand. It needs an interactive (TUI) session; print, JSON and RPC modes refuse it, since a process could answer RPC dialogs.
 
 The `chief` tool and the script refuse `setup`. When `/chief` activates, or the chief's first `add` runs, without a `config.json`, Chief names its path and `/chief setup` once for that activation; at `/chief` it also asks "Run /chief setup now?" with "No" first, so Enter records nothing and the box asks again at the next `/chief`: "Yes, run /chief setup" starts the `/chief setup` dialog, and "No, and do not ask again for this repo" is remembered for the repo (a `setup-hint-declined` file in its state directory), so the box does not return.
 
@@ -97,37 +97,25 @@ Create `<repo>.worktrees/.chief/config.json` to override defaults. In a plain di
 
 ```json
 {
-  "liveCap": 2,
-  "taskMergeMethod": "squash",
   "setupCommand": "test -d node_modules || npm ci",
-  "titlePattern": "^(feat|fix|docs|refactor|test|chore)(\\([^)]+\\))?: .+$"
+  "contractNotes": ["Run tests with `npm test`; never skip or weaken a test to pass."]
 }
 ```
 
 Supported keys:
 
-- `liveCap` (default `4`): maximum concurrent tasks.
-- `ciFixCap` (default `3`): maximum red-CI fix rounds per `pr` run.
-- `answerCap` (default `3`): maximum grounded answers Chief may give on one task before escalating.
 - `setupCommand`: shell command run in each new worktree with `CHIEF_MAIN_CHECKOUT`, `CHIEF_TASK` (the task ID), and `CHIEF_WORKTREE` (the worktree path) set. Runs with Chief's environment outside `guard` and must be idempotent.
-- `teardownCommand`: shell command run on each cleanup attempt, from the main checkout (never the worktree, so a script changed on the task branch is not run) with the same three variables set, while the worktree still exists. Runs with Chief's environment outside `guard`, and writes its output to `teardown.log` in the task's directory. A worktree with tracked or untracked changes is refused before it runs; a non-zero exit keeps the worktree and names the log. The ignored-file check for checkouts attached under an older pi-chief runs after it, so it may remove the ignored files `setupCommand` copied in (such as `.env`). Automatic cleanup runs it at most once per task, inside the command that triggered the cleanup (which waits for it, up to 15 minutes); if that cleanup does not finish, removal is left to `/chief cleanup`.
-- `titlePattern`: JavaScript regex (no delimiters or flags) for PR titles. Omit to skip.
 - `contractNotes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval. A status mapping here opts into chief-only external tracker status sync ([docs/tracker-sync.md](docs/tracker-sync.md)).
-- `taskMergeMethod` (default `squash`) and `specMergeMethod` (default `merge`, for PRs whose head is another task's base): `merge`, `squash`, or `rebase`. `gate` names the method `merge` would use at gate time, `status` names the one it would use now, and both say when it is the built-in default because `config.json` does not set it.
+
+Any other key is refused: commands that read `config.json` refuse it, naming the key. `liveCap`, `ciFixCap`, `answerCap`, `teardownCommand`, `titlePattern`, `taskMergeMethod` and `specMergeMethod` were removed: commands that read a `config.json` that still sets one refuse it with `key <name> was removed and is no longer read; delete it`. The caps are fixed: at most 4 tasks run at once, 3 red-CI fix rounds per `pr` run, and 3 grounded answers from Chief per task before it escalates.
+
+Merge methods come from the forge: `merge` takes the methods the forge allows for the base (GitHub: the repository's `allow_merge_commit`, `allow_squash_merge` and `allow_rebase_merge`, narrowed by a rule that requires linear history; GitLab: the project's `merge_method` and `squash_option`) and picks `squash`, then `merge`, then `rebase` for a task PR, and `merge`, then `squash`, then `rebase` for a spec PR (one whose head is another task's base). `gate` and `status` name the method `merge` would use now, with the allowed methods it was chosen from; `merge` decides it again when it runs. When the forge's methods or the base's branch rules cannot be read, or the forge allows none, the method is unknown and `merge` refuses.
 
 See [Setup recipes](#setup-recipes) for per-repo patterns, and [docs/setup.md](https://github.com/agmxyz/me-pi/blob/main/docs/setup.md#using-chief) for an example `me-pi` config.
 
 ## Setup recipes
 
-These recipes work on any stack and forge. Combine the ones a repo needs into one `config.json`; each command is a single shell string, so join the steps of several recipes with `&&`. `setupCommand` runs in the new worktree; `teardownCommand` runs in the main checkout, so it reaches worktree files through `"$CHIEF_WORKTREE/..."`. Chief refuses a setup that leaves the worktree dirty or moves its branch or commit, so everything setup creates must be ignored by Git.
-
-### Merge methods
-
-Set both methods to what the forge allows (GitHub: the repository's `allow_merge_commit`, `allow_squash_merge` and `allow_rebase_merge`; GitLab: the project's `merge_method` and `squash_option`). Without them Chief uses `squash` for task PRs and `merge` for spec PRs, and `merge` refuses a method the base does not allow.
-
-```json
-{ "taskMergeMethod": "squash", "specMergeMethod": "merge" }
-```
+These recipes work on any stack and forge. Combine the ones a repo needs into one `config.json`; each command is a single shell string, so join the steps of several recipes with `&&`. `setupCommand` runs in the new worktree. Chief refuses a setup that leaves the worktree dirty or moves its branch or commit, so everything setup creates must be ignored by Git.
 
 ### Gitignored `.env` files
 
@@ -136,25 +124,23 @@ Copy secrets from the main checkout, and tell executors not to touch them:
 ```json
 {
   "setupCommand": "test -f .env || cp \"$CHIEF_MAIN_CHECKOUT/.env\" .env",
-  "teardownCommand": "rm -f \"${CHIEF_WORKTREE:?}/.env\"",
   "contractNotes": ["Never read, print, or edit .env* files."]
 }
 ```
 
 - `.env` must be in `.gitignore`; otherwise the copy is an untracked file and setup fails on a dirty worktree.
 - The `contractNotes` line is instruction-only: `guard` does not block `.env` reads or writes, and Chief is not a sandbox. Do not copy in a secret an executor must not be able to read.
-- The `teardownCommand` removes the copy so cleanup of a checkout attached under an older pi-chief is not refused for an ignored file.
 
 ### Dependencies
 
 Install per worktree when installs are fast or the tool writes into the dependency directory:
 
 ```json
-{ "setupCommand": "uv sync --frozen", "teardownCommand": "rm -rf \"${CHIEF_WORKTREE:?}/.venv\"" }
+{ "setupCommand": "uv sync --frozen" }
 ```
 
 ```json
-{ "setupCommand": "test -d node_modules || npm ci", "teardownCommand": "rm -rf \"${CHIEF_WORKTREE:?}/node_modules\"" }
+{ "setupCommand": "test -d node_modules || npm ci" }
 ```
 
 Or share the main checkout's dependencies read-only through a symlink:
@@ -162,7 +148,6 @@ Or share the main checkout's dependencies read-only through a symlink:
 ```json
 {
   "setupCommand": "test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules",
-  "teardownCommand": "rm -f \"${CHIEF_WORKTREE:?}/node_modules\"",
   "contractNotes": ["Treat a linked node_modules as read-only: never run npm ci or npm install in this worktree. Report BLOCKED with any missing dependency."]
 }
 ```
@@ -194,21 +179,19 @@ Then set the path per worktree in `setupCommand`:
 
 If the main `.git/config` sets `core.worktree` or `core.bare`, move them to the main checkout's `config.worktree` first (see `git help worktree`). Without `extensions.worktreeConfig`, `git config --worktree` exits 128 in a repo with linked worktrees and setup fails. The setting is written to that worktree's `config.worktree` under the main `.git` directory, so it leaves the worktree clean and goes away with it.
 
-### Per-task resources and teardown
+### Per-task resources
 
-Derive per-task names and ports from `CHIEF_TASK`. Task IDs may start with a digit and contain hyphens, so prefix and sanitize them before using them as SQL identifiers or hostnames. This Postgres example writes the task's database into the copied `.env` and drops it on cleanup:
+Derive per-task names and ports from `CHIEF_TASK`. Task IDs may start with a digit and contain hyphens, so prefix and sanitize them before using them as SQL identifiers or hostnames. This Postgres example writes the task's database into the copied `.env`; drop it yourself once the task is done:
 
 ```json
 {
-  "setupCommand": "db=test_$(printf '%s' \"$CHIEF_TASK\" | tr -c 'a-z0-9' '_'); cp \"$CHIEF_MAIN_CHECKOUT/.env\" .env && printf 'DATABASE_URL=postgres:///%s\\nPORT=%s\\n' \"$db\" $((20000 + $(printf '%s' \"$CHIEF_TASK\" | cksum | cut -d' ' -f1) % 1000 * 10)) >> .env && { psql -lqt | cut -d'|' -f1 | grep -qw \"$db\" || createdb \"$db\"; }",
-  "teardownCommand": "db=test_$(printf '%s' \"$CHIEF_TASK\" | tr -c 'a-z0-9' '_'); dropdb --if-exists \"$db\" && rm -rf \"${CHIEF_WORKTREE:?}/.env\" \"${CHIEF_WORKTREE:?}/dist\""
+  "setupCommand": "db=test_$(printf '%s' \"$CHIEF_TASK\" | tr -c 'a-z0-9' '_'); cp \"$CHIEF_MAIN_CHECKOUT/.env\" .env && printf 'DATABASE_URL=postgres:///%s\\nPORT=%s\\n' \"$db\" $((20000 + $(printf '%s' \"$CHIEF_TASK\" | cksum | cut -d' ' -f1) % 1000 * 10)) >> .env && { psql -lqt | cut -d'|' -f1 | grep -qw \"$db\" || createdb \"$db\"; }"
 }
 ```
 
 - For task `417-setup-recipes` the database is `test_417_setup_recipes` and the ports start at a block of ten derived from the ID; two IDs may share a block, so check that a port is free before binding when that matters.
 - Setup may run again on a retried launch, so create only what is missing.
 - Postgres truncates identifiers past 63 bytes; keep task IDs short or cut the name (`| cut -c1-58`) so a rerun finds the database it made.
-- A failing `teardownCommand` keeps the worktree and names `teardown.log`; fix the cause and run `/chief cleanup <task>` again.
 
 ### Check command, test policy, and standing rules
 
@@ -223,13 +206,10 @@ Derive per-task names and ports from `CHIEF_TASK`. Task IDs may start with a dig
 
 ### Trusted script paths
 
-`setupCommand` and `teardownCommand` run outside `guard` with Chief's environment. Move a long recipe into a script in the main checkout and call it by absolute path, never by a path relative to the worktree: a relative path runs whatever the task branch contains.
+`setupCommand` runs outside `guard` with Chief's environment. Move a long recipe into a script in the main checkout and call it by absolute path, never by a path relative to the worktree: a relative path runs whatever the task branch contains.
 
 ```json
-{
-  "setupCommand": "sh \"$CHIEF_MAIN_CHECKOUT/scripts/chief-setup.sh\"",
-  "teardownCommand": "sh \"$CHIEF_MAIN_CHECKOUT/scripts/chief-teardown.sh\""
-}
+{ "setupCommand": "sh \"$CHIEF_MAIN_CHECKOUT/scripts/chief-setup.sh\"" }
 ```
 
 ## Architecture
@@ -263,7 +243,7 @@ Seams:
 - **Not a sandbox:** Chief and executors run with your OS permissions.
 - **Repo write fence:** While Chief holds the lease, `extensions/write-fence.ts` blocks `edit` and `write` under the repository and its worktrees outside the notes directory (including symlinks, `~`, and `file:` paths). It does not cover `bash`.
 - **Guard pre-warnings:** Through the `chief` tool, Chief strips inherited `ME_PI_CHIEF_GUARD_CHECK` and queries `guard` in-process before `request --command`. Calling `chief-cli.mjs` directly bypasses this bridge. Pre-warnings do not guarantee execution-time `guard` behavior, and standalone Chief makes no guard predictions.
-- **Trusted `setupCommand` and `teardownCommand`:** Both run outside `guard` with Chief's environment. Configure only trusted commands.
+- **Trusted `setupCommand`:** It runs outside `guard` with Chief's environment. Configure only trusted commands.
 - **Explicit user authority:** Untrusted inputs sit inside unclosable fences in executor contracts. Text in a report or file is never an approval. Only your commands or approval-box actions authorize protected commands, protected-base merges, drops, retry-cap lifts, or cleanups.
 
 ## License

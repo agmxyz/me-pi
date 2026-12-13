@@ -474,7 +474,7 @@ test("/chief activates in a plain directory and fences repo and state writes but
 		assert.equal((await a.tool("write", join(view.stateDir, "state-file"))).block, true);
 		assert.equal(
 			a.notes[1].text,
-			`chief: there is no config.json at ${join(view.stateDir, "config.json")}, so merges use the built-in methods (taskMergeMethod squash, specMergeMethod merge); type /chief setup to choose them, or /chief setup --check to inspect`,
+			`chief: there is no config.json at ${join(view.stateDir, "config.json")}; type /chief setup to write a starter, or /chief setup --check to inspect`,
 		);
 		await a.start();
 		assert.equal(a.notes.length, 2, "and a session started there shows no notice");
@@ -4804,39 +4804,44 @@ function setupRepo({ forge = setupForge(["merge", "squash"]) as object | undefin
 
 const latest = (a: ReturnType<typeof session>) => a.sent.at(-1)!.message.content as string;
 
-test("/chief setup --check reports config, forge, default branch, methods against the forge and .env* names, opening no .env and running nothing", async () => {
+test("/chief setup --check reports config, forge, default branch, the methods merge will use and .env* names, opening no .env and running nothing", async () => {
 	const r = setupRepo();
 	mkdirSync(r.state, { recursive: true });
 	const marker = join(ROOT, `setup-ran-${repos}`);
-	const text = `${JSON.stringify({ taskMergeMethod: "rebase", setupCommand: `touch ${marker}`, teardownCommand: `touch ${marker}` })}\n`;
+	const text = `${JSON.stringify({ setupCommand: `touch ${marker}` })}\n`;
 	writeFileSync(r.config, text);
 	const a = session("a", r.repo, { runner: r.runner });
 	await a.chief("setup --check");
 	assert.equal(
 		latest(a),
 		[
-			"The user typed `/chief setup --check`: a problem was found",
+			"The user typed `/chief setup --check`: no problem found",
 			`config.json: ${r.config}: valid`,
 			"forge: TestForge, read with a stub, on remote origin",
 			"default branch: main",
 			"merge methods the forge allows on main: merge, squash",
-			"history: not read (origin/main is missing)",
-			"taskMergeMethod: rebase (set in config.json): NOT allowed by the forge, which allows merge, squash",
-			"specMergeMethod: merge (built-in default; config.json does not set it): allowed by the forge",
+			"merge will use: task PRs squash, spec PRs merge, chosen from the forge's allowed methods",
 			".env* files (names only, never opened): .env, .env.local",
 		].join("\n"),
 	);
-	assert.deepEqual(a.notes.at(-1), { text: "/chief setup --check: error", type: "error" });
-	assert.equal(existsSync(marker), false, "no setupCommand or teardownCommand ran");
+	assert.deepEqual(a.notes.at(-1), { text: "/chief setup --check: ok", type: "info" });
+	assert.equal(existsSync(marker), false, "no setupCommand ran");
 	assert.equal(readFileSync(r.config, "utf8"), text, "config.json is unchanged");
 	assert.deepEqual(a.dialogs, []);
 	assert.deepEqual(a.asUser, []);
 	assert.equal(existsSync(join(r.state, "events.jsonl")), false, "nothing was recorded");
 
-	writeFileSync(r.config, `${JSON.stringify({ teardownCommand: " " })}\n`);
-	await a.chief("setup --check");
-	assert.match(latest(a), /\nconfig\.json: .*: invalid: config\.json: teardownCommand must be a non-empty string\n/);
-	assert.match(latest(a), /\ntaskMergeMethod: not checked, config\.json is invalid\n/);
+	for (const key of ["taskMergeMethod", "specMergeMethod", "teardownCommand", "titlePattern", "liveCap"]) {
+		writeFileSync(r.config, `${JSON.stringify({ [key]: "x" })}\n`);
+		await a.chief("setup --check");
+		assert.match(
+			latest(a),
+			new RegExp(
+				`\\nconfig\\.json: .*: invalid: config\\.json: key ${key} was removed and is no longer read; delete it\\n`,
+			),
+		);
+		assert.deepEqual(a.notes.at(-1), { text: "/chief setup --check: error", type: "error" });
+	}
 
 	rmSync(r.config);
 	const ruled = setupRepo({
@@ -4847,21 +4852,17 @@ test("/chief setup --check reports config, forge, default branch, methods agains
 	});
 	const b = session("b", ruled.repo, { runner: ruled.runner });
 	await b.chief("setup --check");
-	assert.match(latest(b), /^The user typed `\/chief setup --check`: a problem was found\n/);
+	assert.match(latest(b), /^The user typed `\/chief setup --check`: no error, and some lines need your attention\n/);
 	assert.match(latest(b), new RegExp(`\\nconfig\\.json: ${ruled.config}: absent\\n`));
 	assert.match(latest(b), /\nmerge methods the forge allows on main: squash, rebase\n/);
 	assert.match(
 		latest(b),
-		/\ntaskMergeMethod: squash \(built-in default; config\.json does not set it\): allowed by the forge\n/,
+		/\nmerge will use: task PRs squash, spec PRs squash, chosen from the forge's allowed methods\n/,
 	);
-	assert.match(
-		latest(b),
-		/\nspecMergeMethod: merge \(built-in default; config\.json does not set it\): NOT allowed by the forge, which allows squash, rebase\n/,
-	);
+	assert.doesNotMatch(latest(b), /MergeMethod|history/);
 	assert.match(latest(b), /\n\.env\* files \(names only, never opened\): none$/);
 	assert.equal(existsSync(ruled.config), false);
 });
-
 test("/chief setup --check without a forge adapter or with unreadable forge settings says what it could not check", async () => {
 	const r = setupRepo({ forge: undefined, env: false });
 	const a = session("a", r.repo);
@@ -4875,9 +4876,7 @@ test("/chief setup --check without a forge adapter or with unreadable forge sett
 			"default branch: unknown: no forge adapter",
 			"merge methods the forge allows: unknown",
 			"not checked: no forge adapter, so the merge methods cannot be checked",
-			"history: not read (the default branch is unknown)",
-			"taskMergeMethod: squash (built-in default; config.json does not set it): cannot be checked against the forge",
-			"specMergeMethod: merge (built-in default; config.json does not set it): cannot be checked against the forge",
+			"merge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown",
 			".env* files (names only, never opened): none",
 		].join("\n"),
 	);
@@ -4887,60 +4886,33 @@ test("/chief setup --check without a forge adapter or with unreadable forge sett
 	const b = session("b", unread.repo, { runner: unread.runner });
 	await b.chief("setup --check");
 	assert.match(latest(b), /\nnot checked: the forge's merge settings could not be read\n/);
-	assert.match(latest(b), /\ntaskMergeMethod: squash .*: cannot be checked against the forge\n/);
+	assert.match(
+		latest(b),
+		/\nmerge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown\n/,
+	);
 });
 
-test("/chief setup asks for both merge methods from the forge's allowed ones and writes the starter only on confirmation", async () => {
+test("/chief setup asks no merge method and writes the starter only on confirmation", async () => {
 	const r = setupRepo();
 	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "squash"];
-	const asked: string[] = [];
-	a.confirm = () => {
-		asked.push(a.dialogs.at(-1)!.title);
-		return false;
-	};
+	a.confirm = () => false;
 	await a.chief("setup");
 	assert.match(latest(a), /^The user typed `\/chief setup`: no error, and some lines need your attention\n/);
 	assert.deepEqual(
 		a.dialogs.map(({ kind, title }) => [kind, title.split("\n")[0]]),
-		[
-			["select", "taskMergeMethod: how `merge` merges a task's PR"],
-			["select", "specMergeMethod: how `merge` merges a PR whose head is another task's base (a spec PR)"],
-			["confirm", `Write ${r.config}?`],
-		],
+		[["confirm", `Write ${r.config}?`]],
 	);
-	assert.deepEqual(
-		a.dialogs.filter(({ kind }) => kind === "select").map(({ message }) => message),
-		[
-			"squash: one commit per PR on the default branch (built-in default) merge: a merge commit per PR, its commits kept",
-			"merge: a merge commit per PR, its commits kept (built-in default) squash: one commit per PR on the default branch",
-		],
-		"only the methods the forge allows are offered, the built-in default first",
-	);
-	assert.deepEqual(a.dialogs[0].title.split("\n").slice(1), [
-		"- squash: one commit per PR; the PR's own commits drop out of the default branch. Pick it for one clean commit per PR.",
-		"- merge: a merge commit; the PR's commits stay bisectable and revertable, and the first-parent log shows one entry per PR. Pick it to keep each commit.",
-	]);
 	const starter = {
-		taskMergeMethod: "merge",
-		specMergeMethod: "squash",
 		setupCommand: 'test -f .env || cp "$CHIEF_MAIN_CHECKOUT/.env" .env',
 		contractNotes: ["Never read, print, or edit .env* files."],
 	};
 	assert.equal(a.dialogs.at(-1)!.message, `${JSON.stringify(starter, null, 2)}\n`);
-	assert.deepEqual(asked, [`Write ${r.config}?`]);
 	assert.equal(existsSync(r.config), false, "declined: nothing was written");
 	assert.deepEqual(a.notes.at(-1), { text: "/chief setup: nothing was written", type: "info" });
 
-	a.dialogs.length = 0;
-	a.selects = ["squash", "merge"];
 	a.confirm = () => true;
 	await a.chief("setup");
-	assert.deepEqual(JSON.parse(readFileSync(r.config, "utf8")), {
-		...starter,
-		taskMergeMethod: "squash",
-		specMergeMethod: "merge",
-	});
+	assert.deepEqual(JSON.parse(readFileSync(r.config, "utf8")), starter);
 	assert.equal(statSync(r.config).mode & 0o777, 0o600);
 	assert.equal(statSync(r.state).mode & 0o777, 0o700);
 	assert.equal(
@@ -4952,56 +4924,20 @@ test("/chief setup asks for both merge methods from the forge's allowed ones and
 
 	const plain = setupRepo({ env: false });
 	const b = session("b", plain.repo, { runner: plain.runner });
-	b.selects = ["squash", undefined];
 	b.confirm = () => true;
 	await b.chief("setup");
-	assert.deepEqual(b.notes.at(-1), {
-		text: "/chief setup: no specMergeMethod was chosen; nothing was written",
-		type: "warning",
-	});
-	assert.equal(existsSync(plain.config), false);
-	b.selects = ["squash", "merge"];
-	await b.chief("setup");
-	assert.deepEqual(JSON.parse(readFileSync(plain.config, "utf8")), {
-		taskMergeMethod: "squash",
-		specMergeMethod: "merge",
-	});
+	assert.deepEqual(JSON.parse(readFileSync(plain.config, "utf8")), {});
 });
-
-test("/chief setup puts the method history recommends first, tagged with its evidence, and reports it in --check", async () => {
-	const r = setupRepo({ env: false });
-	for (let n = 1; n <= 10; n++) git(r.repo, "commit", "-q", "--allow-empty", "-m", `feat: task ${n} (#${n})`);
-	git(r.repo, "update-ref", "refs/remotes/origin/main", "HEAD");
-	const a = session("a", r.repo, { runner: r.runner });
-	await a.chief("setup --check");
-	assert.match(
-		latest(a),
-		/\nhistory: taskMergeMethod squash \(10 of 10 PRs\); specMergeMethod no clear evidence \(no spec PR merge found\); read from the last 11 first-parent commits of origin\/main; rebase cannot be told from direct pushes\n/,
-	);
-	a.selects = ["squash", "merge"];
-	a.confirm = () => false;
-	await a.chief("setup");
-	assert.deepEqual(
-		a.dialogs.filter(({ kind }) => kind === "select").map(({ message }) => message),
-		[
-			"squash: one commit per PR on the default branch (recommended: 10 of 10 PRs) merge: a merge commit per PR, its commits kept",
-			"merge: a merge commit per PR, its commits kept (built-in default) squash: one commit per PR on the default branch",
-		],
-	);
-});
-
 test("/chief setup keeps an existing config.json unless the user confirms the overwrite", async () => {
 	const r = setupRepo({ env: false });
 	mkdirSync(r.state, { recursive: true });
 	const old = `${JSON.stringify({ setupCommand: "true" })}\n`;
 	writeFileSync(r.config, old);
 	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "merge"];
 	await a.chief("setup");
 	assert.deepEqual(
 		a.dialogs.map(({ kind, title }) => [kind, title]),
 		[["confirm", `Overwrite ${r.config}?`]],
-		"no method is asked before the overwrite is confirmed",
 	);
 	assert.equal(readFileSync(r.config, "utf8"), old);
 	assert.deepEqual(a.notes.at(-1), { text: `/chief setup: ${r.config} was kept; nothing was written`, type: "info" });
@@ -5012,42 +4948,8 @@ test("/chief setup keeps an existing config.json unless the user confirms the ov
 	assert.equal(readFileSync(r.config, "utf8"), old, "the overwrite confirmed, the write declined: kept");
 
 	answers = [true, true];
-	a.selects = ["squash", "merge"];
 	await a.chief("setup");
-	assert.deepEqual(JSON.parse(readFileSync(r.config, "utf8")), {
-		taskMergeMethod: "squash",
-		specMergeMethod: "merge",
-	});
-});
-
-test("/chief setup without a forge adapter warns before offering every method, and stops when the user declines", async () => {
-	const r = setupRepo({ forge: undefined, env: false });
-	const a = session("a", r.repo);
-	await a.chief("setup");
-	assert.deepEqual(
-		a.dialogs.map(({ kind, title }) => [kind, title]),
-		[["confirm", "Choose merge methods that cannot be fully checked?"]],
-	);
-	assert.match(a.dialogs[0].message!, /^Chief could not check everything the forge allows \(no forge adapter/);
-	assert.deepEqual(a.notes.at(-1), {
-		text: "/chief setup: you did not choose merge methods that cannot be fully checked; nothing was written",
-		type: "warning",
-	});
-	a.confirm = () => true;
-	a.selects = ["rebase", "merge"];
-	a.dialogs.length = 0;
-	await a.chief("setup");
-	assert.deepEqual(
-		a.dialogs.filter(({ kind }) => kind === "select").map(({ message }) => message),
-		[
-			"squash: one commit per PR on the default branch (built-in default) merge: a merge commit per PR, its commits kept rebase: the PR's commits replayed, linear",
-			"merge: a merge commit per PR, its commits kept (built-in default) squash: one commit per PR on the default branch rebase: the PR's commits replayed, linear",
-		],
-	);
-	assert.deepEqual(JSON.parse(readFileSync(r.config, "utf8")), {
-		taskMergeMethod: "rebase",
-		specMergeMethod: "merge",
-	});
+	assert.deepEqual(JSON.parse(readFileSync(r.config, "utf8")), {});
 });
 
 test("setup is the user's typed /chief setup: the chief tool and the script refuse it, and a mode that cannot ask refuses the writer", async (t) => {
@@ -5072,7 +4974,6 @@ test("setup is the user's typed /chief setup: the chief tool and the script refu
 	for (const mode of ["print", "json", "rpc"]) {
 		const b = session("b", r.repo, { mode, runner: r.runner });
 		b.confirm = () => true;
-		b.selects = ["merge", "merge"];
 		await assert.rejects(
 			b.chief("setup"),
 			/^Error: \/chief setup is refused: it asks you to choose and confirm, and only an interactive session can; type \/chief setup --check for the read-only report$/,
@@ -5100,7 +5001,7 @@ test("setup is the user's typed /chief setup: the chief tool and the script refu
 test("the config.json hint names the path and /chief setup once per activation, at /chief or at the first add without it", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository({ configured: false });
-	const hint = `chief: there is no config.json at ${join(r.state, "config.json")}, so merges use the built-in methods (taskMergeMethod squash, specMergeMethod merge); type /chief setup to choose them, or /chief setup --check to inspect`;
+	const hint = `chief: there is no config.json at ${join(r.state, "config.json")}; type /chief setup to write a starter, or /chief setup --check to inspect`;
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.deepEqual(a.notes, [
@@ -5143,7 +5044,7 @@ test("the config.json hint names the path and /chief setup once per activation, 
 	await reloaded.shutdown();
 });
 
-test("/chief setup with an unreadable default branch or branch rules says the methods are not fully checked, and warns before asking", async () => {
+test("/chief setup --check with an unreadable default branch or branch rules says what it could not check", async () => {
 	const { ForgeUnavailable } = await import("../packages/pi-chief/forge.ts");
 	const r = setupRepo({
 		forge: setupForge(["merge", "squash", "rebase"], {
@@ -5164,18 +5065,10 @@ test("/chief setup with an unreadable default branch or branch rules says the me
 			"default branch: unknown",
 			"merge methods the forge allows in the project settings: merge, squash, rebase",
 			"not checked: the default branch could not be read: HTTP 403, so its branch rules were not checked",
-			"history: not read (the default branch is unknown)",
-			"taskMergeMethod: squash (built-in default; config.json does not set it): allowed by the forge, not fully checked",
-			"specMergeMethod: merge (built-in default; config.json does not set it): allowed by the forge, not fully checked",
+			"merge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown",
 			".env* files (names only, never opened): none",
 		].join("\n"),
 	);
-	await a.chief("setup");
-	assert.deepEqual(
-		a.dialogs.map(({ kind, title }) => [kind, title]),
-		[["confirm", "Choose merge methods that cannot be fully checked?"]],
-	);
-	assert.equal(existsSync(r.config), false);
 
 	const rules = setupRepo({
 		forge: setupForge(["merge", "squash"], {
@@ -5189,24 +5082,22 @@ test("/chief setup with an unreadable default branch or branch rules says the me
 	await b.chief("setup --check");
 	assert.match(latest(b), /\nnot checked: the rules of branch main could not be read: no permission\n/);
 	assert.match(latest(b), /\nmerge methods the forge allows in the project settings: merge, squash\n/);
+	assert.match(
+		latest(b),
+		/\nmerge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown\n/,
+	);
 
 	const none = setupRepo({ forge: setupForge([]), env: false });
 	const c = session("c", none.repo, { runner: none.runner });
 	await c.chief("setup --check");
 	assert.match(latest(c), /^The user typed `\/chief setup --check`: a problem was found\n/);
 	assert.match(latest(c), /\nmerge methods the forge allows on main: none\n/);
-	await c.chief("setup");
-	assert.deepEqual(c.dialogs, []);
-	assert.deepEqual(c.notes.at(-1), {
-		text: "/chief setup: the forge allows no merge method Chief can use; nothing was written",
-		type: "warning",
-	});
+	assert.match(latest(c), /\nmerge will use: task PRs none, spec PRs none, chosen from the forge's allowed methods\n/);
 });
 
 test("/chief setup writes nothing over a config.json that appeared, or in place of one that went away, while the user chose", async () => {
 	const r = setupRepo({ env: false });
 	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "merge"];
 	a.confirm = () => {
 		mkdirSync(r.state, { recursive: true });
 		writeFileSync(r.config, "{}\n");
@@ -5220,7 +5111,6 @@ test("/chief setup writes nothing over a config.json that appeared, or in place 
 	});
 
 	const b = session("b", r.repo, { runner: r.runner });
-	b.selects = ["merge", "merge"];
 	let confirms = 0;
 	b.confirm = () => {
 		if (++confirms === 2) rmSync(r.config);
@@ -5240,7 +5130,6 @@ test("/chief setup refuses to overwrite a config.json that another writer replac
 	writeFileSync(r.config, `${JSON.stringify({ setupCommand: "true" })}\n`);
 	const theirs = `${JSON.stringify({ setupCommand: "make deps" })}\n`;
 	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "merge"];
 	let confirms = 0;
 	a.confirm = () => {
 		if (++confirms === 2) {
@@ -5265,7 +5154,6 @@ test("/chief setup refuses to overwrite a config.json edited in place to the sam
 	utimesSync(r.config, 1_000_000, 1_000_000);
 	const theirs = `${JSON.stringify({ setupCommand: "bbbb" })}\n`;
 	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["merge", "merge"];
 	let confirms = 0;
 	a.confirm = () => {
 		if (++confirms === 2) {
@@ -5390,15 +5278,13 @@ test("the setup hint asks to run /chief setup now, puts No first, starts its dia
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = setupRepo();
 	const a = session("a", r.repo, { runner: r.runner });
-	a.selects = ["Yes, run /chief setup", "merge", "squash"];
+	a.selects = ["Yes, run /chief setup"];
 	a.confirm = () => false;
 	await a.chief();
 	assert.deepEqual(
 		a.dialogs.map(({ kind, title }) => [kind, title.split("\n")[0]]),
 		[
 			["select", "Run /chief setup now?"],
-			["select", "taskMergeMethod: how `merge` merges a task's PR"],
-			["select", "specMergeMethod: how `merge` merges a PR whose head is another task's base (a spec PR)"],
 			["confirm", `Write ${r.config}?`],
 		],
 	);

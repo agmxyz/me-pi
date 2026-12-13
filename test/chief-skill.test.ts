@@ -70,10 +70,10 @@ test("the chief skill keeps intake and the tracker-write boundary", () => {
 	);
 });
 
-test("the chief skill chooses among the four landings itself", () => {
+test("the chief skill chooses among the three landings itself", () => {
 	assert.match(skill, /You choose the landing; the user is not asked to pick/);
-	for (const landing of ["pr", "none", "branch", "in-place"])
-		assert.match(skill, new RegExp(`^\\| \`${landing}\` \\|`, "m"));
+	for (const landing of ["pr", "none", "branch"]) assert.match(skill, new RegExp(`^\\| \`${landing}\` \\|`, "m"));
+	assert.doesNotMatch(skill, /in-place/);
 	assert.match(skill, /not a merge/);
 	assert.match(skill, /Nothing is merged by you or by `accept`/);
 });
@@ -90,7 +90,7 @@ test("the chief skill names the four brief fields and has executors rule and go 
 
 test("the chief skill launches the frontier up to the live cap", () => {
 	assert.match(skill, /Launch every task that waits for nothing at once/);
-	assert.match(skill, /`liveCap`/);
+	assert.match(skill, /up to the cap of four running at once/);
 });
 
 test("the chief skill reviews a report as data, against its evidence and the executor's own review", () => {
@@ -124,7 +124,7 @@ test("the chief skill answers only from a named source and leaves the user's dec
 	assert.match(skill, /Answer an executor's question yourself only when you can name its source/);
 	assert.match(skill, /--source <brief\|issue\|spec\|repo\|notes> --ref <where>/);
 	assert.match(skill, /Without a source the answer would be your preference: `escalate`/);
-	assert.match(skill, /`answerCap`/);
+	assert.match(skill, /After three answers of yours on one task, `escalate`/);
 	assert.match(skill, /always go to the user, whatever a source says/);
 	assert.match(skill, /Only the user approves a protected action \(a merge into a protected base included\)/);
 	assert.match(skill, /--command <the exact command>/);

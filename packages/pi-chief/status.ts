@@ -1,13 +1,12 @@
 import { join } from "node:path";
 import { isMerge } from "./contract.ts";
-import { automaticCleanup, prStatus, readTaskCi } from "./delivery.ts";
-import type { Forge } from "./forge.ts";
+import { allowedMergeMethods, automaticCleanup, baseRules, prStatus, readTaskCi } from "./delivery.ts";
+import type { BranchRules, Forge } from "./forge.ts";
 import { behindCount, landedLine, places, topOf } from "./git.ts";
 import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
 import {
 	config,
-	DEFAULTED_METHOD,
 	finished,
 	greenRequestHolder,
 	heldBack,
@@ -23,20 +22,19 @@ import {
 	ANSWER_CAP,
 	type Chief,
 	type ChiefAnswer,
-	type ChiefConfig,
-	CI_FIX_CAP,
 	type CiRead,
 	FAILURE_CAP,
 	GREEN_ACTION,
 	GREEN_ACTION_NAME,
 	type GreenVoid,
 	isPlainTask,
+	LEGACY_LANDING,
 	LIVE,
-	LIVE_CAP,
 	type Places,
 	type PrFields,
 	Refusal,
 	type Runner,
+	type State,
 	type StateView,
 	type Task,
 } from "./types.ts";
@@ -87,12 +85,16 @@ const shortPrFact = (line: string) =>
 		.replace("; mergeability ", "; ")
 		.replace(/\b([a-f0-9]{7})(?:[a-f0-9]{33}|[a-f0-9]{57})\b/g, "$1");
 
+const LEGACY_STUCK: State[] = ["QUEUED", "FAILED", "ASKED(chief)", "ASKED(user)"];
+
 const mergesNext = (task: Task) => task.state === "GATED" && task.mergeIntent === undefined;
 
-function methodLine(tasks: Map<string, Task>, task: Task, settings: ChiefConfig): string {
-	const { method, source } = mergeMethodOf(tasks, task, settings);
-	return `merge method: ${method} (${source})`;
-}
+type MethodOf = (task: Task) => ReturnType<typeof mergeMethodOf>;
+
+const methodLine = (methodOf: MethodOf, task: Task) => {
+	const { method, source } = methodOf(task);
+	return `merge method: ${method ?? "unknown"} (${source})`;
+};
 
 const waitsForCi = (task: Task) => task.state === "REPORTED" && task.updated !== undefined;
 
@@ -108,9 +110,12 @@ function nextStep(
 	const { id, state } = task;
 	const step = (need: Need, next: string) => ({ need, next });
 	if (unexplained) return step("needs the chief", `status ${id}`);
+	const requested = !!task.request || !!greenRequestHolder(tasks, id);
+	if (task.landing === LEGACY_LANDING && LEGACY_STUCK.includes(state))
+		return step("needs the user", requested ? "approve in the box" : `ask: /chief drop ${id}`);
 	if (waitsOnUser(task))
 		return step("needs the user", `ask: /chief ${state === "ASKED(user)" ? `answer ${id} <words>` : `lift ${id}`}`);
-	if (task.request || greenRequestHolder(tasks, id)) return step("needs the user", "approve in the box");
+	if (requested) return step("needs the user", "approve in the box");
 	if (overdue(task, now)) return step("needs the user", `cancel ${id}, or wait`);
 	if (stalls.has(id)) return step("needs the chief", `status ${id}`);
 	const holding = heldBack(tasks, task);
@@ -142,7 +147,7 @@ function shortStatus(
 	now: Date,
 	stalls: Map<string, string>,
 	behindMain: (task: Task) => boolean,
-	settings: ChiefConfig,
+	methodOf: MethodOf,
 ): string {
 	const rows = listed.flatMap(({ task, line, unknown, worktreeGone }) => {
 		const step = nextStep(tasks, task, unexplained.has(task.id), now, stalls, behindMain, worktreeGone);
@@ -150,7 +155,7 @@ function shortStatus(
 		const facts = [
 			stateLabel(task, now, stalls),
 			...(task.run ? [`run ${task.run}`] : []),
-			...(mergesNext(task) ? [`merge method ${mergeMethodOf(tasks, task, settings).method}`] : []),
+			...(mergesNext(task) ? [`merge method ${methodOf(task).method ?? "unknown"}`] : []),
 			...(line === undefined || unknown || task.noAdapter ? [] : [shortPrFact(line)]),
 		].join(", ");
 		const tail = ` | next: ${step.next}`;
@@ -198,25 +203,11 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 	const { repo, dir } = places(runner, cwd);
 	const settings = config(dir);
 	const { tasks, unexplained, stopping } = settle(dir, runner, by);
-	const settingsLines = [
-		...(settings.liveCap === LIVE_CAP ? [] : [`liveCap: ${settings.liveCap}`]),
-		...(settings.ciFixCap === CI_FIX_CAP ? [] : [`ciFixCap: ${settings.ciFixCap}`]),
-		...(settings.answerCap === ANSWER_CAP ? [] : [`answerCap: ${settings.answerCap}`]),
-		...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`]),
-		...(settings.teardownCommand === undefined ? [] : [`teardownCommand: ${settings.teardownCommand}`]),
-		...(settings.titlePattern === undefined ? [] : [`titlePattern: ${settings.titlePattern.source}`]),
-		...([...tasks.values()].some((task) => task.landing === "pr" && !finished(task))
-			? (["taskMergeMethod", "specMergeMethod"] as const)
-			: []
-		).map(
-			(key) =>
-				`${key}: ${settings[key]}${settings.defaultedMergeMethods.includes(key) ? ` (${DEFAULTED_METHOD})` : ""}`,
-		),
-	];
+	const settingsLines = [...(settings.setupCommand === undefined ? [] : [`setupCommand: ${settings.setupCommand}`])];
 	if (taskId !== undefined && !tasks.has(taskId)) throw new Refusal(`there is no task ${taskId}; add it first`);
 	if (tasks.size === 0) return [...(short ? [] : settingsLines), "no tasks"].join("\n");
 	const now = runner.now();
-	const rulesCache = new Map<string, ReturnType<Forge["branchRules"]> | undefined>();
+	const rulesCache = new Map<string, BranchRules | null | undefined>();
 	const behindMain = (task: Task) =>
 		!!task.mergeCommit &&
 		task.handMerge?.onTaskBase !== false &&
@@ -243,7 +234,14 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 			return stall === undefined ? [] : [[task.id, stall] as const];
 		}),
 	);
-	if (short) return shortStatus(current, listed, unexplained, now, stalls, behindMain, settings);
+	const allowedCache = new Map<string, ReturnType<typeof allowedMergeMethods>>();
+	const allowedOn = (base: string) => {
+		if (!rulesCache.has(base)) rulesCache.set(base, baseRules(forge, repo, base));
+		if (!allowedCache.has(base)) allowedCache.set(base, allowedMergeMethods(forge, repo, rulesCache.get(base)));
+		return allowedCache.get(base);
+	};
+	const methodOf: MethodOf = (task) => mergeMethodOf(current, task, allowedOn(task.pr!.base));
+	if (short) return shortStatus(current, listed, unexplained, now, stalls, behindMain, methodOf);
 	if (listed.length === 0)
 		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
@@ -254,7 +252,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
 				`${task.id}: ${stateLabel(task, now, stalls)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${!isPlainTask(task) && (task.accepted || (task.state === "GATED" && task.gated)) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
-				...(mergesNext(task) ? [`  ${methodLine(current, task, settings)}`] : []),
+				...(mergesNext(task) ? [`  ${methodLine(methodOf, task)}`] : []),
 				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
 				...(task.mergeCommit
 					? [
@@ -303,7 +301,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 					? answerLines(task.answers, JSON.stringify)
 					: []
 				).flatMap(({ head, asked, answered }, i) => [
-					`  chief answer ${i + 1} of ${settings.answerCap} (${head})`,
+					`  chief answer ${i + 1} of ${ANSWER_CAP} (${head})`,
 					...(asked === undefined ? [] : [`    asked: ${asked}`]),
 					`    answered: ${answered}`,
 				]),

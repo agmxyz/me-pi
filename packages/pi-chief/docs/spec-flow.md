@@ -4,7 +4,7 @@ Worked examples for the chief. `SKILL.md` holds the rules; these show them in or
 
 ## Queues and release
 
-`--after <task>` at `add` is repeatable, or comma-separated: `launch` refuses until each listed task is `MERGED` into its base (`pr`) or `ACCEPTED` (other landings), and `status` shows what a queued task waits for. A released task stays queued until you launch it. A `branch` task starts from the commit of the checkout you launch it in, so `launch` refuses it while an `in-place` task launched in that checkout is neither accepted nor dropped; a `pr` task is cut from the remote and is not held by that rule. A `branch` dependent refused because the main checkout lacks its dependency's merge commit needs that checkout brought up to date, which is the user's: ask them.
+`--after <task>` at `add` is repeatable, or comma-separated: `launch` refuses until each listed task is `MERGED` into its base (`pr`) or `ACCEPTED` (other landings), and `status` shows what a queued task waits for. A released task stays queued until you launch it. A `branch` task starts from the commit of the checkout you launch it in; a `pr` task is cut from the remote. A `branch` dependent refused because the main checkout lacks its dependency's merge commit needs that checkout brought up to date, which is the user's: ask them.
 
 ## The ticket loop
 
