@@ -294,7 +294,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 	const configs = new Map<string, ReturnType<typeof baseConfig>>();
 	const refusals = new Map(
 		listed.flatMap(({ task, read }) => {
-			if (!mergesNext(task) || task.request || task.noAdapter || !read) return [];
+			if (!mergesNext(task) || task.request || task.noAdapter || (!read && !task.held)) return [];
 			if (taskId !== undefined && task.id !== taskId) return [];
 			if (defaultBranch === undefined) {
 				const found = tryForge(() => forge.defaultBranch(repo));
@@ -308,7 +308,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				protectedBase: protectedBase(base, defaultBranch, rulesCache.get(base), config),
 				config,
 				trusted,
-				paths: read.head === task.gated!.head ? read.paths : undefined,
+				paths: read?.head === task.gated!.head ? read.paths : undefined,
 				evidence: task.gated!.mergeFacts !== undefined,
 			});
 			return "refused" in authority ? [[task.id, authority.refused] as const] : [];

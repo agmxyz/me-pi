@@ -930,7 +930,7 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	}
 	if (e.type === "merge-when-green-voided") {
 		const { green } = task;
-		if (e.why === "hold") {
+		if (e.why === "hold" && e.held === true) {
 			if (!task.pr || FINISHED.includes(task.state) || task.held || typeof e.reason !== "string" || !e.reason.trim())
 				throw new Refusal(
 					`task ${e.task} cannot be held: it has no PR, is held already, or the hold has no reason`,
@@ -942,9 +942,17 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 			if (greenInForce(task)) green!.voided = { why: e.why, reason: e.reason };
 			return;
 		}
-		if (!green || green.voided || !GREEN_VOIDS.includes(e.why) || green.lapsed !== e.why)
+		const legacyHold = e.why === "hold" && e.held === undefined;
+		if (
+			!green ||
+			green.voided ||
+			!GREEN_VOIDS.includes(e.why) ||
+			(legacyHold
+				? !greenInForce(task) || typeof e.reason !== "string" || !e.reason.trim()
+				: e.held !== undefined || green.lapsed !== e.why)
+		)
 			throw new Refusal(`task ${e.task} has no merge-when-green approval in force for this void`);
-		green.voided = { why: e.why };
+		green.voided = legacyHold ? { why: e.why, reason: e.reason } : { why: e.why };
 		dropGreenRequests(tasks, task.id);
 		return;
 	}

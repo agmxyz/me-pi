@@ -296,7 +296,7 @@ export type ChiefEvent =
 	| { at: string; task: string; type: "decision-declined" }
 	| ({ at: string; task: string; type: "approval" } & Approval)
 	| { at: string; task: string; type: "approval-withdrawn"; action: string; target: string }
-	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string }
+	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string; held?: true }
 	| LifecycleEvent
 	| LeaseEvent
 	| ConfigEvent;

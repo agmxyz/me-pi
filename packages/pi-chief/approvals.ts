@@ -216,7 +216,7 @@ export function holdGreen(runner: Runner, cwd: string, by: Chief, id: string, ra
 		if (!task.pr) throw new Refusal(`task ${id} has landing ${task.landing}: hold is only for pr tasks`);
 		if (FINISHED.includes(task.state)) throw new Refusal(`task ${id} is ${task.state}`);
 		if (task.held) throw new Refusal(`task ${id} is held already; only the user's new approval lifts it`);
-		return { type: "merge-when-green-voided", task: id, why: "hold", reason };
+		return { type: "merge-when-green-voided", task: id, why: "hold", reason, held: true };
 	});
 	return `task ${id}: held; merge refuses until the user approves the merge in the box`;
 }

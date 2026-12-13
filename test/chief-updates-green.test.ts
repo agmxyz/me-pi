@@ -986,7 +986,13 @@ test("merge when green: the chief's hold voids it alone, and a held task needs t
 		out: "task t: held; merge refuses until the user approves the merge in the box",
 	});
 	assert.deepEqual(voids(r), [
-		{ type: "merge-when-green-voided", task: "t", why: "hold", reason: "a Medium finding is unresolved" },
+		{
+			type: "merge-when-green-voided",
+			task: "t",
+			why: "hold",
+			reason: "a Medium finding is unresolved",
+			held: true,
+		},
 	]);
 	assert.match(
 		r.run("merge", "t").out,

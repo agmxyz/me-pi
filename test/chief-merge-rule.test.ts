@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { main } from "../packages/pi-chief/cli.ts";
@@ -294,4 +294,33 @@ test("GitHub reads changed paths, old names included, only while the head stays 
 	assert.equal(forge.pullRequest("/repo", 42)?.paths, undefined);
 	head = "h2";
 	assert.equal(forge.pullRequest("/repo", 42, { paths: true })?.paths, undefined);
+});
+
+test(
+	"a hold logged before #464 replays as a green void only, and a box approved after it still merges",
+	{ timeout: 10000 },
+	() => {
+		const r = readyToMerge("main");
+		const writes = merging(r);
+		const filed = r.run("request", "t", "--merge-when-green", "--words=merge t when green");
+		assert.equal(filed.code, 0, filed.out);
+		assert.equal(asUser(r, "resolve", "t", `--id=${r.events().at(-1).id}`, "--choice=approve").code, 0);
+		assert.equal(requestMerge(r).code, 0);
+		const pending = r.events().at(-1).id;
+		const legacy = { at: "2026-11-27T10:00:00.000Z", task: "t", type: "merge-when-green-voided", why: "hold" };
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify({ ...legacy, reason: "old" })}\n`);
+		const status = r.run("status", "t").out;
+		assert.doesNotMatch(status, /held:/);
+		assert.match(status, /merge when green: voided, the chief called hold: "old"/);
+		assert.equal(resolveMerge(r, pending).code, 0);
+		assert.equal(r.run("merge", "t").code, 0);
+		assert.equal(writes.length, 1);
+	},
+);
+
+test("a held task keeps its refusal in status while its PR cannot be read", { timeout: 10000 }, () => {
+	const r = readyToMerge("spec");
+	assert.equal(r.run("hold", "t", "--reason", "scope grew").code, 0);
+	r.forge.pullRequest = () => null;
+	assert.match(r.run("status", "--short").out, /next: request t --merge$/m);
 });

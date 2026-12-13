@@ -747,8 +747,9 @@ export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
 				body: (mr.description as string | null | undefined) ?? "",
 				files: files.map((file) => file.new_path as string),
 				...(paths &&
-					get<{ sha?: unknown }>(cwd, `${encoded(path)}/merge_requests/${number}`, "merge request").sha ===
-						mr.sha && {
+					tryForge(
+						() => get<{ sha?: unknown }>(cwd, `${encoded(path)}/merge_requests/${number}`, "merge request").sha,
+					) === mr.sha && {
 						paths: changedPaths(files.map((file) => [file.new_path, file.old_path])),
 					}),
 				mergeCommit,
