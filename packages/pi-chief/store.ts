@@ -455,7 +455,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 				!task.gated?.head ||
 				task.gated.head !== e.intent.head ||
 				task.gated.pr !== e.intent.pr ||
-				(e.intent.greenWords !== undefined && (typeof e.intent.greenWords !== "string" || !greenInForce(task)))
+				(e.intent.greenWords !== undefined && (typeof e.intent.greenWords !== "string" || !greenInForce(task))) ||
+				(e.intent.autoMerge !== undefined && (!isSha256(e.intent.autoMerge) || e.intent.greenWords !== undefined))
 			)
 				throw new Refusal(`merge intent for task ${task.id} does not match its gate`);
 			task.mergeIntent = e.intent;
@@ -475,6 +476,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 				throw new Refusal(`invalid merge result for task ${task.id}`);
 			if (e.hand === undefined && task.mergeIntent?.greenWords !== undefined)
 				task.boxlessWords = task.mergeIntent.greenWords;
+			if (e.hand === undefined && task.mergeIntent?.autoMerge !== undefined)
+				task.boxlessConfig = task.mergeIntent.autoMerge;
 			delete task.mergeIntent;
 			delete task.updateIntent;
 			task.mergeCommit = e.mergeCommit;
@@ -925,15 +928,35 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	}
 	if (e.type === "merge-when-green-voided") {
 		const { green } = task;
-		const held = e.why === "hold";
+		if (e.why === "hold" && e.held === true) {
+			if (
+				!task.pr ||
+				FINISHED.includes(task.state) ||
+				(task.held && !task.mergeApproval) ||
+				typeof e.reason !== "string" ||
+				!e.reason.trim()
+			)
+				throw new Refusal(
+					`task ${e.task} cannot be held: it has no PR, is held already with no approval to revoke, or the hold has no reason`,
+				);
+			task.held = { reason: e.reason };
+			delete task.mergeApproval;
+			if (task.request?.merge) delete task.request;
+			dropGreenRequests(tasks, task.id);
+			if (greenInForce(task)) green!.voided = { why: e.why, reason: e.reason };
+			return;
+		}
+		const legacyHold = e.why === "hold" && e.held === undefined;
 		if (
 			!green ||
 			green.voided ||
 			!GREEN_VOIDS.includes(e.why) ||
-			(held ? !greenInForce(task) || typeof e.reason !== "string" || !e.reason.trim() : green.lapsed !== e.why)
+			(legacyHold
+				? !greenInForce(task) || typeof e.reason !== "string" || !e.reason.trim()
+				: e.held !== undefined || green.lapsed !== e.why)
 		)
 			throw new Refusal(`task ${e.task} has no merge-when-green approval in force for this void`);
-		green.voided = held ? { why: e.why, reason: e.reason } : { why: e.why };
+		green.voided = legacyHold ? { why: e.why, reason: e.reason } : { why: e.why };
 		dropGreenRequests(tasks, task.id);
 		return;
 	}
@@ -1033,6 +1056,21 @@ function lines(value: unknown, key: string): string[] {
 	return list;
 }
 
+export function refuseDirectoryPattern(pattern: string): never {
+	const name = pattern.replace(/^(?:\.?\/)+|\/+$/g, "").replace(/(?:^|\/)\*\*$/, "");
+	throw new Refusal(
+		`${CONFIG_FILE}: protect pattern ${JSON.stringify(pattern)} names a directory, which matches no changed path; patterns are matched against repo-relative paths and base names, so write ${JSON.stringify(name ? `${name}/**` : "**")}, and keep the bare name beside it when it also names a base`,
+	);
+}
+
+function protectPatterns(patterns: string[]): string[] {
+	const directory = patterns.find(
+		(pattern) => pattern.startsWith("/") || pattern.startsWith("./") || pattern.endsWith("/"),
+	);
+	if (directory !== undefined) refuseDirectoryPattern(directory);
+	return patterns;
+}
+
 export function parseConfig(text: string): ChiefConfig {
 	let value: unknown;
 	try {
@@ -1073,11 +1111,32 @@ export function parseConfig(text: string): ChiefConfig {
 		...(setup !== undefined && { setup: setup as string }),
 		...(check !== undefined && { check: check as string }),
 		notes,
-		protect: lines(entries.protect, "protect"),
+		protect: protectPatterns(lines(entries.protect, "protect")),
 		autoMerge: autoMerge === true,
 		...(maxParallel !== undefined && { maxParallel: maxParallel as number }),
 	};
 }
+
+const globPattern = (glob: string) =>
+	new RegExp(
+		`^${glob
+			.split(/(\*\*\/|\*\*|\*|\?)/)
+			.map((part) =>
+				part === "**/"
+					? "(?:.*/)?"
+					: part === "**"
+						? ".*"
+						: part === "*"
+							? "[^/]*"
+							: part === "?"
+								? "[^/]"
+								: part.replace(/[.+^${}()|[\]\\]/g, "\\$&"),
+			)
+			.join("")}$`,
+	);
+
+export const protectedBy = (protect: string[], name: string): boolean =>
+	[CONFIG_FILE, ...protect].some((glob) => globPattern(glob).test(name));
 
 export const needsTrust = (settings: ChiefConfig) => settings.setup !== undefined || settings.autoMerge;
 

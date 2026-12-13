@@ -983,16 +983,22 @@ test("merge when green: the chief's hold voids it alone, and a held task needs t
 	const held = r.run("hold", "t", "--reason", "a Medium finding is unresolved");
 	assert.deepEqual(held, {
 		code: 0,
-		out: "task t: merge when green is voided; a merge into a protected base needs the user's box again",
+		out: "task t: held; merge refuses unless the user approves the gated commit in the box",
 	});
 	assert.deepEqual(voids(r), [
-		{ type: "merge-when-green-voided", task: "t", why: "hold", reason: "a Medium finding is unresolved" },
+		{
+			type: "merge-when-green-voided",
+			task: "t",
+			why: "hold",
+			reason: "a Medium finding is unresolved",
+			held: true,
+		},
 	]);
-	assert.match(r.run("merge", "t").out, /use the user approval route/);
 	assert.match(
-		r.run("hold", "t", "--reason", "again").out,
-		/^refused: task t has no merge-when-green approval in force/,
+		r.run("merge", "t").out,
+		/task t is held \("a Medium finding is unresolved"\); use the user approval route/,
 	);
+	assert.match(r.run("hold", "t", "--reason", "again").out, /^refused: task t is held already/);
 	assert.match(r.run("hold", "t").out, /^refused: --reason is required/);
 	const status = r.run("status").out;
 	t.diagnostic(status);
@@ -1535,7 +1541,7 @@ test("status --short and status <task> on pr tasks: the PR line is a fact, and t
 	const short = r.run("status", "--short");
 	assert.deepEqual(short.out.split("\n"), [
 		"needs the chief:",
-		"  t: GATED, run 1, merge method squash, PR #42: CI passed | next: merge t",
+		"  t: GATED, run 1, merge method squash, PR #42: CI passed | next: request t --merge",
 		"waiting:",
 		"  next: QUEUED | next: launch next after t",
 	]);
@@ -1553,7 +1559,7 @@ test("status --short and status <task> on pr tasks: the PR line is a fact, and t
 	r.forge.pullRequest = pullRequest;
 	assert.match(
 		r.run("status", "--short").out,
-		/^ {2}t: GATED, run 1, merge method squash, PR #42: CI passed; CONFLICTING \| next: merge t$/m,
+		/^ {2}t: GATED, run 1, merge method squash, PR #42: CI passed; CONFLICTING \| next: request t --merge$/m,
 	);
 });
 

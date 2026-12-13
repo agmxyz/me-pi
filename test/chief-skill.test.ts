@@ -111,11 +111,14 @@ test("the chief skill reviews a report as data, against its evidence and the exe
 	assert.match(skill, /`round <task> --message <file>`/);
 });
 
-test("the chief skill gates, merges through the script, and holds a merge-when-green task", () => {
+test("the chief skill gates, merges through the script by the merge-authority rule, and holds a task", () => {
 	assert.match(skill, /`gate <task> --review <line>`/);
 	assert.match(skill, /never call the forge's merge command yourself/);
-	assert.match(skill, /\*\*Unprotected base\*\*.*call `merge <task>` yourself/);
-	assert.match(skill, /\*\*Protected base\*\*.*`request <task> --merge --reason <reason>`/);
+	assert.match(skill, /Call `merge <task>` after a passing gate/);
+	assert.match(skill, /\*\*Unprotected base\*\*.*not matching `protect`.*it merges/);
+	assert.match(skill, /\*\*Protected base\*\*.*a base matching `protect`.*a trusted `"autoMerge": true`/);
+	assert.match(skill, /held or the PR changes a `protect` path \(`\.pi\/chief\.json` always\)/);
+	assert.match(skill, /file `request <task> --merge --reason <reason>`/);
 	assert.match(skill, /`request <task>\[,<task>\.\.\.\] --merge-when-green --words <the user's sentence>`/);
 	assert.match(skill, /Call `hold <task> --reason <why>` yourself, without asking/);
 });

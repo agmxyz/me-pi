@@ -1,7 +1,17 @@
 import { join } from "node:path";
 import { isMerge } from "./contract.ts";
-import { allowedMergeMethods, automaticCleanup, baseRules, prStatus, readTaskCi } from "./delivery.ts";
+import {
+	allowedMergeMethods,
+	automaticCleanup,
+	baseConfig,
+	baseRules,
+	mergeAuthority,
+	protectedBase,
+	prStatus,
+	readTaskCi,
+} from "./delivery.ts";
 import type { BranchRules, Forge } from "./forge.ts";
+import { tryForge } from "./forge.ts";
 import { behindCount, configRef, landedLine, places, repoConfig, topOf } from "./git.ts";
 import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
@@ -24,6 +34,7 @@ import {
 	type ChiefAnswer,
 	type ChiefConfig,
 	type CiRead,
+	CONFIG_FILE,
 	FAILURE_CAP,
 	GREEN_ACTION,
 	GREEN_ACTION_NAME,
@@ -107,6 +118,7 @@ function nextStep(
 	now: Date,
 	stalls: Map<string, string>,
 	behindMain: (task: Task) => boolean,
+	refusals: Map<string, string>,
 	worktreeGone?: boolean,
 ): { need: Need; next: string } | undefined {
 	const { id, state } = task;
@@ -134,7 +146,7 @@ function nextStep(
 			: step("needs the chief", `launch ${id} --model <provider/id>`);
 	if (state === "ASKED(chief)") return step("needs the chief", `answer or escalate ${id}`);
 	if (state === "FAILED") return step("needs the chief", `round ${id}`);
-	if (state === "GATED") return step("needs the chief", `merge ${id}`);
+	if (state === "GATED") return step("needs the chief", refusals.has(id) ? `request ${id} --merge` : `merge ${id}`);
 	if (state === "REPORTED")
 		return task.pr && !task.noAdapter
 			? step(waitsForCi(task) ? "waiting" : "needs the chief", `gate ${id}`)
@@ -150,9 +162,10 @@ function shortStatus(
 	stalls: Map<string, string>,
 	behindMain: (task: Task) => boolean,
 	methodOf: MethodOf,
+	refusals: Map<string, string>,
 ): string {
 	const rows = listed.flatMap(({ task, line, unknown, worktreeGone }) => {
-		const step = nextStep(tasks, task, unexplained.has(task.id), now, stalls, behindMain, worktreeGone);
+		const step = nextStep(tasks, task, unexplained.has(task.id), now, stalls, behindMain, refusals, worktreeGone);
 		if (!step) return [];
 		const facts = [
 			stateLabel(task, now, stalls),
@@ -249,7 +262,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				all ||
 				!finished(task) ||
 				task.worktree === "made" ||
-				(!short && task.boxlessWords !== undefined) ||
+				(!short && (task.boxlessWords !== undefined || task.boxlessConfig !== undefined)) ||
 				behindMain(task),
 		)
 		.map((task) =>
@@ -257,7 +270,12 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				? prStatus(dir, runner, repo, forge, by, task, rulesCache)
 				: { task, line: undefined, pr: undefined, unknown: undefined },
 		)
-		.map(({ task, line, pr, unknown }) => ({ line, unknown, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
+		.map(({ task, line, pr, unknown }) => ({
+			line,
+			unknown,
+			read: pr,
+			...automaticCleanup(dir, runner, repo, by, task, pr),
+		}));
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
 	const stalls = new Map(
 		listed.flatMap(({ task }) => {
@@ -272,7 +290,31 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 		return allowedCache.get(base);
 	};
 	const methodOf: MethodOf = (task) => mergeMethodOf(current, task, allowedOn(task.pr!.base));
-	if (short) return shortStatus(current, listed, unexplained, now, stalls, behindMain, methodOf);
+	let defaultBranch: string | null | undefined;
+	const configs = new Map<string, ReturnType<typeof baseConfig>>();
+	const refusals = new Map(
+		listed.flatMap(({ task, read }) => {
+			if (!mergesNext(task) || task.request || task.noAdapter || (!read && !task.held)) return [];
+			if (taskId !== undefined && task.id !== taskId) return [];
+			if (defaultBranch === undefined) {
+				const found = tryForge(() => forge.defaultBranch(repo));
+				defaultBranch = typeof found === "string" ? found : null;
+			}
+			const base = task.pr!.base;
+			if (!rulesCache.has(base)) rulesCache.set(base, baseRules(forge, repo, base));
+			if (!configs.has(base)) configs.set(base, baseConfig(runner, at, task, false));
+			const config = configs.get(base)!;
+			const authority = mergeAuthority(task, {
+				protectedBase: protectedBase(base, defaultBranch, rulesCache.get(base), config),
+				config,
+				trusted,
+				paths: read?.head === task.gated!.head ? read.paths : undefined,
+				evidence: task.gated!.mergeFacts !== undefined,
+			});
+			return "refused" in authority ? [[task.id, authority.refused] as const] : [];
+		}),
+	);
+	if (short) return shortStatus(current, listed, unexplained, now, stalls, behindMain, methodOf, refusals);
 	if (listed.length === 0)
 		return [...settingsLines, `no unfinished tasks; --all lists ${tasks.size} finished`].join("\n");
 	return [
@@ -284,6 +326,8 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				`${task.id}: ${stateLabel(task, now, stalls)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${!isPlainTask(task) && (task.accepted || (task.state === "GATED" && task.gated)) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
 				...(mergesNext(task) ? [`  ${methodLine(methodOf, task)}`] : []),
+				...(refusals.has(task.id) ? [`  merge refused: ${refusals.get(task.id)}`] : []),
+				...(task.held && !finished(task) ? [`  held: ${JSON.stringify(task.held.reason)}`] : []),
 				...heldBack(current, task).map((dependency) => `  waits for ${waitLine(dependency)}`),
 				...(task.mergeCommit
 					? [
@@ -323,6 +367,9 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				...(task.state === "ACCEPTED" && task.landing === "branch" ? [`  ${landedLine(runner, repo, task)}`] : []),
 				...new Set((all || !finished(task) ? task.approvals : []).map((a) => approvalLine(task, a))),
 				...(task.green && (all || !finished(task)) && task.boxlessWords === undefined ? [greenLine(task)] : []),
+				...(task.boxlessConfig === undefined
+					? []
+					: [`  merged without a box, on autoMerge in the trusted ${CONFIG_FILE} (sha256 ${task.boxlessConfig})`]),
 				...(task.boxlessWords === undefined
 					? []
 					: [

@@ -131,6 +131,7 @@ export interface MergeIntent {
 	head: string;
 	method: MergeMethod;
 	greenWords?: string;
+	autoMerge?: string;
 }
 
 export interface UpdateIntent {
@@ -295,7 +296,7 @@ export type ChiefEvent =
 	| { at: string; task: string; type: "decision-declined" }
 	| ({ at: string; task: string; type: "approval" } & Approval)
 	| { at: string; task: string; type: "approval-withdrawn"; action: string; target: string }
-	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string }
+	| { at: string; task: string; type: "merge-when-green-voided"; why: GreenVoid; reason?: string; held?: true }
 	| LifecycleEvent
 	| LeaseEvent
 	| ConfigEvent;
@@ -348,6 +349,8 @@ export interface Task {
 		voided?: { why: GreenVoid; reason?: string };
 	};
 	boxlessWords?: string;
+	boxlessConfig?: string;
+	held?: { reason: string };
 	mergeIntent?: MergeIntent;
 	updateIntent?: UpdateIntent;
 	forward?: { pr: number; from: string; to: string };

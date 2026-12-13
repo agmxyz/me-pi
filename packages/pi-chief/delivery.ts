@@ -15,8 +15,10 @@ import {
 	cleanupTip,
 	cleanupWorktrees,
 	commitEvent,
+	configRef,
 	fastForwardMain,
 	fastForwardTask,
+	fetchBase,
 	look,
 	originMoved,
 	originPin,
@@ -24,6 +26,7 @@ import {
 	places,
 	removableCheckout,
 	removeWorktree,
+	repoConfig,
 } from "./git.ts";
 import { lockCleanup, request } from "./process.ts";
 import {
@@ -35,15 +38,18 @@ import {
 	label,
 	mergeMethodOf,
 	noWorktree,
+	protectedBy,
 	releasesBaseTurn,
 	replay,
 	reviewLine,
+	untrusted,
 	usableMergeApproval,
 	writePrivate,
 } from "./store.ts";
 import {
 	type Chief,
 	type CiRead,
+	CONFIG_FILE,
 	DEFER_HAND_MERGE,
 	FINISHED,
 	GREEN_ACTION_NAME,
@@ -53,6 +59,7 @@ import {
 	ownWorktree,
 	REMOTE,
 	Refusal,
+	type RepoConfig,
 	type Runner,
 	type Task,
 	UncertainRemoval,
@@ -74,13 +81,78 @@ export const allowedMergeMethods = (
 		? readForge(() => forge.mergeMethods?.(repo))?.filter((method) => rules.mergeMethods?.includes(method) ?? true)
 		: undefined;
 
+export type BaseConfig = RepoConfig | { unreadable: string };
+
+export function baseConfig(runner: Runner, at: ReturnType<typeof places>, task: Task, fetch: boolean): BaseConfig {
+	try {
+		if (fetch) fetchBase(runner, at.repo, task.pr!.base);
+		return repoConfig(runner, at, configRef(task));
+	} catch (error) {
+		if (!(error instanceof Refusal)) throw error;
+		return { unreadable: error.message };
+	}
+}
+
+export const protectedBase = (
+	base: string,
+	defaultBranch: string | null | undefined,
+	rules: BranchRules | null | undefined,
+	config: BaseConfig,
+) =>
+	typeof defaultBranch !== "string" ||
+	!defaultBranch.trim() ||
+	!rules ||
+	rules.prOnly !== false ||
+	base === defaultBranch ||
+	"unreadable" in config ||
+	protectedBy(config.settings.protect, base);
+
+export type MergeAuthority =
+	| { by: "approval" | "unprotected" }
+	| { by: "autoMerge"; sha256: string }
+	| { by: "green"; words: string }
+	| { refused: string };
+
+export function mergeAuthority(
+	task: Task,
+	facts: {
+		protectedBase: boolean;
+		config: BaseConfig;
+		trusted: string | undefined;
+		paths: string[] | undefined;
+		evidence: boolean;
+	},
+): MergeAuthority {
+	if (usableMergeApproval(task)) return { by: "approval" };
+	const { pr, base } = { pr: task.gated!.pr, base: task.pr!.base };
+	const route = `use the user approval route: request ${task.id} --merge --reason <reason>`;
+	if (task.held) return { refused: `task ${task.id} is held (${JSON.stringify(task.held.reason)}); ${route}` };
+	const { config } = facts;
+	if ("unreadable" in config)
+		return {
+			refused: `${CONFIG_FILE} of base ${base} could not be read, so its protect list is unknown: ${config.unreadable}; ${route}`,
+		};
+	if (facts.paths === undefined)
+		return {
+			refused: `the changed paths of PR #${pr} could not be read at the gated commit, so it is treated as touching a protected path; ${route}`,
+		};
+	const touched = facts.paths.filter((path) => protectedBy(config.settings.protect, path));
+	if (touched.length)
+		return { refused: `PR #${pr} changes protected path ${touched.slice(0, 3).join(", ")}; ${route}` };
+	if (!facts.protectedBase) return { by: "unprotected" };
+	if (greenInForce(task) && facts.evidence) return { by: "green", words: task.green!.words };
+	if (config.settings.autoMerge && config.sha256 && facts.evidence && untrusted(facts.trusted, config) === undefined)
+		return { by: "autoMerge", sha256: config.sha256 };
+	return { refused: `base ${base} is protected or its protection is unknown; ${route}` };
+}
+
 export const boxLine = (text: string) => (text.length <= 160 ? text : `${text.slice(0, 157)}...`);
 
 export function taskPullRequest(
 	forge: Forge,
 	repo: string,
 	head: string,
-	options: { pinned?: number; sources?: boolean; attempts?: boolean; unique?: boolean },
+	options: { pinned?: number; sources?: boolean; attempts?: boolean; paths?: boolean; unique?: boolean },
 ) {
 	const { pinned, unique, ...reads } = options;
 	const number = pinned ?? readForge(() => forge.findPullRequest(repo, head, { unique }));
@@ -392,7 +464,8 @@ function baseTurn(dir: string, base: string, task: string, runner: Runner) {
 }
 
 export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, id: string): string {
-	const { repo, dir } = places(runner, cwd);
+	const at = places(runner, cwd);
+	const { repo, dir } = at;
 	request(dir, runner, by, id, "merge-intent");
 	const release = acquire(join(dir, "tasks", id, "merge.lock"), 0);
 	try {
@@ -404,30 +477,22 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 			const defaultBranch = readForge(() => forge.defaultBranch(repo));
 			const rules = readForge(() => forge.branchRules(repo, base));
 			const behind = rules?.upToDate && !initial.mergeIntent ? behindBase(runner, repo, base, gate.head) : false;
-			const protectedBase =
-				typeof defaultBranch !== "string" ||
-				!defaultBranch.trim() ||
-				!rules ||
-				rules.prOnly !== false ||
-				base === defaultBranch;
+			const config = baseConfig(runner, at, initial, true);
+			const guarded = protectedBase(base, defaultBranch, rules, config);
 			const methods = allowedMergeMethods(forge, repo, rules);
 			const remote = taskPullRequest(forge, repo, head, {
 				pinned: gate.pr,
 				attempts: false,
+				paths: true,
 				sources: !!initial.mergeIntent && !!rules?.checkSources?.length,
 			});
-			const protectionRefusal = () =>
-				new Refusal(
-					`base ${base} is protected or its protection is unknown; use the user approval route: request ${id} --merge --reason <reason>`,
-				);
-			if (!remote)
-				throw protectedBase ? protectionRefusal() : new Refusal(`PR #${gate.pr} could not be read; see status`);
+			if (!remote) throw new Refusal(`PR #${gate.pr} could not be read; see status`);
 			let intent = initial.mergeIntent;
 			let update = initial.updateIntent;
 			let mismatch = false;
 			let updating = false;
 			let released = false;
-			const reserved = commitEvent(dir, runner, by, (tasks) => {
+			const reserved = commitEvent(dir, runner, by, (tasks, _lease, _attached, trusted) => {
 				const current = tasks.get(id)!;
 				guard(current, "merge-intent");
 				if (
@@ -440,7 +505,8 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 				if (gate.mergeFacts !== undefined && originMoved(current, runner, repo))
 					throw new Refusal(`origin changed since gate for task ${id}; no merge was attempted`);
 				const local =
-					!intent && (current.mergeApproval || greenInForce(current))
+					!intent &&
+					(current.mergeApproval || greenInForce(current) || ("settings" in config && config.settings.autoMerge))
 						? look(runner, current.checkout!)
 						: undefined;
 				if (typeof local === "string") throw new Refusal(`cannot verify the gated checkout for task ${id}`);
@@ -470,12 +536,16 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 					update = { id: randomUUID(), pr: gate.pr, head: gate.head };
 					return { type: "update-intent", task: id, intent: update };
 				}
-				const pinned = !!usableMergeApproval(current);
-				const green =
-					protectedBase && !pinned && greenInForce(current) && gate.mergeFacts !== undefined
-						? current.green!.words
-						: undefined;
-				if (protectedBase && !pinned && green === undefined) throw protectionRefusal();
+				const authority = mergeAuthority(current, {
+					protectedBase: guarded,
+					config,
+					trusted,
+					paths: remote.pr.head === gate.head ? remote.pr.paths : undefined,
+					evidence: gate.mergeFacts !== undefined,
+				});
+				if ("refused" in authority) throw new Refusal(authority.refused);
+				const green = authority.by === "green" ? authority.words : undefined;
+				const autoMerge = authority.by === "autoMerge" ? authority.sha256 : undefined;
 				if (!forge.mergePullRequest) throw new Refusal("the forge cannot pin a merge to the gated commit");
 				if (!methods) throw new Refusal(`allowed merge methods for base ${base} are unknown`);
 				if (remote.pr.state !== "OPEN") throw new Refusal(`PR #${gate.pr} is not open; see status`);
@@ -500,6 +570,7 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 					head: gate.head,
 					method,
 					...(green !== undefined && { greenWords: green }),
+					...(autoMerge !== undefined && { autoMerge }),
 				};
 				return { type: "merge-intent", task: id, intent };
 			}).get(id)!;
@@ -537,7 +608,12 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 			if (result.state !== "MERGED")
 				throw new Refusal(`PR #${gate.pr} merge outcome unknown; intent pending; see status`);
 			automaticCleanup(dir, runner, repo, by, result, observed);
-			const boxless = result.boxlessWords === undefined ? "" : `, without a box, on the user's ${GREEN_ACTION_NAME}`;
+			const boxless =
+				result.boxlessWords !== undefined
+					? `, without a box, on the user's ${GREEN_ACTION_NAME}`
+					: result.boxlessConfig !== undefined
+						? `, without a box, on autoMerge in the trusted ${CONFIG_FILE}`
+						: "";
 			return `task ${id}: MERGED PR #${gate.pr} at ${result.mergeCommit}${boxless}`;
 		} finally {
 			turn.release();
@@ -655,7 +731,7 @@ export function prStatus(
 	}
 	const rules = rulesOf(base);
 	const pinned = task.mergeIntent?.pr ?? task.observedMerge?.pr ?? task.gated?.pr;
-	const reads = { sources: !!rules?.checkSources?.length, attempts: false };
+	const reads = { sources: !!rules?.checkSources?.length, attempts: false, paths: !!gated };
 	const remote = taskPullRequest(forge, repo, head, { pinned, unique: true, ...reads });
 	if (task.observedMerge && (!remote || !confirmsObservation(task.observedMerge, remote.number, remote.pr)))
 		return { task, line: `PR #${task.observedMerge.pr}: hand merge observation not confirmed` };
@@ -736,7 +812,7 @@ export function prStatus(
 	if (!display || (!remote && display.pr.state !== "OPEN")) return { task, line: PR_UNKNOWN, unknown: true };
 	const { number, pr } = display;
 	const { status: ci } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
-	return { task, line: `PR #${number}: CI ${ci}; mergeability ${pr.mergeable}` };
+	return { task, pr: remote?.pr, line: `PR #${number}: CI ${ci}; mergeability ${pr.mergeable}` };
 }
 
 const cleanupMissing = (task: Task, checkout: string) =>

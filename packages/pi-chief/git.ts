@@ -8,6 +8,7 @@ import {
 	legacyMigration,
 	migrationAdvice,
 	parseConfig,
+	refuseDirectoryPattern,
 	writePrivate,
 } from "./store.ts";
 import {
@@ -94,10 +95,22 @@ export function committedConfig(runner: Runner, kind: Places["kind"], repo: stri
 		throw new Error(`git could not read ${CONFIG_FILE} at ${ref} of ${repo}: ${shown.stderr.trim()}`);
 	const text = shown.stdout;
 	try {
-		return { ref, settings: parseConfig(text), sha256: createHash("sha256").update(text).digest("hex"), text };
+		const settings = parseConfig(text);
+		refuseDirectoryPatterns(runner, repo, ref, settings.protect);
+		return { ref, settings, sha256: createHash("sha256").update(text).digest("hex"), text };
 	} catch (error) {
 		if (error instanceof Refusal) throw new Refusal(`${error.message} (at ${ref})`);
 		throw error;
+	}
+}
+
+function refuseDirectoryPatterns(runner: Runner, repo: string, ref: string, protect: string[]): void {
+	for (const pattern of protect) {
+		if (/[*?[]/.test(pattern) || protect.includes(`${pattern}/**`)) continue;
+		const listed = runner.exec("git", ["ls-tree", ref, "--", pattern], { cwd: repo });
+		if (listed.code !== 0)
+			throw new Error(`git could not list ${pattern} at ${ref} of ${repo}: ${listed.stderr.trim()}`);
+		if (listed.stdout.split("\t")[0].split(" ")[1] === "tree") refuseDirectoryPattern(pattern);
 	}
 }
 
