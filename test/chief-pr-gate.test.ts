@@ -725,7 +725,7 @@ test(
 		assert.match(
 			passed.out,
 			new RegExp(
-				`^task t: GATED at ${r.head}; merge will use an unknown method \\(task PR; the forge's allowed merge methods are unknown\\)$`,
+				`^task t: GATED at ${r.head}; merge would now use an unknown method \\(task PR; the forge's allowed merge methods are unknown\\), and decides it again at merge time$`,
 				"m",
 			),
 		);
@@ -1192,7 +1192,10 @@ for (const [name, specHead, allowed, method, source] of [
 		const gated = r.gate();
 		t.diagnostic(gated.out);
 		assert.equal(gated.code, 0, gated.out);
-		assert.equal(gated.out.split("\n")[0], `task t: GATED at ${r.head}; merge will use ${method} (${source})`);
+		assert.equal(
+			gated.out.split("\n")[0],
+			`task t: GATED at ${r.head}; merge would now use ${method} (${source}), and decides it again at merge time`,
+		);
 		assert.doesNotMatch(r.run("status").out, /MergeMethod/);
 		assert.ok(r.run("status", "t").out.split("\n").includes(`  merge method: ${method} (${source})`));
 		Object.assign(r.forge, {
@@ -1241,6 +1244,52 @@ test("merge refuses when the forge allows no method or its methods are unknown",
 	Object.assign(r.forge, { mergeMethods: () => null });
 	assert.deepEqual(r.run("merge", "t"), { code: 1, out: "refused: allowed merge methods for base spec are unknown" });
 });
+
+test(
+	"unreadable branch rules make the merge method unknown, and merge refuses without a merge intent",
+	{ timeout: 5000 },
+	(t) => {
+		const r = readyToMerge();
+		Object.assign(r.forge, {
+			branchRules: () => {
+				throw new ForgeUnavailable("HTTP 403");
+			},
+			mergePullRequest: () => assert.fail("rules unknown"),
+		});
+		assert.match(
+			r.run("status", "t").out,
+			/^ {2}merge method: unknown \(task PR; the forge's allowed merge methods are unknown\)$/m,
+		);
+		const before = r.events().length;
+		const refused = r.run("merge", "t");
+		t.diagnostic(refused.out);
+		assert.equal(refused.code, 1);
+		assert.match(refused.out, /^refused: base spec is protected or its protection is unknown/);
+		assert.equal(r.events().length, before);
+		assert.equal(
+			r.events().some((e) => e.type === "merge-intent"),
+			false,
+		);
+
+		const approved = readyToMerge();
+		assert.equal(requestMerge(approved).code, 0);
+		assert.equal(resolveMerge(approved, approved.events().at(-1).id).code, 0);
+		Object.assign(approved.forge, {
+			branchRules: () => {
+				throw new ForgeUnavailable("HTTP 403");
+			},
+			mergePullRequest: () => assert.fail("rules unknown"),
+		});
+		assert.deepEqual(approved.run("merge", "t"), {
+			code: 1,
+			out: "refused: allowed merge methods for base spec are unknown",
+		});
+		assert.equal(
+			approved.events().some((e) => e.type === "merge-intent"),
+			false,
+		);
+	},
+);
 
 test("merge refuses other landings and a PR task that is not gated", { timeout: 5000 }, (t) => {
 	const r = reportedForGate();

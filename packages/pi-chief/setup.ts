@@ -119,8 +119,11 @@ const worst = (levels: Level[]): Level =>
 
 function methodsLine(facts: SetupFacts): { line: string; level: Level } {
 	const { allowed } = facts;
-	if (!allowed)
-		return { line: "merge will use: unknown, as the forge's allowed methods are unknown", level: "warning" };
+	if (!allowed || facts.unchecked.length > 0)
+		return {
+			line: "merge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown",
+			level: "warning",
+		};
 	const picked = [false, true].map(
 		(spec) => `${spec ? "spec" : "task"} PRs ${pickMergeMethod(spec, allowed).method ?? "none"}`,
 	);

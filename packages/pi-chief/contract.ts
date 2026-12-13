@@ -1,13 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type DeliveryCommands, shellWord } from "./forge.ts";
-import { notesLines, ownReport, runDirOf } from "./store.ts";
+import { legacyLanding, notesLines, ownReport, runDirOf } from "./store.ts";
 import {
 	type Approval,
 	type Brought,
 	type BuiltLanding,
 	CARRIED,
 	isPlainTask,
+	LEGACY_LANDING,
 	type PrFields,
 	REMOTE,
 	Refusal,
@@ -178,7 +179,8 @@ export function contract(
 	round?: Round,
 	merging?: Approval,
 ): string {
-	const landing = task.landing as BuiltLanding;
+	const { landing } = task;
+	if (landing === LEGACY_LANDING) throw new Error(legacyLanding(task));
 	const chiefs = landing === "pr" && !task.noAdapter;
 	const line = (a: Approval) =>
 		`- action ${quoted(a.action)} on target ${quoted(a.target)}; the user's words: ${quoted(a.words)}${task.noAdapter && isMerge(a) && a !== merging ? "; it approves no merge in this run" : ""}`;

@@ -4876,7 +4876,7 @@ test("/chief setup --check without a forge adapter or with unreadable forge sett
 			"default branch: unknown: no forge adapter",
 			"merge methods the forge allows: unknown",
 			"not checked: no forge adapter, so the merge methods cannot be checked",
-			"merge will use: unknown, as the forge's allowed methods are unknown",
+			"merge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown",
 			".env* files (names only, never opened): none",
 		].join("\n"),
 	);
@@ -4886,7 +4886,10 @@ test("/chief setup --check without a forge adapter or with unreadable forge sett
 	const b = session("b", unread.repo, { runner: unread.runner });
 	await b.chief("setup --check");
 	assert.match(latest(b), /\nnot checked: the forge's merge settings could not be read\n/);
-	assert.match(latest(b), /\nmerge will use: unknown, as the forge's allowed methods are unknown\n/);
+	assert.match(
+		latest(b),
+		/\nmerge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown\n/,
+	);
 });
 
 test("/chief setup asks no merge method and writes the starter only on confirmation", async () => {
@@ -5062,7 +5065,7 @@ test("/chief setup --check with an unreadable default branch or branch rules say
 			"default branch: unknown",
 			"merge methods the forge allows in the project settings: merge, squash, rebase",
 			"not checked: the default branch could not be read: HTTP 403, so its branch rules were not checked",
-			"merge will use: task PRs squash, spec PRs merge, chosen from the forge's allowed methods",
+			"merge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown",
 			".env* files (names only, never opened): none",
 		].join("\n"),
 	);
@@ -5079,6 +5082,10 @@ test("/chief setup --check with an unreadable default branch or branch rules say
 	await b.chief("setup --check");
 	assert.match(latest(b), /\nnot checked: the rules of branch main could not be read: no permission\n/);
 	assert.match(latest(b), /\nmerge methods the forge allows in the project settings: merge, squash\n/);
+	assert.match(
+		latest(b),
+		/\nmerge will use: unknown, as the forge's allowed methods or the default branch's rules are unknown\n/,
+	);
 
 	const none = setupRepo({ forge: setupForge([]), env: false });
 	const c = session("c", none.repo, { runner: none.runner });

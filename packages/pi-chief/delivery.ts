@@ -70,7 +70,9 @@ export const allowedMergeMethods = (
 	repo: string,
 	rules: BranchRules | null | undefined,
 ): MergeMethod[] | undefined =>
-	readForge(() => forge.mergeMethods?.(repo))?.filter((method) => rules?.mergeMethods?.includes(method) ?? true);
+	rules
+		? readForge(() => forge.mergeMethods?.(repo))?.filter((method) => rules.mergeMethods?.includes(method) ?? true)
+		: undefined;
 
 export const boxLine = (text: string) => (text.length <= 160 ? text : `${text.slice(0, 157)}...`);
 
@@ -270,7 +272,7 @@ export function gateTask(
 	}
 	const { method, source } = mergeMethodOf(tasks, task, allowedMergeMethods(forge, repo, rules));
 	return [
-		`task ${id}: GATED at ${task.gated!.head}; merge will use ${method ?? "an unknown method"} (${source})`,
+		`task ${id}: GATED at ${task.gated!.head}; merge would now use ${method ?? "an unknown method"} (${source}), and decides it again at merge time`,
 		...facts,
 	].join("\n");
 }

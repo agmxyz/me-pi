@@ -110,11 +110,12 @@ function nextStep(
 	const { id, state } = task;
 	const step = (need: Need, next: string) => ({ need, next });
 	if (unexplained) return step("needs the chief", `status ${id}`);
-	if (task.landing === LEGACY_LANDING && LEGACY_STUCK.includes(state))
+	const requested = !!task.request || !!greenRequestHolder(tasks, id);
+	if (task.landing === LEGACY_LANDING && LEGACY_STUCK.includes(state) && !requested)
 		return step("needs the user", `ask: /chief drop ${id}`);
 	if (waitsOnUser(task))
 		return step("needs the user", `ask: /chief ${state === "ASKED(user)" ? `answer ${id} <words>` : `lift ${id}`}`);
-	if (task.request || greenRequestHolder(tasks, id)) return step("needs the user", "approve in the box");
+	if (requested) return step("needs the user", "approve in the box");
 	if (overdue(task, now)) return step("needs the user", `cancel ${id}, or wait`);
 	if (stalls.has(id)) return step("needs the chief", `status ${id}`);
 	const holding = heldBack(tasks, task);
