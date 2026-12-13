@@ -203,6 +203,12 @@ test("the committed .pi/chief.json is validated strictly: unknown keys, old spel
 			{ notes: [`a${hidden}b`] },
 			/notes must be an array of non-empty strings without control, format or line-separator characters/,
 		);
+		for (const key of ["base", "check"])
+			refused(
+				{ [key]: `x${hidden}y` },
+				new RegExp(`${key} must be a non-empty string on one line, without control or format characters`),
+			);
+		refused({ protect: [`a${hidden}b`] }, /protect must be an array of non-empty strings without control, format/);
 	}
 	refused({ autoMerge: "yes" }, ".pi/chief.json: autoMerge must be true or false");
 	for (const value of [0, 5, 1.5, "2"])

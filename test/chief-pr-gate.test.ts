@@ -1395,7 +1395,7 @@ function commitConfigOn(r: ReturnType<typeof remoteRepo>, branch: string, config
 	writeFileSync(join(other, ".pi", "chief.json"), text);
 	r.gitIn(other, "add", ".pi/chief.json");
 	r.gitIn(other, "commit", "-q", "-m", "config");
-	r.gitIn(other, "push", "-q", "origin", branch);
+	r.gitIn(other, "push", "-q", "-f", "origin", branch);
 	return createHash("sha256").update(text).digest("hex");
 }
 
@@ -1498,4 +1498,31 @@ test("status shows an untrusted line for an active pr task whose base config is 
 	);
 	assert.equal(userCommand(r, "trust", "t", `--sha256=${sha256}`).code, 0);
 	assert.doesNotMatch(r.run("status").out, /untrusted:/);
+});
+
+test("status shows an invalid base config as one line and still lists every task", () => {
+	const r = remoteRepo();
+	commitConfigOn(r, "spec", { notes: ["ok"] });
+	assert.equal(r.run("add", "t", "--landing", "pr", "--base", "spec", "--brief", r.brief).code, 0);
+	assert.equal(r.run("add", "u", "--landing", "none", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	commitConfigOn(r, "spec", { bogus: 1 });
+	r.gitIn(r.repo, "fetch", "-q", "origin", "+refs/heads/spec:refs/remotes/origin/spec");
+	const status = r.run("status");
+	assert.equal(status.code, 0, status.out);
+	assert.match(status.out, /^invalid: \.pi\/chief\.json: unknown key bogus \(at refs\/remotes\/origin\/spec\)$/m);
+	assert.match(status.out, /^u: QUEUED/m);
+	assert.equal(r.run("status", "--short").code, 0);
+});
+
+test("status shows one untrusted line when a pr task's base holds the same config as HEAD", () => {
+	const r = remoteRepo();
+	mkdirSync(join(r.repo, ".pi"), { recursive: true });
+	writeFileSync(join(r.repo, ".pi", "chief.json"), `${JSON.stringify({ setup: "true" })}\n`);
+	r.gitIn(r.repo, "add", ".pi/chief.json");
+	r.gitIn(r.repo, "commit", "-q", "-m", "config");
+	r.gitIn(r.repo, "push", "-q", "origin", "main");
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.match(r.run("launch", "t", "--model", "m").out, /has not trusted/);
+	assert.equal((r.run("status").out.match(/^untrusted: /gm) ?? []).length, 1);
 });

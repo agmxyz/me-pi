@@ -34,6 +34,7 @@ import {
 	type Places,
 	type PrFields,
 	Refusal,
+	type RepoConfig,
 	type Runner,
 	type State,
 	type StateView,
@@ -223,7 +224,14 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 			(ref) => runner.exec("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: repo }).code === 0,
 		)
 		.flatMap((ref) => {
-			const why = untrusted(trusted, repoConfig(runner, at, ref));
+			let base: RepoConfig;
+			try {
+				base = repoConfig(runner, at, ref);
+			} catch (error) {
+				if (!(error instanceof Refusal)) throw error;
+				return [`invalid: ${error.message}`];
+			}
+			const why = base.sha256 === config.sha256 ? undefined : untrusted(trusted, base);
 			return why === undefined ? [] : [`untrusted: ${why}`];
 		});
 	const settingsLines = [...configLines(config.settings, untrusted(trusted, config)), ...baseDistrust];
