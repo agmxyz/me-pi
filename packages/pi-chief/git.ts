@@ -8,6 +8,7 @@ import {
 	legacyMigration,
 	migrationAdvice,
 	parseConfig,
+	refuseDirectoryPattern,
 	writePrivate,
 } from "./store.ts";
 import {
@@ -105,12 +106,11 @@ export function committedConfig(runner: Runner, kind: Places["kind"], repo: stri
 
 function refuseDirectoryPatterns(runner: Runner, repo: string, ref: string, protect: string[]): void {
 	for (const pattern of protect) {
-		if (/[*?]/.test(pattern)) continue;
-		const kind = runner.exec("git", ["cat-file", "-t", `${ref}:${pattern}`], { cwd: repo });
-		if (kind.code === 0 && kind.stdout.trim() === "tree")
-			throw new Refusal(
-				`${CONFIG_FILE}: protect pattern ${JSON.stringify(pattern)} names a directory, which matches no changed path; write ${JSON.stringify(`${pattern}/**`)}`,
-			);
+		if (/[*?[]/.test(pattern) || protect.includes(`${pattern}/**`)) continue;
+		const listed = runner.exec("git", ["ls-tree", ref, "--", pattern], { cwd: repo });
+		if (listed.code !== 0)
+			throw new Error(`git could not list ${pattern} at ${ref} of ${repo}: ${listed.stderr.trim()}`);
+		if (listed.stdout.split("\t")[0].split(" ")[1] === "tree") refuseDirectoryPattern(pattern);
 	}
 }
 

@@ -929,9 +929,15 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 	if (e.type === "merge-when-green-voided") {
 		const { green } = task;
 		if (e.why === "hold" && e.held === true) {
-			if (!task.pr || FINISHED.includes(task.state) || task.held || typeof e.reason !== "string" || !e.reason.trim())
+			if (
+				!task.pr ||
+				FINISHED.includes(task.state) ||
+				(task.held && !task.mergeApproval) ||
+				typeof e.reason !== "string" ||
+				!e.reason.trim()
+			)
 				throw new Refusal(
-					`task ${e.task} cannot be held: it has no PR, is held already, or the hold has no reason`,
+					`task ${e.task} cannot be held: it has no PR, is held already with no approval to revoke, or the hold has no reason`,
 				);
 			task.held = { reason: e.reason };
 			delete task.mergeApproval;
@@ -1050,14 +1056,18 @@ function lines(value: unknown, key: string): string[] {
 	return list;
 }
 
+export function refuseDirectoryPattern(pattern: string): never {
+	const name = pattern.replace(/^(?:\.?\/)+|\/+$/g, "").replace(/(?:^|\/)\*\*$/, "");
+	throw new Refusal(
+		`${CONFIG_FILE}: protect pattern ${JSON.stringify(pattern)} names a directory, which matches no changed path; patterns are matched against repo-relative paths and base names, so write ${JSON.stringify(name ? `${name}/**` : "**")}, and keep the bare name beside it when it also names a base`,
+	);
+}
+
 function protectPatterns(patterns: string[]): string[] {
-	const directory = patterns.find((pattern) => pattern.startsWith("/") || pattern.endsWith("/"));
-	if (directory !== undefined) {
-		const name = directory.replace(/^\/+|\/+$/g, "").replace(/\/\*\*$/, "");
-		throw new Refusal(
-			`${CONFIG_FILE}: protect pattern ${JSON.stringify(directory)} names a directory, which matches no changed path; patterns are matched against repo-relative paths and base names, so write ${JSON.stringify(`${name}/**`)}`,
-		);
-	}
+	const directory = patterns.find(
+		(pattern) => pattern.startsWith("/") || pattern.startsWith("./") || pattern.endsWith("/"),
+	);
+	if (directory !== undefined) refuseDirectoryPattern(directory);
 	return patterns;
 }
 

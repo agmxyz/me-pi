@@ -342,6 +342,8 @@ test("protect refuses directory patterns and names the ** form", { timeout: 1000
 		["migrations/", "migrations/**"],
 		["/migrations/**", "migrations/**"],
 		["/migrations", "migrations/**"],
+		["./migrations", "migrations/**"],
+		["**/", "**"],
 	]) {
 		assert.throws(() => parseConfig(JSON.stringify({ protect: [pattern] })), {
 			message: new RegExp(
@@ -550,4 +552,40 @@ test("GitHub joins every page of changed paths and drops them at the 3000-file c
 	assert.equal(two?.at(-1), "f149.ts");
 	assert.equal(githubPaths(Array.from({ length: 30 }, (_, i) => page(i * 100, 100))), undefined);
 	assert.equal(githubPaths([page(0, 100), page(100, 99)])?.length, 199);
+});
+
+test(
+	"a bare protect name that is a directory is accepted beside its ** form, so it can also protect a base",
+	{
+		timeout: 10000,
+	},
+	() => {
+		const r = readyToMerge("spec");
+		const other = join(r.dir, "other");
+		r.gitIn(other, "fetch", "-q", "origin");
+		r.gitIn(other, "checkout", "-q", "-B", "spec", "origin/spec");
+		mkdirSync(join(other, "spec"), { recursive: true });
+		writeFileSync(join(other, "spec/1.md"), "x\n");
+		r.gitIn(other, "add", "spec/1.md");
+		r.gitIn(other, "commit", "-q", "-m", "a spec directory");
+		r.gitIn(other, "push", "-q", "origin", "spec");
+		commitConfig(r, "spec", { protect: ["spec", "spec/**"] });
+		const writes = merging(r);
+		const refused = r.run("merge", "t");
+		assert.match(refused.out, /base spec is protected/);
+		assert.deepEqual(writes, []);
+	},
+);
+
+test("the chief can hold again after the user approved, revoking that approval", { timeout: 10000 }, () => {
+	const r = readyToMerge("spec");
+	const writes = merging(r);
+	assert.equal(r.run("hold", "t", "--reason", "scope grew").code, 0);
+	assert.equal(requestMerge(r).code, 0);
+	assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+	assert.equal(r.run("hold", "t", "--reason", "a new Medium finding").code, 0);
+	const refused = r.run("merge", "t");
+	assert.match(refused.out, /task t is held \("a new Medium finding"\)/);
+	assert.match(r.run("hold", "t", "--reason", "again").out, /^refused: task t is held already/);
+	assert.deepEqual(writes, []);
 });
