@@ -455,7 +455,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 				!task.gated?.head ||
 				task.gated.head !== e.intent.head ||
 				task.gated.pr !== e.intent.pr ||
-				(e.intent.greenWords !== undefined && (typeof e.intent.greenWords !== "string" || !greenInForce(task)))
+				(e.intent.greenWords !== undefined && (typeof e.intent.greenWords !== "string" || !greenInForce(task))) ||
+				(e.intent.autoMerge !== undefined && (!isSha256(e.intent.autoMerge) || e.intent.greenWords !== undefined))
 			)
 				throw new Refusal(`merge intent for task ${task.id} does not match its gate`);
 			task.mergeIntent = e.intent;
@@ -475,6 +476,8 @@ function fold(task: Task, e: LifecycleEvent): void {
 				throw new Refusal(`invalid merge result for task ${task.id}`);
 			if (e.hand === undefined && task.mergeIntent?.greenWords !== undefined)
 				task.boxlessWords = task.mergeIntent.greenWords;
+			if (e.hand === undefined && task.mergeIntent?.autoMerge !== undefined)
+				task.boxlessConfig = task.mergeIntent.autoMerge;
 			delete task.mergeIntent;
 			delete task.updateIntent;
 			task.mergeCommit = e.mergeCommit;
@@ -934,9 +937,9 @@ function applyEvent(log: Log, e: ChiefEvent): void {
 				);
 			task.held = { reason: e.reason };
 			delete task.mergeApproval;
-			if (!greenInForce(task)) return;
-			green!.voided = { why: e.why, reason: e.reason };
+			if (task.request?.merge) delete task.request;
 			dropGreenRequests(tasks, task.id);
+			if (greenInForce(task)) green!.voided = { why: e.why, reason: e.reason };
 			return;
 		}
 		if (!green || green.voided || !GREEN_VOIDS.includes(e.why) || green.lapsed !== e.why)

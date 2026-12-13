@@ -168,7 +168,38 @@ test("trusted autoMerge: true merges into the protected default base without a b
 		out: `task t: MERGED PR #42 at ${mergeSha}, without a box, on autoMerge in the trusted .pi/chief.json`,
 	});
 	assert.deepEqual(writes, [[r.repo, 42, r.head, "squash"]]);
+	const intent = r.events().find((e) => e.type === "merge-intent").intent;
+	assert.match(intent.autoMerge, /^[0-9a-f]{64}$/);
+	assert.match(r.run("status", "--all").out, /merged without a box, on autoMerge in the trusted \.pi\/chief\.json/);
 });
+
+test("a hold drops a merge request filed before it, so its box cannot lift the hold", { timeout: 10000 }, () => {
+	const r = readyToMerge("spec");
+	const writes = merging(r);
+	r.pr.paths = [".pi/chief.json"];
+	assert.equal(requestMerge(r).code, 0);
+	const filed = r.events().at(-1).id;
+	assert.equal(r.run("hold", "t", "--reason", "a High finding").code, 0);
+	assert.match(resolveMerge(r, filed).out, /no longer pending|no pending request/);
+	assert.match(r.run("merge", "t").out, /task t is held/);
+	assert.deepEqual(writes, []);
+});
+
+test(
+	"an unreadable PR is a forge read failure, not a protected path, and status still says merge",
+	{
+		timeout: 10000,
+	},
+	(t) => {
+		const r = readyToMerge("spec");
+		merging(r);
+		r.forge.pullRequest = () => null;
+		const refused = r.run("merge", "t");
+		t.diagnostic(refused.out);
+		assert.match(refused.out, /PR #42 could not be read; see status/);
+		assert.match(r.run("status", "--short").out, /next: merge t$/m);
+	},
+);
 
 for (const [name, block] of [
 	["hold", (r: Ready) => assert.equal(r.run("hold", "t", "--reason", "a High finding").code, 0)],

@@ -108,7 +108,8 @@ export const protectedBase = (
 	protectedBy(config.settings.protect, base);
 
 export type MergeAuthority =
-	| { by: "approval" | "unprotected" | "autoMerge" }
+	| { by: "approval" | "unprotected" }
+	| { by: "autoMerge"; sha256: string }
 	| { by: "green"; words: string }
 	| { refused: string };
 
@@ -140,7 +141,8 @@ export function mergeAuthority(
 		return { refused: `PR #${pr} changes protected path ${touched.slice(0, 3).join(", ")}; ${route}` };
 	if (!facts.protectedBase) return { by: "unprotected" };
 	if (greenInForce(task) && facts.evidence) return { by: "green", words: task.green!.words };
-	if (config.settings.autoMerge && untrusted(facts.trusted, config) === undefined) return { by: "autoMerge" };
+	if (config.settings.autoMerge && config.sha256 && facts.evidence && untrusted(facts.trusted, config) === undefined)
+		return { by: "autoMerge", sha256: config.sha256 };
 	return { refused: `base ${base} is protected or its protection is unknown; ${route}` };
 }
 
@@ -484,19 +486,7 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 				paths: true,
 				sources: !!initial.mergeIntent && !!rules?.checkSources?.length,
 			});
-			if (!remote) {
-				const authority = mergeAuthority(initial, {
-					protectedBase: guarded,
-					config,
-					trusted: replay(dir).trusted,
-					paths: undefined,
-					evidence: false,
-				});
-				throw new Refusal(
-					"refused" in authority ? authority.refused : `PR #${gate.pr} could not be read; see status`,
-				);
-			}
-			let authority: MergeAuthority | undefined;
+			if (!remote) throw new Refusal(`PR #${gate.pr} could not be read; see status`);
 			let intent = initial.mergeIntent;
 			let update = initial.updateIntent;
 			let mismatch = false;
@@ -546,7 +536,7 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 					update = { id: randomUUID(), pr: gate.pr, head: gate.head };
 					return { type: "update-intent", task: id, intent: update };
 				}
-				authority = mergeAuthority(current, {
+				const authority = mergeAuthority(current, {
 					protectedBase: guarded,
 					config,
 					trusted,
@@ -555,6 +545,7 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 				});
 				if ("refused" in authority) throw new Refusal(authority.refused);
 				const green = authority.by === "green" ? authority.words : undefined;
+				const autoMerge = authority.by === "autoMerge" ? authority.sha256 : undefined;
 				if (!forge.mergePullRequest) throw new Refusal("the forge cannot pin a merge to the gated commit");
 				if (!methods) throw new Refusal(`allowed merge methods for base ${base} are unknown`);
 				if (remote.pr.state !== "OPEN") throw new Refusal(`PR #${gate.pr} is not open; see status`);
@@ -579,6 +570,7 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 					head: gate.head,
 					method,
 					...(green !== undefined && { greenWords: green }),
+					...(autoMerge !== undefined && { autoMerge }),
 				};
 				return { type: "merge-intent", task: id, intent };
 			}).get(id)!;
@@ -619,7 +611,7 @@ export function mergeTask(runner: Runner, cwd: string, forge: Forge, by: Chief, 
 			const boxless =
 				result.boxlessWords !== undefined
 					? `, without a box, on the user's ${GREEN_ACTION_NAME}`
-					: authority && "by" in authority && authority.by === "autoMerge"
+					: result.boxlessConfig !== undefined
 						? `, without a box, on autoMerge in the trusted ${CONFIG_FILE}`
 						: "";
 			return `task ${id}: MERGED PR #${gate.pr} at ${result.mergeCommit}${boxless}`;
@@ -739,7 +731,7 @@ export function prStatus(
 	}
 	const rules = rulesOf(base);
 	const pinned = task.mergeIntent?.pr ?? task.observedMerge?.pr ?? task.gated?.pr;
-	const reads = { sources: !!rules?.checkSources?.length, attempts: false };
+	const reads = { sources: !!rules?.checkSources?.length, attempts: false, paths: !!gated };
 	const remote = taskPullRequest(forge, repo, head, { pinned, unique: true, ...reads });
 	if (task.observedMerge && (!remote || !confirmsObservation(task.observedMerge, remote.number, remote.pr)))
 		return { task, line: `PR #${task.observedMerge.pr}: hand merge observation not confirmed` };
@@ -820,7 +812,7 @@ export function prStatus(
 	if (!display || (!remote && display.pr.state !== "OPEN")) return { task, line: PR_UNKNOWN, unknown: true };
 	const { number, pr } = display;
 	const { status: ci } = assessCi(pr.checks, pr.checkSourcesUnknown ? undefined : rules);
-	return { task, line: `PR #${number}: CI ${ci}; mergeability ${pr.mergeable}` };
+	return { task, pr: remote?.pr, line: `PR #${number}: CI ${ci}; mergeability ${pr.mergeable}` };
 }
 
 const cleanupMissing = (task: Task, checkout: string) =>

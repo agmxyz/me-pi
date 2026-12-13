@@ -1548,10 +1548,7 @@ test("status --short and status <task> on pr tasks: the PR line is a fact, and t
 	r.forge.pullRequest = () => {
 		throw new ForgeUnavailable("down");
 	};
-	assert.match(
-		r.run("status", "--short").out,
-		/^ {2}t: GATED, run 1, merge method squash \| next: request t --merge$/m,
-	);
+	assert.match(r.run("status", "--short").out, /^ {2}t: GATED, run 1, merge method squash \| next: merge t$/m);
 	r.pr.mergeable = "CONFLICTING";
 	r.forge.pullRequest = pullRequest;
 	assert.match(

@@ -131,6 +131,7 @@ export interface MergeIntent {
 	head: string;
 	method: MergeMethod;
 	greenWords?: string;
+	autoMerge?: string;
 }
 
 export interface UpdateIntent {
@@ -348,6 +349,7 @@ export interface Task {
 		voided?: { why: GreenVoid; reason?: string };
 	};
 	boxlessWords?: string;
+	boxlessConfig?: string;
 	held?: { reason: string };
 	mergeIntent?: MergeIntent;
 	updateIntent?: UpdateIntent;

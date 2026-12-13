@@ -34,6 +34,7 @@ import {
 	type ChiefAnswer,
 	type ChiefConfig,
 	type CiRead,
+	CONFIG_FILE,
 	FAILURE_CAP,
 	GREEN_ACTION,
 	GREEN_ACTION_NAME,
@@ -261,7 +262,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				all ||
 				!finished(task) ||
 				task.worktree === "made" ||
-				(!short && task.boxlessWords !== undefined) ||
+				(!short && (task.boxlessWords !== undefined || task.boxlessConfig !== undefined)) ||
 				behindMain(task),
 		)
 		.map((task) =>
@@ -269,7 +270,12 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				? prStatus(dir, runner, repo, forge, by, task, rulesCache)
 				: { task, line: undefined, pr: undefined, unknown: undefined },
 		)
-		.map(({ task, line, pr, unknown }) => ({ line, unknown, ...automaticCleanup(dir, runner, repo, by, task, pr) }));
+		.map(({ task, line, pr, unknown }) => ({
+			line,
+			unknown,
+			read: pr,
+			...automaticCleanup(dir, runner, repo, by, task, pr),
+		}));
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
 	const stalls = new Map(
 		listed.flatMap(({ task }) => {
@@ -285,22 +291,24 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 	};
 	const methodOf: MethodOf = (task) => mergeMethodOf(current, task, allowedOn(task.pr!.base));
 	let defaultBranch: string | null | undefined;
+	const configs = new Map<string, ReturnType<typeof baseConfig>>();
 	const refusals = new Map(
-		listed.flatMap(({ task }) => {
-			if (!mergesNext(task) || task.request || task.noAdapter) return [];
+		listed.flatMap(({ task, read }) => {
+			if (!mergesNext(task) || task.request || task.noAdapter || !read) return [];
+			if (taskId !== undefined && task.id !== taskId) return [];
 			if (defaultBranch === undefined) {
-				const read = tryForge(() => forge.defaultBranch(repo));
-				defaultBranch = typeof read === "string" ? read : null;
+				const found = tryForge(() => forge.defaultBranch(repo));
+				defaultBranch = typeof found === "string" ? found : null;
 			}
 			const base = task.pr!.base;
 			if (!rulesCache.has(base)) rulesCache.set(base, baseRules(forge, repo, base));
-			const config = baseConfig(runner, at, task, false);
-			const pr = tryForge(() => forge.pullRequest(repo, task.gated!.pr, { attempts: false, paths: true }));
+			if (!configs.has(base)) configs.set(base, baseConfig(runner, at, task, false));
+			const config = configs.get(base)!;
 			const authority = mergeAuthority(task, {
 				protectedBase: protectedBase(base, defaultBranch, rulesCache.get(base), config),
 				config,
 				trusted,
-				paths: pr && !(pr instanceof Error) && pr.head === task.gated!.head ? pr.paths : undefined,
+				paths: read.head === task.gated!.head ? read.paths : undefined,
 				evidence: task.gated!.mergeFacts !== undefined,
 			});
 			return "refused" in authority ? [[task.id, authority.refused] as const] : [];
@@ -359,6 +367,9 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Chie
 				...(task.state === "ACCEPTED" && task.landing === "branch" ? [`  ${landedLine(runner, repo, task)}`] : []),
 				...new Set((all || !finished(task) ? task.approvals : []).map((a) => approvalLine(task, a))),
 				...(task.green && (all || !finished(task)) && task.boxlessWords === undefined ? [greenLine(task)] : []),
+				...(task.boxlessConfig === undefined
+					? []
+					: [`  merged without a box, on autoMerge in the trusted ${CONFIG_FILE} (sha256 ${task.boxlessConfig})`]),
 				...(task.boxlessWords === undefined
 					? []
 					: [
