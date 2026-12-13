@@ -1140,6 +1140,8 @@ test("a legacy log with in-place tasks replays cleanly, shows them, and lets the
 	const escalated = f.log();
 	assert.deepEqual(f.runAsUser("answer", "asked", "--words", "go on"), { code: 1, out: refusal("asked") });
 	assert.equal(f.log(), escalated, "a refused user's answer records nothing");
+	assert.equal(f.run("request", "asked", "--action=publish", "--target=artifact", "--reason=needed").code, 0);
+	assert.match(f.run("status", "--short").out, /^ {2}asked: ASKED\(user\), run 1 \| next: approve in the box$/m);
 	assert.deepEqual(f.wrappers, []);
 	assert.deepEqual(f.run("accept", "reported"), { code: 0, out: "task reported: ACCEPTED at commit c2" });
 	assert.equal(f.run("request", "queued", "--action=publish", "--target=artifact", "--reason=needed").code, 0);

@@ -111,8 +111,8 @@ function nextStep(
 	const step = (need: Need, next: string) => ({ need, next });
 	if (unexplained) return step("needs the chief", `status ${id}`);
 	const requested = !!task.request || !!greenRequestHolder(tasks, id);
-	if (task.landing === LEGACY_LANDING && LEGACY_STUCK.includes(state) && !requested)
-		return step("needs the user", `ask: /chief drop ${id}`);
+	if (task.landing === LEGACY_LANDING && LEGACY_STUCK.includes(state))
+		return step("needs the user", requested ? "approve in the box" : `ask: /chief drop ${id}`);
 	if (waitsOnUser(task))
 		return step("needs the user", `ask: /chief ${state === "ASKED(user)" ? `answer ${id} <words>` : `lift ${id}`}`);
 	if (requested) return step("needs the user", "approve in the box");
