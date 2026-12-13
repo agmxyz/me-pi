@@ -53,10 +53,10 @@ export async function stoppedOnDrift(session: ChiefSession, args: string, ctx: E
 
 const APPROVAL_REFUSED = "the approval box is refused and nothing was approved or denied";
 
-export function refusedOnDrift(session: ChiefSession, dialogs: ExtensionUIContext, refused = APPROVAL_REFUSED) {
+export function refusedOnDrift(session: ChiefSession, dialogs: ExtensionUIContext) {
 	const changed = session.drifted();
 	if (changed.length === 0) return false;
-	dialogs.notify(`${driftNote(changed)}: ${refused}; type /reload, then open it again`, "error");
+	dialogs.notify(`${driftNote(changed)}: ${APPROVAL_REFUSED}; type /reload, then open it again`, "error");
 	return true;
 }
 

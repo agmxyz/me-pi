@@ -1586,6 +1586,7 @@ test("help works globally and per command without a lease, while bare invocation
 		"add",
 		"brief",
 		"status",
+		"reconcile",
 		"launch",
 		"cancel",
 		"round",
@@ -1627,7 +1628,7 @@ test("help works globally and per command without a lease, while bare invocation
 	}
 	assert.equal(f.raw().code, 1);
 	assert.match(f.raw().out, /^usage:.*or cli\.ts ci$/);
-	for (const gone of ["withdraw", "attach", "propose", "decline", "decision", "reconcile"]) {
+	for (const gone of ["withdraw", "attach", "propose", "decline", "decision"]) {
 		assert.equal(f.raw("help", gone).code, 1, gone);
 		assert.doesNotMatch(f.raw("help").out, new RegExp(`\\b${gone}\\b`), gone);
 	}

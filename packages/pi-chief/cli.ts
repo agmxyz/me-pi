@@ -708,6 +708,7 @@ const SYNTAX: Record<string, string> = {
 	add: ADD_USAGE,
 	brief: "brief <task> --brief <file>",
 	status: "status [--all | --short | <task>]",
+	reconcile: "reconcile",
 	launch: "launch <task> --model <provider/id>",
 	cancel: "cancel <task>",
 	round: "round <task> [--message <file>]",

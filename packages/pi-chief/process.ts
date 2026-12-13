@@ -438,7 +438,7 @@ export function settle(dir: string, runner: Runner, by: Chief | undefined) {
 }
 
 export const blocked = (task: Task, why: string) =>
-	`run ${task.run} is unexplained: ${why}; round, cleanup and signalling wait until reconcile explains it`;
+	`run ${task.run} is unexplained: ${why}; round, cleanup and signalling wait until status explains it`;
 
 export function reconcile(dir: string, runner: Runner, by: Chief): string {
 	const { tasks, lines, unexplained, stopping } = settle(dir, runner, by);

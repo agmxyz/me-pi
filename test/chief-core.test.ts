@@ -39,6 +39,7 @@ import {
 	LAUNCHER,
 	lastCall,
 	launched,
+	legacyAttach,
 	mergeableAfter,
 	mergeSha,
 	PROVIDER_ERROR,
@@ -48,6 +49,8 @@ import {
 	readyToMerge,
 	reported,
 	reportedForGate,
+	requestMerge,
+	resolveMerge,
 	rulesOf,
 	SETTLED,
 	START,
@@ -816,7 +819,7 @@ test("plain directories support the lifecycle, refuse Git-only commands, and det
 	assert.equal(existsSync(join(f.repo, ".chief")), false);
 });
 
-const BLOCKED = "round, cleanup and signalling wait until reconcile explains it";
+const BLOCKED = "round, cleanup and signalling wait until status explains it";
 
 function modes(dir: string): [string, number][] {
 	return readdirSync(dir, { withFileTypes: true, recursive: true }).map((entry) => {
@@ -5524,7 +5527,7 @@ test("cleanup refuses under a live or unexplained run and a held run lock, for t
 	u.procs.delete(1);
 	assert.match(
 		u.run("status").out,
-		/run 1 is unexplained: .*round, cleanup and signalling wait until reconcile explains it/,
+		/run 1 is unexplained: .*round, cleanup and signalling wait until status explains it/,
 	);
 	assert.match(u.runAsUser("cleanup", "t").out, /^refused: task t is RUNNING: cleanup is not allowed/);
 	assert.equal(existsSync(worktree), true);
@@ -5737,15 +5740,61 @@ test("a worktree the user puts back after a cleanup is shown to them, takes thei
 	neverForced(f);
 });
 
+test(
+	"a legacy attach and detach in an old log clear a gated task's approved merge and its pending merge request",
+	{ timeout: 5000 },
+	() => {
+		const approved = readyToMerge("main");
+		approved.forge.mergePullRequest = () => assert.fail("a cleared approval cannot authorize a merge");
+		assert.equal(requestMerge(approved).code, 0);
+		assert.equal(resolveMerge(approved, approved.events().at(-1).id).code, 0);
+		assert.equal(JSON.parse(main(["state"], approved.runner, approved.repo).out).tasks[0].request, undefined);
+		assert.match(approved.run("status").out, /^ {2}approved: action "merge" on target "PR #42", pinned to commit /m);
+		legacyAttach(approved, "t");
+		const cleared = approved.run("status").out;
+		assert.match(cleared, /^t: GATED /m);
+		assert.match(
+			cleared,
+			/^ {2}void: action "merge" on target "PR #42", pinned to commit .*no longer approves a merge/m,
+		);
+		const refused = approved.run("merge", "t");
+		assert.equal(refused.code, 1, refused.out);
+		assert.match(refused.out, /use the user approval route/);
+		assert.ok(!approved.events().some((event) => event.type === "merge-intent"));
+
+		const pending = readyToMerge("main");
+		assert.equal(requestMerge(pending).code, 0);
+		assert.ok(JSON.parse(main(["state"], pending.runner, pending.repo).out).tasks[0].request?.merge);
+		legacyAttach(pending, "t");
+		assert.equal(JSON.parse(main(["state"], pending.runner, pending.repo).out).tasks[0].request, undefined);
+		const status = pending.run("status").out;
+		assert.match(status, /^t: GATED /m);
+		assert.doesNotMatch(status, /approval requested/);
+		assert.match(pending.run("merge", "t").out, /use the user approval route/);
+	},
+);
+
 test("an old log with legacy attach, detach, decision and withdrawal events replays, and leaves the task as its other events made it", () => {
 	const f = fixture();
 	f.seed(
 		{ type: "task-added", task: "t", landing: "none" },
 		...[
-			...reported,
+			...asked,
 			{ type: "decision-proposed", id: "d1", kind: "drop" },
 			{ type: "decision-declined", id: "d1" },
 			{ type: "decision-proposed", id: "d2", kind: "answer", suggestion: "yes" },
+			{ type: "escalate" },
+			{
+				type: "answer",
+				session: "t-2",
+				by: "user",
+				words: "yes",
+				picked: "chief-suggestion",
+				found: AS,
+				launcher: LAUNCHER,
+			},
+			{ ...started, run: 2 },
+			{ ...ended({ outcome: "reported" }), run: 2 },
 			attached,
 			{ type: "detach" },
 			{ type: "detach", detail: "the user left it on branch x", found: AS },
@@ -5755,8 +5804,10 @@ test("an old log with legacy attach, detach, decision and withdrawal events repl
 	);
 	assert.deepEqual(f.run("status"), {
 		code: 0,
-		out: "t: ASKED(user) (landing none, run 1)\n  the user left it on branch x",
+		out: "t: ASKED(user) (landing none, run 2)\n  the user left it on branch x",
 	});
+	const picked = f.events().find((e) => e.type === "answer");
+	assert.equal(picked.picked, "chief-suggestion");
 	const view = JSON.parse(f.raw("state").out).tasks[0];
 	assert.equal(view.state, "ASKED(user)");
 	assert.equal("decision" in view, false);
@@ -5765,7 +5816,7 @@ test("an old log with legacy attach, detach, decision and withdrawal events repl
 	f.script({});
 	assert.deepEqual(f.runAsUser("answer", "t", "--words", "go on"), {
 		code: 0,
-		out: "task t: LAUNCHING run 2 (wrapper pid 4242)",
+		out: "task t: LAUNCHING run 3 (wrapper pid 4242)",
 	});
 });
 
