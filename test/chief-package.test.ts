@@ -18,6 +18,7 @@ process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 const chief = await import("../packages/pi-chief/guard-protocol.ts");
 const workerEnv = await import("../packages/pi-workers/extensions/delegate-env.ts");
 const guard = await import("../extensions/guard.ts");
+const { readChangelogFragments } = await import("../scripts/release-changelog.ts");
 
 const repo = resolve(import.meta.dirname, "..");
 const root = join(repo, "packages/pi-chief");
@@ -85,6 +86,11 @@ test("pi-chief is publish-ready and keeps the root Git filter entry", { timeout:
 	for (const entry of requiredEntries) assert.ok(sourceFiles.includes(entry), entry);
 	const expectedPublished = [...requiredDocs, ...sourceFiles].sort();
 	assert.deepEqual([...manifest.files].sort(), expectedPublished);
+	assert.equal(
+		manifest.files.some((entry: string) => entry.startsWith("changelog.d")),
+		false,
+	);
+	readChangelogFragments(root);
 	assert.match(
 		readFileSync(join(root, "CHANGELOG.md"), "utf8"),
 		/^## (?:\[Unreleased\]|\[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2})$/m,
