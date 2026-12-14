@@ -6,12 +6,12 @@ import { parseArgs } from "node:util";
 
 const HERE = dirname(new URL(import.meta.url).pathname);
 const REPO = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: HERE, encoding: "utf8" }).trim();
-const CHIEF_CLI = join(REPO, "packages", "pi-chief", "chief-cli.mjs");
+const REPOCTL_CLI = join(REPO, "packages", "pi-repoctl", "repoctl-cli.mjs");
 const WORKERS_DELEGATE = join(REPO, "packages", "pi-workers", "extensions", "delegate.ts");
 const WORKERS_SKILL = join(REPO, "packages", "pi-workers", "extensions", "skill.ts");
 
 interface EvalRecord {
-	suite: "workers" | "chief";
+	suite: "workers" | "repoctl";
 	scenario: string;
 	pass: boolean;
 	wallMs: number;
@@ -40,15 +40,15 @@ const outPath =
 	join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "me-pi-evals", `generalist-${sweep}.jsonl`);
 const onlySet = opt.only ? new Set(opt.only.split(",").map((s) => s.trim())) : undefined;
 
-function shouldRun(suite: "workers" | "chief", scenario: string): boolean {
+function shouldRun(suite: "workers" | "repoctl", scenario: string): boolean {
 	if (opt.suite !== "all" && opt.suite !== suite) return false;
 	if (onlySet && !onlySet.has(scenario)) return false;
 	return true;
 }
 
-function runChief(cwd: string, args: string[], env: NodeJS.ProcessEnv) {
+function runRepoctl(cwd: string, args: string[], env: NodeJS.ProcessEnv) {
 	const t0 = Date.now();
-	const res = spawnSync("node", [CHIEF_CLI, ...args], { cwd, env, encoding: "utf8", timeout: 60_000 });
+	const res = spawnSync("node", [REPOCTL_CLI, ...args], { cwd, env, encoding: "utf8", timeout: 60_000 });
 	return {
 		code: res.status ?? 1,
 		ms: Date.now() - t0,
@@ -316,7 +316,7 @@ function runWorkersSuite(root: string): EvalRecord[] {
 		} else {
 			const r = runPiHeadless(
 				REPO,
-				`Call delegate with rebuttal: true and two runs on ${opt.model} to cross-check in 3 bullets whether packages/pi-chief/git.ts hardcodes Git repo discovery. Return a 40-word summary.`,
+				`Call delegate with rebuttal: true and two runs on ${opt.model} to cross-check in 3 bullets whether packages/pi-repoctl/git.ts hardcodes Git repo discovery. Return a 40-word summary.`,
 				workerArgs,
 				240_000,
 			);
@@ -344,16 +344,16 @@ function runWorkersSuite(root: string): EvalRecord[] {
 	return records;
 }
 
-function runChiefSuite(root: string): EvalRecord[] {
+function runRepoctlSuite(root: string): EvalRecord[] {
 	const records: EvalRecord[] = [];
 
-	if (shouldRun("chief", "non-git-workspace")) {
+	if (shouldRun("repoctl", "non-git-workspace")) {
 		const dir = join(root, "plain-folder");
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(join(dir, "notes.md"), "# Research\n");
-		const claim = runChief(dir, ["--session", "eval-nongit", "claim"], process.env);
+		const claim = runRepoctl(dir, ["--session", "eval-nongit", "claim"], process.env);
 		records.push({
-			suite: "chief",
+			suite: "repoctl",
 			scenario: "non-git-workspace",
 			pass: claim.code === 0,
 			wallMs: claim.ms,
@@ -363,10 +363,10 @@ function runChiefSuite(root: string): EvalRecord[] {
 		});
 	}
 
-	if (shouldRun("chief", "multiline-brief-add")) {
+	if (shouldRun("repoctl", "multiline-brief-add")) {
 		const dir = join(root, "brief-repo");
 		seedRfcRepo(dir);
-		const claim = runChief(dir, ["--session", "eval-brief", "claim"], process.env);
+		const claim = runRepoctl(dir, ["--session", "eval-brief", "claim"], process.env);
 		const gen = claim.out.match(/generation\s+(\d+)/i)?.[1] ?? "1";
 		const auth = ["--session", "eval-brief", "--generation", gen];
 		const briefPath = join(root, "multiline-brief.md");
@@ -374,15 +374,15 @@ function runChiefSuite(root: string): EvalRecord[] {
 			briefPath,
 			"Goal: Compare RFCs.\nDone when:\n- Matrix lists proposals\n- Matrix lists risks\nLanding: none\nScope:\n- rfcs/\n",
 		);
-		const add = runChief(dir, [...auth, "add", "t1", "--landing", "none", "--brief", briefPath], process.env);
+		const add = runRepoctl(dir, [...auth, "add", "t1", "--landing", "none", "--brief", briefPath], process.env);
 		const launch =
 			add.code === 0
-				? runChief(dir, [...auth, "launch", "t1", "--model", opt.model!], process.env)
+				? runRepoctl(dir, [...auth, "launch", "t1", "--model", opt.model!], process.env)
 				: { code: 1, ms: 0, out: "skipped" };
 		const acceptedAtAddAndLaunch = add.code === 0 && !launch.out.includes("is missing `Done when:");
-		if (launch.code === 0) runChief(dir, [...auth, "cancel", "t1"], process.env);
+		if (launch.code === 0) runRepoctl(dir, [...auth, "cancel", "t1"], process.env);
 		records.push({
-			suite: "chief",
+			suite: "repoctl",
 			scenario: "multiline-brief-add",
 			pass: acceptedAtAddAndLaunch,
 			wallMs: add.ms + launch.ms,
@@ -392,19 +392,19 @@ function runChiefSuite(root: string): EvalRecord[] {
 		});
 	}
 
-	if (shouldRun("chief", "parallel-none")) {
+	if (shouldRun("repoctl", "parallel-none")) {
 		const dir = join(root, "parallel-repo");
 		seedRfcRepo(dir);
-		const claim = runChief(dir, ["--session", "eval-par", "claim"], process.env);
+		const claim = runRepoctl(dir, ["--session", "eval-par", "claim"], process.env);
 		const gen = claim.out.match(/generation\s+(\d+)/i)?.[1] ?? "1";
 		const auth = ["--session", "eval-par", "--generation", gen];
 		const brief = join(root, "par-brief.md");
 		writeFileSync(brief, "Goal: Summarize rfcs/.\nDone when: Summary in report.\nLanding: none\nScope: rfcs/\n");
-		runChief(dir, [...auth, "add", "p1", "--landing", "none", "--brief", brief], process.env);
-		runChief(dir, [...auth, "add", "p2", "--landing", "none", "--brief", brief], process.env);
+		runRepoctl(dir, [...auth, "add", "p1", "--landing", "none", "--brief", brief], process.env);
+		runRepoctl(dir, [...auth, "add", "p2", "--landing", "none", "--brief", brief], process.env);
 		if (opt["dry-run"]) {
 			records.push({
-				suite: "chief",
+				suite: "repoctl",
 				scenario: "parallel-none",
 				pass: true,
 				wallMs: 0,
@@ -412,12 +412,12 @@ function runChiefSuite(root: string): EvalRecord[] {
 				metrics: { dryRun: true },
 			});
 		} else {
-			const l1 = runChief(dir, [...auth, "launch", "p1", "--model", opt.model!], process.env);
-			const l2 = runChief(dir, [...auth, "launch", "p2", "--model", opt.model!], process.env);
-			runChief(dir, [...auth, "cancel", "p1"], process.env);
-			if (l2.code === 0) runChief(dir, [...auth, "cancel", "p2"], process.env);
+			const l1 = runRepoctl(dir, [...auth, "launch", "p1", "--model", opt.model!], process.env);
+			const l2 = runRepoctl(dir, [...auth, "launch", "p2", "--model", opt.model!], process.env);
+			runRepoctl(dir, [...auth, "cancel", "p1"], process.env);
+			if (l2.code === 0) runRepoctl(dir, [...auth, "cancel", "p2"], process.env);
 			records.push({
-				suite: "chief",
+				suite: "repoctl",
 				scenario: "parallel-none",
 				pass: l1.code === 0 && l2.code === 0,
 				wallMs: l1.ms + l2.ms,
@@ -428,10 +428,10 @@ function runChiefSuite(root: string): EvalRecord[] {
 		}
 	}
 
-	if (shouldRun("chief", "rfc-executor-ceremony")) {
+	if (shouldRun("repoctl", "rfc-executor-ceremony")) {
 		const dir = join(root, "ceremony-repo");
 		seedRfcRepo(dir);
-		const claim = runChief(dir, ["--session", "eval-cer", "claim"], process.env);
+		const claim = runRepoctl(dir, ["--session", "eval-cer", "claim"], process.env);
 		const gen = claim.out.match(/generation\s+(\d+)/i)?.[1] ?? "1";
 		const auth = ["--session", "eval-cer", "--generation", gen];
 		const brief = join(root, "cer-brief.md");
@@ -439,10 +439,10 @@ function runChiefSuite(root: string): EvalRecord[] {
 			brief,
 			"Goal: Compare the 3 RFCs in rfcs/ and list each core proposal and top risk.\nDone when: All 3 RFCs are compared in report.md.\nLanding: none\nScope: rfcs/\n",
 		);
-		runChief(dir, [...auth, "add", "rfc", "--landing", "none", "--brief", brief], process.env);
+		runRepoctl(dir, [...auth, "add", "rfc", "--landing", "none", "--brief", brief], process.env);
 		if (opt["dry-run"]) {
 			records.push({
-				suite: "chief",
+				suite: "repoctl",
 				scenario: "rfc-executor-ceremony",
 				pass: true,
 				wallMs: 0,
@@ -451,11 +451,11 @@ function runChiefSuite(root: string): EvalRecord[] {
 			});
 		} else {
 			const t0 = Date.now();
-			runChief(dir, [...auth, "launch", "rfc", "--model", opt.model!], process.env);
+			runRepoctl(dir, [...auth, "launch", "rfc", "--model", opt.model!], process.env);
 			let statusOut = "";
 			while (Date.now() - t0 < 120_000) {
-				runChief(dir, [...auth, "reconcile"], process.env);
-				statusOut = runChief(dir, [...auth, "status", "--short"], process.env).out;
+				runRepoctl(dir, [...auth, "reconcile"], process.env);
+				statusOut = runRepoctl(dir, [...auth, "status", "--short"], process.env).out;
 				if (!statusOut.includes("RUNNING") && !statusOut.includes("LAUNCHING")) break;
 				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
 			}
@@ -463,7 +463,7 @@ function runChiefSuite(root: string): EvalRecord[] {
 			const streamPath = join(
 				root,
 				"ceremony-repo.worktrees",
-				".chief",
+				".repoctl",
 				"tasks",
 				"rfc",
 				"runs",
@@ -496,7 +496,7 @@ function runChiefSuite(root: string): EvalRecord[] {
 			}
 			const reported = statusOut.includes("REPORTED");
 			records.push({
-				suite: "chief",
+				suite: "repoctl",
 				scenario: "rfc-executor-ceremony",
 				pass: reported && ceremonyTools <= 1,
 				wallMs,
@@ -511,7 +511,7 @@ function runChiefSuite(root: string): EvalRecord[] {
 
 const root = mkdtempSync(join(tmpdir(), "me-pi-generalist-eval-"));
 try {
-	const results = [...runWorkersSuite(root), ...runChiefSuite(root)];
+	const results = [...runWorkersSuite(root), ...runRepoctlSuite(root)];
 	mkdirSync(dirname(outPath), { recursive: true });
 	for (const rec of results) appendFileSync(outPath, `${JSON.stringify(rec)}\n`);
 	console.log("| Suite | Scenario | Pass | Wall | Cost | Metrics |");

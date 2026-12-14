@@ -7,7 +7,7 @@ Before you run it:
 - Read `GLOBAL_AGENTS.md` and `install.sh`: the first becomes the policy of every Pi session.
 - Put `pi` on `PATH`; the script stops without it.
 - Run it from the live checkout's main session, never from a worktree, temp clone, or worker: it registers the path of the checkout it runs in.
-- Remove earlier installs, or their extensions load twice: `install.sh` checks `pi list` for `npm:@agmxyz/pi-workers`, `npm:@agmxyz/pi-chief`, and `me-pi` Git sources, and checks `~/.pi/agent/extensions/` for duplicate copies of the rig's extensions (`pi.extensions` in `package.json`). If it finds any, it stops before changing anything and prints the exact `pi remove` and `rm` commands to run first.
+- Remove earlier installs, or their extensions load twice: `install.sh` checks `pi list` for `npm:@agmxyz/pi-workers`, `npm:@agmxyz/pi-repoctl`, and `me-pi` Git sources, and checks `~/.pi/agent/extensions/` for duplicate copies of the rig's extensions (`pi.extensions` in `package.json`). If it finds any, it stops before changing anything and prints the exact `pi remove` and `rm` commands to run first.
 
 What it changes:
 
@@ -28,7 +28,7 @@ If you already have a Pi setup and want Pi to handle backups and collisions inte
 Install the full me-pi rig from this checkout.
 
 Before changing any files or running install commands:
-1. Inspect `pi list`, `~/.pi/agent/AGENTS.md`, `~/.pi/agent/skills/`, `~/.agents/skills/`, and `~/.pi/agent/extensions/` for collisions with this checkout (such as `npm:@agmxyz/pi-workers`, `npm:@agmxyz/pi-chief`, a `me-pi` Git source, or duplicate rig extensions).
+1. Inspect `pi list`, `~/.pi/agent/AGENTS.md`, `~/.pi/agent/skills/`, `~/.agents/skills/`, and `~/.pi/agent/extensions/` for collisions with this checkout (such as `npm:@agmxyz/pi-workers`, `npm:@agmxyz/pi-repoctl`, a `me-pi` Git source, or duplicate rig extensions).
 2. Plan a backup of my existing Pi config files (`settings.json`, `AGENTS.md`, `delegate.json`, and any colliding skills or extensions) into a timestamped backup directory (for example `~/.pi/backup-YYYYMMDD-HHMMSS`). Never touch, read, or copy `auth.json`.
 3. Show me the exact install plan: the backup directory and files to copy, any `pi remove` or `rm` commands needed to clear collisions, and `./install.sh`; then wait for my confirmation before mutating anything.
 
@@ -44,14 +44,14 @@ After I confirm, create the backup, clear the collisions, run `./install.sh`, an
 3. Optionally create `~/.pi/agent/delegate.json` to choose worker models; without it, workers use the session's model. See [Configure model pools](../packages/pi-workers/docs/delegate.md#configure-model-pools).
 4. Verify: run `/reload`, then `/delegate status` resolves the pools, `/guard` reports `guard off` (the command is absent when your settings exclude `extensions/guard.ts`), and the skills list shows `implement-me-pi` and `ticket-readiness` (plus `pi-live-test` and `delete-comment` when Pi runs inside this checkout).
 
-## Using `/chief`
+## Using `/repoctl`
 
-Generic `/chief` usage, `.pi/chief.json` keys, user-only commands, and safety live in [`@agmxyz/pi-chief`](../packages/pi-chief/README.md); per-repo recipes for `.env` files, dependencies, Git hooks and per-task resources live in its [Setup recipes](../packages/pi-chief/README.md#setup-recipes).
+Generic `/repoctl` usage, `.pi/repoctl.json` keys, user-only commands, and safety live in [`@agmxyz/pi-repoctl`](../packages/pi-repoctl/README.md); per-repo recipes for `.env` files, dependencies, Git hooks and per-task resources live in its [Setup recipes](../packages/pi-repoctl/README.md#setup-recipes).
 
-This repo commits no `.pi/chief.json`. A `.pi/chief.json` that shares the main checkout's dependencies without installing in each worktree would read as follows; commit it only on a branch Chief reads, and trust it with `/chief trust`:
+This repo commits no `.pi/repoctl.json`. A `.pi/repoctl.json` that shares the main checkout's dependencies without installing in each worktree would read as follows; commit it only on a branch Repoctl reads, and trust it with `/repoctl trust`:
 
 ```json
-{"setup":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules",
+{"setup":"test -L node_modules || ln -s \"$REPOCTL_MAIN_CHECKOUT/node_modules\" node_modules",
 "check":"npm run check --prefix extensions",
 "notes":["Treat a linked `node_modules` as read-only: writes reach the main checkout. Report BLOCKED with any missing dependency.","Reviewers: `claude-code/claude-opus-5-5` at medium only; list \"no cross-family reviewer\" under Not verified.","Run tests with `node --test --test-timeout=60000`; stop a run that hangs past it and count the failures already printed.","If only the widget elapsed-time assertion differs by one second, rerun the check once and report both results."]}
 ```
@@ -60,9 +60,9 @@ This repo commits no `.pi/chief.json`. A `.pi/chief.json` that shares the main c
 
 ### Scheduled provider retry wakes (`launchd` / `cron`)
 
-When an executor stops on a provider retry (`FAILED(provider)` with `resumeAfter`, shown in `status` as `provider retry: resume after <time>`), an interactive `/chief` session wakes it automatically. To wake due provider retries while no interactive Chief session is open (0 MB idle RAM), schedule `scripts/chief-quota-tick.ts` with one or more Git repositories or plain-directory workspaces. On each tick it inspects `state`, skips any workspace with a live Chief lease, leaves idle workspaces untouched with zero writes, and for workspaces with due `FAILED(provider)` tasks (`resumeAfter <= now`) claims a short-lived Chief lease, runs `reconcile`, starts a new `round` per due task, and always releases the lease in `finally`.
+When an executor stops on a provider retry (`FAILED(provider)` with `resumeAfter`, shown in `status` as `provider retry: resume after <time>`), an interactive `/repoctl` session wakes it automatically. To wake due provider retries while no interactive Repoctl session is open (0 MB idle RAM), schedule `scripts/repoctl-quota-tick.ts` with one or more Git repositories or plain-directory workspaces. On each tick it inspects `state`, skips any workspace with a live Repoctl lease, leaves idle workspaces untouched with zero writes, and for workspaces with due `FAILED(provider)` tasks (`resumeAfter <= now`) claims a short-lived Repoctl lease, runs `reconcile`, starts a new `round` per due task, and always releases the lease in `finally`.
 
-**macOS (`launchd`)**: save as `~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist` and load with `launchctl load -w ~/Library/LaunchAgents/com.agmxyz.chief-quota-tick.plist`:
+**macOS (`launchd`)**: save as `~/Library/LaunchAgents/com.agmxyz.repoctl-quota-tick.plist` and load with `launchctl load -w ~/Library/LaunchAgents/com.agmxyz.repoctl-quota-tick.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -70,11 +70,11 @@ When an executor stops on a provider retry (`FAILED(provider)` with `resumeAfter
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.agmxyz.chief-quota-tick</string>
+  <string>com.agmxyz.repoctl-quota-tick</string>
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/node</string>
-    <string>/path/to/me-pi/scripts/chief-quota-tick.ts</string>
+    <string>/path/to/me-pi/scripts/repoctl-quota-tick.ts</string>
     <string>/path/to/repo-a</string>
     <string>/path/to/plain-workspace</string>
   </array>
@@ -86,9 +86,9 @@ When an executor stops on a provider retry (`FAILED(provider)` with `resumeAfter
   <key>StartInterval</key>
   <integer>300</integer>
   <key>StandardOutPath</key>
-  <string>/tmp/chief-quota-tick.log</string>
+  <string>/tmp/repoctl-quota-tick.log</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/chief-quota-tick.err</string>
+  <string>/tmp/repoctl-quota-tick.err</string>
 </dict>
 </plist>
 ```
@@ -97,7 +97,7 @@ When an executor stops on a provider retry (`FAILED(provider)` with `resumeAfter
 
 ```cron
 PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
-*/5 * * * * node /path/to/me-pi/scripts/chief-quota-tick.ts /path/to/repo-a /path/to/plain-workspace >> /tmp/chief-quota-tick.log 2>&1
+*/5 * * * * node /path/to/me-pi/scripts/repoctl-quota-tick.ts /path/to/repo-a /path/to/plain-workspace >> /tmp/repoctl-quota-tick.log 2>&1
 ```
 
 ## Undo

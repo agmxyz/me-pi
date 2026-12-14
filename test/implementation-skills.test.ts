@@ -36,7 +36,7 @@ function assertCoordinatorSkill(source) {
 	assert.match(source, /Asking, proposing, or waiting ends the run with nothing delivered/);
 	assert.match(source, /take the reading that satisfies every stated criterion, record `Ruling:/);
 	assert.match(source, /Interactive: ask the user when ambiguity changes behavior/);
-	assert.match(source, /unless the contract names a chief's rule for questions/);
+	assert.match(source, /unless the contract names a repoctl's rule for questions/);
 	assert.match(source, /unfinished is not BLOCKED/);
 	const exits = source.slice(source.indexOf("**BLOCKED, the closed list.**"), source.indexOf("## 1. "));
 	assert.match(exits, /two quoted criteria that no implementation can satisfy together/);
@@ -80,7 +80,7 @@ function assertCoordinatorSkill(source) {
 	assert.match(review, /record `no cross-family reviewer`/);
 	assert.match(review, /Fix findings of Medium or higher yourself in one batched corrective commit/);
 	assert.match(review, /list Low findings with dispositions without editing/);
-	assert.match(review, /Skip corrective-delta re-review when a contract assigns it to a chief/);
+	assert.match(review, /Skip corrective-delta re-review when a contract assigns it to a repoctl/);
 	assert.match(
 		review,
 		/re-review that delta once, read-only, only if it changed production logic \(not tests or docs alone\)/,

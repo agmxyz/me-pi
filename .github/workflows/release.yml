@@ -1,6 +1,6 @@
 name: release
 
-# To release any public package under packages/<pkg> (for example @agmxyz/pi-workers or @agmxyz/pi-chief),
+# To release any public package under packages/<pkg> (for example @agmxyz/pi-workers or @agmxyz/pi-repoctl),
 # open a release PR that:
 #   - bumps "version" in packages/<pkg>/package.json;
 #   - runs `node scripts/release-changelog.ts <pkg> <x.y.z>` to fold packages/<pkg>/changelog.d/*.md

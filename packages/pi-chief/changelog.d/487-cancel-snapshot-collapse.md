@@ -1,1 +1,0 @@
-- Collapse contiguous `message_update` runs into one counted summary line in the cancel snapshot's last-50 stream events, so earlier lifecycle, tool, retry and error events are not drowned out.

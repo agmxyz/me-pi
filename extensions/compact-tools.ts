@@ -647,12 +647,12 @@ const SUMMARIES: Record<string, Summarize> = {
 			meta: failures ? [theme.fg("warning", plural(failures, "nested failure"))] : [],
 		};
 	},
-	chief(args, result, theme, context) {
+	repoctl(args, result, theme, context) {
 		const words = Array.isArray(args?.args) ? args.args.filter((word: unknown) => typeof word === "string") : [];
 		const command = words.map((word: string) => printable(word).replace(/\n/g, " ")).join(" ");
 		const reason = context.isError ? outputLines(result)[0]?.trim() : undefined;
 		return {
-			head: `${title(theme, "chief")}${command ? ` ${command}` : ""}${reason ? theme.fg("error", `: ${reason}`) : ""}`,
+			head: `${title(theme, "repoctl")}${command ? ` ${command}` : ""}${reason ? theme.fg("error", `: ${reason}`) : ""}`,
 		};
 	},
 	bash(args, result, theme, context) {
@@ -963,7 +963,10 @@ function compactRenderers(
 					);
 				return framed ? piShell(full, theme, context, "bottom") : cut(full);
 			}
-			if (state.piResult && (!summarize || (options.isPartial && toolName !== "codemode" && toolName !== "chief"))) {
+			if (
+				state.piResult &&
+				(!summarize || (options.isPartial && toolName !== "codemode" && toolName !== "repoctl"))
+			) {
 				const partial = indented(state.piResult, state, theme, context);
 				const hidden = () =>
 					held(context.args, state, theme, context) || (summarize !== undefined && overtaken(context.toolCallId));
