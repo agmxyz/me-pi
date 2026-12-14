@@ -329,6 +329,57 @@ test("malformed PR JSON is a forge read failure", () => {
 	assert.throws(() => forge.pullRequest("/repo", 42), { message: "gh returned malformed JSON" });
 });
 
+const planLimitReply = {
+	code: 1,
+	stdout: "",
+	stderr: "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)",
+};
+const unprotectedReply = { code: 1, stdout: "", stderr: "gh: Branch not protected (HTTP 404)" };
+
+function githubBranchRules(rulesReply: ReturnType<typeof ok>, protectionReply: ReturnType<typeof ok>, branch = "main") {
+	const forge = githubForge((cmd, args) => {
+		if (cmd === "git")
+			return {
+				code: 0,
+				stdout: args[0] === "remote" ? "origin\n" : "git@github.com:owner/repo.git\n",
+				stderr: "",
+			};
+		if (args[1]?.includes("/rules/branches/")) return rulesReply;
+		if (args[1]?.endsWith("/protection")) return protectionReply;
+		throw new Error(args.join(" "));
+	});
+	return readBranchRules(forge, "/repo", branch);
+}
+
+test("GitHub Free plan-limit 403 on either branch endpoint reads as no rules or protection", () => {
+	const unprotected = { prOnly: false, checks: [], upToDate: false };
+	assert.deepEqual(githubBranchRules(planLimitReply, planLimitReply), unprotected);
+	assert.deepEqual(githubBranchRules(planLimitReply, unprotectedReply), unprotected);
+	assert.deepEqual(githubBranchRules(ok([]), planLimitReply), unprotected);
+});
+
+test("GitHub branch endpoints refuse any 403 that is not the plan-limit message", () => {
+	for (const reply of [
+		{ code: 1, stdout: "", stderr: "gh: Resource not accessible by personal access token (HTTP 403)" },
+		{ code: 1, stdout: "", stderr: "gh: Forbidden (HTTP 403)" },
+		{
+			code: 1,
+			stdout: "",
+			stderr: "gh: Upgrade to GitHub Pro or make this repository public to enable this feature.",
+		},
+		{
+			code: 1,
+			stdout: "",
+			stderr: "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 404)",
+		},
+	]) {
+		const rulesFailure = githubBranchRules(reply, unprotectedReply);
+		const protectionFailure = githubBranchRules(ok([]), reply);
+		assert.ok(rulesFailure instanceof ForgeUnavailable, reply.stderr);
+		assert.ok(protectionFailure instanceof ForgeUnavailable, reply.stderr);
+	}
+});
+
 test("GitHub distinguishes HTTP merge rejection from an uncertain write", () => {
 	let reply = { code: 1, stdout: "HTTP/2.0 405 Method Not Allowed\r\n", stderr: "not mergeable" };
 	const forge = githubForge((cmd) =>
