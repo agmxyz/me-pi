@@ -3581,9 +3581,9 @@ test("cancel writes a snapshot before the kill and records stalled distinct from
 	f.procs.set(2, { pgid: 4242, ppid: 4242, start: "y", command: "pi -p --mode json" });
 	f.procs.set(77, { pgid: 4242, ppid: 2, start: "z", command: "npm test -- --watch" });
 	const filler = Array.from({ length: 58 }, (_, i) => ({
-		type: "message_update",
+		type: "entry_appended",
 		seq: i + 1,
-		assistantMessageEvent: { type: "text_delta" },
+		entry: { type: "usage", kind: "cache_warm" },
 	}));
 	const update = {
 		...hung,
@@ -3640,6 +3640,39 @@ test("cancel writes a snapshot before the kill and records stalled distinct from
 		{ type: "cancel", task: "b", cause: "bogus" },
 	);
 	assert.match(bad.run("status").out, /the stop cause of task b must be one of cancelled, stalled, overdue/);
+});
+
+test("cancel collapse keeps earlier events when message_update events flood the stream tail", () => {
+	const f = fixture();
+	writeFileSync(f.brief, BRIEF);
+	liveRun(f, "t");
+	f.procs.set(4242, { pgid: 4242, ppid: 1, start: START });
+	f.procs.set(2, { pgid: 4242, ppid: 4242, start: "y" });
+	const earlier = [
+		hung,
+		{ type: "message_end", message: { role: "assistant" } },
+		{ type: "auto_retry_start", attempt: 1, errorMessage: "overloaded" },
+	];
+	const updates = Array.from({ length: 120 }, (_, i) => ({
+		type: "message_update",
+		seq: i + 1,
+		assistantMessageEvent: { type: "text_delta" },
+	}));
+	streamAt(f, "t", [...earlier, ...updates], 1);
+	f.wait(17);
+	f.onKill((pid) => {
+		if (pid === -4242) for (const [p, row] of f.procs) if (row.pgid === 4242) f.procs.delete(p);
+	});
+	assert.deepEqual(f.run("cancel", "t"), { code: 0, out: "task t: FAILED(stalled)" });
+	const snapshot = readFileSync(join(f.state, "tasks/t/runs/1/snapshot.md"), "utf8");
+	const eventSection = snapshot.split("## Last 50 stream events\n")[1].trim().split("\n");
+	for (const line of earlier) assert.ok(eventSection.includes(JSON.stringify(line)), line.type);
+	assert.equal(
+		eventSection.filter((line) => line === "(120 message_update events)").length,
+		1,
+		"one summary line reports the contiguous message_update run",
+	);
+	assert.equal(eventSection.length, earlier.length + 1);
 });
 
 test("a stalled run allows one automatic fix round and a second stall surfaces to the user under the retry cap", () => {
