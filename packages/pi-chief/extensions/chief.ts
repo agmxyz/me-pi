@@ -80,7 +80,7 @@ export function createChief({
 				if (setup) return routeSetup(session, runner, args.trim(), ctx);
 				if (trustVerb(args.trim())) return routeTrust(session, runner, args.trim(), ctx);
 				if (args.trim()) return routeTyped(session, guard, args.trim(), ctx);
-				return activate(session, ctx, { display, guard, poll, registerTool, where, pid });
+				return activate(session, ctx, { display, guard, poll, registerTool, where, pid, runner });
 			},
 		});
 
@@ -113,6 +113,7 @@ export function createChief({
 					registerTool,
 					where,
 					pid,
+					runner,
 					rebindOnly: true,
 				});
 			const other = lease && lease.process !== "gone" && lease.session !== ctx.sessionManager.getSessionId();

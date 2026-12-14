@@ -36,6 +36,7 @@ const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
 	"../packages/pi-chief/extensions/chief-ui.ts"
 );
 const { main, systemRunner, whereOf } = await import("../packages/pi-chief/cli.ts");
+const { CONFIG_KEYS } = await import("../packages/pi-chief/store.ts");
 const { watchDrift } = await import("../packages/pi-chief/extensions/chief-drift.ts");
 const { default: registerGuard } = await import("../extensions/guard.ts");
 
@@ -357,7 +358,10 @@ test("/chief claims the lease for the session, by Pi's process, and tells it how
 	const a = session("a", r.repo);
 	await a.chief();
 	assert.deepEqual(leaseOf(r.repo), { session: "a", generation: 1, pid: process.pid, process: "live" });
-	assert.deepEqual(a.notes, [{ text: "chief lease: session a holds generation 1", type: "info" }]);
+	assert.deepEqual(a.notes, [
+		{ text: "chief lease: session a holds generation 1", type: "info" },
+		{ text: "no .pi/chief.json: defaults in use; /chief setup to tailor", type: "info" },
+	]);
 	assert.equal(a.sent.length, 1);
 	assert.equal(a.sent[0].options, undefined);
 	assert.match(
@@ -455,7 +459,10 @@ test("/chief activates in a plain directory and fences repo and state writes but
 	const a = session("a", dir);
 	try {
 		await a.chief();
-		assert.match(a.notes[0].text, /^chief lease: session a holds generation 1$/);
+		assert.deepEqual(a.notes, [
+			{ text: "chief lease: session a holds generation 1", type: "info" },
+			{ text: "no .pi/chief.json: defaults in use; /chief setup to tailor", type: "info" },
+		]);
 		assert.equal(a.sent.length, 1);
 		assert.match(a.sent[0].message.content, new RegExp(`This session is the chief of ${dir}`));
 		const view = JSON.parse(script(dir, "state").out);
@@ -466,15 +473,37 @@ test("/chief activates in a plain directory and fences repo and state writes but
 		assert.equal(await a.tool("write", join(view.notes, "note.md")), undefined);
 		assert.equal((await a.tool("write", join(dir, "repo-file"))).block, true);
 		assert.equal((await a.tool("write", join(view.stateDir, "state-file"))).block, true);
-		assert.equal(a.notes.length, 1, "a missing .pi/chief.json is no hint: the config is optional");
+		assert.equal(a.notes.length, 2, "the lease and one hint for the absent config");
 		await a.start();
-		assert.equal(a.notes.length, 1, "and a session started there shows no notice");
+		assert.equal(a.notes.length, 2, "and a session started there shows no notice");
 		assert.equal(existsSync(join(dir, ".chief")), false);
 		await a.shutdown();
 	} finally {
 		if (before === undefined) delete process.env.CHIEF_STATE_DIR;
 		else process.env.CHIEF_STATE_DIR = before;
 	}
+});
+
+test("/chief hints once at /chief setup when .pi/chief.json is absent, without a dialog, and stays quiet when it is present", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const absent = setupRepo({ env: false });
+	const a = session("a", absent.repo, { runner: absent.runner });
+	await a.chief();
+	assert.deepEqual(a.notes.at(-1), {
+		text: "no .pi/chief.json: defaults in use; /chief setup to tailor",
+		type: "info",
+	});
+	assert.deepEqual(a.dialogs, []);
+	assert.equal(a.notes.filter((note) => note.text.includes("/chief setup to tailor")).length, 1);
+	await a.chief();
+	await a.shutdown();
+
+	const present = setupRepo({ env: false });
+	present.commitConfig({ check: "make check" });
+	const b = session("b", present.repo, { runner: present.runner });
+	await b.chief();
+	assert.doesNotMatch(JSON.stringify(b.notes), /no \.pi\/chief\.json:/);
+	await b.shutdown();
 });
 
 test("the chief's lease is released when its session ends, and a lease left by a session that is gone is reclaimed", async (t) => {
@@ -913,7 +942,7 @@ test("a session that no longer holds the lease receives no wake, and its end rel
 		type: "warning",
 	});
 	await tick(t, 5);
-	assert.equal(a.notes.length, 2, "said once");
+	assert.equal(a.notes.length, 3, "said once");
 	assert.equal(await a.tool("write", join(r.repo, "x")), undefined);
 	await a.shutdown();
 	assert.deepEqual(r.events(), before, "the displaced session recorded nothing");
@@ -948,9 +977,9 @@ test("a look that fails is shown once and tried again", async (t) => {
 	await a.chief();
 	appendFileSync(join(r.state, "events.jsonl"), '{"type":"nonsense","task":"zz"}\n');
 	await tick(t, 3);
-	assert.equal(a.notes.length, 2);
-	assert.equal(a.notes[1].type, "error");
-	assert.match(a.notes[1].text, /^chief: the look for ended runs failed: error: .*events\.jsonl:2 holds an event/);
+	assert.equal(a.notes.length, 3);
+	assert.equal(a.notes[2].type, "error");
+	assert.match(a.notes[2].text, /^chief: the look for ended runs failed: error: .*events\.jsonl:2 holds an event/);
 	assert.deepEqual(a.wakes(), []);
 	const [claim] = readFileSync(join(r.state, "events.jsonl"), "utf8").split("\n");
 	writeFileSync(join(r.state, "events.jsonl"), `${claim}\n`);
@@ -1074,9 +1103,12 @@ test("another interactive session in the repo or a worktree shows one line namin
 		assert.deepEqual(b.notes, [{ text: chief, type: "info" }], cwd);
 		assert.deepEqual(b.sent, [], "a line for the user, nothing for the model");
 	}
-	assert.equal(a.notes.length, 1, "the claim only");
+	assert.deepEqual(
+		a.notes.map((note) => note.text),
+		["chief lease: session a holds generation 1", "no .pi/chief.json: defaults in use; /chief setup to tailor"],
+	);
 	await a.start();
-	assert.equal(a.notes.length, 1);
+	assert.equal(a.notes.length, 2);
 	for (const mode of ["print", "json", "rpc"]) {
 		const c = session("c", r.repo, { mode });
 		await c.start();
@@ -1623,7 +1655,7 @@ test("a reconcile that fails is shown, wakes nobody, and is tried again", async 
 	r.seed(...r.launch("t", r.repo, "main"));
 	a.fail = "reconcile";
 	await tick(t, 3);
-	assert.deepEqual(a.notes.slice(1), [{ text: "chief: the look for ended runs failed: error: boom", type: "error" }]);
+	assert.deepEqual(a.notes.slice(2), [{ text: "chief: the look for ended runs failed: error: boom", type: "error" }]);
 	assert.deepEqual(a.wakes(), []);
 	a.fail = undefined;
 	await tick(t);
@@ -1658,7 +1690,8 @@ test("a release that fails leaves the lease with the session, which /chief takes
 	assert.equal(leaseOf(r.repo).session, "a", "still held, by a process that is running");
 	await a.chief();
 	assert.equal(r.events().length, 1);
-	assert.equal(a.notes.at(-1)!.text, "chief lease: session a holds generation 1 still");
+	assert.equal(a.notes.at(-2)!.text, "chief lease: session a holds generation 1 still");
+	assert.equal(a.notes.at(-1)!.text, "no .pi/chief.json: defaults in use; /chief setup to tailor");
 	assert.equal((await a.tool("write", join(r.repo, "x"))).block, true);
 	assert.deepEqual(script(r.repo, "--session", "a", "--generation", "1", "status"), { code: 0, out: "no tasks" });
 	const b = session("b", r.repo);
@@ -1683,7 +1716,7 @@ test("/chief over a live holder asks the user, and takes the lease over only whe
 		/^Session a \(generation 1, pid \d+\) holds the chief lease, and its process is running\./,
 	);
 	assert.deepEqual(b.asUser, [["--session", "b", "claim", "--pid", String(process.pid), "--takeover", "1"]]);
-	assert.deepEqual(b.notes.at(-1), {
+	assert.deepEqual(b.notes.at(-2), {
 		text: "chief lease: session b holds generation 2, taken over from session a (generation 1)",
 		type: "info",
 	});
@@ -2810,7 +2843,10 @@ test("/chief takes the lease beside an old batch run directory, an unfinished on
 	writeFileSync(join(batch, "current"), "run-1\n");
 	const a = session("a", r.repo);
 	await a.chief();
-	assert.deepEqual(a.notes, [{ text: "chief lease: session a holds generation 1", type: "info" }]);
+	assert.deepEqual(a.notes, [
+		{ text: "chief lease: session a holds generation 1", type: "info" },
+		{ text: "no .pi/chief.json: defaults in use; /chief setup to tailor", type: "info" },
+	]);
 	assert.equal(leaseOf(r.repo).session, "a");
 	await a.chief();
 	assert.deepEqual(a.notes.at(-1), {
@@ -2841,7 +2877,10 @@ test("the chief's lease records the guard state of its session: as it is at /chi
 		told(a),
 		/^Guard is off in this session: the runs you start now are unguarded, and a live run keeps the state it started with\.$/,
 	);
-	assert.deepEqual(a.notes, [{ text: "chief lease: session a holds generation 1", type: "info" }]);
+	assert.deepEqual(a.notes, [
+		{ text: "chief lease: session a holds generation 1", type: "info" },
+		{ text: "no .pi/chief.json: defaults in use; /chief setup to tailor", type: "info" },
+	]);
 
 	assert.match(script(r.repo, ...as, "guard", "on").out, /^refused: the guard state of the chief's session is taken/);
 
@@ -4802,6 +4841,12 @@ function setupRepo({ forge = setupForge(["merge", "squash"]) as object | undefin
 
 const latest = (a: ReturnType<typeof session>) => a.sent.at(-1)!.message.content as string;
 
+function fencedJson(text: string): unknown {
+	const match = /```json\n([\s\S]*?)\n```/.exec(text);
+	assert.ok(match, text);
+	return JSON.parse(match[1]);
+}
+
 test("/chief setup --check reports the committed .pi/chief.json and its trust, forge, default branch, the methods merge will use and .env* names, writing nothing", async () => {
 	const r = setupRepo();
 	const marker = join(ROOT, `setup-ran-${repos}`);
@@ -4848,6 +4893,7 @@ test("/chief setup --check reports the committed .pi/chief.json and its trust, f
 	});
 	const b = session("b", absent.repo, { runner: absent.runner });
 	await b.chief("setup --check");
+	assert.equal(b.sent.at(-1)!.options, undefined, "--check triggers no model turn");
 	assert.match(
 		latest(b),
 		/^The user typed `\/chief setup --check`: no problem found\n\.pi\/chief\.json at HEAD: absent\n/,
@@ -4902,11 +4948,23 @@ test("/chief setup prints a starter .pi/chief.json to commit and writes nothing,
 			notes: ["Never read, print, or edit .env* files."],
 		};
 		assert.ok(
-			latest(a).endsWith(
-				`\nA starter .pi/chief.json; commit it to the repo yourself, as nothing was written:\n${JSON.stringify(starter, null, 2)}`,
+			latest(a).includes(
+				`\nA starter .pi/chief.json; commit it to the repo yourself, as nothing was written:\n\`\`\`json\n${JSON.stringify(starter, null, 2)}\n\`\`\``,
 			),
 			latest(a),
 		);
+		assert.ok(latest(a).includes('\\"$CHIEF_MAIN_CHECKOUT/.env\\"'), "escaped quotes stay inside the fence");
+		assert.deepEqual(fencedJson(latest(a)), starter);
+		for (const key of CONFIG_KEYS) assert.ok(latest(a).includes(`- \`${key}\`: `), `${key} is in the key reference`);
+		assert.match(
+			latest(a),
+			/setup runs outside guard, and setup and autoMerge: true require a one-time \/chief trust/,
+		);
+		assert.match(latest(a), /Inspect AGENTS\.md, the repo's build and test files, and `git log`/);
+		assert.match(latest(a), /propose a tailored \.pi\/chief\.json/);
+		assert.match(latest(a), /explain each suggested key/);
+		assert.match(latest(a), /never write \.pi\/chief\.json/);
+		assert.deepEqual(a.sent.at(-1)!.options, { triggerTurn: true }, mode);
 		assert.deepEqual(printed, mode === "print" ? [`${latest(a)}\n`] : [], mode);
 		assert.deepEqual(a.dialogs, [], mode);
 	}
@@ -4916,7 +4974,8 @@ test("/chief setup prints a starter .pi/chief.json to commit and writes nothing,
 	const plain = setupRepo({ env: false });
 	const b = session("b", plain.repo, { runner: plain.runner });
 	await b.chief("setup");
-	assert.match(latest(b), /commit it to the repo yourself, as nothing was written:\n\{\}$/);
+	assert.ok(latest(b).includes("as nothing was written:\n```json\n{}\n```"), latest(b));
+	assert.deepEqual(fencedJson(latest(b)), {});
 	await b.chief("setup now");
 	assert.deepEqual(b.notes.at(-1), { text: "usage: /chief setup, or /chief setup --check", type: "warning" });
 });
@@ -4935,7 +4994,10 @@ test("a legacy config.json is refused at /chief, by setup and by the script, eac
 			`\nlegacy config: ${r.legacy} is refused; commit this as .pi/chief.json, then delete ${r.legacy}:\n${snippet}\n`,
 		),
 	);
-	assert.ok(latest(a).endsWith(`as nothing was written:\n${snippet}`), "the starter is the migration");
+	assert.ok(
+		latest(a).includes(`as nothing was written:\n\`\`\`json\n${snippet}\n\`\`\``),
+		"the starter is the migration",
+	);
 	await a.chief();
 	assert.deepEqual(a.notes.at(-1), {
 		text: `chief: ${r.legacy} is no longer read, and commands that read the config refuse while it exists; commit this as .pi/chief.json, then delete ${r.legacy}:\n${snippet}`,
@@ -5050,10 +5112,12 @@ test("with a legacy config.json that is not valid JSON, /chief setup prints a st
 		),
 	);
 	assert.doesNotMatch(latest(a), /\(none:/);
-	assert.ok(
-		latest(a).endsWith(
-			`as nothing was written:\n${JSON.stringify({ setup: 'test -f .env || cp "$CHIEF_MAIN_CHECKOUT/.env" .env', notes: ["Never read, print, or edit .env* files."] }, null, 2)}`,
-		),
+	assert.deepEqual(
+		fencedJson(latest(a)),
+		{
+			setup: 'test -f .env || cp "$CHIEF_MAIN_CHECKOUT/.env" .env',
+			notes: ["Never read, print, or edit .env* files."],
+		},
 		latest(a),
 	);
 });
