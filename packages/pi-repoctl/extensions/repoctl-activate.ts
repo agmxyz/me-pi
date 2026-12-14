@@ -7,7 +7,7 @@ import { missingConfigHint } from "../setup.ts";
 import type { Runner } from "../types.ts";
 import type { Display } from "./repoctl-display.ts";
 import { type Guard, onOff } from "./repoctl-guard.ts";
-import { type RepoctlSession, type Held, KEY, ownLease, quotaDue, readState, runOf } from "./repoctl-lease.ts";
+import { type Held, KEY, ownLease, quotaDue, type RepoctlSession, readState, runOf } from "./repoctl-lease.ts";
 import type { Poll } from "./repoctl-poll.ts";
 import { hintOnce } from "./repoctl-setup.ts";
 import type { Activation } from "./repoctl-ui.ts";

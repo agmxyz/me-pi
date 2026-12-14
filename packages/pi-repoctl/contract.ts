@@ -7,13 +7,13 @@ import {
 	type Brought,
 	type BuiltLanding,
 	CARRIED,
-	type RepoctlConfig,
 	CONFIG_FILE,
 	isPlainTask,
 	LEGACY_LANDING,
 	type PrFields,
 	REMOTE,
 	Refusal,
+	type RepoctlConfig,
 	type Task,
 } from "./types.ts";
 

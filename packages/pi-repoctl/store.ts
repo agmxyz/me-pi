@@ -17,9 +17,6 @@ import { GUARD_OFF, GUARD_ON } from "./guard-protocol.ts";
 import {
 	CARRIED,
 	type Checkout,
-	type Repoctl,
-	type RepoctlConfig,
-	type RepoctlEvent,
 	CONFIG_FILE,
 	DEADLINE_MINUTES,
 	DEFER_HAND_MERGE,
@@ -50,6 +47,9 @@ import {
 	REMOTE,
 	Refusal,
 	type RepoConfig,
+	type Repoctl,
+	type RepoctlConfig,
+	type RepoctlEvent,
 	type Runner,
 	SESSION_LOST,
 	SOURCE_KINDS,
@@ -605,11 +605,14 @@ function fold(task: Task, e: LifecycleEvent): void {
 
 function takeAnswer(task: Task, e: Extract<LifecycleEvent, { type: "answer" }>): void {
 	if ((e.by !== "repoctl" && e.by !== "user") || typeof e.words !== "string" || e.words.trim() === "")
-		throw new Refusal(`an answer on task ${task.id} must say whether it is the repoctl's or the user's, and its words`);
+		throw new Refusal(
+			`an answer on task ${task.id} must say whether it is the repoctl's or the user's, and its words`,
+		);
 	const user = task.state === "ASKED(user)";
 	if (e.by === "user" && !user)
 		throw new Refusal(`task ${task.id} is ${label(task)}: the user answers a question once it is escalated`);
-	if (e.by === "repoctl" && user) throw new Refusal(`task ${task.id} is ASKED(user): only the user's answer leaves it`);
+	if (e.by === "repoctl" && user)
+		throw new Refusal(`task ${task.id} is ASKED(user): only the user's answer leaves it`);
 	const said = (value: unknown) => typeof value === "string" && value.trim() !== "";
 	const parts = [e.question, e.source, e.model];
 	const legacy = e.by === "repoctl" && parts.every((part) => part === undefined);

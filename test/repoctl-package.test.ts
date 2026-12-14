@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import test, { type TestContext } from "node:test";
 import { parseSync, Visitor } from "oxc-parser";
 
-const ROOT = mkdtempSync(join(tmpdir(), "pi-chief-package-env."));
+const ROOT = mkdtempSync(join(tmpdir(), "pi-repoctl-package-env."));
 mkdirSync(join(ROOT, "home"));
 mkdirSync(join(ROOT, "agent"));
 process.env.HOME = join(ROOT, "home");
@@ -15,13 +15,13 @@ process.env.TMPDIR = ROOT;
 process.env.PI_CODING_AGENT_DIR = join(ROOT, "agent");
 process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 
-const chief = await import("../packages/pi-chief/guard-protocol.ts");
+const repoctl = await import("../packages/pi-repoctl/guard-protocol.ts");
 const workerEnv = await import("../packages/pi-workers/extensions/delegate-env.ts");
 const guard = await import("../extensions/guard.ts");
 const { readChangelogFragments } = await import("../scripts/release-changelog.ts");
 
 const repo = resolve(import.meta.dirname, "..");
-const root = join(repo, "packages/pi-chief");
+const root = join(repo, "packages/pi-repoctl");
 const harness = join(repo, "test/fixtures/pi-package-resource-harness.ts");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const requiredDocs = [
@@ -33,18 +33,18 @@ const requiredDocs = [
 	"docs/spec-flow.md",
 	"docs/tracker-sync.md",
 ];
-const requiredEntries = ["chief-cli.mjs", "cli.ts", "extensions/chief.ts"];
+const requiredEntries = ["repoctl-cli.mjs", "cli.ts", "extensions/repoctl.ts"];
 const declaredPeers = Object.keys(manifest.peerDependencies ?? {});
-const CHIEF_PARTS = [
-	"extensions/chief-activate.ts",
-	"extensions/chief-commands.ts",
-	"extensions/chief-display.ts",
-	"extensions/chief-drift.ts",
-	"extensions/chief-guard.ts",
-	"extensions/chief-lease.ts",
-	"extensions/chief-poll.ts",
-	"extensions/chief-setup.ts",
-	"extensions/chief-tool.ts",
+const REPOCTL_PARTS = [
+	"extensions/repoctl-activate.ts",
+	"extensions/repoctl-commands.ts",
+	"extensions/repoctl-display.ts",
+	"extensions/repoctl-drift.ts",
+	"extensions/repoctl-guard.ts",
+	"extensions/repoctl-lease.ts",
+	"extensions/repoctl-poll.ts",
+	"extensions/repoctl-setup.ts",
+	"extensions/repoctl-tool.ts",
 ];
 
 function sandbox(t: TestContext, prefix: string, extraEnv?: Record<string, string>) {
@@ -59,7 +59,7 @@ function sandbox(t: TestContext, prefix: string, extraEnv?: Record<string, strin
 }
 
 function fixture(t: TestContext) {
-	const { temp, env } = sandbox(t, "pi-chief-package.");
+	const { temp, env } = sandbox(t, "pi-repoctl-package.");
 	const cwd = join(temp, "source");
 	cpSync(root, cwd, { recursive: true });
 	const run = (cmd: string, args: string[]) =>
@@ -67,8 +67,8 @@ function fixture(t: TestContext) {
 	return { temp, cwd, env, run };
 }
 
-test("pi-chief is publish-ready and keeps the root Git filter entry", { timeout: 20_000 }, (t) => {
-	assert.equal(manifest.name, "@agmxyz/pi-chief");
+test("pi-repoctl is publish-ready", { timeout: 20_000 }, (t) => {
+	assert.equal(manifest.name, "@agmxyz/pi-repoctl");
 	assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
 	assert.equal(manifest.type, "module");
 	assert.equal(manifest.license, "MIT");
@@ -80,8 +80,8 @@ test("pi-chief is publish-ready and keeps the root Git filter entry", { timeout:
 	assert.deepEqual(manifest.peerDependenciesMeta, Object.fromEntries(peers.map((name) => [name, { optional: true }])));
 	assert.deepEqual(manifest.dependencies ?? {}, {});
 	assert.deepEqual(manifest.optionalDependencies ?? {}, {});
-	assert.deepEqual(manifest.pi, { extensions: ["extensions/chief.ts"], skills: [] });
-	assert.deepEqual(manifest.bin, { "pi-chief": "chief-cli.mjs" });
+	assert.deepEqual(manifest.pi, { extensions: ["extensions/repoctl.ts"], skills: [] });
+	assert.deepEqual(manifest.bin, { "pi-repoctl": "repoctl-cli.mjs" });
 	const sourceFiles = packageSourceFiles(root);
 	for (const entry of requiredEntries) assert.ok(sourceFiles.includes(entry), entry);
 	const expectedPublished = [...requiredDocs, ...sourceFiles].sort();
@@ -95,11 +95,7 @@ test("pi-chief is publish-ready and keeps the root Git filter entry", { timeout:
 		readFileSync(join(root, "CHANGELOG.md"), "utf8"),
 		/^## (?:\[Unreleased\]|\[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2})$/m,
 	);
-	assert.equal(
-		readFileSync(join(repo, "extensions/chief.ts"), "utf8").trim(),
-		'export { default } from "../packages/pi-chief/extensions/chief.ts";',
-	);
-	assert.ok(!existsSync(join(repo, "skills/chief")));
+	assert.ok(!existsSync(join(repo, "skills/repoctl")));
 	const { run } = fixture(t);
 	const [packed] = JSON.parse(run("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"]));
 	assert.deepEqual(
@@ -218,15 +214,15 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		["status.ts", 5],
 		["runner.ts", 6],
 		["cli.ts", 7],
-		["chief-cli.mjs", 8],
+		["repoctl-cli.mjs", 8],
 	]);
 	for (const required of [
 		...ranks.keys(),
 		"extensions/pi-stream.ts",
 		"extensions/write-fence.ts",
-		"extensions/chief-ui.ts",
-		...CHIEF_PARTS,
-		"extensions/chief.ts",
+		"extensions/repoctl-ui.ts",
+		...REPOCTL_PARTS,
+		"extensions/repoctl.ts",
 	])
 		assert.ok(known.has(required), `missing architectural module ${required}`);
 
@@ -240,7 +236,7 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		"guard-protocol.ts",
 		"extensions/pi-stream.ts",
 		"extensions/write-fence.ts",
-		"extensions/chief-drift.ts",
+		"extensions/repoctl-drift.ts",
 	])
 		assert.deepEqual(internal.get(file), [], file);
 	assert.deepEqual(
@@ -252,18 +248,18 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		[],
 	);
 	assert.deepEqual(
-		(internal.get("chief-cli.mjs") ?? []).map(({ target }) => target),
+		(internal.get("repoctl-cli.mjs") ?? []).map(({ target }) => target),
 		["cli.ts"],
 	);
-	assert.ok(!reachable("extensions/chief-ui.ts").has("extensions/chief.ts"), "chief-ui.ts reaches chief.ts");
-	for (const part of CHIEF_PARTS) {
-		assert.ok(!reachable(part).has("extensions/chief.ts"), `${part} reaches chief.ts`);
+	assert.ok(!reachable("extensions/repoctl-ui.ts").has("extensions/repoctl.ts"), "repoctl-ui.ts reaches repoctl.ts");
+	for (const part of REPOCTL_PARTS) {
+		assert.ok(!reachable(part).has("extensions/repoctl.ts"), `${part} reaches repoctl.ts`);
 		assert.ok(manifest.files.includes(part), `${part} is published`);
 	}
-	for (const leaf of ["extensions/chief-ui.ts", "extensions/pi-stream.ts", "extensions/write-fence.ts"])
-		for (const part of CHIEF_PARTS) assert.ok(!reachable(leaf).has(part), `${leaf} reaches ${part}`);
-	for (const part of CHIEF_PARTS)
-		assert.ok(!reachable("extensions/chief-lease.ts").has(part), `extensions/chief-lease.ts reaches ${part}`);
+	for (const leaf of ["extensions/repoctl-ui.ts", "extensions/pi-stream.ts", "extensions/write-fence.ts"])
+		for (const part of REPOCTL_PARTS) assert.ok(!reachable(leaf).has(part), `${leaf} reaches ${part}`);
+	for (const part of REPOCTL_PARTS)
+		assert.ok(!reachable("extensions/repoctl-lease.ts").has(part), `extensions/repoctl-lease.ts reaches ${part}`);
 
 	for (const [src, rank] of ranks) {
 		for (const dst of reachable(src)) {
@@ -277,11 +273,11 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 	}
 }
 
-test("ts and CLI imports stay inside the pi-chief package, Node built-ins, and extension peer deps", () => {
+test("ts and CLI imports stay inside the pi-repoctl package, Node built-ins, and extension peer deps", () => {
 	assertPackageBoundary(root, declaredPeers);
 });
 
-test("pi-chief internal imports are acyclic and keep Layer 0-3 and extension boundaries", () => {
+test("pi-repoctl internal imports are acyclic and keep Layer 0-3 and extension boundaries", () => {
 	assertPackageLayers(root, declaredPeers);
 });
 
@@ -311,7 +307,7 @@ test("boundary and layer checks reject escaping specifiers and cross-layer helpe
 	const smuggled = fixture(t);
 	writeFileSync(
 		join(smuggled.cwd, "helper.ts"),
-		'import { CHIEF_CLI } from "./runner.ts";\nexport const leak = CHIEF_CLI;\n',
+		'import { REPOCTL_CLI } from "./runner.ts";\nexport const leak = REPOCTL_CLI;\n',
 	);
 	writeFileSync(
 		join(smuggled.cwd, "status.ts"),
@@ -329,14 +325,14 @@ test("boundary and layer checks reject escaping specifiers and cross-layer helpe
 });
 
 test("running CLI entrypoints directly with node works for state and help with no build step", (t) => {
-	const { temp, env } = sandbox(t, "pi-chief-cli.", {
+	const { temp, env } = sandbox(t, "pi-repoctl-cli.", {
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_CONFIG_NOSYSTEM: "1",
 	});
 	const work = join(temp, "repo");
 	mkdirSync(work);
 	execFileSync("git", ["init", "-q"], { cwd: work, env, encoding: "utf8" });
-	for (const entry of [join(root, "chief-cli.mjs"), join(root, "cli.ts")]) {
+	for (const entry of [join(root, "repoctl-cli.mjs"), join(root, "cli.ts")]) {
 		const state = spawnSync(process.execPath, [entry, "state"], {
 			cwd: work,
 			env,
@@ -364,15 +360,15 @@ test("running CLI entrypoints directly with node works for state and help with n
 });
 
 test(
-	"Pi loads packed Chief alone and alongside pi-workers with no exposed skill or diagnostics",
+	"Pi loads packed Repoctl alone and alongside pi-workers with no exposed skill or diagnostics",
 	{ timeout: 45_000 },
 	(t) => {
 		const { temp, cwd, env, run } = fixture(t);
 		const [packed] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", temp]));
-		const installed = join(temp, "node_modules/@agmxyz/pi-chief");
+		const installed = join(temp, "node_modules/@agmxyz/pi-repoctl");
 		mkdirSync(installed, { recursive: true });
 		run("tar", ["-xzf", join(temp, packed.filename), "-C", installed, "--strip-components", "1"]);
-		const cli = spawnSync(process.execPath, [join(installed, "chief-cli.mjs")], {
+		const cli = spawnSync(process.execPath, [join(installed, "repoctl-cli.mjs")], {
 			cwd,
 			env,
 			encoding: "utf8",
@@ -396,7 +392,7 @@ test(
 				}),
 			);
 			assert.equal(result.agentDir, agent);
-			const expected = [join(installed, "extensions/chief.ts")];
+			const expected = [join(installed, "extensions/repoctl.ts")];
 			if (combined) expected.push(...["delegate", "skill"].map((name) => join(workers, `extensions/${name}.ts`)));
 			assert.deepEqual(result.extensions.map(({ path }: { path: string }) => path).sort(), expected.sort());
 			for (const field of ["errors", "warnings", "skills", "skillDiagnostics"])
@@ -405,16 +401,16 @@ test(
 	},
 );
 
-test("Chief, guard, and pi-workers agree exactly on the guard protocol strings", () => {
+test("Repoctl, guard, and pi-workers agree exactly on the guard protocol strings", () => {
 	assert.deepEqual(
 		[
-			chief.GUARD_QUERY_EVENT,
-			chief.GUARD_STATE_EVENT,
-			chief.GUARD_CLASSIFY_EVENT,
-			chief.ME_PI_GUARD,
-			chief.ME_PI_UNATTENDED,
-			chief.ME_PI_RUN,
-			chief.GUARD_ON,
+			repoctl.GUARD_QUERY_EVENT,
+			repoctl.GUARD_STATE_EVENT,
+			repoctl.GUARD_CLASSIFY_EVENT,
+			repoctl.ME_PI_GUARD,
+			repoctl.ME_PI_UNATTENDED,
+			repoctl.ME_PI_RUN,
+			repoctl.GUARD_ON,
 		],
 		[
 			guard.GUARD_QUERY_EVENT,

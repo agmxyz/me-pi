@@ -5,7 +5,7 @@ import { type Forge, ForgeUnavailable, readBranchRules } from "./forge.ts";
 import { commitEvent, look, originMoved, places, stateDir } from "./git.ts";
 import { settle } from "./process.ts";
 import { carriable, gatedOn, namesTasks, refuseOverBatch, replay, UNCHECKED } from "./store.ts";
-import { type ApprovalRequest, type Repoctl, FINISHED, GREEN_ACTION, Refusal, type Runner } from "./types.ts";
+import { type ApprovalRequest, FINISHED, GREEN_ACTION, Refusal, type Repoctl, type Runner } from "./types.ts";
 
 const replacedLine = (pending: ApprovalRequest | undefined) =>
 	pending

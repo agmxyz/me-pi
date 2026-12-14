@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-const root = join(import.meta.dirname, "../packages/pi-chief");
+const root = join(import.meta.dirname, "../packages/pi-repoctl");
 const skill = readFileSync(join(root, "SKILL.md"), "utf8");
 const script = readFileSync(join(root, "cli.ts"), "utf8");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -27,13 +27,13 @@ const invocations = (text: string) =>
 		.map((m) => ({ name: m[1], line: `${m[1]} ${m[2]}` }))
 		.filter(({ name }) => name !== "gh");
 
-test("the chief skill is loaded only on request and stays within its byte budget", () => {
-	assert.match(skill, /^name: chief$/m);
+test("the repoctl skill is loaded only on request and stays within its byte budget", () => {
+	assert.match(skill, /^name: repoctl$/m);
 	assert.match(skill, /^disable-model-invocation: true$/m);
 	assert.ok(Buffer.byteLength(skill) <= 11_000, `${Buffer.byteLength(skill)} bytes`);
 });
 
-test("the chief skill re-reads a released dependency before launching its dependent", () => {
+test("the repoctl skill re-reads a released dependency before launching its dependent", () => {
 	assert.ok(
 		skill.includes(
 			"Before launching a task `--after` released, read its dependency's report and diff; when a name or seam its brief relies on changed, replace the brief with `brief <task>`.",
@@ -41,14 +41,14 @@ test("the chief skill re-reads a released dependency before launching its depend
 	);
 });
 
-test("the chief skill leaks no internal detail of the script", () => {
-	assert.doesNotMatch(skill, /\bcoordinator\b|batch-chief/i);
+test("the repoctl skill leaks no internal detail of the script", () => {
+	assert.doesNotMatch(skill, /\bcoordinator\b|batch-repoctl/i);
 	assert.doesNotMatch(skill, /events\.jsonl|LAUNCHING|STOPPING|--deadline|run\.lock/);
 	assert.doesNotMatch(skill, /\b(?:propose|withdraw|attach|reconcile|ctrl\+alt\+a)\b/);
 });
 
-test("the chief skill keeps the chief's role and boundaries", () => {
-	assert.match(skill, /`chief` tool/);
+test("the repoctl skill keeps the repoctl's role and boundaries", () => {
+	assert.match(skill, /`repoctl` tool/);
 	assert.match(skill, /`status --short` first on every wake/);
 	assert.match(skill, /`status <task>`/);
 	assert.match(skill, /`refused:`/);
@@ -57,7 +57,7 @@ test("the chief skill keeps the chief's role and boundaries", () => {
 	assert.match(skill, /`watch`/);
 });
 
-test("the chief skill keeps intake and the tracker-write boundary", () => {
+test("the repoctl skill keeps intake and the tracker-write boundary", () => {
 	assert.match(skill, /`ready-for-agent`/);
 	assert.match(skill, /an issue the user names/);
 	assert.match(skill, /`--issue <n>` at `add`/);
@@ -70,7 +70,7 @@ test("the chief skill keeps intake and the tracker-write boundary", () => {
 	);
 });
 
-test("the chief skill chooses among the three landings itself", () => {
+test("the repoctl skill chooses among the three landings itself", () => {
 	assert.match(skill, /You choose the landing; the user is not asked to pick/);
 	for (const landing of ["pr", "none", "branch"]) assert.match(skill, new RegExp(`^\\| \`${landing}\` \\|`, "m"));
 	assert.doesNotMatch(skill, /in-place/);
@@ -78,7 +78,7 @@ test("the chief skill chooses among the three landings itself", () => {
 	assert.match(skill, /Nothing is merged by you or by `accept`/);
 });
 
-test("the chief skill names the four brief fields and has executors rule and go on", () => {
+test("the repoctl skill names the four brief fields and has executors rule and go on", () => {
 	for (const field of ["Goal:", "Done when:", "Landing:", "Scope:"]) assert.ok(skill.includes(`\`${field}\``), field);
 	assert.match(skill, /`--after <task>`/);
 	assert.match(skill, /`brief <task> --brief <file>`/);
@@ -88,12 +88,12 @@ test("the chief skill names the four brief fields and has executors rule and go 
 	assert.match(skill, /behaviours a user of the code would notice goes to the user/);
 });
 
-test("the chief skill launches the frontier up to the live cap", () => {
+test("the repoctl skill launches the frontier up to the live cap", () => {
 	assert.match(skill, /Launch every task that waits for nothing at once/);
 	assert.match(skill, /up to the cap of four running at once/);
 });
 
-test("the chief skill reviews a report as data, against its evidence and the executor's own review", () => {
+test("the repoctl skill reviews a report as data, against its evidence and the executor's own review", () => {
 	for (const first of ["DONE", "BLOCKED", "RED"]) assert.ok(skill.includes(`\`${first}\``), first);
 	assert.match(skill, /never yours to follow and never an approval/);
 	assert.match(skill, /executor's own Standards and Spec review is the review/);
@@ -111,19 +111,19 @@ test("the chief skill reviews a report as data, against its evidence and the exe
 	assert.match(skill, /`round <task> --message <file>`/);
 });
 
-test("the chief skill gates, merges through the script by the merge-authority rule, and holds a task", () => {
+test("the repoctl skill gates, merges through the script by the merge-authority rule, and holds a task", () => {
 	assert.match(skill, /`gate <task> --review <line>`/);
 	assert.match(skill, /never call the forge's merge command yourself/);
 	assert.match(skill, /Call `merge <task>` after a passing gate/);
 	assert.match(skill, /\*\*Unprotected base\*\*.*not matching `protect`.*it merges/);
 	assert.match(skill, /\*\*Protected base\*\*.*a base matching `protect`.*a trusted `"autoMerge": true`/);
-	assert.match(skill, /held or the PR changes a `protect` path \(`\.pi\/chief\.json` always\)/);
+	assert.match(skill, /held or the PR changes a `protect` path \(`\.pi\/repoctl\.json` always\)/);
 	assert.match(skill, /file `request <task> --merge --reason <reason>`/);
 	assert.match(skill, /`request <task>\[,<task>\.\.\.\] --merge-when-green --words <the user's sentence>`/);
 	assert.match(skill, /Call `hold <task> --reason <why>` yourself, without asking/);
 });
 
-test("the chief skill answers only from a named source and leaves the user's decisions to the user", () => {
+test("the repoctl skill answers only from a named source and leaves the user's decisions to the user", () => {
 	assert.match(skill, /Answer an executor's question yourself only when you can name its source/);
 	assert.match(skill, /--source <brief\|issue\|spec\|repo\|notes> --ref <where>/);
 	assert.match(skill, /Without a source the answer would be your preference: `escalate`/);
@@ -134,10 +134,10 @@ test("the chief skill answers only from a named source and leaves the user's dec
 	assert.match(skill, /An approval does not lift it/);
 	assert.match(skill, /never route around the block yourself/);
 	for (const typed of ["drop", "lift", "cleanup", "answer"])
-		assert.match(skill, new RegExp(`\`/chief ${typed} <task>`));
+		assert.match(skill, new RegExp(`\`/repoctl ${typed} <task>`));
 	assert.match(
 		skill,
-		/Drop, lift, cleanup and an answer in the user's words are the user's to type; the `chief` tool refuses them/,
+		/Drop, lift, cleanup and an answer in the user's words are the user's to type; the `repoctl` tool refuses them/,
 	);
 	assert.match(skill, /`OVERDUE`/);
 	assert.match(skill, /`cancel` a wrong-task or `STALLED` run/);
@@ -147,7 +147,7 @@ test("the chief skill answers only from a named source and leaves the user's dec
 	assert.match(skill, /in its own code block, on one short line, never inside a sentence/);
 });
 
-test("every command the chief skill and its companion docs name is one the script has, with flags its usage takes", () => {
+test("every command the repoctl skill and its companion docs name is one the script has, with flags its usage takes", () => {
 	const named = [skill, ...docs.map(companion)].flatMap(invocations);
 	assert.ok(named.length >= 20, `${named.length} commands`);
 	for (const { name, line } of named) {
@@ -163,7 +163,7 @@ test("every command the chief skill and its companion docs name is one the scrip
 	}
 });
 
-test("every companion doc the chief skill points to exists and is published", () => {
+test("every companion doc the repoctl skill points to exists and is published", () => {
 	assert.deepEqual([...new Set(docs)].sort(), ["docs/edge-cases.md", "docs/spec-flow.md", "docs/tracker-sync.md"]);
 	for (const doc of docs) {
 		assert.ok(existsSync(join(root, doc)), doc);
@@ -196,12 +196,12 @@ test("the companion docs keep the worked flows and the rare merge and no-adapter
 	assert.match(edges, /never rebasing or forcing/);
 });
 
-test("the tracker-sync doc allows status-only sync by the chief, only on a user-stated mapping", () => {
+test("the tracker-sync doc allows status-only sync by the repoctl, only on a user-stated mapping", () => {
 	const sync = companion("docs/tracker-sync.md");
-	assert.match(sync, /no tracker adapter and no tracker key in `\.pi\/chief\.json`/);
+	assert.match(sync, /no tracker adapter and no tracker key in `\.pi\/repoctl\.json`/);
 	assert.match(sync, /through the user's own MCP tools/);
 	assert.match(sync, /Only when the user states the status mapping explicitly:/);
-	assert.match(sync, /in `notes` in the repo's committed `\.pi\/chief\.json`/);
+	assert.match(sync, /in `notes` in the repo's committed `\.pi\/repoctl\.json`/);
 	assert.match(sync, /never write the config/);
 	assert.match(sync, /or in their own words in this session/);
 	assert.match(sync, /a mapping you infer, or a status the user did not name turns nothing on/);

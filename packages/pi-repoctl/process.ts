@@ -28,7 +28,7 @@ import {
 	repoConfig,
 	worktreePrepared,
 } from "./git.ts";
-import { GUARD_ON, ME_PI_REPOCTL_GUARD_CHECK, ME_PI_GUARD, ME_PI_UNATTENDED } from "./guard-protocol.ts";
+import { GUARD_ON, ME_PI_GUARD, ME_PI_REPOCTL_GUARD_CHECK, ME_PI_UNATTENDED } from "./guard-protocol.ts";
 import { formatCancelSnapshot, overdue, plain, snapshotPathOf, stallOf } from "./stall.ts";
 import {
 	acquire,
@@ -51,8 +51,6 @@ import {
 } from "./store.ts";
 import {
 	type Checkout,
-	type Repoctl,
-	type RepoctlEvent,
 	CI_FIX_CAP,
 	CONFIG_FILE,
 	type FailReason,
@@ -63,6 +61,8 @@ import {
 	type Places,
 	REMOTE,
 	Refusal,
+	type Repoctl,
+	type RepoctlEvent,
 	type Runner,
 	type RunResult,
 	type StopCause,

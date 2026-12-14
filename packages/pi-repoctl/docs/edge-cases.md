@@ -1,6 +1,6 @@
-# Chief: edge cases
+# Repoctl: edge cases
 
-Rare paths and details for the chief. `SKILL.md` holds the rules and points here for the no-adapter and merge-failure paths.
+Rare paths and details for the repoctl. `SKILL.md` holds the rules and points here for the no-adapter and merge-failure paths.
 
 ## Landing details
 
@@ -19,7 +19,7 @@ The script makes no call to the forge, and `gate` and `merge` refuse it. Accept 
 3. a round, whose contract quotes those words, merges it and reports the merge request's state and the merge commit, each with the command output;
 4. then `accept`.
 
-Until then it stays `REPORTED` and its dependents stay queued. Never merge it yourself, and leave its worktree to the user's `/chief cleanup`. To get the user's words, file `request <task> --action merge --target <merge request> --reason <reason>` and ask them to approve with a note that says to merge.
+Until then it stays `REPORTED` and its dependents stay queued. Never merge it yourself, and leave its worktree to the user's `/repoctl cleanup`. To get the user's words, file `request <task> --action merge --target <merge request> --reason <reason>` and ask them to approve with a note that says to merge.
 
 ## When `merge` or `status` reports instead of merging
 
@@ -32,4 +32,4 @@ A `merge <task>` that needs the user (a protected base, a `protect` path, a hold
 - **Outcome unknown.** Read `status` before retrying; retry only when it says the PR is still open at the gated commit.
 - **Merged or closed by hand.** If the user merged a PR by hand, read `status` to see where it merged; if they closed it without merging, ask whether to drop the task or reopen the PR.
 
-After a merge the script removes the task's worktree and local branch itself when nothing can be lost, and fast-forwards the main checkout only when it is on the base, clean and idle; `status` says what it kept and why, and how far the local base is behind. Leave other worktrees to the user's `/chief cleanup`, which keeps the branch; never remove a worktree or branch yourself.
+After a merge the script removes the task's worktree and local branch itself when nothing can be lost, and fast-forwards the main checkout only when it is on the base, clean and idle; `status` says what it kept and why, and how far the local base is behind. Leave other worktrees to the user's `/repoctl cleanup`, which keeps the branch; never remove a worktree or branch yourself.

@@ -2,16 +2,9 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { type Forge, remoteForge } from "./forge.ts";
-import {
-	commit as commitStore,
-	parseConfig,
-	refuseDirectoryPattern,
-	writePrivate,
-} from "./store.ts";
+import { commit as commitStore, parseConfig, refuseDirectoryPattern, writePrivate } from "./store.ts";
 import {
 	type Checkout,
-	type Repoctl,
-	type RepoctlEvent,
 	CONFIG_FILE,
 	isPlainTask,
 	LIVE,
@@ -21,6 +14,8 @@ import {
 	REMOTE,
 	Refusal,
 	type RepoConfig,
+	type Repoctl,
+	type RepoctlEvent,
 	type Result,
 	type Runner,
 	type Task,
@@ -60,11 +55,7 @@ export const stateDir = (runner: Runner, cwd: string) => places(runner, cwd).dir
 export const configRef = (task: Pick<Task, "pr"> | undefined) =>
 	task?.pr ? `refs/remotes/${REMOTE}/${task.pr.base}` : "HEAD";
 
-export function repoConfig(
-	runner: Runner,
-	{ kind, repo, dir }: Pick<Places, "kind" | "repo" | "dir">,
-	ref = "HEAD",
-): RepoConfig {
+export function repoConfig(runner: Runner, { kind, repo }: Pick<Places, "kind" | "repo">, ref = "HEAD"): RepoConfig {
 	return committedConfig(runner, kind, repo, ref);
 }
 
@@ -463,7 +454,14 @@ export const originPin = (url: string | undefined) =>
 export const originMoved = (task: Task, runner: Runner, repo: string) =>
 	task.gated?.originPin !== originPin(originUrl(runner, repo));
 
-export function fastForwardMain(dir: string, runner: Runner, repo: string, by: Repoctl, base: string, tip: string): void {
+export function fastForwardMain(
+	dir: string,
+	runner: Runner,
+	repo: string,
+	by: Repoctl,
+	base: string,
+	tip: string,
+): void {
 	if (!/^[a-f0-9]{40}$/.test(tip)) return;
 	const fetched = runner.exec(
 		"git",

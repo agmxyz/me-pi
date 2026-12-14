@@ -1,8 +1,8 @@
 import { Type } from "typebox";
-import { REPOCTL_COMMANDS, repoctlFacade, guardRequest } from "../cli.ts";
+import { guardRequest, REPOCTL_COMMANDS, repoctlFacade } from "../cli.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardCheck, type GuardClassifyQuery } from "../guard-protocol.ts";
 import type { Display } from "./repoctl-display.ts";
-import { type Answer, asRepoctl, type RepoctlSession, heldBy, KEY } from "./repoctl-lease.ts";
+import { type Answer, asRepoctl, heldBy, KEY, type RepoctlSession } from "./repoctl-lease.ts";
 import { hintOnce } from "./repoctl-setup.ts";
 import { renderToolResult } from "./repoctl-ui.ts";
 
@@ -61,7 +61,8 @@ export function repoctlToolRegistrar(
 					const current = heldBy(session, repoctl);
 					if (current) {
 						for (const task of current.tasks)
-							if (task.finished) repoctl.ended.set(task.id, Math.max(repoctl.ended.get(task.id) ?? 0, task.ended));
+							if (task.finished)
+								repoctl.ended.set(task.id, Math.max(repoctl.ended.get(task.id) ?? 0, task.ended));
 						display.showBadge();
 						display.showActivity(current);
 					}

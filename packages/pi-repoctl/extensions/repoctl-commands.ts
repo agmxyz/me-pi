@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { driftNote } from "./repoctl-drift.ts";
 import type { Guard } from "./repoctl-guard.ts";
-import { ANSWERED, asRepoctl, type RepoctlSession, type Held, heldBy, KEY, type ViewTask } from "./repoctl-lease.ts";
+import { ANSWERED, asRepoctl, type Held, heldBy, KEY, type RepoctlSession, type ViewTask } from "./repoctl-lease.ts";
 import { type ApprovalChoice, approvalOverlay, waitingOnKey } from "./repoctl-ui.ts";
 
 const FAILED = "the script failed, and may or may not have recorded it; read `status` before typing it again";

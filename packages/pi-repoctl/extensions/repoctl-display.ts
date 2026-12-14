@@ -1,9 +1,15 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { runDirOf, type StateView } from "../cli.ts";
-import type { RepoctlSession } from "./repoctl-lease.ts";
-import { type Activity, createBadgedEditorFactory, type EditorFactory, REDRAW_MS, renderPipeline } from "./repoctl-ui.ts";
 import { readLastTool, sanitize } from "./pi-stream.ts";
+import type { RepoctlSession } from "./repoctl-lease.ts";
+import {
+	type Activity,
+	createBadgedEditorFactory,
+	type EditorFactory,
+	REDRAW_MS,
+	renderPipeline,
+} from "./repoctl-ui.ts";
 
 const ACTIVITY = "repoctl-activity";
 

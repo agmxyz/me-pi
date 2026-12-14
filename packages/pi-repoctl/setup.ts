@@ -1,8 +1,16 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { ForgeUnavailable, type MergeMethod, readBranchRules, tryForge } from "./forge.ts";
 import { committedConfig, forgeOf, places } from "./git.ts";
 import { CONFIG_KEYS, type ConfigKey, needsTrust, pickMergeMethod, replay } from "./store.ts";
-import { type RepoctlConfig, CONFIG_FILE, LIVE_CAP, REMOTE, Refusal, type Runner, type WorkspaceKind } from "./types.ts";
+import {
+	CONFIG_FILE,
+	LIVE_CAP,
+	REMOTE,
+	Refusal,
+	type RepoctlConfig,
+	type Runner,
+	type WorkspaceKind,
+} from "./types.ts";
 
 export interface SetupFacts {
 	config:

@@ -47,7 +47,6 @@ import {
 	writePrivate,
 } from "./store.ts";
 import {
-	type Repoctl,
 	type CiRead,
 	CONFIG_FILE,
 	DEFER_HAND_MERGE,
@@ -60,6 +59,7 @@ import {
 	REMOTE,
 	Refusal,
 	type RepoConfig,
+	type Repoctl,
 	type Runner,
 	type Task,
 	UncertainRemoval,

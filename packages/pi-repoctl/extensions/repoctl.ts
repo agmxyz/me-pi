@@ -1,16 +1,16 @@
 import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { REPOCTL_CLI, main, type Runner, systemRunner, type Where, whereOf } from "../cli.ts";
+import { main, REPOCTL_CLI, type Runner, systemRunner, type Where, whereOf } from "../cli.ts";
 import { type GuardCheck, ME_PI_REPOCTL_GUARD_CHECK } from "../guard-protocol.ts";
 import { activate } from "./repoctl-activate.ts";
 import { openOldest, routeTyped, stoppedOnDrift } from "./repoctl-commands.ts";
 import { createDisplay } from "./repoctl-display.ts";
 import { watchDrift } from "./repoctl-drift.ts";
 import { createGuard } from "./repoctl-guard.ts";
-import { type Answer, asRepoctl, type Call, type RepoctlSession, KEY, ownLease, readState } from "./repoctl-lease.ts";
+import { type Answer, asRepoctl, type Call, KEY, ownLease, type RepoctlSession, readState } from "./repoctl-lease.ts";
 import { createPoll, type Reconcile } from "./repoctl-poll.ts";
 import { routeSetup, routeTrust, setupVerb, trustVerb } from "./repoctl-setup.ts";
-import { repoctlToolRegistrar, type RunScript } from "./repoctl-tool.ts";
+import { type RunScript, repoctlToolRegistrar } from "./repoctl-tool.ts";
 import { type Activation, APPROVE_KEY, renderRepoctlMessage } from "./repoctl-ui.ts";
 import { blocked } from "./write-fence.ts";
 

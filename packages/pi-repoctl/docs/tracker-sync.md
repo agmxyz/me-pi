@@ -1,12 +1,12 @@
-# Chief: external tracker status sync
+# Repoctl: external tracker status sync
 
-For a repo whose issues live on a tracker outside the forge, such as Linear or Jira. `SKILL.md` holds the default: the pull request's closing line is the only tracker write. This is the one exception, and it is opt-in. Pi-chief has no tracker adapter and no tracker key in `.pi/chief.json`; the sync is yours, done through the user's own MCP tools.
+For a repo whose issues live on a tracker outside the forge, such as Linear or Jira. `SKILL.md` holds the default: the pull request's closing line is the only tracker write. This is the one exception, and it is opt-in. Repoctl has no tracker adapter and no tracker key in `.pi/repoctl.json`; the sync is yours, done through the user's own MCP tools.
 
 ## When it is on
 
 Only when the user states the status mapping explicitly:
 
-- in `notes` in the repo's committed `.pi/chief.json`, for example `Tracker status sync (Linear), by the chief only; executors never write to the tracker: launch → In Progress, PR → In Review, merged → Done`. Read it from the config; never write the config;
+- in `notes` in the repo's committed `.pi/repoctl.json`, for example `Tracker status sync (Linear), by Repoctl only; executors never write to the tracker: launch → In Progress, PR → In Review, merged → Done`. Read it from the config; never write the config;
 - or in their own words in this session, which you keep in the notes area.
 
 A tracker named without a mapping, a mapping you infer, or a status the user did not name turns nothing on.
@@ -24,5 +24,5 @@ The task's tracker issue is the one the user named for it, kept in the notes are
 ## What stays forbidden
 
 - Comments, labels, assignees, edits to an issue's title or description, closing or archiving an issue, and any status change the mapping does not name, for you as for executors.
-- Any tracker write by an executor. `notes` reach every executor's contract, so a mapping note must itself say that executors never write to the tracker; ask the user to add that if theirs does not. When sync is on, also add to each brief: `Do not write to the external tracker; the chief syncs its status.`
+- Any tracker write by an executor. `notes` reach every executor's contract, so a mapping note must itself say that executors never write to the tracker; ask the user to add that if theirs does not. When sync is on, also add to each brief: `Do not write to the external tracker; Repoctl syncs its status.`
 - Dropping a task moves no status: tell the user its issue stays as it is.

@@ -30,9 +30,6 @@ import {
 } from "./store.ts";
 import {
 	ANSWER_CAP,
-	type Repoctl,
-	type RepoctlAnswer,
-	type RepoctlConfig,
 	type CiRead,
 	CONFIG_FILE,
 	FAILURE_CAP,
@@ -46,6 +43,9 @@ import {
 	type PrFields,
 	Refusal,
 	type RepoConfig,
+	type Repoctl,
+	type RepoctlAnswer,
+	type RepoctlConfig,
 	type Runner,
 	type State,
 	type StateView,

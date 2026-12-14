@@ -1,6 +1,6 @@
 import { GUARD_QUERY_EVENT, GUARD_STATE_EVENT, type GuardQuery, type GuardState } from "../guard-protocol.ts";
 import { driftNote } from "./repoctl-drift.ts";
-import { asRepoctl, type RepoctlSession, type Held, KEY } from "./repoctl-lease.ts";
+import { asRepoctl, type Held, KEY, type RepoctlSession } from "./repoctl-lease.ts";
 
 export const onOff = ({ enabled }: GuardState) => (enabled ? "on" : "off");
 
@@ -23,7 +23,9 @@ export function createGuard(session: RepoctlSession): Guard {
 	const record = (repoctl: Held, state: GuardState, attempt: "first" | "again" = "first") => {
 		const changed = session.drifted();
 		const done =
-			changed.length > 0 ? undefined : call([...asRepoctl(repoctl), "guard", onOff(state)], repoctl.places.repo, "user");
+			changed.length > 0
+				? undefined
+				: call([...asRepoctl(repoctl), "guard", onOff(state)], repoctl.places.repo, "user");
 		repoctl.unrecorded = done?.code === 0 ? undefined : state;
 		if (done?.code === 0) return done.out;
 		if (attempt === "again") return undefined;

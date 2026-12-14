@@ -18,7 +18,8 @@ function prospectivePath(path: string): string {
 
 export function plainStateDir(repo: string): string {
 	const root =
-		process.env.REPOCTL_STATE_DIR || join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "pi-repoctl");
+		process.env.REPOCTL_STATE_DIR ||
+		join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "pi-repoctl");
 	const slug =
 		basename(repo)
 			.replace(/[^a-z0-9]+/gi, "-")

@@ -1,6 +1,6 @@
-# Chief: the ticket loop and the spec flow
+# Repoctl: the ticket loop and the spec flow
 
-Worked examples for the chief. `SKILL.md` holds the rules; these show them in order.
+Worked examples for the repoctl. `SKILL.md` holds the rules; these show them in order.
 
 ## Queues and release
 

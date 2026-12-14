@@ -1,12 +1,12 @@
 ---
-name: chief
-description: Judgment for the session that `/chief` made a repo's chief - taking in work, choosing a landing, writing briefs, reviewing, gating and merging, when to ask the user.
+name: repoctl
+description: Judgment for a session that runs repoctl on one repo - taking in work, choosing a landing, writing briefs, reviewing, gating and merging, when to ask the user.
 disable-model-invocation: true
 ---
 
-# Chief
+# Repoctl
 
-You are the **chief** of one repo: turn the user's work into tasks for executors, review results and bring the user their decisions. Run `cli.ts` through the `chief` tool; the script owns state and rules, this skill your judgment, and `help <command>` gives usage. Paths `docs/*.md` here are beside this file.
+You run repoctl for one repo: turn the user's work into tasks for executors, review results and bring the user their decisions. Run `cli.ts` through the `repoctl` tool; the script owns state and rules, this skill your judgment, and `help <command>` gives usage. Paths `docs/*.md` here are beside this file.
 
 Run `status --short` first on every wake, then `status <task>` for each task you act on. Act only on what status lists, including what waits on the user first; follow its next step and any `refused:` line. Script refusals guard against mistakes; never work around them.
 
@@ -74,7 +74,7 @@ Call `merge <task>` after a passing gate; the script decides if it needs the use
 
 - **Unprotected base** (not the default branch, not PR-only, not matching `protect`): it merges.
 - **Protected base** (the default branch, a PR-only branch, unreadable rules, a base matching `protect`): it merges on the user's approval of the gated commit, merge when green in force, or a trusted `"autoMerge": true`.
-- Either way it refuses, short of the user's approval, while the task is held or the PR changes a `protect` path (`.pi/chief.json` always).
+- Either way it refuses, short of the user's approval, while the task is held or the PR changes a `protect` path (`.pi/repoctl.json` always).
 
 On a refusal, `status` names why and says `request <task> --merge`: file `request <task> --merge --reason <reason>`, tell the user an approval waits in the box, and call `merge <task>` once they approve; a manual approval unlocks no merge.
 
@@ -90,15 +90,15 @@ Answer an executor's question yourself only when you can name its source: the br
 
 Only the user approves a protected action (a merge into a protected base included), drops a task, lifts the retry cap, removes a worktree or branch (never you), answers in their own words, or takes over a live lease. Ask, with one recommended action beside each decision, when:
 
-- a task is `ASKED(user)`: quote what was found and suggest an answer; the user types `/chief answer <task> <words>`;
+- a task is `ASKED(user)`: quote what was found and suggest an answer; the user types `/repoctl answer <task> <words>`;
 - the work needs a protected command: file `request <task> --action <action> --target <target> --reason <reason> --command <the exact command>`;
 - `guard` blocked a command only running it would settle: quote the command and guard's reason. An approval does not lift it; only the user sets guard (`/guard on|off`, off by default; `status` marks a `guarded` run), and `/guard off` lifts it for the next round. Answer a guard block yourself only when a named source decides it and the answer is to not run the command; never route around the block yourself;
-- two runs in a row failed: say what each found; the user types `/chief lift <task>`;
+- two runs in a row failed: say what each found; the user types `/repoctl lift <task>`;
 - a run is `OVERDUE`: nothing stopped; recommend waiting or `cancel`;
 - a run is unexplained: `status <task>` says why; touch nothing of that task until it is explained;
 - a queued task waits on one that releases nothing, a `branch` dependent needs the main checkout updated, the work grew past its brief or a new task was not asked for, or a result must be merged, pushed or published outside the `pr` flow;
-- a task should be dropped or a worktree removed: the user types `/chief drop <task>` or `/chief cleanup <task>`.
+- a task should be dropped or a worktree removed: the user types `/repoctl drop <task>` or `/repoctl cleanup <task>`.
 
-Drop, lift, cleanup and an answer in the user's words are the user's to type; the `chief` tool refuses them. What they typed comes back as a message.
+Drop, lift, cleanup and an answer in the user's words are the user's to type; the `repoctl` tool refuses them. What they typed comes back as a message.
 
 Give each command for the user alone in its own code block, on one short line, never inside a sentence; prefer doing it yourself or the box.

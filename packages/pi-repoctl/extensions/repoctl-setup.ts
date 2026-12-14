@@ -10,7 +10,7 @@ import {
 	starterConfig,
 } from "../setup.ts";
 import { CONFIG_FILE, Refusal, type Runner } from "../types.ts";
-import { asRepoctl, type RepoctlSession, type Held, KEY } from "./repoctl-lease.ts";
+import { asRepoctl, type Held, KEY, type RepoctlSession } from "./repoctl-lease.ts";
 
 const SETUP_USAGE = "usage: /repoctl setup, or /repoctl setup --check";
 
