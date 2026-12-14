@@ -503,6 +503,11 @@ test("/repoctl hints once at /repoctl setup when .pi/repoctl.json is absent, wit
 	await b.shutdown();
 });
 
+test("the setup extension exports no removed hintOnce helper", async () => {
+	const mod = await import("../packages/pi-repoctl/extensions/repoctl-setup.ts");
+	assert.equal(Object.hasOwn(mod, "hintOnce"), false);
+});
+
 test("the repoctl's lease is released when its session ends, and a lease left by a session that is gone is reclaimed", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();

@@ -31,7 +31,6 @@ export interface Held {
 	isIdle: () => boolean;
 	model: () => string | undefined;
 	unrecorded?: GuardState;
-	configHinted?: true;
 }
 
 export interface RepoctlSession {

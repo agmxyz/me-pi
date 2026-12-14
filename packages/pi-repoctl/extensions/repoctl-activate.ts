@@ -9,7 +9,6 @@ import type { Display } from "./repoctl-display.ts";
 import { type Guard, onOff } from "./repoctl-guard.ts";
 import { type Held, KEY, ownLease, quotaDue, type RepoctlSession, readState, runOf } from "./repoctl-lease.ts";
 import type { Poll } from "./repoctl-poll.ts";
-import { hintOnce } from "./repoctl-setup.ts";
 import type { Activation } from "./repoctl-ui.ts";
 
 const SKILL = fileURLToPath(new URL("../SKILL.md", import.meta.url));
@@ -131,6 +130,8 @@ export async function activate(
 	tell(session, guard, held);
 	display.showBadge();
 	ctx.ui.notify(claimed.out, "info");
-	if (rebindOnly) held.configHinted = true;
-	else hintOnce(held, ctx.ui, missingConfigHint(runner, view.kind, repo));
+	if (!rebindOnly) {
+		const hint = missingConfigHint(runner, view.kind, repo);
+		if (hint) ctx.ui.notify(hint, "info");
+	}
 }

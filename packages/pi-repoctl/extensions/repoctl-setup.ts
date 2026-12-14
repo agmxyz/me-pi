@@ -1,4 +1,4 @@
-import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { configToTrust } from "../cli.ts";
 import {
 	configKeyReference,
@@ -10,7 +10,7 @@ import {
 	starterConfig,
 } from "../setup.ts";
 import { CONFIG_FILE, Refusal, type Runner } from "../types.ts";
-import { asRepoctl, type Held, KEY, type RepoctlSession } from "./repoctl-lease.ts";
+import { asRepoctl, KEY, type RepoctlSession } from "./repoctl-lease.ts";
 
 const SETUP_USAGE = "usage: /repoctl setup, or /repoctl setup --check";
 
@@ -21,13 +21,6 @@ const TRUST_NO = "No";
 export const setupVerb = (args: string) => args === "setup" || args.startsWith("setup ");
 
 export const trustVerb = (args: string) => args === "trust" || args.startsWith("trust ");
-
-export function hintOnce(repoctl: Held, ui: ExtensionUIContext | undefined, missingHint?: string): string | undefined {
-	if (repoctl.configHinted || !ui || !missingHint) return;
-	repoctl.configHinted = true;
-	ui.notify(missingHint, "info");
-	return missingHint;
-}
 
 const VERDICT: Record<Level, string> = {
 	info: "no problem found",

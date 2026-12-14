@@ -3,7 +3,6 @@ import { guardRequest, REPOCTL_COMMANDS, repoctlFacade } from "../cli.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardCheck, type GuardClassifyQuery } from "../guard-protocol.ts";
 import type { Display } from "./repoctl-display.ts";
 import { type Answer, asRepoctl, heldBy, KEY, type RepoctlSession } from "./repoctl-lease.ts";
-import { hintOnce } from "./repoctl-setup.ts";
 import { renderToolResult } from "./repoctl-ui.ts";
 
 export type RunScript = (argv: string[], cwd: string, signal?: AbortSignal, guardCheck?: GuardCheck) => Promise<Answer>;
@@ -57,7 +56,6 @@ export function repoctlToolRegistrar(
 				);
 				if (done.code !== 0) throw new Error(done.out);
 				if (session.held === repoctl) {
-					if (args[0] === "add") hintOnce(repoctl, session.ui);
 					const current = heldBy(session, repoctl);
 					if (current) {
 						for (const task of current.tasks)
