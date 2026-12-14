@@ -1,6 +1,15 @@
 import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { configToTrust } from "../cli.ts";
-import { inspectSetup, type Level, legacyHint, type SetupFacts, setupReport, starterConfig } from "../setup.ts";
+import {
+	configKeyReference,
+	inspectSetup,
+	type Level,
+	legacyHint,
+	SETUP_INSTRUCTION,
+	type SetupFacts,
+	setupReport,
+	starterConfig,
+} from "../setup.ts";
 import { CONFIG_FILE, Refusal, type Runner } from "../types.ts";
 import { asChief, type ChiefSession, type Held, KEY } from "./chief-lease.ts";
 
@@ -14,13 +23,18 @@ export const setupVerb = (args: string) => args === "setup" || args.startsWith("
 
 export const trustVerb = (args: string) => args === "trust" || args.startsWith("trust ");
 
-export function hintOnce(chief: Held, ui: ExtensionUIContext | undefined): string | undefined {
+export function hintOnce(chief: Held, ui: ExtensionUIContext | undefined, missingHint?: string): string | undefined {
 	if (chief.configHinted || !ui) return;
-	const hint = legacyHint(chief.places.stateDir);
-	if (!hint) return;
+	const legacy = legacyHint(chief.places.stateDir);
+	if (legacy) {
+		chief.configHinted = true;
+		ui.notify(legacy, "error");
+		return legacy;
+	}
+	if (!missingHint) return;
 	chief.configHinted = true;
-	ui.notify(hint, "error");
-	return hint;
+	ui.notify(missingHint, "info");
+	return missingHint;
 }
 
 const VERDICT: Record<Level, string> = {
@@ -32,10 +46,18 @@ const VERDICT: Record<Level, string> = {
 function report(session: ChiefSession, mode: string, typed: string, facts: SetupFacts, starter: boolean): Level {
 	const { text, level } = setupReport(facts);
 	const tail = starter
-		? `\nA starter ${CONFIG_FILE}; commit it to the repo yourself, as nothing was written:\n${starterConfig(facts).trimEnd()}`
+		? [
+				"",
+				`A starter ${CONFIG_FILE}; commit it to the repo yourself, as nothing was written:`,
+				"```json",
+				starterConfig(facts).trimEnd(),
+				"```",
+				configKeyReference(),
+				SETUP_INSTRUCTION,
+			].join("\n")
 		: "";
 	const content = `The user typed \`${typed}\`: ${VERDICT[level]}\n${text}${tail}`;
-	session.pi.sendMessage({ customType: KEY, content, display: true });
+	session.pi.sendMessage({ customType: KEY, content, display: true }, starter ? { triggerTurn: true } : undefined);
 	if (mode === "print") process.stdout.write(`${content}\n`);
 	return level;
 }

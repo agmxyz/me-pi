@@ -651,8 +651,8 @@ function accept(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 		const now = look(runner, task.checkout!);
 		moved = changed(task, now);
 		if (moved !== undefined) return checkoutChanged(id, moved, now);
-		const { at } = now as Exclude<Looked, string>;
-		requirePlainNoneUnchanged(task, at);
+		const { at, changes } = now as Exclude<Looked, string>;
+		requirePlainNoneUnchanged(task, at, changes);
 		const { base, checkout } = task;
 		if (!isPlainTask(task) && task.landing !== "none" && at.commit !== base && base !== UNBORN) {
 			const behind = runner.exec("git", ["merge-base", "--is-ancestor", base!, at.commit], { cwd: checkout });

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { classify } from "../extensions/guard.ts";
 import { main } from "../packages/pi-chief/cli.ts";
-import { ForgeUnavailable } from "../packages/pi-chief/forge.ts";
+import { ForgeUnavailable, githubForge } from "../packages/pi-chief/forge.ts";
+import { inspectSetup, setupReport } from "../packages/pi-chief/setup.ts";
 import {
 	BRIEF,
 	completePrRun,
@@ -1144,6 +1145,122 @@ for (const [field, value] of [
 		assert.match(r.run("status").out, /^t: REPORTED/m);
 	});
 }
+
+function planLimitedGithubForge({ head, base }: { head: string; base: string }) {
+	let merged = false;
+	const planLimit = {
+		code: 1,
+		stdout: "",
+		stderr: "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)",
+	};
+	const repo = "repos/agmxyz/me-pi";
+	const pr = () => ({
+		state: merged ? "MERGED" : "OPEN",
+		headRefOid: head,
+		headRefName: "t",
+		baseRefName: base,
+		mergeable: "MERGEABLE",
+		title: "feat(chief): a gate",
+		isCrossRepository: false,
+		body: "Closes #12\nCloses #13",
+		files: [{ path: "src/a.ts" }],
+		mergeCommit: merged ? { oid: mergeSha } : null,
+		mergedAt: merged ? "2026-11-27T10:05:00.000Z" : null,
+		statusCheckRollup: [
+			{
+				__typename: "CheckRun",
+				name: "ci",
+				status: "COMPLETED",
+				conclusion: "SUCCESS",
+				detailsUrl: "https://ci.example.test/1",
+			},
+		],
+	});
+	return githubForge((cmd, args) => {
+		if (cmd === "git") {
+			if (args[0] === "remote") return { code: 0, stdout: "origin\n", stderr: "" };
+			if (args[0] === "config" && args.at(-1) === "remote.origin.url")
+				return { code: 0, stdout: "git@github.com:agmxyz/me-pi.git\n", stderr: "" };
+			throw new Error(`git ${args.join(" ")}`);
+		}
+		if (args[0] === "pr" && args[1] === "list")
+			return {
+				code: 0,
+				stdout: JSON.stringify([{ number: 42, state: "OPEN", isCrossRepository: false }]),
+				stderr: "",
+			};
+		if (args[0] === "pr" && args[1] === "view") return { code: 0, stdout: JSON.stringify(pr()), stderr: "" };
+		const path = args.find((arg) => arg.startsWith("repos/")) ?? "";
+		if (path.startsWith(`${repo}/rules/branches/`) || path.endsWith("/protection")) return planLimit;
+		if (path === repo)
+			return {
+				code: 0,
+				stdout: JSON.stringify({
+					default_branch: "main",
+					allow_merge_commit: true,
+					allow_squash_merge: true,
+					allow_rebase_merge: true,
+				}),
+				stderr: "",
+			};
+		if (path.includes("/files")) return { code: 0, stdout: JSON.stringify([[]]), stderr: "" };
+		if (path === `${repo}/pulls/42`) return { code: 0, stdout: JSON.stringify({ head: { sha: head } }), stderr: "" };
+		if (path === `${repo}/pulls/42/merge`) {
+			merged = true;
+			return { code: 0, stdout: JSON.stringify(null), stderr: "" };
+		}
+		throw new Error(args.join(" "));
+	});
+}
+
+test("setup reports merge methods under the GitHub Free plan-limit 403", () => {
+	const r = remoteRepo();
+	r.runner.forge = planLimitedGithubForge({ head: "unused", base: "main" });
+	const facts = inspectSetup(r.runner, r.repo);
+	const report = setupReport(facts);
+	assert.deepEqual(facts.allowed, ["merge", "squash", "rebase"]);
+	assert.equal(facts.unchecked.length, 0);
+	assert.match(report.text, /\nmerge methods the forge allows on main: merge, squash, rebase\n/);
+	assert.match(
+		report.text,
+		/\nmerge will use: task PRs squash, spec PRs merge, chosen from the forge's allowed methods\n/,
+	);
+	assert.equal(report.level, "info");
+});
+
+test("gate assesses CI under the GitHub Free plan-limit 403", { timeout: 10000 }, (t) => {
+	const r = reportedForGate();
+	r.runner.forge = planLimitedGithubForge({ head: r.head, base: "main" });
+	const gated = r.run("gate", "t", "--review", "No open findings.");
+	t.diagnostic(gated.out);
+	assert.equal(gated.code, 0, gated.out);
+	assert.match(gated.out, /CI passed on the PR head/);
+	assert.match(
+		gated.out,
+		/merge would now use squash \(task PR, chosen from the forge's allowed merge, squash, rebase\)/,
+	);
+});
+
+test("merge succeeds under the GitHub Free plan-limit 403", { timeout: 10000 }, (t) => {
+	const r = reportedForGate("spec");
+	r.runner.forge = planLimitedGithubForge({ head: r.head, base: "spec" });
+	assert.equal(r.gate().code, 0);
+	const merged = r.run("merge", "t");
+	t.diagnostic(merged.out);
+	assert.equal(merged.code, 0, merged.out);
+	assert.equal(merged.out, `task t: MERGED PR #42 at ${mergeSha}`);
+});
+
+test("plan-limit 403 leaves default-branch merge authority unchanged", { timeout: 10000 }, (t) => {
+	const r = reportedForGate("main");
+	r.runner.forge = planLimitedGithubForge({ head: r.head, base: "main" });
+	assert.equal(r.gate().code, 0);
+	const refused = r.run("merge", "t");
+	t.diagnostic(refused.out);
+	assert.equal(refused.code, 1);
+	assert.match(refused.out, /^refused: base main is protected or its protection is unknown/);
+	assert.ok(!r.events().some((e) => e.type === "merge-intent"));
+});
 
 for (const [name, specHead, allowed, method, source] of [
 	[

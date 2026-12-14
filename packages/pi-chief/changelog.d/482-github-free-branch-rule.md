@@ -1,0 +1,1 @@
+- `readBranchRules` treats GitHub Free's plan-limit HTTP 403 (`Upgrade to GitHub Pro or make this repository public to enable this feature.`) on the branch-protection and branch-rulesets endpoints as no protection and no rules, so `/chief setup`, `gate` CI assessment and `merge` work on private Free repositories; any other 403 still fails as `ForgeUnavailable`.

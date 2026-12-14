@@ -1,0 +1,1 @@
+- `accept` on a `--landing none` task now accepts an untouched dirty checkout and refuses a checkout that changed since launch, names the changed files, and refuses a new commit on a Git checkout.
