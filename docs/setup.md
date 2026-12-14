@@ -46,7 +46,7 @@ After I confirm, create the backup, clear the collisions, run `./install.sh`, an
 
 ## Using `/repoctl`
 
-Generic `/repoctl` usage, `.pi/repoctl.json` keys, user-only commands, and safety live in [`@agmxyz/pi-repoctl`](../packages/pi-repoctl/README.md); per-repo recipes for `.env` files, dependencies, Git hooks and per-task resources live in its [Setup recipes](../packages/pi-repoctl/README.md#setup-recipes).
+Generic `/repoctl` usage, `.pi/repoctl.json` keys, user-only commands, and safety live in [`@agmxyz/pi-repoctl`](../packages/pi-repoctl/README.md); per-repo recipes for `.env` files, dependencies, Git hooks and per-task resources live in [Configuration and setup recipes](../packages/pi-repoctl/docs/configuration.md#setup-recipes).
 
 This repo commits no `.pi/repoctl.json`. A `.pi/repoctl.json` that shares the main checkout's dependencies without installing in each worktree would read as follows; commit it only on a branch Repoctl reads, and trust it with `/repoctl trust`:
 

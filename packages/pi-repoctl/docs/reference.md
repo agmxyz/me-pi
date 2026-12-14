@@ -1,0 +1,50 @@
+# Operations reference
+
+Detailed behavior for leases, reload and code-drift detection, user commands, `/repoctl setup`, stalled runs, garbage collection, and plain non-Git directories. For the overview, see [`README.md`](../README.md).
+
+## Lease, `/reload`, and code drift
+
+Run `/repoctl` in an interactive Pi session inside the target Git repository or plain directory to claim the repo lease.
+
+- **`/reload` keeps the lease:** the reloaded extension takes it up again in the same session, with its `repoctl` tool, badge, and activity widget, and no takeover confirm. If the reloaded extension does not come back, typing `/repoctl` in the same session takes the lease up again.
+- **Release:** quitting Pi, `/new`, `/resume`, and `/fork` release the lease.
+- **Code-drift guard:** when a `pi-repoctl` `.ts` file (top level or `extensions/`) changed on disk since the session loaded it, a typed `/repoctl` command runs nothing: it names the changed files and reloads Pi (or, while a response runs, asks you to `/reload`), and you type the command again. The approval box refuses to open or to record a choice on changed code, names the files, and asks you to `/reload` first.
+
+## User-only commands
+
+Drop, lift, cleanup, trust, setup, and an answer in your words are only typed by you: the `repoctl` tool refuses them, and the repoctl asks you, with its recommendation, when one is due.
+
+- `/repoctl approve` or `ctrl+alt+a`: opens the oldest waiting approval request, one at a time. `/repoctl approve <task>` opens that task's request or records one approval for its next run.
+- `/repoctl answer <task> <words>`: answers a task in `ASKED(user)`.
+- `/repoctl drop <task>`: stops a task permanently; linked issues stay open.
+- `/repoctl lift <task>`: resets the retry cap after two consecutive failures.
+- `/repoctl cleanup <task> [task ...]`: removes each named worktree and keeps its branch.
+- `/repoctl gc`: deletes `runs/*/stream.jsonl` of every finished (`MERGED`, `ACCEPTED`, or `DROPPED`) task and prints how many files and bytes it reclaimed. Active and queued tasks are untouched, and `report.md`, `contract.md`, `stderr.log`, and `events.jsonl` are kept. Automatic cleanup of a merged or dropped task's worktree deletes that task's run streams the same way.
+- `/repoctl trust` (or `/repoctl trust <task>` for a `pr` task, whose config is read from its base): opens a box showing the committed `.pi/repoctl.json` and its sha256, with "No" first, and records `config-trusted` for that hash only on "Yes". See [`docs/configuration.md#trust`](configuration.md#trust).
+- `/guard on` or `/guard off` (with `guard` loaded): sets guard for future executor runs. Live runs keep their initial state.
+
+## Setup inspection (`/repoctl setup`)
+
+Runs in any Pi session in the repo without holding a lease:
+
+- `/repoctl setup --check`: read-only report of the committed `.pi/repoctl.json` (absent, invalid, or valid with its sha256 and whether it is trusted), the forge adapter (`gh`, `glab`, or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), the method `merge` would use for task PRs and for spec PRs, and the top-level `.env*` file names. It never opens a `.env*` file, runs no `setup`, and writes nothing.
+- `/repoctl setup`: the same report, then a starter `.pi/repoctl.json` for you to commit. It writes nothing. The starter holds the `.env` copy `setup` and the `.env*` `notes` line of [Gitignored `.env` files](configuration.md#gitignored-env-files) when a top-level `.env` exists, and is otherwise empty.
+
+Both run in any mode: in print mode the report goes to standard output, and in JSON and RPC modes it is sent as a `repoctl` message. The `repoctl` tool and the script refuse `setup` and `trust`.
+
+## Stalled and overdue runs
+
+A live run has two clocks:
+
+- **Deadline (90 minutes from launch):** marks the run `OVERDUE`. `OVERDUE` runs without a stall wait for you to decide whether to wait or `cancel`.
+- **Stall clock (15 minutes by default, or `add <task> --stall <minutes>`, a whole number above 0):** marks the run `STALLED` when its `stream.jsonl` shows no progress for that long. Most stream lines carry no timestamp, so the last progress is dated by the next timestamped line or the file's last write, which can only make `STALLED` late, never early.
+
+Progress is a tool start or end, new message content, or new output from a running tool; keepalive usage entries such as `cache_warm` and repeated tool output are not. When stalled, `status` adds `STALLED: no progress for N min; last tool: <tool> "<command head>"`. The repoctl is woken once per stalled run and you get one warning toast. Detection itself stops nothing; a run with no `stream.jsonl` yet is judged only by its deadline.
+
+On a `STALLED` wake, the repoctl may `cancel` the run without asking and start one automatic fix round whose message quotes the pre-kill snapshot and requires a timeout on the hung command. Before signalling `SIGTERM` then `SIGKILL` to the run's process group, `cancel` writes `snapshot.md` into the run's directory (process tree, hung command with output tail, and the last 50 stream events) and records the stop cause as `stalled` (distinct from `overdue` and `crash`). The worktree and commits stay intact. A second stall of the same task hits the retry cap (2 consecutive failures) and goes to you (`/repoctl lift <task>`).
+
+## Plain non-Git directories
+
+Repoctl works in an existing plain non-Git directory with the `none` landing; later external edits are surfaced for the user. `branch`, `pr`, and `base` require Git and are refused there.
+
+Plain-directory state lives under `${REPOCTL_STATE_DIR}` or, when that is unset, `${XDG_STATE_HOME:-~/.local/state}/pi-repoctl`, so Repoctl stores nothing inside the plain directory. Plain directories have no `.pi/repoctl.json` and run with none of its keys.

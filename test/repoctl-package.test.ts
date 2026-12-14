@@ -29,7 +29,10 @@ const requiredDocs = [
 	"LICENSE",
 	"README.md",
 	"SKILL.md",
+	"docs/architecture.md",
+	"docs/configuration.md",
 	"docs/edge-cases.md",
+	"docs/reference.md",
 	"docs/spec-flow.md",
 	"docs/tracker-sync.md",
 ];
