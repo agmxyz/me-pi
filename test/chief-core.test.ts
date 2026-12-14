@@ -909,7 +909,7 @@ test("a Git branch named (plain) retains the clean-tree and accept-output rules"
 	assert.equal(f.events().find((event) => event.type === "launch").workspace, "git");
 	f.checkout({ branch: PLAIN_BRANCH, changes: ["? notes.txt"] });
 	await f.runWrapper();
-	assert.match(f.run("accept", "t").out, /accepting task t needs a clean tree/);
+	assert.match(f.run("accept", "t").out, /accepting task t needs the checkout to be unchanged since launch/);
 
 	const accepted = fixture();
 	accepted.add("t");
@@ -3796,7 +3796,7 @@ test("a `none` launch records branch and commit too, and takes a tree that has c
 	assert.match(as.tree, /^[0-9a-f]{64}$/);
 });
 
-test("accept for `none` needs a clean tree, and records the accepted commit", async () => {
+test("accept for `none` on a clean tree records the accepted commit", async () => {
 	const f = await reportedAs("none");
 	assert.deepEqual(f.events().at(-1).found, AS, "the run's end records the checkout as the run left it");
 	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c0" });
@@ -3805,18 +3805,101 @@ test("accept for `none` needs a clean tree, and records the accepted commit", as
 	for (const line of f.gits) assert.match(line, READS);
 });
 
-test("a dirty tree at accept is refused, and the task stays REPORTED", async () => {
-	for (const landing of ["none"]) {
-		const f = await reportedAs(landing, { commit: "c1", changes: ["1 .M N... 100644 100644 100644 a b src/a.ts"] });
-		const before = f.log();
-		assert.deepEqual(f.run("accept", "t"), {
-			code: 1,
-			out: `refused: accepting task t needs a clean tree, and ${f.repo} has changes; nothing was touched`,
-		});
-		assert.equal(f.log(), before);
-		assert.equal(f.run("status").out, `t: REPORTED (landing ${landing}, run 1)`);
-		for (const line of f.gits) assert.match(line, READS);
-	}
+test("accept for a Git `none` task accepts an untouched dirty checkout", async () => {
+	const f = fixture();
+	f.add("t");
+	f.checkout({ changes: ["? notes.txt"] });
+	f.script({});
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	const launched = f.events().find((event) => event.type === "launch");
+	assert.notEqual(launched.as.tree, "");
+	await f.runWrapper();
+	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c0" });
+	assert.deepEqual(f.events().at(-1).found, launched.as);
+});
+
+test("accept for a Git `none` task refuses a checkout changed since launch and lists the changed files", async () => {
+	const f = fixture();
+	f.add("t");
+	f.script({});
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	f.checkout({
+		changes: [
+			"1 .M N... 100644 100644 100644 a b src/a.ts",
+			"1 .D N... 100644 100644 100644 a b src/gone.ts",
+			"? new.txt",
+		],
+	});
+	await f.runWrapper();
+	const refused = f.run("accept", "t");
+	assert.equal(refused.code, 1);
+	assert.ok(
+		refused.out.startsWith(
+			`refused: accepting task t needs the checkout to be unchanged since launch, but checkout ${f.repo} has changed since launch (by the run or by the user); nothing was touched. \`git status\` lists:`,
+		),
+		refused.out,
+	);
+	assert.match(refused.out, /\n {2}\.M src\/a\.ts\n {2}\.D src\/gone\.ts\n {2}\?\? new\.txt$/);
+	assert.doesNotMatch(refused.out, /plain directory/);
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1)");
+});
+
+test("accept for a Git `none` task refuses a commit made since launch", async () => {
+	const f = fixture();
+	f.add("t");
+	f.script({});
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	f.checkout({ commit: "c1" });
+	await f.runWrapper();
+	const refused = f.run("accept", "t");
+	assert.equal(refused.code, 1);
+	assert.match(
+		refused.out,
+		/accepting task t needs the checkout to be unchanged since launch, but checkout .* has changed since launch \(by the run or by the user\): it is at commit c1, not c0, the commit it was launched at; nothing was touched/,
+	);
+	assert.doesNotMatch(refused.out, /plain directory/);
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1)");
+});
+
+test("accept for a plain `none` task accepts an unchanged tree and keeps plain-directory wording", async () => {
+	const clean = fixture({ plain: true });
+	writeFileSync(join(clean.repo, "seed.txt"), "seed\n");
+	clean.add("read");
+	clean.script({});
+	assert.equal(clean.run("launch", "read", "--model", "m").code, 0);
+	await clean.runWrapper();
+	assert.deepEqual(clean.run("accept", "read"), { code: 0, out: "task read: ACCEPTED" });
+
+	const changed = fixture({ plain: true });
+	writeFileSync(join(changed.repo, "seed.txt"), "seed\n");
+	changed.add("t");
+	changed.script({ sh: "printf 'new\\n' > added.txt" });
+	assert.equal(changed.run("launch", "t", "--model", "m").code, 0);
+	await changed.runWrapper();
+	const refused = changed.run("accept", "t");
+	assert.equal(refused.code, 1);
+	assert.match(
+		refused.out,
+		/accepting task t needs the plain directory contents to be unchanged since launch, but they were modified; nothing was touched/,
+	);
+	assert.doesNotMatch(refused.out, /checkout/);
+});
+
+test("a checkout changed since launch at accept is refused, and the task stays REPORTED", async () => {
+	const f = await reportedAs("none", { commit: "c1", changes: ["1 .M N... 100644 100644 100644 a b src/a.ts"] });
+	const before = f.log();
+	const refused = f.run("accept", "t");
+	assert.equal(refused.code, 1);
+	assert.ok(
+		refused.out.startsWith(
+			`refused: accepting task t needs the checkout to be unchanged since launch, but checkout ${f.repo} has changed since launch (by the run or by the user): it is at commit c1, not c0, the commit it was launched at; nothing was touched. \`git status\` lists:`,
+		),
+		refused.out,
+	);
+	assert.match(refused.out, /\n {2}\.M src\/a\.ts$/);
+	assert.equal(f.log(), before);
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1)");
+	for (const line of f.gits) assert.match(line, READS);
 });
 
 test("a branch switched during a run moves the task to ASKED(user) with what was found, whatever the run reported", async () => {
@@ -3866,7 +3949,15 @@ test("a branch switched during a run moves the task to ASKED(user) with what was
 	f.checkout({ branch: "main", commit: "c1" });
 	await f.runWrapper();
 	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 3)");
-	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c1" });
+	const refused = f.run("accept", "t");
+	assert.equal(refused.code, 1);
+	assert.match(
+		refused.out,
+		new RegExp(
+			`accepting task t needs the checkout to be unchanged since launch, but checkout ${f.repo} has changed since launch \\(by the run or by the user\\): it is at commit c1, not c0, the commit it was launched at; nothing was touched`,
+		),
+	);
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 3)");
 	for (const line of f.gits) assert.match(line, READS);
 });
 
@@ -4073,7 +4164,12 @@ test("a run that left the checkout at a time nobody recorded, and what another t
 		two.run("accept", "t").out,
 		/is at commit c2, and run 1 left it at c1: a change no run of the task explains; nothing was reset or restored$/,
 	);
-	assert.deepEqual(two.run("accept", "u"), { code: 0, out: "task u: ACCEPTED at commit c2" });
+	const refused = two.run("accept", "u");
+	assert.equal(refused.code, 1);
+	assert.match(
+		refused.out,
+		/accepting task u needs the checkout to be unchanged since launch, but checkout .* has changed since launch \(by the run or by the user\): it is at commit c2, not c1, the commit it was launched at; nothing was touched/,
+	);
 
 	const dir = launchedAs("none");
 	writeFileSync(join(dir.repo, "locked.txt"), "x\n");
@@ -4133,7 +4229,11 @@ test("a launch, an accept, a user's answer and a checkout finding recorded witho
 			/must name its checkout by branch, commit and tree/,
 		],
 		["none", [...reported, { type: "accept" }], /the accept of task t must name the checkout it accepts/],
-		["none", [...reported, { type: "accept", found: { ...AS, tree: "abc" } }], /accepting task t needs a clean tree/],
+		[
+			"none",
+			[...reported, { type: "accept", found: { ...AS, tree: "abc" } }],
+			/accepting task t needs the checkout to be unchanged since launch/,
+		],
 		[
 			"none",
 			[...reported, { type: "accept", found: { ...AS, branch: "other" } }],
@@ -4177,9 +4277,10 @@ test("a launch, an accept, a user's answer and a checkout finding recorded witho
 
 const COMMIT = "git -c user.name=t -c user.email=t@example.invalid commit -q";
 
-test("in a real repository: a clean run is accepted at its commit, and a branch switched after a run is found, the checkout left on it", async () => {
+test("in a real repository: a clean run's commit is refused at accept, and a branch switched after a run is found, the checkout left on it", async () => {
 	const g = gitRepo();
 	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	const base = git(g, "rev-parse", "HEAD");
 	const branch = git(g, "branch", "--show-current");
 	for (const id of ["one", "two"])
 		assert.equal((await g.chief("add", id, "--landing", "none", "--brief", g.brief)).code, 0);
@@ -4189,7 +4290,15 @@ test("in a real repository: a clean run is accepted at its commit, and a branch 
 	assert.equal((await g.chief("launch", "one", "--model", "m")).code, 0);
 	await g.reported("one");
 	const head = git(g, "rev-parse", "HEAD");
-	assert.deepEqual(await g.chief("accept", "one"), { code: 0, out: `task one: ACCEPTED at commit ${head}` });
+	const refused = await g.chief("accept", "one");
+	assert.equal(refused.code, 1);
+	assert.match(
+		refused.out,
+		new RegExp(
+			`accepting task one needs the checkout to be unchanged since launch, but checkout ${g.repo} has changed since launch \\(by the run or by the user\\): it is at commit ${head}, not ${base}, the commit it was launched at; nothing was touched`,
+		),
+	);
+	assert.match((await g.chief("status")).out, /^one: REPORTED \(landing none, run 1\)/);
 
 	const more = `echo more > more.txt && git add more.txt && ${COMMIT} -m more`;
 	writeFileSync(join(g.fake, "script.json"), JSON.stringify({ stream: SETTLED, report: "DONE\n", exit: 0, sh: more }));

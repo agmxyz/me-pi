@@ -3191,11 +3191,14 @@ function gatedTask(r: ReturnType<typeof repository>, task: string) {
 	];
 }
 
-const ended = (r: ReturnType<typeof repository>, task: string, outcome: object) => [
-	...r.launch(task, join(r.repo, task), task),
-	{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
-	{ type: "run-ended", task, run: 1, exit: 0, found: { branch: task, commit: "c", tree: "" }, ...outcome },
-];
+const ended = (r: ReturnType<typeof repository>, task: string, outcome: object) => {
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	return [
+		...r.launch(task, join(r.repo, task), task),
+		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task, run: 1, exit: 0, found: { branch: task, commit, tree: "" }, ...outcome },
+	];
+};
 
 test("the pipeline is drawn while a task is gated and no run is live, and removed when nothing is unfinished", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
@@ -3409,7 +3412,14 @@ test("the pipeline orders what waits on the user, then live runs, then reported 
 	stream(r, "live");
 	const a = session("a", r.repo);
 	await a.chief();
-	r.seed({ type: "accept", task: "acc", found: { branch: "acc", commit: "c", tree: "" } }, ...merged(r, "mrg"));
+	r.seed(
+		{
+			type: "accept",
+			task: "acc",
+			found: { branch: "acc", commit: git(r.repo, "rev-parse", "HEAD").trim(), tree: "" },
+		},
+		...merged(r, "mrg"),
+	);
 	await tick(t);
 	assert.deepEqual(a.widget(), [
 		"  ● ask   asks you a question",
@@ -3584,14 +3594,15 @@ test("while it holds the lease, the editor's top border shows chief in neon gree
 test("the widget draws a row for each unfinished task with waiting approvals first and highlighted with its key", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
 	const done = (task: string, outcome: object) => [
 		...r.launch(task, join(r.repo, task), task),
 		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
-		{ type: "run-ended", task, run: 1, exit: 0, found: { branch: task, commit: "c", tree: "" }, ...outcome },
+		{ type: "run-ended", task, run: 1, exit: 0, found: { branch: task, commit, tree: "" }, ...outcome },
 	];
 	r.seed(
 		...done("acc", { outcome: "reported" }),
-		{ type: "accept", task: "acc", found: { branch: "acc", commit: "c", tree: "" } },
+		{ type: "accept", task: "acc", found: { branch: "acc", commit, tree: "" } },
 		...done("drp", { outcome: "reported" }),
 		{ type: "drop", task: "drp" },
 		...done("rep", { outcome: "reported" }),
