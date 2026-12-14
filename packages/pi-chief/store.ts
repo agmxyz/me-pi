@@ -137,10 +137,34 @@ export const namesTasks = (ids: string[]) => `${ids.length === 1 ? "task" : "tas
 export const needsCommit = (task: Task) =>
 	`task ${task.id} has landing ${task.landing}, and accept needs ${task.landing === "branch" ? `branch ${task.branch} ahead of its base` : `a new commit on branch ${task.branch}`}`;
 
-export function requirePlainNoneUnchanged(task: Task, found: Checkout): void {
-	if (!isPlainTask(task) || task.landing !== "none" || found.tree === task.launchTree) return;
+const LISTED_CHANGES = 20;
+
+export function requirePlainNoneUnchanged(task: Task, found: Checkout, changes: string[] = []): void {
+	if (task.landing !== "none") return;
+	if (isPlainTask(task)) {
+		if (found.tree === task.launchTree) return;
+		throw new Refusal(
+			`accepting task ${task.id} needs the plain directory contents to be unchanged since launch, but they were modified; nothing was touched`,
+		);
+	}
+	if (found.tree === task.launchTree && found.commit === task.base) return;
+	const commit =
+		found.commit === task.base
+			? ""
+			: `: it is at commit ${found.commit}, not ${task.base}, the commit it was launched at`;
+	const listing =
+		changes.length === 0
+			? []
+			: [
+					". `git status` lists:",
+					...changes.slice(0, LISTED_CHANGES).map((line) => `  ${line.slice(0, 300)}`),
+					...(changes.length > LISTED_CHANGES ? [`  and ${changes.length - LISTED_CHANGES} more`] : []),
+				];
 	throw new Refusal(
-		`accepting task ${task.id} needs the plain directory contents to be unchanged since launch, but they were modified; nothing was touched`,
+		[
+			`accepting task ${task.id} needs the checkout to be unchanged since launch, but checkout ${task.checkout} has changed since launch (by the run or by the user)${commit}; nothing was touched${listing.length > 0 ? listing[0] : ""}`,
+			...listing.slice(1),
+		].join("\n"),
 	);
 }
 
@@ -561,7 +585,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 					`task ${task.id} is recorded on branch ${task.branch}: an accept on branch ${found.branch} is not allowed`,
 				);
 			requirePlainNoneUnchanged(task, found);
-			if (!isPlainTask(task) && found.tree !== "")
+			if (!isPlainTask(task) && task.landing !== "none" && found.tree !== "")
 				throw new Refusal(
 					`accepting task ${task.id} needs a clean tree, and ${task.checkout} has changes; nothing was touched`,
 				);
