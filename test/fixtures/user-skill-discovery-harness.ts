@@ -22,6 +22,7 @@ const expectedNames = [
 	"implement-me-pi",
 	"implement-spec",
 	...(inRepo ? ["pi-live-test"] : []),
+	"test-audit",
 	"ticket-readiness",
 ];
 assert.deepEqual([...byName.keys()].sort(), expectedNames);
@@ -45,6 +46,9 @@ assert.equal(implement.disableModelInvocation, false);
 const readiness = byName.get("ticket-readiness");
 assert.equal(readiness.filePath, join(resolvedAgentDir, "skills", "ticket-readiness", "SKILL.md"));
 assert.equal(readiness.disableModelInvocation, false);
+const testAudit = byName.get("test-audit");
+assert.equal(testAudit.filePath, join(resolvedAgentDir, "skills", "test-audit", "SKILL.md"));
+assert.equal(testAudit.disableModelInvocation, true);
 
 for (const name of ["implement", "implement-spec"]) {
 	assert.equal(byName.get(name).filePath, join(process.env.HOME, ".agents", "skills", name, "SKILL.md"));

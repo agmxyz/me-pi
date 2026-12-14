@@ -12,7 +12,7 @@ Before you run it:
 What it changes:
 
 - Links `GLOBAL_AGENTS.md` to `~/.pi/agent/AGENTS.md`. If another file or link is there, it stops with an error and changes nothing.
-- Links the `implement-me-pi` and `ticket-readiness` skills under `~/.pi/agent/skills/`, so every project sees them. If either name is taken there by anything but a link to this checkout's skill, or exists under `~/.agents/skills/`, it stops with an error and changes nothing. The repo-only skills in `.agents/skills/` are not linked: Pi loads them only in sessions started inside this checkout, after you grant project trust.
+- Links the `implement-me-pi`, `ticket-readiness`, and `test-audit` skills under `~/.pi/agent/skills/`, so every project sees them. If any of those names is taken there by anything but a link to this checkout's skill, or exists under `~/.agents/skills/`, it stops with an error and changes nothing. The repo-only skills in `.agents/skills/` are not linked: Pi loads them only in sessions started inside this checkout, after you grant project trust.
 - Registers this checkout as a Pi package by its local path. Pi then runs whichever branch and working tree are checked out here; after a `git pull` or branch switch, `/reload` picks up the change.
 - Installs the unpinned npm package `pi-web-access`, which supplies the web tools a delegate call uses when it sets `web: true`.
 - Copies Pi's `interactive-shell.ts` and `handoff.ts` examples into `~/.pi/agent/extensions/` if absent; an existing copy is never overwritten.
@@ -42,7 +42,7 @@ After I confirm, create the backup, clear the collisions, run `./install.sh`, an
 1. Run `/login` in Pi for each provider you use.
 2. For the `claude-code` provider (a Claude subscription), run `pi install https://github.com/earendil-works/pi-claude-code`.
 3. Optionally create `~/.pi/agent/delegate.json` to choose worker models; without it, workers use the session's model. See [Configure model pools](../packages/pi-workers/docs/delegate.md#configure-model-pools).
-4. Verify: run `/reload`, then `/delegate status` resolves the pools, `/guard` reports `guard off` (the command is absent when your settings exclude `extensions/guard.ts`), and the skills list shows `implement-me-pi` and `ticket-readiness` (plus `pi-live-test` and `delete-comment` when Pi runs inside this checkout).
+4. Verify: run `/reload`, then `/delegate status` resolves the pools, `/guard` reports `guard off` (the command is absent when your settings exclude `extensions/guard.ts`), and the skills list shows `implement-me-pi`, `ticket-readiness`, and `test-audit` (plus `pi-live-test` and `delete-comment` when Pi runs inside this checkout).
 
 ## Using `/repoctl`
 
@@ -104,7 +104,7 @@ PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 
 ```sh
 rm ~/.pi/agent/AGENTS.md                     # only if it links to this checkout's GLOBAL_AGENTS.md
-rm ~/.pi/agent/skills/implement-me-pi ~/.pi/agent/skills/ticket-readiness
+rm ~/.pi/agent/skills/implement-me-pi ~/.pi/agent/skills/ticket-readiness ~/.pi/agent/skills/test-audit
 pi remove /path/to/me-pi                     # this checkout
 pi remove npm:pi-web-access                  # unless you use it elsewhere
 rm ~/.pi/agent/extensions/interactive-shell.ts ~/.pi/agent/extensions/handoff.ts   # if unedited

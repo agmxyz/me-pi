@@ -38,6 +38,8 @@ for relative in (
     ".agents/skills/delete-comment/CLASSIFY.md",
     "skills/ticket-readiness/SKILL.md",
     "skills/ticket-readiness/RUBRIC.md",
+    "skills/test-audit/SKILL.md",
+    "skills/test-audit/RUBRIC.md",
 ):
     original = os.path.join(source, relative)
     if not os.path.isfile(original):
@@ -187,7 +189,8 @@ assert_link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }
 assert_skill_links() {
   local agent_dir="$1" repo_root="$2"
   assert_link "$agent_dir/skills/implement-me-pi" "$repo_root/skills/implement-me-pi" &&
-    assert_link "$agent_dir/skills/ticket-readiness" "$repo_root/skills/ticket-readiness"
+    assert_link "$agent_dir/skills/ticket-readiness" "$repo_root/skills/ticket-readiness" &&
+    assert_link "$agent_dir/skills/test-audit" "$repo_root/skills/test-audit"
 }
 SKILL_LOADER_RUN=0
 run_skill_loader() {
@@ -375,7 +378,7 @@ check "fresh install prints next steps" grep -Fq 'Next steps (docs/setup.md#afte
 check "fresh install warns without delegate.json" grep -Fq "no $PI_AGENT/delegate.json" "$TMP/fresh.out"
 check "fresh install reports nothing about a batch-chief entry it did not find" assert_file_lacks_text "$TMP/fresh.out" "batch-chief"
 check "fresh global AGENTS link" assert_link "$PI_AGENT/AGENTS.md" "$FIXTURE/GLOBAL_AGENTS.md"
-check "both repo skills linked once at user level" assert_skill_links "$PI_AGENT" "$FIXTURE"
+check "all repo skills linked once at user level" assert_skill_links "$PI_AGENT" "$FIXTURE"
 mkdir -p "$TMP/target-project-one" "$TMP/target-project-two"
 check "real Pi discovers repo skills and existing originals from two projects" assert_skill_discovery "$HOME_FRESH" "$PI_AGENT" "$TMP/target-project-one" "$TMP/target-project-two"
 check "real Pi discovers repo-only pi-live-test only inside the checkout" assert_repo_skill_discovery "$HOME_FRESH" "$PI_AGENT" "$FIXTURE"
@@ -419,7 +422,7 @@ check "repeat preserves delegate.json" assert_file_text "$PI_AGENT/delegate.json
 check "repeat preserves credential contents" assert_file_text "$PI_AGENT/auth.json" 'credential sentinel: never overwrite'
 check "repeat preserves external extension" assert_file_text "$PI_AGENT/extensions/external-extension.ts" 'external extension sentinel'
 check "repeat preserves external skill" assert_file_text "$AGENTS_HOME/skills/external-skill/SKILL.md" 'external skill sentinel'
-check "repeat keeps both repo skill links idempotent" assert_skill_links "$PI_AGENT" "$FIXTURE"
+check "repeat keeps all repo skill links idempotent" assert_skill_links "$PI_AGENT" "$FIXTURE"
 check "repeat preserves pilot SKILL" assert_file_text "$PRESERVED_PILOT/SKILL.md" "$PRESERVED_PILOT_SKILL"
 check "repeat preserves pilot reference" assert_file_text "$PRESERVED_PILOT/references/plan.md" "$PRESERVED_PILOT_REFERENCE"
 check "repeat preserves pilot support script" assert_file_text "$PRESERVED_PILOT/scripts/verify.sh" "$PRESERVED_PILOT_SCRIPT"
@@ -758,9 +761,9 @@ for kind in skill-file skill-link pilot-name; do
   check "$kind collision preserves the existing entry" test -e "$collision_path"
   check "$kind collision creates no settings file" test ! -e "$COLLISION_AGENT/settings.json"
   check "$kind collision creates no extensions directory" test ! -e "$COLLISION_AGENT/extensions"
-  check "$kind collision creates no other skill pointer" test ! -e "$other_skill_path" -a ! -L "$other_skill_path"
+  check "$kind collision creates no other skill pointer" test ! -e "$other_skill_path" -a ! -L "$other_skill_path" -a ! -e "$COLLISION_AGENT/skills/test-audit" -a ! -L "$COLLISION_AGENT/skills/test-audit"
   if [ "$kind" = pilot-name ]; then
-    check "pilot name collision creates neither repo skill pointer" test ! -e "$COLLISION_AGENT/skills/implement-me-pi" -a ! -L "$COLLISION_AGENT/skills/implement-me-pi" -a ! -e "$COLLISION_AGENT/skills/ticket-readiness" -a ! -L "$COLLISION_AGENT/skills/ticket-readiness"
+    check "pilot name collision creates no repo skill pointer" test ! -e "$COLLISION_AGENT/skills/implement-me-pi" -a ! -L "$COLLISION_AGENT/skills/implement-me-pi" -a ! -e "$COLLISION_AGENT/skills/ticket-readiness" -a ! -L "$COLLISION_AGENT/skills/ticket-readiness" -a ! -e "$COLLISION_AGENT/skills/test-audit" -a ! -L "$COLLISION_AGENT/skills/test-audit"
   fi
   check "$kind collision creates no global policy link" test ! -e "$COLLISION_AGENT/AGENTS.md" -a ! -L "$COLLISION_AGENT/AGENTS.md"
   check "$kind collision invokes neither Pi nor RTK" test ! -s "$PI_LOG" -a ! -s "$RTK_LOG"
