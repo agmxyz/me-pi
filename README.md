@@ -106,7 +106,7 @@ node --test test/guard.test.ts   # run one test file
 ```
 
 - Follow [docs/coding-standards.md](docs/coding-standards.md) and [GLOSSARY.md](GLOSSARY.md).
-- Add a line under `## [Unreleased]` in the package's `CHANGELOG.md` for user-visible changes to `packages/pi-workers/` or `packages/pi-chief/`.
+- Add a uniquely named fragment file `packages/<pkg>/changelog.d/<slug>.md` (starting with `- `) for user-visible changes to `packages/pi-workers/` or `packages/pi-chief/` instead of editing `CHANGELOG.md` directly.
 - Run the [routing evals](evals/README.md) before you change `GLOBAL_AGENTS.md` or the delegate tool's prompt, description, or schema. They use paid API calls and do not run in CI.
 
 ## License

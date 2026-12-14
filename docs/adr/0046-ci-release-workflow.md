@@ -6,7 +6,7 @@
 
 - `check.yml` runs on Linux only by choice; macOS is covered by local runs of the same check.
 - A single shared workflow filename (`.github/workflows/release.yml`) publishes every public package under `packages/*`, so npm OIDC Trusted Publishing for each `@agmxyz/pi-*` package binds to one workflow.
-- A package is released only when it is not `private`, its version is absent from npm or GitHub releases, and its `CHANGELOG.md` has a non-empty `## [<version>]` section; packages still under `## [Unreleased]` are skipped cleanly until cut for release.
+- A package is released only when it is not `private`, its version is absent from npm or GitHub releases, and its `CHANGELOG.md` has a non-empty `## [<version>]` section; unreleased changes live as per-change fragments under `packages/<pkg>/changelog.d/<slug>.md` (never shipped in npm tarballs) and are folded into `## [<version>] - YYYY-MM-DD` by `node scripts/release-changelog.ts <pkg> <version>` in the release PR so parallel package tasks do not serialize or conflict on `CHANGELOG.md`.
 - When any package needs publishing, the release job runs `npm ci`, `npm run check --prefix extensions`, and the newer `npm` install once before publishing each pending package with provenance and creating each missing `<pkg>@<version>` tag and GitHub release.
 - The private root manifest (`package.json`) is decoupled from individual package versions and changelogs.
 - The release job uses no npm cache: a release must not restore state written by other runs.

@@ -5,6 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { readChangelogFragments } from "../scripts/release-changelog.ts";
 
 const root = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const workers = JSON.parse(readFileSync(new URL("../packages/pi-workers/package.json", import.meta.url), "utf8"));
@@ -71,6 +72,11 @@ test("the pi-workers manifest declares only the two public Pi extensions", () =>
 	for (const entrypoint of workers.pi.extensions) {
 		assert.ok(existsSync(new URL(`../packages/pi-workers/${entrypoint}`, import.meta.url)), `${entrypoint} exists`);
 	}
+	assert.equal(
+		workers.files.some((entry: string) => entry.startsWith("changelog.d")),
+		false,
+	);
+	readChangelogFragments(fileURLToPath(new URL("../packages/pi-workers", import.meta.url)));
 });
 
 test("the pi-workers tarball holds the package, not the author's setup", () => {

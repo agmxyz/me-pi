@@ -3,7 +3,8 @@ name: release
 # To release any public package under packages/<pkg> (for example @agmxyz/pi-workers or @agmxyz/pi-chief),
 # open a release PR that:
 #   - bumps "version" in packages/<pkg>/package.json;
-#   - renames "## [Unreleased]" in packages/<pkg>/CHANGELOG.md to "## [x.y.z] - YYYY-MM-DD".
+#   - runs `node scripts/release-changelog.ts <pkg> <x.y.z>` to fold packages/<pkg>/changelog.d/*.md
+#     (and any remaining "## [Unreleased]" bullets) into "## [x.y.z] - YYYY-MM-DD" in packages/<pkg>/CHANGELOG.md.
 # Merging it runs this workflow: for every non-private package under packages/* whose version
 # has a "## [x.y.z]" section in its CHANGELOG.md, it checks npm and GitHub, runs the repo
 # check gate once if any package needs publishing, publishes missing versions to npm with
