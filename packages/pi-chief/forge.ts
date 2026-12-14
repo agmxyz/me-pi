@@ -124,6 +124,11 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 		if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
 		return parseJson<T>(result.stdout);
 	}
+	const planLimitedMessage = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
+	function planLimited(result: { code: number; stdout: string; stderr: string }): boolean {
+		const detail = `${result.stderr}\n${result.stdout}`;
+		return result.code !== 0 && detail.includes(planLimitedMessage) && /\b403\b/.test(detail);
+	}
 	function pinnedPut(cwd: string, path: string, fields: string[]): "rejected" | undefined {
 		const name = repo(cwd);
 		if (!name) throw new ForgeUnavailable("repository unknown");
@@ -172,21 +177,26 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 		branchRules(cwd: string, branch: string): BranchRules | null {
 			const name = repo(cwd);
 			if (!name) return null;
-			const rules = json<
-				{
-					type: string;
-					parameters?: {
-						strict_required_status_checks_policy?: boolean;
-						required_status_checks?: { context: string; integration_id?: number }[];
-					};
-				}[]
-			>(cwd, ["api", `repos/${name}/rules/branches/${encodeURIComponent(branch)}`]);
+			const encoded = encodeURIComponent(branch);
+			const rulesResult = exec("gh", ["api", `repos/${name}/rules/branches/${encoded}`], { cwd });
+			if (rulesResult.code !== 0 && !planLimited(rulesResult))
+				throw new ForgeUnavailable(rulesResult.stderr.trim() || `gh exited ${rulesResult.code}`);
+			const rules =
+				rulesResult.code === 0
+					? parseJson<
+							{
+								type: string;
+								parameters?: {
+									strict_required_status_checks_policy?: boolean;
+									required_status_checks?: { context: string; integration_id?: number }[];
+								};
+							}[]
+						>(rulesResult.stdout)
+					: [];
 			if (!Array.isArray(rules) || rules.some((rule) => typeof rule?.type !== "string"))
 				throw new ForgeUnavailable("gh returned invalid branch rules");
 			const checks = rules.filter((rule) => rule.type === "required_status_checks");
-			const protection = exec("gh", ["api", `repos/${name}/branches/${encodeURIComponent(branch)}/protection`], {
-				cwd,
-			});
+			const protection = exec("gh", ["api", `repos/${name}/branches/${encoded}/protection`], { cwd });
 			let classic: {
 				url: string;
 				required_pull_request_reviews: unknown;
@@ -202,6 +212,7 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 				if (typeof classic?.url !== "string" || !classic.url)
 					throw new ForgeUnavailable("gh returned invalid branch protection");
 			} else if (
+				!planLimited(protection) &&
 				!protection.stderr.includes("Branch not protected") &&
 				!protection.stderr.includes("Branch not found")
 			)
