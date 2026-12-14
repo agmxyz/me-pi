@@ -1,6 +1,16 @@
 # Operations reference
 
-Detailed behavior for leases, reload and code-drift detection, user commands, `/repoctl setup`, stalled runs, garbage collection, and plain non-Git directories. For the overview, see [`README.md`](../README.md).
+Detailed behavior for landings, leases, reload and code-drift detection, user commands, `/repoctl setup`, stalled runs, garbage collection, and plain non-Git directories. For the overview, see [`README.md`](../README.md).
+
+## Landings
+
+Repoctl chooses the landing from the task:
+
+| Landing | Used when | What comes back |
+|---|---|---|
+| `pr` | Any repo change with an `origin` remote | One green PR from an isolated worktree; gated and merged via `merge`. |
+| `branch` | Local-only work or a repo without a forge | Commits on a task branch in its own worktree; accepted on report, never pushed. |
+| `none` | Knowledge work (research, review, diagnosis, plan) or a plain non-Git directory | A report; the checkout or plain directory must stay unchanged since launch. |
 
 ## Lease, `/reload`, and code drift
 

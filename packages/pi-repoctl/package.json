@@ -34,6 +34,7 @@
     "docs/edge-cases.md",
     "docs/reference.md",
     "docs/spec-flow.md",
+    "docs/state-machine.jpg",
     "docs/tracker-sync.md",
     "approvals.ts",
     "repoctl-cli.mjs",

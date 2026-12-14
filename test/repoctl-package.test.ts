@@ -34,6 +34,7 @@ const requiredDocs = [
 	"docs/edge-cases.md",
 	"docs/reference.md",
 	"docs/spec-flow.md",
+	"docs/state-machine.jpg",
 	"docs/tracker-sync.md",
 ];
 const requiredEntries = ["repoctl-cli.mjs", "cli.ts", "extensions/repoctl.ts"];
