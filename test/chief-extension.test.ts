@@ -719,7 +719,105 @@ test("a typed /chief on drifted code while a response runs neither runs nor relo
 	await a.shutdown();
 });
 
-test("the approval box on drifted code refuses before opening and before resolving, naming the files and /reload", async (t) => {
+test("the poll warns once per changed-file set when pi-chief drifts on disk, and again when the set changes", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	let changed: string[] = [];
+	const a = session("a", r.repo, { drifted: () => changed });
+	await a.chief();
+	const driftNotes = () => a.notes.filter((note) => note.text.startsWith("pi-chief changed on disk"));
+	assert.deepEqual(driftNotes(), []);
+	changed = ["extensions/chief.ts"];
+	await tick(t);
+	assert.deepEqual(driftNotes(), [
+		{
+			text: "pi-chief changed on disk since this session loaded it (extensions/chief.ts); type /reload (or /chief approve to reload when idle) before approving",
+			type: "warning",
+		},
+	]);
+	await tick(t, 3);
+	assert.equal(driftNotes().length, 1, "the same changed files are not notified again");
+	changed = ["store.ts", "extensions/chief-commands.ts"];
+	await tick(t);
+	assert.deepEqual(driftNotes().slice(1), [
+		{
+			text: "pi-chief changed on disk since this session loaded it (extensions/chief-commands.ts, store.ts); type /reload (or /chief approve to reload when idle) before approving",
+			type: "warning",
+		},
+	]);
+	await tick(t, 2);
+	assert.equal(driftNotes().length, 2, "the new set is notified once");
+	changed = ["extensions/chief.ts", "extensions/chief-commands.ts"];
+	await tick(t);
+	assert.equal(
+		driftNotes().at(-1)!.text,
+		"pi-chief changed on disk since this session loaded it (extensions/chief-commands.ts, extensions/chief.ts); type /reload (or /chief approve to reload when idle) before approving",
+	);
+	await a.shutdown();
+});
+
+test("mid-box drift on /chief approve reloads when idle and resolves nothing", async (t) => {
+	const { r, request } = boxRequest(t);
+	let changed: string[] = [];
+	const a = session("a", r.repo, { drifted: () => changed });
+	await a.chief();
+	request();
+	const sent = a.sent.length;
+	a.keys = [" ", "a"];
+	a.beforeKey = () => {
+		changed = ["extensions/chief-commands.ts"];
+	};
+	await a.chief("approve");
+	assert.equal(a.reloads(), 1, "idle /chief approve reloads after mid-box drift");
+	assert.deepEqual(a.sent.slice(sent), [
+		{
+			message: {
+				customType: "chief",
+				content:
+					"pi-chief changed on disk since this session loaded it (extensions/chief-commands.ts): the approval box is refused and nothing was approved or denied; Pi is asked to reload pi-chief, and once it has, open it again.",
+				display: true,
+			},
+			options: undefined,
+		},
+	]);
+	assert.deepEqual(a.asUser, [], "nothing was resolved");
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request, "the request still waits");
+	await a.shutdown();
+});
+
+test("mid-box drift on /chief approve while busy notifies /reload, does not reload, and resolves nothing", async (t) => {
+	const { r, request } = boxRequest(t);
+	let changed: string[] = [];
+	const a = session("a", r.repo, { drifted: () => changed });
+	await a.chief();
+	request();
+	const sent = a.sent.length;
+	a.idle = false;
+	a.keys = [" ", "a"];
+	a.beforeKey = () => {
+		changed = ["extensions/chief-commands.ts"];
+	};
+	await a.chief("approve t");
+	assert.equal(a.reloads(), 0, "busy /chief approve does not reload");
+	assert.equal(a.sent.length, sent, "nothing was sent to the chief");
+	assert.deepEqual(a.notes.at(-1), {
+		text: "pi-chief changed on disk since this session loaded it (extensions/chief-commands.ts): the approval box is refused and nothing was approved or denied; type /reload once the response finishes, then open it again",
+		type: "error",
+	});
+	assert.deepEqual(a.asUser, [], "nothing was resolved");
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
+	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request, "the request still waits");
+	await a.shutdown();
+});
+
+test("the approval shortcut on drifted code refuses before opening and before resolving, without reloading, naming /reload and /chief approve", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed({ type: "task-added", task: "t", landing: "none" });
@@ -741,7 +839,7 @@ test("the approval box on drifted code refuses before opening and before resolvi
 		);
 	assert.equal(request().code, 0);
 	const refusal = {
-		text: "pi-chief changed on disk since this session loaded it (extensions/chief-ui.ts): the approval box is refused and nothing was approved or denied; type /reload, then open it again",
+		text: "pi-chief changed on disk since this session loaded it (extensions/chief-ui.ts): the approval box is refused and nothing was approved or denied; type /reload, then open it again (or /chief approve, which auto-reloads when idle)",
 		type: "error",
 	};
 	changed = ["extensions/chief-ui.ts"];
@@ -758,6 +856,7 @@ test("the approval box on drifted code refuses before opening and before resolvi
 	await a.shortcut("ctrl+alt+a");
 	assert.equal(a.boxes.length, 1);
 	assert.deepEqual(a.notes.at(-1), refusal);
+	assert.equal(a.reloads(), 0, "the shortcut cannot reload mid-box");
 	assert.deepEqual(a.asUser, [], "the choice made in the stale box is not resolved");
 	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request, "the request still waits");
 	await a.shutdown();

@@ -1,5 +1,6 @@
 import type { CiRead, StateView } from "../cli.ts";
 import type { Display } from "./chief-display.ts";
+import { driftNote } from "./chief-drift.ts";
 import type { Guard } from "./chief-guard.ts";
 import { type Answer, asChief, type ChiefSession, type Held, heldBy, KEY, quotaDue, runOf } from "./chief-lease.ts";
 import { APPROVE_KEY } from "./chief-ui.ts";
@@ -25,6 +26,7 @@ export function createPoll(
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let looking = false;
 	let shown: string | undefined;
+	let driftShown: string | undefined;
 
 	const stop = () => {
 		clearInterval(timer);
@@ -95,6 +97,15 @@ export function createPoll(
 	const look = async () => {
 		if (!session.held) return;
 		const chief = session.held;
+		const changed = [...session.drifted()].sort();
+		const driftKey = changed.join("\n");
+		if (changed.length > 0 && driftKey !== driftShown) {
+			driftShown = driftKey;
+			session.ui?.notify(
+				`${driftNote(changed)}; type /reload (or /chief approve to reload when idle) before approving`,
+				"warning",
+			);
+		}
 		if (chief.unrecorded) guard.record(chief, chief.unrecorded, "again");
 		let view = heldBy(session, chief);
 		if (view?.tasks.some((task) => task.live)) {
