@@ -210,7 +210,22 @@ export function formatCancelSnapshot(options: {
 			lastTool.ended = true;
 		}
 	}
-	const recent = nonEmpty.slice(-EVENT_LIMIT).map((line) => plain(line, EVENT_LINE_LIMIT));
+	const collapsed: string[] = [];
+	let updates = 0;
+	const flushUpdates = () => {
+		if (updates > 0) collapsed.push(`(${updates} message_update events)`);
+		updates = 0;
+	};
+	for (const line of nonEmpty) {
+		if (parseEvent(line)?.type === "message_update") {
+			updates++;
+			continue;
+		}
+		flushUpdates();
+		collapsed.push(line);
+	}
+	flushUpdates();
+	const recent = collapsed.slice(-EVENT_LIMIT).map((line) => plain(line, EVENT_LINE_LIMIT));
 	const hungLines = !lastTool
 		? ["(no tool started in stream)"]
 		: lastTool.ended
