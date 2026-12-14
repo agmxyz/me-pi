@@ -13,8 +13,8 @@ const SCOPE = [
 	":(glob)test/helpers/*.ts",
 	":(glob)evals/*.ts",
 	":(glob)scripts/*.ts",
-	":(glob)packages/pi-chief/**/*.ts",
-	":(glob)packages/pi-chief/*.mjs",
+	":(glob)packages/pi-repoctl/**/*.ts",
+	":(glob)packages/pi-repoctl/*.mjs",
 ];
 
 type Comment = { file: string; line: number; endLine: number; start: number; end: number; text: string };

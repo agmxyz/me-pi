@@ -51,7 +51,7 @@ Generic `/chief` usage, `.pi/chief.json` keys, user-only commands, and safety li
 This repo commits no `.pi/chief.json`. A `.pi/chief.json` that shares the main checkout's dependencies without installing in each worktree would read as follows; commit it only on a branch Chief reads, and trust it with `/chief trust`:
 
 ```json
-{"setup":"test -L node_modules || ln -s \"$CHIEF_MAIN_CHECKOUT/node_modules\" node_modules",
+{"setup":"test -L node_modules || ln -s \"$REPOCTL_MAIN_CHECKOUT/node_modules\" node_modules",
 "check":"npm run check --prefix extensions",
 "notes":["Treat a linked `node_modules` as read-only: writes reach the main checkout. Report BLOCKED with any missing dependency.","Reviewers: `claude-code/claude-opus-5-5` at medium only; list \"no cross-family reviewer\" under Not verified.","Run tests with `node --test --test-timeout=60000`; stop a run that hangs past it and count the failures already printed.","If only the widget elapsed-time assertion differs by one second, rerun the check once and report both results."]}
 ```
