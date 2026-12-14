@@ -36,24 +36,42 @@ async function typed(args: string, dialogs: ExtensionUIContext): Promise<string[
 	return USAGE;
 }
 
+interface ReloadHook {
+	isIdle(): boolean;
+	reload(): Promise<void>;
+}
+
+interface DriftRefusal extends ReloadHook {
+	notify(text: string, type: "error"): void;
+}
+
+async function reloadOnDrift(
+	session: ChiefSession,
+	hook: DriftRefusal,
+	refused: string,
+	retry: { idle: string; busy: string },
+) {
+	if (!hook.isIdle()) {
+		hook.notify(`${refused}; type /reload once the response finishes, then ${retry.busy}`, "error");
+		return true;
+	}
+	const content = `${refused}; Pi is asked to reload pi-chief, and once it has, ${retry.idle}.`;
+	session.pi.sendMessage({ customType: KEY, content, display: true });
+	await hook.reload();
+	return true;
+}
+
 export async function stoppedOnDrift(session: ChiefSession, args: string, ctx: ExtensionCommandContext) {
 	const changed = session.drifted();
 	if (changed.length === 0) return false;
 	const typedLine = `/chief${args ? ` ${args}` : ""}`;
 	const refused = `${driftNote(changed)}: \`${typedLine}\` was not run`;
-	if (!ctx.isIdle()) {
-		ctx.ui.notify(`${refused}; type /reload once the response finishes, then \`${typedLine}\` again`, "error");
-		return true;
-	}
-	const content = `${refused}; Pi is asked to reload pi-chief, and once it has, type \`${typedLine}\` again.`;
-	session.pi.sendMessage({ customType: KEY, content, display: true });
-	await ctx.reload();
-	return true;
-}
-
-interface ReloadHook {
-	isIdle(): boolean;
-	reload(): Promise<void>;
+	return reloadOnDrift(
+		session,
+		{ isIdle: () => ctx.isIdle(), reload: () => ctx.reload(), notify: (text, type) => ctx.ui.notify(text, type) },
+		refused,
+		{ idle: `type \`${typedLine}\` again`, busy: `\`${typedLine}\` again` },
+	);
 }
 
 const APPROVAL_REFUSED = "the approval box is refused and nothing was approved or denied";
@@ -71,14 +89,16 @@ async function driftedInBox(session: ChiefSession, dialogs: ExtensionUIContext, 
 	const changed = session.drifted();
 	if (changed.length === 0) return false;
 	const refused = `${driftNote(changed)}: ${APPROVAL_REFUSED}`;
-	if (!reload.isIdle()) {
-		dialogs.notify(`${refused}; type /reload once the response finishes, then open it again`, "error");
-		return true;
-	}
-	const content = `${refused}; Pi is asked to reload pi-chief, and once it has, open it again.`;
-	session.pi.sendMessage({ customType: KEY, content, display: true });
-	await reload.reload();
-	return true;
+	return reloadOnDrift(
+		session,
+		{
+			isIdle: () => reload.isIdle(),
+			reload: () => reload.reload(),
+			notify: (text, type) => dialogs.notify(text, type),
+		},
+		refused,
+		{ idle: "open it again", busy: "open it again" },
+	);
 }
 
 export async function requestBox(

@@ -767,7 +767,7 @@ test("mid-box drift on /chief approve reloads when idle and resolves nothing", a
 	a.beforeKey = () => {
 		changed = ["extensions/chief-commands.ts"];
 	};
-	await a.chief("approve t");
+	await a.chief("approve");
 	assert.equal(a.reloads(), 1, "idle /chief approve reloads after mid-box drift");
 	assert.deepEqual(a.sent.slice(sent), [
 		{
