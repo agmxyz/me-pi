@@ -14,7 +14,7 @@ metadata:
 
 User entry: `/skill:implement-me-pi` <one task or contract>. You are the **coordinator** and only writer: you edit, run the check, and commit yourself; delegate to `scout` or `general` only for read-only help (exploration, research, review).
 
-**Unattended mode.** Under a contract, nobody answers. Asking, proposing, or waiting ends the run with nothing delivered: unless the contract names a chief's rule for questions, take the reading that satisfies every stated criterion, record `Ruling: <choice>, because <why>; if wrong: <cost>`, and continue. Interactive: ask the user when ambiguity changes behavior.
+**Unattended mode.** Under a contract, nobody answers. Asking, proposing, or waiting ends the run with nothing delivered: unless the contract names a repoctl's rule for questions, take the reading that satisfies every stated criterion, record `Ruling: <choice>, because <why>; if wrong: <cost>`, and continue. Interactive: ask the user when ambiguity changes behavior.
 
 **Goal.** Done when all three hold: the exact check passes on `HEAD`, `HEAD` is committed with a clean tree, and every acceptance criterion has evidence. Never rerun a passing exact check on an unchanged tree.
 
@@ -32,7 +32,7 @@ Record branch and tip, fixed review point as a SHA (never a moving `HEAD`), exac
 
 ## 3. Review the committed result
 
-Once the goal holds, load `code-review` with `Skill` for the fixed review point and task/spec, running one parallel read-only pass of **Standards** and **Spec** with no rebuttal rounds. Use another provider/model family for a reviewer when available; else record `no cross-family reviewer`. Fix findings of Medium or higher yourself in one batched corrective commit (edit, check, commit); list Low findings with dispositions without editing. Skip corrective-delta re-review when a contract assigns it to a chief; otherwise re-review that delta once, read-only, only if it changed production logic (not tests or docs alone). Any uncompleted review step goes under Not verified—it never turns committed, green work into BLOCKED.
+Once the goal holds, load `code-review` with `Skill` for the fixed review point and task/spec, running one parallel read-only pass of **Standards** and **Spec** with no rebuttal rounds. Use another provider/model family for a reviewer when available; else record `no cross-family reviewer`. Fix findings of Medium or higher yourself in one batched corrective commit (edit, check, commit); list Low findings with dispositions without editing. Skip corrective-delta re-review when a contract assigns it to a repoctl; otherwise re-review that delta once, read-only, only if it changed production logic (not tests or docs alone). Any uncompleted review step goes under Not verified—it never turns committed, green work into BLOCKED.
 
 ## 4. Report
 

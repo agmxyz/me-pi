@@ -795,6 +795,7 @@ for pkg_case in \
   "workers-unpinned|npm:@agmxyz/pi-workers|string" \
   "workers-versioned|npm:@agmxyz/pi-workers@0.3.0|string" \
   "chief-filtered|npm:@agmxyz/pi-chief@0.1.0|filtered" \
+  "repoctl-filtered|npm:@agmxyz/pi-repoctl@0.1.0|filtered" \
   "git-agmxyz|git:github.com/agmxyz/me-pi|string" \
   "git-legacy-0bmario|git:github.com/0bmario/me-pi@main|string" \
   "https-legacy-0bmario|https://github.com/0bmario/me-pi.git|string"
@@ -833,6 +834,7 @@ fs.writeFileSync(settingsPath, `${JSON.stringify({
   packages: [
     "npm:@agmxyz/pi-workers@0.2.0",
     "npm:@agmxyz/pi-chief",
+    "npm:@agmxyz/pi-repoctl@0.3.0",
     "git:github.com/agmxyz/me-pi",
   ],
 }, null, 2)}\n`);
@@ -845,6 +847,7 @@ ln -s "$TMP/nonexistent-watch-target.ts" "$MULTI_AGENT/extensions/watch.ts"
 expect_installer "combined package and extension collisions fail in preflight" 1 "$HOME_MULTI_CONFLICT" "$TMP/multi-conflict.out"
 check "combined collision prints pi remove for pi-workers" grep -Fq "pi remove npm:@agmxyz/pi-workers@0.2.0" "$TMP/multi-conflict.out"
 check "combined collision prints pi remove for pi-chief" grep -Fq "pi remove npm:@agmxyz/pi-chief" "$TMP/multi-conflict.out"
+check "combined collision prints pi remove for pi-repoctl" grep -Fq "pi remove npm:@agmxyz/pi-repoctl@0.3.0" "$TMP/multi-conflict.out"
 check "combined collision prints pi remove for me-pi git source" grep -Fq "pi remove git:github.com/agmxyz/me-pi" "$TMP/multi-conflict.out"
 check "combined collision prints rm for duplicate steps.ts file" grep -Fq "rm $MULTI_AGENT/extensions/steps.ts" "$TMP/multi-conflict.out"
 check "combined collision prints rm for duplicate watch.ts symlink" grep -Fq "rm $MULTI_AGENT/extensions/watch.ts" "$TMP/multi-conflict.out"

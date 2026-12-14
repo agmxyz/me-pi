@@ -4,20 +4,20 @@ me-pi coordinates bounded specialist work while retaining responsibility for dec
 
 ## Language
 
-**Chief**:
+**Repoctl**:
 The deterministic task and pull-request delivery state machine for a repo and the one interactive session driving it; it splits work into tasks, launches one executor per task, watches them, holds the user's approvals, and merges task pull requests without editing the repo itself.
-_Avoid_: Supervisor, chief of staff, manager
+_Avoid_: Supervisor, chief of staff, manager, Chief
 
 **Executor**:
-The single-task Pi session that owns one task end to end: either a headless session launched by the chief or a standalone interactive session; it writes, checks, commits, and delivers the task itself, optionally invoking read-only workers for exploration, research, or review.
+The single-task Pi session that owns one task end to end: either a headless session launched by the repoctl or a standalone interactive session; it writes, checks, commits, and delivers the task itself, optionally invoking read-only workers for exploration, research, or review.
 _Avoid_: Coordinator, lead who delegates the writing, implementer
 
 **Worker**:
-An optional, bounded, read-only helper (`@agmxyz/pi-workers`) that an executor or chief starts for exploration, research, or review; it never writes to the task's checkout.
+An optional, bounded, read-only helper (`@agmxyz/pi-workers`) that an executor or repoctl starts for exploration, research, or review; it never writes to the task's checkout.
 _Avoid_: Subagent that edits, implement worker, executor
 
 **Caller**:
-Whoever starts an executor (the user or a chief); it sizes the task to fit one executor and notices an executor that is stuck or looping.
+Whoever starts an executor (the user or a repoctl); it sizes the task to fit one executor and notices an executor that is stuck or looping.
 
 **Failure provenance**:
 Evidence from the owner of an operation identifying why it stopped or was refused and what is known about its effects. A worker's explanation alone is not authoritative provenance.
@@ -26,7 +26,7 @@ Evidence from the owner of an operation identifying why it stopped or was refuse
 The disposition of findings and affected coverage that establishes whether delivered work satisfies its required review obligations.
 
 **Task**:
-One piece of work the chief assigns to one executor, with a brief, a landing, and a recorded outcome.
+One piece of work the repoctl assigns to one executor, with a brief, a landing, and a recorded outcome.
 _Avoid_: Row, ticket (a ticket is one possible origin of a task), job
 
 **Task lifecycle**:
@@ -38,18 +38,18 @@ One uninterrupted stretch of an executor working on a task, ending in a report, 
 _Avoid_: Turn, attempt (a retry is a new run)
 
 **Round**:
-A further run the chief starts on a task that has already reported, asked, or failed: a fix, a review, an update, an answer, or a retry.
+A further run the repoctl starts on a task that has already reported, asked, or failed: a fix, a review, an update, an answer, or a retry.
 
 **Landing**:
 The per-task policy, fixed when the task starts, for how accepted work finishes: nothing to integrate, a branch kept for a later local merge, or a pull request, and, for a pull request, its base.
 _Avoid_: Finish mode, task mode, batch mode, PR mode
 
 **PR delivery**:
-The landing in which an executor takes a pull request to green and the chief gates and merges it: into an unprotected base without asking, into a protected base (the default branch, a PR-only branch, or one matching `protect`) only after the user's approval or with trusted opt-in `autoMerge`, and never without the user's approval while it is held or changes a path matching `protect` (`.pi/chief.json` always); on a remote with no forge adapter, the task ends by accept instead.
+The landing in which an executor takes a pull request to green and the repoctl gates and merges it: into an unprotected base without asking, into a protected base (the default branch, a PR-only branch, or one matching `protect`) only after the user's approval or with trusted opt-in `autoMerge`, and never without the user's approval while it is held or changes a path matching `protect` (`.pi/repoctl.json` always); on a remote with no forge adapter, the task ends by accept instead.
 _Avoid_: Batch mode, PR mode
 
-**Chief lease**:
-The record that one session is the chief of a repo; a second session can become chief only when the holder is gone or the user confirms a takeover.
+**Repoctl lease**:
+The record that one session is the repoctl of a repo; a second session can become repoctl only when the holder is gone or the user confirms a takeover.
 _Avoid_: Chief lock (a lease can be taken over, and one left by a session that ended is reclaimed)
 
 **Base**:
@@ -61,11 +61,11 @@ A base other than `main` that collects the pull requests of one spec's tasks bef
 _Avoid_: Integration branch, feature branch
 
 **Gate**:
-The check on one exact commit of a pull request that it is clean, mergeable and green, plus the chief's judgment of its review.
-_Avoid_: Accept (a task the chief gates is never accepted)
+The check on one exact commit of a pull request that it is clean, mergeable and green, plus the repoctl's judgment of its review.
+_Avoid_: Accept (a task the repoctl gates is never accepted)
 
 **Request**:
-The chief's recorded proposal that the user approve a protected action on a target, for one task or several; it approves nothing.
+The repoctl's recorded proposal that the user approve a protected action on a target, for one task or several; it approves nothing.
 _Avoid_: Approval
 
 **Landed**:
@@ -77,13 +77,13 @@ The service that hosts the repo's pull requests and CI.
 _Avoid_: GitHub when any forge is meant
 
 **Brief**:
-What the chief gives an executor to define a task: the goal, a "done when" check, the landing, and the files or area in scope.
+What the repoctl gives an executor to define a task: the goal, a "done when" check, the landing, and the files or area in scope.
 _Avoid_: Prompt, ticket
 
 **Choice**:
-What the user picks or types in reply to options a model puts to them in the TUI; it goes back to that model only and is never a chief approval, answer, drop, lift or cleanup.
-_Avoid_: Answer (the chief's reply to an executor), approval, question (an executor's)
+What the user picks or types in reply to options a model puts to them in the TUI; it goes back to that model only and is never a repoctl approval, answer, drop, lift or cleanup.
+_Avoid_: Answer (the repoctl's reply to an executor), approval, question (an executor's)
 
 **Accept**:
-The chief's recorded judgment that a task's report and result satisfy its brief; a pull-request task on a remote with a forge adapter is gated and merged, never accepted.
+The repoctl's recorded judgment that a task's report and result satisfy its brief; a pull-request task on a remote with a forge adapter is gated and merged, never accepted.
 _Avoid_: Approve (approval is the user's), close

@@ -18,7 +18,7 @@ const rigExtensions = [
 	"extensions/autocompact.ts",
 	"extensions/compact-tools.ts",
 	"extensions/hide-thinking-label.ts",
-	"extensions/chief.ts",
+	"extensions/repoctl.ts",
 	"extensions/choose.ts",
 ];
 const compatibility = JSON.parse(readFileSync(new URL("../extensions/package.json", import.meta.url), "utf8"));
@@ -46,6 +46,11 @@ test("the root manifest is the private setup and loads the pi-workers and rig ex
 			`export { default } from "../packages/pi-workers/${entrypoint}";`,
 		);
 	}
+	assert.equal(
+		readFileSync(new URL("../extensions/repoctl.ts", import.meta.url), "utf8").trim(),
+		'export { default } from "../packages/pi-repoctl/extensions/repoctl.ts";',
+	);
+	assert.equal(existsSync(new URL("../extensions/chief.ts", import.meta.url)), false);
 	assert.doesNotMatch(
 		readFileSync(new URL("../extensions/guard.ts", import.meta.url), "utf8"),
 		/packages\/pi-workers/,

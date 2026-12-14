@@ -343,20 +343,24 @@ test("a tool without renderers shows its arguments and a line count, and the end
 	assert.ok(failed.includes("line 21") && !failed.includes("line 20"));
 });
 
-test("a real codemode batch reports a rejected chief call without dumping its output", async () => {
+test("a real codemode batch reports a rejected repoctl call without dumping its output", async () => {
 	const codemode = createCodemodeToolDefinition();
 	PI.codemode = codemode;
-	const chief = { name: "chief", description: "chief", parameters: Type.Object({ args: Type.Array(Type.String()) }) };
+	const repoctl = {
+		name: "repoctl",
+		description: "repoctl",
+		parameters: Type.Object({ args: Type.Array(Type.String()) }),
+	};
 	const args = {
-		code: 'const results = await Promise.allSettled([tools.bash({command:"printf ok"}), tools.chief({args:["status"]})]);\ntext(results);',
+		code: 'const results = await Promise.allSettled([tools.bash({command:"printf ok"}), tools.repoctl({args:["status"]})]);\ntext(results);',
 	};
 	let id = 0;
 	const context = {
-		tools: [PI.bash, chief],
+		tools: [PI.bash, repoctl],
 		sessionManager: { getBranch: () => [] },
 		async executeTool(name: string, input: any, options: any) {
 			const toolCall = { id: `batch/${++id}` };
-			if (name === "chief") return { toolCall, isError: true, result: { content: text("chief refused") } };
+			if (name === "repoctl") return { toolCall, isError: true, result: { content: text("repoctl refused") } };
 			return {
 				toolCall,
 				isError: false,
@@ -377,17 +381,17 @@ test("a real codemode batch reports a rejected chief call without dumping its ou
 	);
 	const saved = structuredClone(result);
 	assert.deepEqual(row("codemode", args, result), ["✓ codemode · 1 nested failure"]);
-	assert.match(row("codemode", args, result, { expanded: true }).join("\n"), /chief refused/);
+	assert.match(row("codemode", args, result, { expanded: true }).join("\n"), /repoctl refused/);
 	assert.deepEqual(result, saved);
 });
 
-test("codemode and chief collapse their own details without changing expanded results", async () => {
+test("codemode and repoctl collapse their own details without changing expanded results", async () => {
 	PI.codemode = createCodemodeToolDefinition();
-	PI.chief = {
+	PI.repoctl = {
 		renderResult: (result: any) => new Text(result.content.map((part: any) => part.text).join("\n"), 0, 0),
 	};
 	const args = {
-		code: 'const results = await Promise.allSettled([tools.bash({command:"true"}), tools.chief({args:["status"]})]);\ntext(results);',
+		code: 'const results = await Promise.allSettled([tools.bash({command:"true"}), tools.repoctl({args:["status"]})]);\ntext(results);',
 	};
 	const result = {
 		content: text(
@@ -396,14 +400,14 @@ test("codemode and chief collapse their own details without changing expanded re
 		details: {
 			calls: [
 				{ id: "1/1", name: "bash", args: '{"command":"true"}', status: "ok" },
-				{ id: "1/2", name: "chief", args: '{"args":["status"]}', status: "error", error: "denied" },
+				{ id: "1/2", name: "repoctl", args: '{"args":["status"]}', status: "error", error: "denied" },
 			],
 		},
 	};
 	const saved = structuredClone({ args, result });
 	assert.deepEqual(row("codemode", args, result), ["✓ codemode · 1 nested failure"]);
-	assert.deepEqual(row("chief", { args: ["status"] }, { content: text("task: RUNNING\nlong status preview") }), [
-		"✓ chief status",
+	assert.deepEqual(row("repoctl", { args: ["status"] }, { content: text("task: RUNNING\nlong status preview") }), [
+		"✓ repoctl status",
 	]);
 	assert.deepEqual(row("codemode", args, { content: text("error is just text"), details: {} }), ["✓ codemode"]);
 	assert.deepEqual(
@@ -413,13 +417,13 @@ test("codemode and chief collapse their own details without changing expanded re
 		}),
 		["✗ codemode: boom"],
 	);
-	assert.deepEqual(row("chief", { args: ["status"] }, { content: text("not the chief\nmore"), isError: true }), [
-		"✗ chief status: not the chief",
+	assert.deepEqual(row("repoctl", { args: ["status"] }, { content: text("not the repoctl\nmore"), isError: true }), [
+		"✗ repoctl status: not the repoctl",
 	]);
 	for (const width of [1, 10, 20, 40]) {
 		for (const lines of [
 			rawRow("codemode", args, result, { width }),
-			rawRow("chief", { args: ["status"] }, { content: text(numbered(10)) }, { width }),
+			rawRow("repoctl", { args: ["status"] }, { content: text(numbered(10)) }, { width }),
 		]) {
 			assert.equal(lines.length, 1);
 			assert.ok(lines.every((line) => visibleWidth(line) <= width));
@@ -427,8 +431,8 @@ test("codemode and chief collapse their own details without changing expanded re
 	}
 	assert.deepEqual(row("codemode", args, result, { partial: true }), ["● codemode"]);
 	assert.deepEqual(
-		row("chief", { args: ["status"] }, { content: text("partial status preview") }, { partial: true }),
-		["● chief status"],
+		row("repoctl", { args: ["status"] }, { content: text("partial status preview") }, { partial: true }),
+		["● repoctl status"],
 	);
 	const expanded = row("codemode", args, result, { expanded: true }).join("\n");
 	assert.match(expanded, /Promise\.allSettled/);
@@ -436,7 +440,7 @@ test("codemode and chief collapse their own details without changing expanded re
 	assert.match(expanded, /rejected/);
 	assert.match(
 		row(
-			"chief",
+			"repoctl",
 			{ args: ["status"] },
 			{ content: text("task: RUNNING\nlong status preview") },
 			{ expanded: true },
@@ -1174,7 +1178,7 @@ test("the live area above the editor is one row from the first turn on: the newe
 	assert.deepEqual(slot.lines(), [""], "a turn without a call leaves the row blank");
 });
 
-test("codemode and chief keep the live area to one bounded row", () => {
+test("codemode and repoctl keep the live area to one bounded row", () => {
 	const slot = widgetSlot();
 	handlers.agent_start({}, slot.ctx);
 	for (const [toolName, args, result] of [
@@ -1183,7 +1187,7 @@ test("codemode and chief keep the live area to one bounded row", () => {
 			{ code: "text('script noise')" },
 			{ content: text("error output"), details: { calls: [{ status: "error" }] } },
 		],
-		["chief", { args: ["status"] }, { content: text("status preview\nsecond line") }],
+		["repoctl", { args: ["status"] }, { content: text("status preview\nsecond line") }],
 	] as const) {
 		handlers.tool_execution_start({ toolCallId: toolName, toolName, args }, slot.ctx);
 		for (const width of [1, 20, 80]) {

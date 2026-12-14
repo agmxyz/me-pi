@@ -56,7 +56,7 @@ package_conflicts_output="$(node - "$configured_packages" <<'NODE'
 const raw = process.argv[2] ?? "";
 const stripAnsi = value => value.replace(/\x1b\[[0-9;]*m/g, "");
 const isConflictingPackage = source =>
-  /^npm:@agmxyz\/pi-(?:workers|chief)(?:@.*)?$/.test(source) ||
+  /^npm:@agmxyz\/pi-(?:workers|chief|repoctl)(?:@.*)?$/.test(source) ||
   /^(?:(?:git:)?(?:https?:\/\/|ssh:\/\/(?:git@)?|git@)|git:)github\.com[:\/](?:agmxyz|0bmario)\/me-pi(?:\.git)?\/?(?:@.*)?$/i.test(source);
 
 const conflicts = new Set();

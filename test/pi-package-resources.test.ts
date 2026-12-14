@@ -20,7 +20,7 @@ const expectedFull = [
 	join(root, "extensions/autocompact.ts"),
 	join(root, "extensions/compact-tools.ts"),
 	join(root, "extensions/hide-thinking-label.ts"),
-	join(root, "extensions/chief.ts"),
+	join(root, "extensions/repoctl.ts"),
 	join(root, "extensions/choose.ts"),
 ];
 
@@ -133,7 +133,7 @@ test(
 						join(packageRoot, "extensions/autocompact.ts"),
 						join(packageRoot, "extensions/compact-tools.ts"),
 						join(packageRoot, "extensions/hide-thinking-label.ts"),
-						join(packageRoot, "extensions/chief.ts"),
+						join(packageRoot, "extensions/repoctl.ts"),
 						join(packageRoot, "extensions/choose.ts"),
 					],
 					tools: [["delegate"], ["Skill"], [], [], [], [], [], [], [], [], ["choose"]],
