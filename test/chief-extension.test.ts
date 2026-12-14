@@ -459,10 +459,7 @@ test("/chief activates in a plain directory and fences repo and state writes but
 	const a = session("a", dir);
 	try {
 		await a.chief();
-		assert.deepEqual(a.notes, [
-			{ text: "chief lease: session a holds generation 1", type: "info" },
-			{ text: "no .pi/chief.json: defaults in use; /chief setup to tailor", type: "info" },
-		]);
+		assert.match(a.notes[0].text, /^chief lease: session a holds generation 1$/);
 		assert.equal(a.sent.length, 1);
 		assert.match(a.sent[0].message.content, new RegExp(`This session is the chief of ${dir}`));
 		const view = JSON.parse(script(dir, "state").out);
@@ -473,9 +470,9 @@ test("/chief activates in a plain directory and fences repo and state writes but
 		assert.equal(await a.tool("write", join(view.notes, "note.md")), undefined);
 		assert.equal((await a.tool("write", join(dir, "repo-file"))).block, true);
 		assert.equal((await a.tool("write", join(view.stateDir, "state-file"))).block, true);
-		assert.equal(a.notes.length, 2, "the lease and one hint for the absent config");
+		assert.equal(a.notes.length, 1, "a plain directory runs with no .pi/chief.json, so no hint");
 		await a.start();
-		assert.equal(a.notes.length, 2, "and a session started there shows no notice");
+		assert.equal(a.notes.length, 1, "and a session started there shows no notice");
 		assert.equal(existsSync(join(dir, ".chief")), false);
 		await a.shutdown();
 	} finally {

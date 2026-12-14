@@ -181,13 +181,14 @@ export function configKeyReference(): string {
 	return [
 		`Optional ${CONFIG_FILE} keys (absent keys use defaults):`,
 		...CONFIG_KEYS.map((key) => `- \`${key}\`: ${CONFIG_KEY_HELP[key]}`),
-		"- setup runs outside guard, and setup and autoMerge: true require a one-time /chief trust.",
+		"- setup runs outside guard, and setup and autoMerge: true require a one-time /chief trust for each version of the file.",
 	].join("\n");
 }
 
-export const SETUP_INSTRUCTION = `Inspect AGENTS.md, the repo's build and test files, and \`git log\`, then propose a tailored ${CONFIG_FILE} in your reply and explain each suggested key; never write ${CONFIG_FILE}, as the user commits it and runs /chief trust if setup or autoMerge is included.`;
+export const SETUP_INSTRUCTION = `Inspect AGENTS.md, the repo's build and test files, and \`git log\`, then propose a tailored ${CONFIG_FILE} in your reply and explain each suggested key; never write ${CONFIG_FILE}, as the user commits it and runs /chief trust if setup or autoMerge: true is included.`;
 
 export function missingConfigHint(runner: Runner, kind: WorkspaceKind, repo: string): string | undefined {
+	if (kind === "plain") return undefined;
 	try {
 		if (committedConfig(runner, kind, repo).sha256 !== undefined) return undefined;
 	} catch (error) {
