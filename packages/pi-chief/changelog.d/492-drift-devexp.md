@@ -1,0 +1,1 @@
+- Warn once per changed-file set when pi-chief files drift on disk during polling, auto-reload on mid-box drift when `/chief approve` is idle, and clarify approval refusal messages to point at `/reload` and `/chief approve`.

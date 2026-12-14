@@ -51,16 +51,43 @@ export async function stoppedOnDrift(session: ChiefSession, args: string, ctx: E
 	return true;
 }
 
+interface ReloadHook {
+	isIdle(): boolean;
+	reload(): Promise<void>;
+}
+
 const APPROVAL_REFUSED = "the approval box is refused and nothing was approved or denied";
+const APPROVAL_REFRESH = "type /reload, then open it again (or /chief approve, which auto-reloads when idle)";
 
 function refusedOnDrift(session: ChiefSession, dialogs: ExtensionUIContext) {
 	const changed = session.drifted();
 	if (changed.length === 0) return false;
-	dialogs.notify(`${driftNote(changed)}: ${APPROVAL_REFUSED}; type /reload, then open it again`, "error");
+	dialogs.notify(`${driftNote(changed)}: ${APPROVAL_REFUSED}; ${APPROVAL_REFRESH}`, "error");
 	return true;
 }
 
-export async function requestBox(session: ChiefSession, chief: Held, task: ViewTask, dialogs: ExtensionUIContext) {
+async function driftedInBox(session: ChiefSession, dialogs: ExtensionUIContext, reload: ReloadHook | undefined) {
+	if (!reload) return refusedOnDrift(session, dialogs);
+	const changed = session.drifted();
+	if (changed.length === 0) return false;
+	const refused = `${driftNote(changed)}: ${APPROVAL_REFUSED}`;
+	if (!reload.isIdle()) {
+		dialogs.notify(`${refused}; type /reload once the response finishes, then open it again`, "error");
+		return true;
+	}
+	const content = `${refused}; Pi is asked to reload pi-chief, and once it has, open it again.`;
+	session.pi.sendMessage({ customType: KEY, content, display: true });
+	await reload.reload();
+	return true;
+}
+
+export async function requestBox(
+	session: ChiefSession,
+	chief: Held,
+	task: ViewTask,
+	dialogs: ExtensionUIContext,
+	reload?: ReloadHook,
+) {
 	const { pi, call } = session;
 	if (!task.request) return;
 	if (refusedOnDrift(session, dialogs)) return;
@@ -76,7 +103,7 @@ export async function requestBox(session: ChiefSession, chief: Held, task: ViewT
 			const note = choice === "note" ? (await dialogs.input("Approval note"))?.trim() : "";
 			if (note === undefined || session.held !== chief) return;
 			if (choice === "note" && !note) return dialogs.notify("an empty approval note approves nothing", "warning");
-			if (refusedOnDrift(session, dialogs)) return;
+			if (await driftedInBox(session, dialogs, reload)) return;
 			const done = call(
 				[
 					...asChief(chief),
@@ -107,26 +134,27 @@ export async function requestBox(session: ChiefSession, chief: Held, task: ViewT
 	}
 }
 
-export async function openOldest(session: ChiefSession, dialogs: ExtensionUIContext) {
+export async function openOldest(session: ChiefSession, dialogs: ExtensionUIContext, reload?: ReloadHook) {
 	if (!session.held) return dialogs.notify("this session is not the chief", "warning");
 	const chief = session.held;
 	const view = heldBy(session, chief);
 	const next = view && waitingOnKey(view.tasks)[0];
 	if (!next) return dialogs.notify("no approval request is waiting", "info");
-	return requestBox(session, chief, next, dialogs);
+	return requestBox(session, chief, next, dialogs, reload);
 }
 
 export async function routeTyped(session: ChiefSession, guard: Guard, args: string, ctx: ExtensionCommandContext) {
 	const { pi, call } = session;
 	if (!session.held) return ctx.ui.notify(`this session is not the chief: type /chief first; ${USAGE}`, "warning");
 	const chief = session.held;
+	const reload = { isIdle: () => ctx.isIdle(), reload: () => ctx.reload() };
 	const [verb, id, ...rest] = args.split(/\s+/);
-	if (verb === "approve" && !id) return openOldest(session, ctx.ui);
+	if (verb === "approve" && !id) return openOldest(session, ctx.ui, reload);
 	const pending =
 		verb === "approve" && rest.length === 0
 			? heldBy(session, chief)?.tasks.find((task) => task.id === id && task.request)
 			: undefined;
-	if (pending) return requestBox(session, chief, pending, ctx.ui);
+	if (pending) return requestBox(session, chief, pending, ctx.ui, reload);
 	if (session.dialogOpen) return ctx.ui.notify("another chief dialog is open", "warning");
 	session.dialogOpen = true;
 	let argv: string[] | string;
