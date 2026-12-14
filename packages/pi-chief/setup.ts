@@ -2,6 +2,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { ForgeUnavailable, type MergeMethod, readBranchRules, tryForge } from "./forge.ts";
 import { committedConfig, forgeOf, places } from "./git.ts";
 import {
+	CONFIG_KEYS,
+	type ConfigKey,
 	legacyConfigPath,
 	legacyMigration,
 	type Migration,
@@ -10,7 +12,7 @@ import {
 	pickMergeMethod,
 	replay,
 } from "./store.ts";
-import { type ChiefConfig, CONFIG_FILE, REMOTE, Refusal, type Runner } from "./types.ts";
+import { type ChiefConfig, CONFIG_FILE, LIVE_CAP, REMOTE, Refusal, type Runner, type WorkspaceKind } from "./types.ts";
 
 export interface SetupFacts {
 	legacy?: { path: string; migration: Migration };
@@ -163,6 +165,37 @@ export function starterConfig(facts: Pick<SetupFacts, "envFiles" | "legacy">): s
 	if (facts.legacy && "snippet" in facts.legacy.migration) return facts.legacy.migration.snippet;
 	const starter = facts.envFiles.includes(".env") ? ENV_SETUP : {};
 	return `${JSON.stringify(starter, null, 2)}\n`;
+}
+
+const CONFIG_KEY_HELP: Record<ConfigKey, string> = {
+	base: "the branch a `pr` task targets when `--base` is omitted; defaults to the forge's default branch",
+	setup: "a shell command run in each new worktree before its run starts",
+	check: "the repo's check command, quoted in each executor contract",
+	notes: "extra lines added to each executor contract as standing rules",
+	protect: "glob patterns for paths and bases whose changes or merges wait for your approval",
+	autoMerge: "`true` lets a green gated merge into a protected base proceed without asking",
+	maxParallel: `the most tasks running at once, from 1 to ${LIVE_CAP}; defaults to ${LIVE_CAP}`,
+};
+
+export function configKeyReference(): string {
+	return [
+		`Optional ${CONFIG_FILE} keys (absent keys use defaults):`,
+		...CONFIG_KEYS.map((key) => `- \`${key}\`: ${CONFIG_KEY_HELP[key]}`),
+		"- setup runs outside guard, and setup and autoMerge: true require a one-time /chief trust for each version of the file.",
+	].join("\n");
+}
+
+export const SETUP_INSTRUCTION = `Inspect AGENTS.md, the repo's build and test files, and \`git log\`, then propose a tailored ${CONFIG_FILE} in your reply and explain each suggested key; never write ${CONFIG_FILE}, as the user commits it and runs /chief trust if setup or autoMerge: true is included.`;
+
+export function missingConfigHint(runner: Runner, kind: WorkspaceKind, repo: string): string | undefined {
+	if (kind === "plain") return undefined;
+	try {
+		if (committedConfig(runner, kind, repo).sha256 !== undefined) return undefined;
+	} catch (error) {
+		if (!(error instanceof Refusal)) throw error;
+		return undefined;
+	}
+	return `no ${CONFIG_FILE}: defaults in use; /chief setup to tailor`;
 }
 
 export function legacyHint(dir: string): string | undefined {

@@ -1064,7 +1064,9 @@ export const notesLines = (notes: string[]) =>
 
 export const legacyConfigPath = (dir: string) => join(dir, "config.json");
 
-const CONFIG_KEYS = ["base", "setup", "check", "notes", "protect", "autoMerge", "maxParallel"];
+export const CONFIG_KEYS = ["base", "setup", "check", "notes", "protect", "autoMerge", "maxParallel"] as const;
+
+export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
 const LEGACY_KEYS: Record<string, string> = { setupCommand: "setup", contractNotes: "notes" };
 
@@ -1109,7 +1111,7 @@ export function parseConfig(text: string): ChiefConfig {
 	for (const key of Object.keys(entries)) {
 		if (Object.hasOwn(LEGACY_KEYS, key))
 			throw new Refusal(`${CONFIG_FILE}: unknown key ${key}; it is spelled ${LEGACY_KEYS[key]} here`);
-		if (!CONFIG_KEYS.includes(key)) throw new Refusal(`${CONFIG_FILE}: unknown key ${key}`);
+		if (!(CONFIG_KEYS as readonly string[]).includes(key)) throw new Refusal(`${CONFIG_FILE}: unknown key ${key}`);
 	}
 	const { base, setup, check, autoMerge, maxParallel } = entries;
 	for (const [key, said] of Object.entries({ base, setup, check }))

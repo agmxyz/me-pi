@@ -1,0 +1,1 @@
+- Guide first-run `/chief setup` with a fenced starter `.pi/chief.json`, a concise key reference, and a model turn that proposes a tailored config without writing it; `/chief` now hints at `/chief setup` when the config is absent.
