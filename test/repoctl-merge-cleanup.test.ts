@@ -1152,7 +1152,10 @@ test("a repoctl answer without a named source is refused, records nothing and st
 			["--answer", "say hello", "--source", "brief", "--ref", "Goal"],
 			/^refused: the repoctl's answer needs --question <the question> and --answer <the answer>/,
 		],
-		[["--question", "which?", "--source", "brief", "--ref", "Goal"], /^refused: the repoctl's answer needs --question/],
+		[
+			["--question", "which?", "--source", "brief", "--ref", "Goal"],
+			/^refused: the repoctl's answer needs --question/,
+		],
 		[[], /^refused: the repoctl's answer needs --question/],
 		[sourced("say\0hello"), /^refused: the repoctl's answer holds a NUL character/],
 		[["--line", "Goal: say hello."], /^refused: Unknown option '--line'/],

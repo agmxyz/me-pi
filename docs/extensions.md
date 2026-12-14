@@ -68,7 +68,7 @@ The model uses `choose` when your next step is a pick from a closed option set a
 - **Result.** The model gets the exact label you picked, or `typed: "<text>"`. The transcript shows one line per question, such as `Purpose → Yes, general (recommended)`.
 - **Esc** cancels the whole dialog, with no partial choices; the model gets `cancelled: nothing chosen; ask in your reply`.
 - **Outside the TUI** (print, JSON, RPC) the tool is still registered but refuses with `no interactive user; ask in your reply`.
-- **Authority.** A choice goes back to the calling model only: it is never a chief approval, answer, drop, lift, cleanup, takeover or merge approval ([ADR 0009](adr/0009-chief-lease-and-user-authority.md)).
+- **Authority.** A choice goes back to the calling model only: it is never a repoctl approval, answer, drop, lift, cleanup, takeover or merge approval ([ADR 0009](adr/0009-chief-lease-and-user-authority.md)).
 
 ## `minimal-footer`
 
@@ -98,7 +98,7 @@ One-line rows for tool calls while tool output is collapsed, with no background 
 | `?` | Passed, but as a `;` or newline sequence without `set -e`, so an earlier statement may have failed unseen |
 
 - **Output.** Only a failure shows output: the end of a failed command's output, with its error-like lines in red. `ctrl+o` expands a row to show everything.
-- **Codemode and chief.** Collapsed rows hide the script, nested call list, and chief status preview. A codemode row counts nested failures when Pi supplies them; its glyph still reflects the outer script. A failed call shows a short reason. Expand to see the original details.
+- **Codemode and repoctl.** Collapsed rows hide the script, nested call list, and repoctl status preview. A codemode row counts nested failures when Pi supplies them; its glyph still reflects the outer script. A failed call shows a short reason. Expand to see the original details.
 - **Live area.** One row above the editor, from the first tool call on. While the agent works it shows the newest running call and its time; when it stops, a line that sums up the run: `✗ open: npm run lint · exit 1 · 2 files changed · 6 calls · 1m 12s`. Otherwise it stays blank, so the editor does not move.
 - **What folds.** A call known to change nothing (`read`, `rg`, `git log`, a passing `npm test`) keeps no line once another step follows it; those that open a stretch of work become one count (`⋮ 5 calls, nothing changed`). Failures, writes, edits, commands the extension does not know, and a call followed by the model's text keep their line.
 - **Passed later.** A failed call that passes later shrinks to `✗ … · passed later` while it is still on screen.

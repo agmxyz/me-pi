@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DEFAULT_CHIEF_CLI = fileURLToPath(new URL("../packages/pi-chief/chief-cli.mjs", import.meta.url));
+const DEFAULT_REPOCTL_CLI = fileURLToPath(new URL("../packages/pi-repoctl/repoctl-cli.mjs", import.meta.url));
 const DEFAULT_WAKE_NOTE = "Quota cooldown elapsed; resume from the last checkpoint.\n";
 
 interface StateLease {
@@ -35,11 +35,11 @@ export interface ExecResult {
 }
 
 export interface TickOptions {
-	chiefCli?: string;
+	repoctlCli?: string;
 	env?: NodeJS.ProcessEnv;
 	now?: () => number;
 	wakeNote?: string;
-	execChief?: (args: string[], cwd: string) => ExecResult;
+	execRepoctl?: (args: string[], cwd: string) => ExecResult;
 }
 
 export interface WorkspaceTickOutcome {
@@ -49,9 +49,9 @@ export interface WorkspaceTickOutcome {
 	errors: string[];
 }
 
-function defaultExecChief(chiefCli: string, env: NodeJS.ProcessEnv) {
+function defaultExecRepoctl(repoctlCli: string, env: NodeJS.ProcessEnv) {
 	return (args: string[], cwd: string): ExecResult => {
-		const res = spawnSync(process.execPath, [chiefCli, ...args], {
+		const res = spawnSync(process.execPath, [repoctlCli, ...args], {
 			cwd,
 			env,
 			encoding: "utf8",
@@ -76,23 +76,23 @@ function isDueQuotaTask(task: StateTask, nowMs: number): boolean {
 	return Number.isFinite(dueAt) && dueAt <= nowMs;
 }
 
-function readState(execChief: (args: string[], cwd: string) => ExecResult, workspace: string): StateSnapshot {
-	const res = execChief(["state"], workspace);
+function readState(execRepoctl: (args: string[], cwd: string) => ExecResult, workspace: string): StateSnapshot {
+	const res = execRepoctl(["state"], workspace);
 	if (res.code !== 0) throw new Error(`state failed: ${failureMessage(res)}`);
 	return JSON.parse(res.stdout) as StateSnapshot;
 }
 
 export function tickWorkspace(workspacePath: string, options: TickOptions = {}): WorkspaceTickOutcome {
 	const workspace = resolve(workspacePath);
-	const chiefCli = options.chiefCli ?? DEFAULT_CHIEF_CLI;
+	const repoctlCli = options.repoctlCli ?? DEFAULT_REPOCTL_CLI;
 	const env = options.env ?? process.env;
 	const now = options.now ?? Date.now;
 	const wakeNote = options.wakeNote ?? DEFAULT_WAKE_NOTE;
-	const execChief = options.execChief ?? defaultExecChief(chiefCli, env);
+	const execRepoctl = options.execRepoctl ?? defaultExecRepoctl(repoctlCli, env);
 
 	let initialState: StateSnapshot;
 	try {
-		initialState = readState(execChief, workspace);
+		initialState = readState(execRepoctl, workspace);
 	} catch (error) {
 		return { workspace, status: "error", woke: [], errors: [(error as Error).message] };
 	}
@@ -112,10 +112,10 @@ export function tickWorkspace(workspacePath: string, options: TickOptions = {}):
 	}
 
 	const session = `quota-tick-${process.pid}-${randomUUID().slice(0, 8)}`;
-	const claimed = execChief(["--session", session, "claim", "--pid", String(process.pid)], workspace);
+	const claimed = execRepoctl(["--session", session, "claim", "--pid", String(process.pid)], workspace);
 	const claimOut = combinedOutput(claimed);
 	if (claimed.code !== 0) {
-		if (claimed.code === 1 && /the chief lease is held/i.test(claimOut)) {
+		if (claimed.code === 1 && /the repoctl lease is held/i.test(claimOut)) {
 			return { workspace, status: "skipped-live-lease", woke: [], errors: [] };
 		}
 		return { workspace, status: "error", woke: [], errors: [`claim failed: ${failureMessage(claimed)}`] };
@@ -132,19 +132,19 @@ export function tickWorkspace(workspacePath: string, options: TickOptions = {}):
 	let noteDir: string | undefined;
 
 	try {
-		const reconciled = execChief([...callerArgs, "reconcile"], workspace);
+		const reconciled = execRepoctl([...callerArgs, "reconcile"], workspace);
 		if (reconciled.code !== 0) {
 			errors.push(`reconcile failed: ${failureMessage(reconciled)}`);
 		} else {
-			const refreshed = readState(execChief, workspace);
+			const refreshed = readState(execRepoctl, workspace);
 			const dueTasks = refreshed.tasks.filter((task) => isDueQuotaTask(task, now()));
 			if (dueTasks.length > 0) {
-				noteDir = mkdtempSync(join(tmpdir(), "chief-quota-tick-"));
+				noteDir = mkdtempSync(join(tmpdir(), "repoctl-quota-tick-"));
 				const notePath = join(noteDir, "wake.md");
 				writeFileSync(notePath, wakeNote, { mode: 0o600 });
 
 				for (const task of dueTasks) {
-					const res = execChief([...callerArgs, "round", task.id, "--message", notePath], workspace);
+					const res = execRepoctl([...callerArgs, "round", task.id, "--message", notePath], workspace);
 					if (res.code === 0) woke.push(task.id);
 					else errors.push(`round ${task.id} failed: ${failureMessage(res)}`);
 				}
@@ -154,7 +154,7 @@ export function tickWorkspace(workspacePath: string, options: TickOptions = {}):
 		errors.push((error as Error).message);
 	} finally {
 		if (noteDir) rmSync(noteDir, { recursive: true, force: true });
-		const released = execChief([...callerArgs, "release"], workspace);
+		const released = execRepoctl([...callerArgs, "release"], workspace);
 		if (released.code !== 0) {
 			errors.push(`release failed: ${failureMessage(released)}`);
 		}
@@ -166,12 +166,12 @@ export function tickWorkspace(workspacePath: string, options: TickOptions = {}):
 
 export function main(argv: string[], options: TickOptions = {}): number {
 	if (argv.includes("--help") || argv.includes("-h")) {
-		process.stdout.write("usage: chief-quota-tick.ts <workspace> [<workspace> ...]\n");
+		process.stdout.write("usage: repoctl-quota-tick.ts <workspace> [<workspace> ...]\n");
 		return 0;
 	}
 	const workspaces = argv.filter((arg) => arg.trim().length > 0);
 	if (workspaces.length === 0) {
-		process.stderr.write("usage: chief-quota-tick.ts <workspace> [<workspace> ...]\n");
+		process.stderr.write("usage: repoctl-quota-tick.ts <workspace> [<workspace> ...]\n");
 		return 2;
 	}
 	let exitCode = 0;

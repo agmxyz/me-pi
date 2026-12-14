@@ -3431,7 +3431,10 @@ test("a live run whose stream holds only keepalives past its stall time is STALL
 		JSON.parse(f.raw("state").out).tasks[0].stalled,
 		'STALLED: no progress for 15 min; last tool: bash "npm test"',
 	);
-	assert.match(f.run("status", "--short").out, /^needs the repoctl:\n {2}t: RUNNING, STALLED, run 1 \| next: status t$/);
+	assert.match(
+		f.run("status", "--short").out,
+		/^needs the repoctl:\n {2}t: RUNNING, STALLED, run 1 \| next: status t$/,
+	);
 	assert.equal(f.log(), before, "a stalled run records nothing");
 	assert.deepEqual(f.signals, [], "nothing is stopped");
 	f.wait(80);
@@ -3589,7 +3592,10 @@ test("cancel writes a snapshot before the kill and records stalled distinct from
 	assert.equal(stopped.type, "stopped");
 	assert.equal(stopped.cause, "stalled");
 	assert.match(f.run("status").out, /^t: FAILED\(stalled\) \(landing none, run 1\)\n {2}snapshot at .*snapshot\.md$/);
-	assert.match(f.run("status", "--short").out, /^needs the repoctl:\n {2}t: FAILED\(stalled\), run 1 \| next: round t$/);
+	assert.match(
+		f.run("status", "--short").out,
+		/^needs the repoctl:\n {2}t: FAILED\(stalled\), run 1 \| next: round t$/,
+	);
 
 	const g = fixture();
 	writeFileSync(g.brief, BRIEF);
@@ -4513,7 +4519,10 @@ test("a takeover of a holder that is alive is the user's to confirm, takes the n
 	assert.match(status, /^t: LAUNCHING /);
 
 	const claim = ["--session", "b", "claim", "--pid", "3"];
-	assert.match(f.raw(...claim).out, /^refused: the repoctl lease is held: session s holds it \(generation 1, pid \d+\)/);
+	assert.match(
+		f.raw(...claim).out,
+		/^refused: the repoctl lease is held: session s holds it \(generation 1, pid \d+\)/,
+	);
 	assert.deepEqual(f.raw(...claim, "--takeover", "1"), {
 		code: 1,
 		out: "refused: a takeover of the repoctl lease is taken only from the user's own command or dialog; the user types `/repoctl` and confirms it",
@@ -5268,7 +5277,8 @@ test("run as a process, the script takes no action that is the user's", async ()
 		assert.equal(result.code, 1, argv[0]);
 		assert.match(result.out, own, argv[0]);
 	}
-	for (const extra of [["--caller", "user"], ["--user"]]) assert.equal((await g.repoctl("drop", "t", ...extra)).code, 1);
+	for (const extra of [["--caller", "user"], ["--user"]])
+		assert.equal((await g.repoctl("drop", "t", ...extra)).code, 1);
 	Object.assign(g.env, { REPOCTL_CALLER: "user", ME_PI_CALLER: "user", CALLER: "user" });
 	assert.match((await g.repoctl("drop", "t")).out, own);
 	const takeover = await g.raw("--session", "b", "claim", "--pid", String(process.pid), "--takeover", "1");

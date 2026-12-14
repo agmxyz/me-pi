@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { REPOCTL_COMMANDS, repoctlFacade, main, type Runner, systemRunner } from "../packages/pi-repoctl/cli.ts";
+import { main, REPOCTL_COMMANDS, type Runner, repoctlFacade, systemRunner } from "../packages/pi-repoctl/cli.ts";
 import { ForgeUnavailable } from "../packages/pi-repoctl/forge.ts";
 import { quotaResetAt } from "../packages/pi-repoctl/process.ts";
 import {
@@ -1515,7 +1515,10 @@ test("status <task>: one task's block is the block `status --all` prints for it,
 	assert.equal(blocks.size, 11);
 	for (const [task, block] of blocks)
 		assert.deepEqual(await g.repoctl("status", task), { code: 0, out: block.join("\n") });
-	assert.deepEqual(await g.repoctl("status", "nope"), { code: 1, out: "refused: there is no task nope; add it first" });
+	assert.deepEqual(await g.repoctl("status", "nope"), {
+		code: 1,
+		out: "refused: there is no task nope; add it first",
+	});
 	assert.deepEqual(await g.repoctl("status", "--later"), {
 		code: 1,
 		out: "refused: status takes nothing, --all, --short or a task; usage: cli.ts status [--all | --short | <task>]",

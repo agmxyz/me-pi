@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { REPOCTL_CLI, main, type Result, systemRunner, wrap } from "../packages/pi-repoctl/cli.ts";
+import { main, REPOCTL_CLI, type Result, systemRunner, wrap } from "../packages/pi-repoctl/cli.ts";
 import { githubForge } from "../packages/pi-repoctl/forge.ts";
 import { plainPlaces } from "../packages/pi-repoctl/workspace.ts";
 

@@ -639,7 +639,7 @@ export function startRun(
 	const pr = replay(dir).tasks.get(id)?.pr;
 	if (pr && kind === "git")
 		fetchForTask(runner, repo, id, pr.base, `its ${CONFIG_FILE} cannot be read and no run was started`);
-	const config = repoConfig(runner, { kind, repo, dir }, configRef({ pr }));
+	const config = repoConfig(runner, { kind, repo }, configRef({ pr }));
 	const { settings } = config;
 	const task = commitEvent(dir, runner, by, (tasks, lease, _attached, trusted) => {
 		const before = tasks.get(id)!;

@@ -47,14 +47,14 @@ function makeRepo(t: TestContext, pkg: string, changelog: string, fragments: Rec
 
 test("assembles fragments in lexicographical order, removes them and changelog.d, and leaves package.json untouched", (t) => {
 	const initial = "# Changelog\n\nIntro line.\n\n## [0.2.1] - 2026-12-11\n\n- Old item.\n";
-	const { pkgDir, runCli } = makeRepo(t, "pi-chief", initial, {
+	const { pkgDir, runCli } = makeRepo(t, "pi-repoctl", initial, {
 		"484-setup.md": "- Guided setup.\n",
 		"482-forge-403.md": "- Treat Free plan 403 as unprotected.\n",
 		"483-dirty-none.md": "- Accept unchanged none-landing tasks.\n",
 	});
 	const beforeManifest = readFileSync(join(pkgDir, "package.json"), "utf8");
 
-	const res = runCli(["pi-chief", "0.3.0", "--date", "2026-12-14"]);
+	const res = runCli(["pi-repoctl", "0.3.0", "--date", "2026-12-14"]);
 	assert.equal(res.status, 0, res.stderr);
 	assert.match(res.stdout, /assembled 0\.3\.0 \(2026-12-14\) from 3 fragment\(s\)/);
 
@@ -95,11 +95,11 @@ test("folds an existing Unreleased section together with changelog.d fragments",
 		"- Old item.",
 		"",
 	].join("\n");
-	const { repo, pkgDir } = makeRepo(t, "pi-chief", initial, {
+	const { repo, pkgDir } = makeRepo(t, "pi-repoctl", initial, {
 		"482-fix.md": "- Fragment item.\n",
 	});
 
-	const result = assembleChangelog(repo, "pi-chief", "0.3.0", "2026-12-14");
+	const result = assembleChangelog(repo, "pi-repoctl", "0.3.0", "2026-12-14");
 	assert.equal(result.fragmentCount, 1);
 	assert.equal(result.hadUnreleased, true);
 	assert.equal(
@@ -123,11 +123,11 @@ test("folds an existing Unreleased section together with changelog.d fragments",
 });
 
 test("assembles into a changelog with no previous version sections", (t) => {
-	const { repo, pkgDir } = makeRepo(t, "pi-chief", "# Changelog\n", {
+	const { repo, pkgDir } = makeRepo(t, "pi-repoctl", "# Changelog\n", {
 		"001-init.md": "- Initial release.\n",
 	});
 
-	assembleChangelog(repo, "pi-chief", "0.1.0", "2026-12-14");
+	assembleChangelog(repo, "pi-repoctl", "0.1.0", "2026-12-14");
 	assert.equal(
 		readFileSync(join(pkgDir, "CHANGELOG.md"), "utf8"),
 		"# Changelog\n\n## [0.1.0] - 2026-12-14\n\n- Initial release.\n",
@@ -137,55 +137,55 @@ test("assembles into a changelog with no previous version sections", (t) => {
 test("refuses invalid inputs, malformed fragments, duplicates, or empty releases without modifying files", (t) => {
 	const base = "# Changelog\n\n## [0.2.1] - 2026-12-11\n\n- Old item.\n";
 
-	const missingPkg = makeRepo(t, "pi-chief", base, { "a.md": "- Valid.\n" });
+	const missingPkg = makeRepo(t, "pi-repoctl", base, { "a.md": "- Valid.\n" });
 	assert.equal(missingPkg.runCli(["no-such-pkg", "0.3.0"]).status, 1);
 
-	const badPkg = makeRepo(t, "pi-chief", base, { "a.md": "- Valid.\n" });
-	assert.equal(badPkg.runCli(["../pi-chief", "0.3.0"]).status, 1);
+	const badPkg = makeRepo(t, "pi-repoctl", base, { "a.md": "- Valid.\n" });
+	assert.equal(badPkg.runCli(["../pi-repoctl", "0.3.0"]).status, 1);
 
-	const badVersion = makeRepo(t, "pi-chief", base, { "a.md": "- Valid.\n" });
-	assert.equal(badVersion.runCli(["pi-chief", "v0.3.0"]).status, 1);
+	const badVersion = makeRepo(t, "pi-repoctl", base, { "a.md": "- Valid.\n" });
+	assert.equal(badVersion.runCli(["pi-repoctl", "v0.3.0"]).status, 1);
 	assert.equal(readFileSync(join(badVersion.pkgDir, "CHANGELOG.md"), "utf8"), base);
 	assert.deepEqual(readdirSync(join(badVersion.pkgDir, "changelog.d")), ["a.md"]);
 
-	const badDate = makeRepo(t, "pi-chief", base, { "a.md": "- Valid.\n" });
-	assert.equal(badDate.runCli(["pi-chief", "0.3.0", "--date=2026-13-45"]).status, 1);
+	const badDate = makeRepo(t, "pi-repoctl", base, { "a.md": "- Valid.\n" });
+	assert.equal(badDate.runCli(["pi-repoctl", "0.3.0", "--date=2026-13-45"]).status, 1);
 	assert.equal(readFileSync(join(badDate.pkgDir, "CHANGELOG.md"), "utf8"), base);
 
-	const duplicate = makeRepo(t, "pi-chief", base, { "a.md": "- Valid.\n" });
-	const dupRes = duplicate.runCli(["pi-chief", "0.2.1", "--date", "2026-12-14"]);
+	const duplicate = makeRepo(t, "pi-repoctl", base, { "a.md": "- Valid.\n" });
+	const dupRes = duplicate.runCli(["pi-repoctl", "0.2.1", "--date", "2026-12-14"]);
 	assert.equal(dupRes.status, 1);
 	assert.match(dupRes.stderr, /already exists/);
 	assert.equal(readFileSync(join(duplicate.pkgDir, "CHANGELOG.md"), "utf8"), base);
 	assert.deepEqual(readdirSync(join(duplicate.pkgDir, "changelog.d")), ["a.md"]);
 
-	const emptyFrag = makeRepo(t, "pi-chief", base, { "empty.md": "   \n" });
-	const emptyRes = emptyFrag.runCli(["pi-chief", "0.3.0"]);
+	const emptyFrag = makeRepo(t, "pi-repoctl", base, { "empty.md": "   \n" });
+	const emptyRes = emptyFrag.runCli(["pi-repoctl", "0.3.0"]);
 	assert.equal(emptyRes.status, 1);
 	assert.match(emptyRes.stderr, /empty/);
 	assert.equal(readFileSync(join(emptyFrag.pkgDir, "CHANGELOG.md"), "utf8"), base);
 
-	const badFormat = makeRepo(t, "pi-chief", base, { "no-bullet.md": "Plain paragraph without dash.\n" });
-	const badFmtRes = badFormat.runCli(["pi-chief", "0.3.0"]);
+	const badFormat = makeRepo(t, "pi-repoctl", base, { "no-bullet.md": "Plain paragraph without dash.\n" });
+	const badFmtRes = badFormat.runCli(["pi-repoctl", "0.3.0"]);
 	assert.equal(badFmtRes.status, 1);
 	assert.match(badFmtRes.stderr, /start with "- "/);
 	assert.equal(readFileSync(join(badFormat.pkgDir, "CHANGELOG.md"), "utf8"), base);
 
-	const nonMd = makeRepo(t, "pi-chief", base, { "a.md": "- Valid.\n", "notes.txt": "- Wrong ext.\n" });
-	const nonMdRes = nonMd.runCli(["pi-chief", "0.3.0"]);
+	const nonMd = makeRepo(t, "pi-repoctl", base, { "a.md": "- Valid.\n", "notes.txt": "- Wrong ext.\n" });
+	const nonMdRes = nonMd.runCli(["pi-repoctl", "0.3.0"]);
 	assert.equal(nonMdRes.status, 1);
 	assert.match(nonMdRes.stderr, /unexpected entry/);
 	assert.equal(readFileSync(join(nonMd.pkgDir, "CHANGELOG.md"), "utf8"), base);
 
-	const noEntries = makeRepo(t, "pi-chief", base);
-	const noEntriesRes = noEntries.runCli(["pi-chief", "0.3.0"]);
+	const noEntries = makeRepo(t, "pi-repoctl", base);
+	const noEntriesRes = noEntries.runCli(["pi-repoctl", "0.3.0"]);
 	assert.equal(noEntriesRes.status, 1);
 	assert.match(noEntriesRes.stderr, /no unreleased entries/);
 	assert.equal(readFileSync(join(noEntries.pkgDir, "CHANGELOG.md"), "utf8"), base);
 
-	const badArgs = makeRepo(t, "pi-chief", base, { "a.md": "- Valid.\n" });
-	assert.equal(badArgs.runCli(["pi-chief"]).status, 1);
-	assert.equal(badArgs.runCli(["pi-chief", "0.3.0", "--unknown"]).status, 1);
+	const badArgs = makeRepo(t, "pi-repoctl", base, { "a.md": "- Valid.\n" });
+	assert.equal(badArgs.runCli(["pi-repoctl"]).status, 1);
+	assert.equal(badArgs.runCli(["pi-repoctl", "0.3.0", "--unknown"]).status, 1);
 });
 
 test("readChangelogFragments returns empty when changelog.d is absent and validates present fragments", (t) => {

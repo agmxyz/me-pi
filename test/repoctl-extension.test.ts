@@ -941,7 +941,10 @@ test("a stalled run wakes the repoctl once and shows one warning toast, however 
 	assert.equal(state().stalled, 'STALLED: no progress for 16 min; last tool: bash "sleep 9999"');
 	await tick(t, 3);
 	assert.equal(a.wakes().length, 1, "one wake for the run, however long it stays stalled");
-	assert.equal(a.wakes()[0].message.content, "repoctl: status changed; call the `repoctl` tool with `status --short`.");
+	assert.equal(
+		a.wakes()[0].message.content,
+		"repoctl: status changed; call the `repoctl` tool with `status --short`.",
+	);
 	const toasts = a.notes.filter((note) => note.text.includes("STALLED"));
 	assert.deepEqual(toasts, [
 		{
@@ -974,7 +977,10 @@ test("a run that ended before /repoctl wakes nobody, and one past its deadline w
 	assert.equal(state().overdue, true);
 	await tick(t, 3);
 	assert.equal(a.wakes().length, 1, "one wake for the run, however long it stays overdue");
-	assert.equal(a.wakes()[0].message.content, "repoctl: status changed; call the `repoctl` tool with `status --short`.");
+	assert.equal(
+		a.wakes()[0].message.content,
+		"repoctl: status changed; call the `repoctl` tool with `status --short`.",
+	);
 	await a.shutdown();
 });
 
@@ -1096,7 +1102,11 @@ test("while repoctl, edit and write are blocked under the repo and its worktrees
 
 	const a = session("a", r.repo);
 	for (const tool of ["edit", "write"])
-		assert.equal(await a.tool(tool, join(r.repo, "x")), undefined, "a session that is not the repoctl is not blocked");
+		assert.equal(
+			await a.tool(tool, join(r.repo, "x")),
+			undefined,
+			"a session that is not the repoctl is not blocked",
+		);
 	await a.repoctl();
 	assert.equal(existsSync(r.notes), false);
 	assert.equal(await a.tool("write", join(r.notes, "memory.md")), undefined);
@@ -1219,7 +1229,11 @@ test("another interactive session in the repo or a worktree shows one line namin
 	mkdirSync(sub);
 	const inSub = session("b", sub);
 	await inSub.start();
-	assert.equal(inSub.notes[0].text, `${repoctl}; task fix-it is writing in this checkout`, "from a directory of it too");
+	assert.equal(
+		inSub.notes[0].text,
+		`${repoctl}; task fix-it is writing in this checkout`,
+		"from a directory of it too",
+	);
 	const inRepo = session("b", r.repo);
 	await inRepo.start();
 	assert.deepEqual(inRepo.notes, [{ text: repoctl, type: "info" }]);
@@ -1751,7 +1765,9 @@ test("a reconcile that fails is shown, wakes nobody, and is tried again", async 
 	r.seed(...r.launch("t", r.repo, "main"));
 	a.fail = "reconcile";
 	await tick(t, 3);
-	assert.deepEqual(a.notes.slice(2), [{ text: "repoctl: the look for ended runs failed: error: boom", type: "error" }]);
+	assert.deepEqual(a.notes.slice(2), [
+		{ text: "repoctl: the look for ended runs failed: error: boom", type: "error" },
+	]);
 	assert.deepEqual(a.wakes(), []);
 	a.fail = undefined;
 	await tick(t);
@@ -2978,7 +2994,10 @@ test("the repoctl's lease records the guard state of its session: as it is at /r
 		{ text: "no .pi/repoctl.json: defaults in use; /repoctl setup to tailor", type: "info" },
 	]);
 
-	assert.match(script(r.repo, ...as, "guard", "on").out, /^refused: the guard state of the repoctl's session is taken/);
+	assert.match(
+		script(r.repo, ...as, "guard", "on").out,
+		/^refused: the guard state of the repoctl's session is taken/,
+	);
 
 	await a.guard("on");
 	assert.deepEqual(a.asUser.at(-1), [...as, "guard", "on"]);
@@ -3277,7 +3296,10 @@ test("what a stream says goes to the widget only, and the wake stays as it was",
 	r.seed({ type: "launch-failed", task: "t", run: 1, detail: "x" });
 	await tick(t);
 	assert.equal(a.wakes().length, 1);
-	assert.equal(a.wakes()[0].message.content, "repoctl: status changed; call the `repoctl` tool with `status --short`.");
+	assert.equal(
+		a.wakes()[0].message.content,
+		"repoctl: status changed; call the `repoctl` tool with `status --short`.",
+	);
 	await a.repoctl("drop zz");
 	await a.shutdown();
 	const said = JSON.stringify([a.sent, a.notes, a.entries]);
@@ -4871,7 +4893,9 @@ test("live tool previews strip leading cd boilerplate and worktree path prefixes
 	await tick(t);
 	assert.match(a.widget()![0], / · bash npm test$/);
 	s.add(
-		toolLine("edit", { path: "/Users/mmo/fun/agm/me-pi.worktrees/alpha/packages/pi-repoctl/extensions/repoctl-ui.ts" }),
+		toolLine("edit", {
+			path: "/Users/mmo/fun/agm/me-pi.worktrees/alpha/packages/pi-repoctl/extensions/repoctl-ui.ts",
+		}),
 	);
 	await tick(t);
 	assert.match(a.widget()![0], / · edit …\/pi-repoctl\/extensions\/repoctl-ui\.ts$/);

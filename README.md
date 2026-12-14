@@ -14,7 +14,7 @@ This repository contains **11** installable Pi extensions (`pi.extensions` in [`
 
 | Package / Extensions | Function | Install |
 |---|---|---|
-| [`@agmxyz/pi-chief`](packages/pi-chief/README.md) [![npm](https://img.shields.io/npm/v/@agmxyz/pi-chief)](https://www.npmjs.com/package/@agmxyz/pi-chief) (`chief`) | Runs a task and PR delivery state machine (`/chief`) that drives headless Pi executors in isolated worktrees. [Changelog](packages/pi-chief/CHANGELOG.md) | `pi install npm:@agmxyz/pi-chief` |
+| [`@agmxyz/pi-repoctl`](packages/pi-repoctl/README.md) [![npm](https://img.shields.io/npm/v/@agmxyz/pi-repoctl)](https://www.npmjs.com/package/@agmxyz/pi-repoctl) (`repoctl`) | Runs a task and PR delivery state machine (`/repoctl`) that drives headless Pi executors in isolated worktrees. [Changelog](packages/pi-repoctl/CHANGELOG.md) | `pi install npm:@agmxyz/pi-repoctl` |
 | [`@agmxyz/pi-workers`](packages/pi-workers/README.md) [![npm](https://img.shields.io/npm/v/@agmxyz/pi-workers)](https://www.npmjs.com/package/@agmxyz/pi-workers) (`delegate`, `skill`) | Sends searches, research, and reviews to read-only workers, and loads skills on demand. [Guide](packages/pi-workers/docs/delegate.md) · [Changelog](packages/pi-workers/CHANGELOG.md) | `pi install npm:@agmxyz/pi-workers` |
 
 Workers in `@agmxyz/pi-workers` are **not sandboxed**. They run with your OS permissions and can read your project, but they never edit files.
@@ -50,7 +50,7 @@ Choose one path:
 Run one or both commands, then restart Pi or run `/reload`:
 
 ```sh
-pi install npm:@agmxyz/pi-chief
+pi install npm:@agmxyz/pi-repoctl
 pi install npm:@agmxyz/pi-workers
 ```
 
@@ -75,7 +75,7 @@ Add `git:github.com/agmxyz/me-pi` to `packages` in `~/.pi/agent/settings.json` w
 }
 ```
 
-This filter excludes `extensions/chief.ts`, `extensions/delegate.ts`, and `extensions/skill.ts`, so it does not collide with the npm packages.
+This filter excludes `extensions/repoctl.ts`, `extensions/delegate.ts`, and `extensions/skill.ts`, so it does not collide with the npm packages.
 
 An unfiltered `pi install git:github.com/agmxyz/me-pi` loads all **11** extensions. Do not combine it with the npm packages.
 
@@ -92,7 +92,7 @@ These files are the author's personal Pi setup and run from a local checkout. Yo
 - [`.agents/skills/`](.agents/skills): skills scoped to this repository
 - [`install.sh`](install.sh): links the rig machine-wide (read [`docs/setup.md`](docs/setup.md) first)
 
-**Maintenance note:** `@agmxyz/pi-chief` and `@agmxyz/pi-workers` follow semver with changelogs. Standalone extensions under `extensions/` and rig files track `main`.
+**Maintenance note:** `@agmxyz/pi-repoctl` and `@agmxyz/pi-workers` follow semver with changelogs. Standalone extensions under `extensions/` and rig files track `main`.
 
 ## Contributing
 
@@ -106,7 +106,7 @@ node --test test/guard.test.ts   # run one test file
 ```
 
 - Follow [docs/coding-standards.md](docs/coding-standards.md) and [GLOSSARY.md](GLOSSARY.md).
-- Add a uniquely named fragment file `packages/<pkg>/changelog.d/<slug>.md` (starting with `- `) for user-visible changes to `packages/pi-workers/` or `packages/pi-chief/` instead of editing `CHANGELOG.md` directly.
+- Add a uniquely named fragment file `packages/<pkg>/changelog.d/<slug>.md` (starting with `- `) for user-visible changes to `packages/pi-workers/` or `packages/pi-repoctl/` instead of editing `CHANGELOG.md` directly.
 - Run the [routing evals](evals/README.md) before you change `GLOBAL_AGENTS.md` or the delegate tool's prompt, description, or schema. They use paid API calls and do not run in CI.
 
 ## License

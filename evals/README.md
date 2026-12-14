@@ -6,12 +6,12 @@ The A/B runner for implementation tasks is in [`ab/README.md`](ab/README.md).
 
 ## Generalist evals (`generalist.ts`)
 
-Provider-agnostic baseline checks for both `@agmxyz/pi-workers` (non-git notes survey, ops log JSON triage, multi-round `rebuttal` session reuse) and `@agmxyz/pi-chief` (non-git workspace claim, multi-line brief validation, parallel `--landing none` launches, and non-coding RFC executor ceremony):
+Provider-agnostic baseline checks for both `@agmxyz/pi-workers` (non-git notes survey, ops log JSON triage, multi-round `rebuttal` session reuse) and `@agmxyz/pi-repoctl` (non-git workspace claim, multi-line brief validation, parallel `--landing none` launches, and non-coding RFC executor ceremony):
 
 ```sh
 node evals/generalist.ts --dry-run
 node evals/generalist.ts --model opencode-go/deepseek-v4.1-flash --thinking low
-node evals/generalist.ts --suite chief --only non-git-workspace,parallel-none,multiline-brief-add
+node evals/generalist.ts --suite repoctl --only non-git-workspace,parallel-none,multiline-brief-add
 ```
 
 Records default to `~/.local/state/me-pi-evals/generalist-<timestamp>.jsonl`.

@@ -13,14 +13,14 @@ import {
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-chief/types.ts";
-import { lookPlain, plainPlaces } from "../packages/pi-chief/workspace.ts";
-import { main as tickMain, tickWorkspace } from "../scripts/chief-quota-tick.ts";
+import { PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-repoctl/types.ts";
+import { lookPlain, plainPlaces } from "../packages/pi-repoctl/workspace.ts";
+import { main as tickMain, tickWorkspace } from "../scripts/repoctl-quota-tick.ts";
 import { TEST_HOME } from "./helpers/test-home.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const CHIEF_CLI = join(REPO_ROOT, "packages/pi-chief/chief-cli.mjs");
-const TICK_SCRIPT = join(REPO_ROOT, "scripts/chief-quota-tick.ts");
+const REPOCTL_CLI = join(REPO_ROOT, "packages/pi-repoctl/repoctl-cli.mjs");
+const TICK_SCRIPT = join(REPO_ROOT, "scripts/repoctl-quota-tick.ts");
 
 function makeWorkspace(t: test.TestContext, kind: "git" | "plain") {
 	const root = mkdtempSync(join(TEST_HOME, `quota-tick-${kind}-`));
@@ -57,10 +57,10 @@ function makeWorkspace(t: test.TestContext, kind: "git" | "plain") {
 		assert.equal(spawnSync("git", ["add", "README.md"], { cwd: workspace, env }).status, 0);
 		assert.equal(spawnSync("git", ["commit", "-q", "-m", "init"], { cwd: workspace, env }).status, 0);
 	}
-	const stateDir = kind === "git" ? join(`${workspace}.worktrees`, ".chief") : plainPlaces(workspace).dir;
-	const runChief = (...args: string[]) =>
-		spawnSync(process.execPath, [CHIEF_CLI, ...args], { cwd: workspace, env, encoding: "utf8" });
-	return { root, workspace, stateDir, env, runChief };
+	const stateDir = kind === "git" ? join(`${workspace}.worktrees`, ".repoctl") : plainPlaces(workspace).dir;
+	const runRepoctl = (...args: string[]) =>
+		spawnSync(process.execPath, [REPOCTL_CLI, ...args], { cwd: workspace, env, encoding: "utf8" });
+	return { root, workspace, stateDir, env, runRepoctl };
 }
 
 function seedQuotaTask(
@@ -75,9 +75,9 @@ function seedQuotaTask(
 		briefPath,
 		`# Brief\n\nGoal: finish task.\n\nDone when: check passes.\n\nLanding: ${landing}\n\nScope: workspace\n`,
 	);
-	const claimed = ws.runChief("--session", "seed", "claim", "--pid", String(process.pid));
+	const claimed = ws.runRepoctl("--session", "seed", "claim", "--pid", String(process.pid));
 	assert.equal(claimed.status, 0, claimed.stdout + claimed.stderr);
-	const added = ws.runChief(
+	const added = ws.runRepoctl(
 		"--session",
 		"seed",
 		"--generation",
@@ -141,12 +141,12 @@ function seedQuotaTask(
 		`${readFileSync(eventsPath, "utf8") + baseEvents.map((e) => JSON.stringify(e)).join("\n")}\n`,
 	);
 	if (!options.holdLiveLease) {
-		const released = ws.runChief("--session", "seed", "--generation", "1", "release");
+		const released = ws.runRepoctl("--session", "seed", "--generation", "1", "release");
 		assert.equal(released.status, 0, released.stdout + released.stderr);
 	}
 }
 
-test("wakes due FAILED(provider) tasks in a Git repository and releases the Chief lease", (t) => {
+test("wakes due FAILED(provider) tasks in a Git repository and releases the Repoctl lease", (t) => {
 	const ws = makeWorkspace(t, "git");
 	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z" });
 
@@ -155,13 +155,13 @@ test("wakes due FAILED(provider) tasks in a Git repository and releases the Chie
 	assert.deepEqual(outcome.woke, ["t1"]);
 	assert.deepEqual(outcome.errors, []);
 
-	const state = JSON.parse(ws.runChief("state").stdout);
+	const state = JSON.parse(ws.runRepoctl("state").stdout);
 	assert.equal(state.lease, undefined);
 	assert.equal(state.tasks[0].run, 2);
 	assert.equal(state.tasks[0].resumeAfter, undefined);
 });
 
-test("wakes due FAILED(provider) tasks in a plain non-Git directory and releases the Chief lease", (t) => {
+test("wakes due FAILED(provider) tasks in a plain non-Git directory and releases the Repoctl lease", (t) => {
 	const ws = makeWorkspace(t, "plain");
 	seedQuotaTask(ws, "plain", { resumeAfter: "2026-12-08T00:05:00.000Z" });
 
@@ -170,13 +170,13 @@ test("wakes due FAILED(provider) tasks in a plain non-Git directory and releases
 	assert.deepEqual(outcome.woke, ["t1"]);
 	assert.deepEqual(outcome.errors, []);
 
-	const state = JSON.parse(ws.runChief("state").stdout);
+	const state = JSON.parse(ws.runRepoctl("state").stdout);
 	assert.equal(state.lease, undefined);
 	assert.equal(state.tasks[0].run, 2);
 	assert.equal(state.tasks[0].resumeAfter, undefined);
 });
 
-test("skips a workspace with a live Chief lease without taking over", (t) => {
+test("skips a workspace with a live Repoctl lease without taking over", (t) => {
 	const ws = makeWorkspace(t, "git");
 	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z", holdLiveLease: true });
 	const before = readFileSync(join(ws.stateDir, "events.jsonl"), "utf8");
@@ -188,7 +188,7 @@ test("skips a workspace with a live Chief lease without taking over", (t) => {
 
 	const after = readFileSync(join(ws.stateDir, "events.jsonl"), "utf8");
 	assert.equal(after, before);
-	const state = JSON.parse(ws.runChief("state").stdout);
+	const state = JSON.parse(ws.runRepoctl("state").stdout);
 	assert.equal(state.lease.session, "seed");
 	assert.equal(state.lease.generation, 1);
 	assert.equal(state.tasks[0].state, "FAILED(provider)");
@@ -215,27 +215,27 @@ test("does not claim a lease and writes nothing when no quota task is due", (t) 
 	assert.equal(existsSync(emptyWs.stateDir), false);
 });
 
-test("always releases the Chief lease even when starting a round fails", (t) => {
+test("always releases the Repoctl lease even when starting a round fails", (t) => {
 	const ws = makeWorkspace(t, "git");
 	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z" });
 	const calls: string[][] = [];
 	const realRun = (args: string[], cwd: string) => {
 		calls.push(args);
 		if (args.includes("round")) return { code: 1, stdout: "refused: injected round error\n", stderr: "" };
-		const res = spawnSync(process.execPath, [CHIEF_CLI, ...args], { cwd, env: ws.env, encoding: "utf8" });
+		const res = spawnSync(process.execPath, [REPOCTL_CLI, ...args], { cwd, env: ws.env, encoding: "utf8" });
 		return { code: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
 	};
 
 	const outcome = tickWorkspace(ws.workspace, {
 		env: ws.env,
 		now: () => Date.parse("2026-12-08T00:10:00.000Z"),
-		execChief: realRun,
+		execRepoctl: realRun,
 	});
 	assert.equal(outcome.status, "error");
 	assert.equal(outcome.errors.length, 1);
 	assert.match(outcome.errors[0], /injected round error/);
 	assert.ok(calls.some((argv) => argv.includes("release")));
-	const state = JSON.parse(ws.runChief("state").stdout);
+	const state = JSON.parse(ws.runRepoctl("state").stdout);
 	assert.equal(state.lease, undefined);
 });
 
@@ -250,10 +250,10 @@ test("CLI accepts multiple workspaces (Git and plain) and exits 0 when inspected
 		encoding: "utf8",
 	});
 	assert.equal(cli.status, 0, cli.stdout + cli.stderr);
-	assert.equal(JSON.parse(gitWs.runChief("state").stdout).lease, undefined);
-	assert.equal(JSON.parse(gitWs.runChief("state").stdout).tasks[0].run, 2);
-	assert.equal(JSON.parse(plainWs.runChief("state").stdout).lease, undefined);
-	assert.equal(JSON.parse(plainWs.runChief("state").stdout).tasks[0].run, 2);
+	assert.equal(JSON.parse(gitWs.runRepoctl("state").stdout).lease, undefined);
+	assert.equal(JSON.parse(gitWs.runRepoctl("state").stdout).tasks[0].run, 2);
+	assert.equal(JSON.parse(plainWs.runRepoctl("state").stdout).lease, undefined);
+	assert.equal(JSON.parse(plainWs.runRepoctl("state").stdout).tasks[0].run, 2);
 
 	const emptyCode = tickMain([], { env: gitWs.env });
 	assert.equal(emptyCode, 2);
@@ -269,13 +269,13 @@ test("reports release failure after idle reconcile and reports partial wakes dis
 			if (stateCalls === 2) return { code: 0, stdout: JSON.stringify({ tasks: [] }), stderr: "" };
 		}
 		if (args.includes("release")) return { code: 1, stdout: "", stderr: "release refused" };
-		const res = spawnSync(process.execPath, [CHIEF_CLI, ...args], { cwd, env: ws.env, encoding: "utf8" });
+		const res = spawnSync(process.execPath, [REPOCTL_CLI, ...args], { cwd, env: ws.env, encoding: "utf8" });
 		return { code: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
 	};
 	const releaseFail = tickWorkspace(ws.workspace, {
 		env: ws.env,
 		now: () => Date.parse("2026-12-08T00:10:00.000Z"),
-		execChief: releaseFailExec,
+		execRepoctl: releaseFailExec,
 	});
 	assert.equal(releaseFail.status, "error");
 	assert.match(releaseFail.errors.join("; "), /release failed: release refused/);
@@ -284,13 +284,13 @@ test("reports release failure after idle reconcile and reports partial wakes dis
 	seedQuotaTask(partialWs, "git", { taskId: "t1", resumeAfter: "2026-12-08T00:05:00.000Z" });
 	const partialExec = (args: string[], cwd: string) => {
 		if (args.includes("release")) return { code: 1, stdout: "", stderr: "release refused" };
-		const res = spawnSync(process.execPath, [CHIEF_CLI, ...args], { cwd, env: partialWs.env, encoding: "utf8" });
+		const res = spawnSync(process.execPath, [REPOCTL_CLI, ...args], { cwd, env: partialWs.env, encoding: "utf8" });
 		return { code: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
 	};
 	const partial = tickWorkspace(partialWs.workspace, {
 		env: partialWs.env,
 		now: () => Date.parse("2026-12-08T00:10:00.000Z"),
-		execChief: partialExec,
+		execRepoctl: partialExec,
 	});
 	assert.equal(partial.status, "partial");
 	assert.deepEqual(partial.woke, ["t1"]);

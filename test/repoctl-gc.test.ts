@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { repoctlFacade, main } from "../packages/pi-repoctl/cli.ts";
+import { main, repoctlFacade } from "../packages/pi-repoctl/cli.ts";
 import { routeTyped } from "../packages/pi-repoctl/extensions/repoctl-commands.ts";
 import type { Guard } from "../packages/pi-repoctl/extensions/repoctl-guard.ts";
-import type { RepoctlSession, Held } from "../packages/pi-repoctl/extensions/repoctl-lease.ts";
+import type { Held, RepoctlSession } from "../packages/pi-repoctl/extensions/repoctl-lease.ts";
 import {
 	completePrRun,
 	fixture,
