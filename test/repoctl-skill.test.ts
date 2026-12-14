@@ -42,7 +42,7 @@ test("the repoctl skill re-reads a released dependency before launching its depe
 });
 
 test("the repoctl skill leaks no internal detail of the script", () => {
-	assert.doesNotMatch(skill, /\bcoordinator\b|batch-repoctl/i);
+	assert.doesNotMatch(skill, /\bcoordinator\b|batch-chief/i);
 	assert.doesNotMatch(skill, /events\.jsonl|LAUNCHING|STOPPING|--deadline|run\.lock/);
 	assert.doesNotMatch(skill, /\b(?:propose|withdraw|attach|reconcile|ctrl\+alt\+a)\b/);
 });
