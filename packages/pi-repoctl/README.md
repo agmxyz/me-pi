@@ -3,7 +3,7 @@
 [![check](https://github.com/agmxyz/me-pi/actions/workflows/check.yml/badge.svg)](https://github.com/agmxyz/me-pi/actions/workflows/check.yml)
 [![npm](https://img.shields.io/npm/v/@agmxyz/pi-repoctl)](https://www.npmjs.com/package/@agmxyz/pi-repoctl)
 
-Run `/repoctl` in a [Pi](https://github.com/earendil-works/pi) session to turn issues or tasks into reviewed, green pull requests. Repoctl splits work into tasks and runs headless `pi` executors in isolated Git worktrees, while its deterministic local state machine owns gates, approvals, and merges.
+Run `/repoctl` in a [Pi](https://github.com/earendil-works/pi) session to turn issues or tasks into reviewed, green pull requests. Repoctl splits work into tasks and runs headless `pi` executors in isolated Git worktrees, while code owns the state machine, gates, approvals, and merges.
 
 The model cannot approve its own work, drop a task, lift a retry cap, clean up a worktree, run `gc`/`setup`/`trust`, or answer in your words: the `repoctl` tool refuses those calls. Protected-base merges also require your approval, merge-when-green, or a trusted `"autoMerge": true` in `.pi/repoctl.json`; only your typed `/repoctl` command or `ctrl+alt+a` approval box grants user authorization.
 
