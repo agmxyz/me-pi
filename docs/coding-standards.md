@@ -6,6 +6,7 @@
 - Tests for a lifecycle change cover the affected cancellation, timeout, partial-work, cleanup, and recovery paths.
 - Tests that touch the file system, git, Pi settings, or spawned processes run inside `mkdtemp` fixtures with `HOME`, `TMPDIR`, and `PI_CODING_AGENT_DIR` pointed there; the real `~/.pi`, `~/.agents`, and this checkout's git state stay untouched. Pure in-memory tests need no fixture.
 - A guard change adds each bypass found while making it as a row of the must-ask table in `test/guard.test.ts`.
+- Test observable behavior or real contracts at the highest practical seam; skip tests that mirror implementation, assert mock setup, duplicate existing coverage, test test-only helpers, or lock exact prose (docs, skills, or error wording) unless that exact string is an external contract.
 - A contract change updates its tests and affected `docs/`, `skills/`, and `README.md` text in the same change.
 - A `render(width)` never returns a line wider than `width` and never gives a child more width than it got.
 - Code carries no comments: `npm run comments` fails on a new one in the files `scripts/comment-ratchet.ts` lists. Say it in a name or a test; record a non-obvious decision as an ADR in `docs/adr/`, and file an issue for a known gap. `comment-baseline.json` holds each file's allowed count and only goes down (`npm run comments:update`).
