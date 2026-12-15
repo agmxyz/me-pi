@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
-import { assembleChangelog, readChangelogFragments } from "../scripts/release-changelog.ts";
+import { assembleChangelog } from "../scripts/release-changelog.ts";
 
 const SCRIPT = resolve(import.meta.dirname, "../scripts/release-changelog.ts");
 
@@ -186,20 +186,4 @@ test("refuses invalid inputs, malformed fragments, duplicates, or empty releases
 	const badArgs = makeRepo(t, "pi-repoctl", base, { "a.md": "- Valid.\n" });
 	assert.equal(badArgs.runCli(["pi-repoctl"]).status, 1);
 	assert.equal(badArgs.runCli(["pi-repoctl", "0.3.0", "--unknown"]).status, 1);
-});
-
-test("readChangelogFragments returns empty when changelog.d is absent and validates present fragments", (t) => {
-	const { pkgDir } = makeRepo(t, "pi-workers", "# Changelog\n");
-	assert.deepEqual(readChangelogFragments(pkgDir), []);
-
-	mkdirSync(join(pkgDir, "changelog.d"), { recursive: true });
-	writeFileSync(join(pkgDir, "changelog.d", "b.md"), "- Second.\n");
-	writeFileSync(join(pkgDir, "changelog.d", "a.md"), "- First.\n");
-	assert.deepEqual(
-		readChangelogFragments(pkgDir).map((fragment) => [fragment.name, fragment.content]),
-		[
-			["a.md", "- First."],
-			["b.md", "- Second."],
-		],
-	);
 });

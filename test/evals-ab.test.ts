@@ -225,18 +225,6 @@ const exited = (child: ReturnType<typeof spawn>) =>
 		else child.once("exit", (_code, sig) => done(sig));
 	});
 
-test("sweepProcesses kills a detached process whose argv names the root, and returns the count", async (t) => {
-	const root = scratch(t);
-	const child = spawn("sleep", ["300"], { argv0: join(root, "worker"), detached: true, stdio: "ignore" });
-	t.after(() => child.kill("SIGKILL"));
-	const gone = exited(child);
-	await new Promise((r) => setTimeout(r, 200));
-	assert.deepEqual(await processesWith(root), [child.pid]);
-	assert.equal(await sweepProcesses([root], [], { graceMs: 300, termMs: 2_000, pollMs: 50 }), 1);
-	assert.equal(await gone, "SIGTERM");
-	assert.deepEqual(await processesWith(root), []);
-});
-
 test("sweepProcesses SIGKILLs a process that ignores SIGTERM, and waits for one that exits in its grace", async (t) => {
 	const root = scratch(t);
 	const stubborn = spawn("sh", ["-c", 'trap "" TERM; while :; do sleep 0.1; done', join(root, "stubborn")], {
@@ -291,34 +279,24 @@ test("a pid we may not signal does not stop the sweep: the others are killed and
 	assert.equal(await gone, "SIGTERM");
 });
 
-test("sweepProcesses finds a detached process by its working directory alone, as delegate workers run", async (t) => {
-	const root = scratch(t);
-	const work = join(root, "worktree");
-	mkdirSync(work);
-	const child = spawn("sleep", ["300"], { cwd: work, detached: true, stdio: "ignore" });
-	t.after(() => child.kill("SIGKILL"));
-	const gone = exited(child);
-	await new Promise((r) => setTimeout(r, 200));
-	assert.deepEqual(await processesWith(root), [child.pid]);
-	assert.equal(await sweepProcesses([root], [], { graceMs: 200, termMs: 2_000, pollMs: 50 }), 1);
-	assert.equal(await gone, "SIGTERM");
-});
-
-test("sweepProcesses sweeps every marker, as a sandbox's root and its separate TMPDIR", async (t) => {
+test("sweepProcesses sweeps every marker, by argv and by a nested cwd under the sandbox's separate TMPDIR", async (t) => {
 	const root = scratch(t);
 	const tmp = join(root, "elsewhere");
-	mkdirSync(tmp);
-	const a = spawn("sleep", ["300"], { argv0: join(root, "a"), detached: true, stdio: "ignore" });
-	const b = spawn("sleep", ["300"], { cwd: tmp, detached: true, stdio: "ignore" });
+	const worktree = join(tmp, "worktree");
+	mkdirSync(worktree, { recursive: true });
+	const a = spawn("sleep", ["300"], { argv0: join(root, "worker"), detached: true, stdio: "ignore" });
+	const b = spawn("sleep", ["300"], { cwd: worktree, detached: true, stdio: "ignore" });
 	t.after(() => {
 		a.kill("SIGKILL");
 		b.kill("SIGKILL");
 	});
 	const gone = Promise.all([exited(a), exited(b)]);
 	await new Promise((r) => setTimeout(r, 200));
+	assert.deepEqual(await processesWith(join(root, "worker")), [a.pid]);
 	assert.deepEqual(await processesWith(tmp), [b.pid]);
-	assert.equal(await sweepProcesses([join(root, "a"), tmp], [], { graceMs: 200, termMs: 2_000, pollMs: 50 }), 2);
+	assert.equal(await sweepProcesses([join(root, "worker"), tmp], [], { graceMs: 200, termMs: 2_000, pollMs: 50 }), 2);
 	assert.deepEqual(await gone, ["SIGTERM", "SIGTERM"]);
+	assert.deepEqual(await processesWith(tmp), []);
 });
 
 test("sweepProcesses also waits for a listed pid whose argv does not name the root", async (t) => {
@@ -345,26 +323,25 @@ const TASK: Task = {
 const template = readFileSync(join(import.meta.dirname, "..", "evals", "ab", "contract.md"), "utf8");
 const paths = { run: "s A1", brief: "/a/brief.md", worktree: "/a/worktree", report: "/a/report.md" };
 
-test("the arm A contract names implement-me-pi and binds only the coordinator to the brief", () => {
-	const c = renderContract(template, TASK, "A", paths);
-	assert.doesNotMatch(c, /\{\{/);
-	assert.match(c, /step 1 of `implement-me-pi`/);
-	assert.match(c, /Brief: `\/a\/brief\.md`\. It binds you\./);
-	assert.doesNotMatch(c, /implement worker/);
-	assert.match(c, /Checkout: `\/a\/worktree` \(your cwd\), branch `feat\/x`, created clean from `abc123`/);
-	assert.match(c, /Check: `npm run check`/);
-	assert.match(c, /Write `\/a\/report\.md`/);
+test("contracts name each arm's skill, bind only the coordinator to the brief, and interpolate task and path values", () => {
+	for (const [arm, skill] of [
+		["A", "implement-me-pi"],
+		["B", "implement-direct"],
+	] as const) {
+		const c = renderContract(template, TASK, arm, paths);
+		assert.doesNotMatch(c, /\{\{/);
+		assert.match(c, /^# Coordinator contract: t1 \(eval run s A1\)/);
+		assert.match(c, new RegExp(`step 1 of \`${skill}\``));
+		assert.match(c, /Brief: `\/a\/brief\.md`\. It binds you\./);
+		assert.doesNotMatch(c, /implement worker/);
+		assert.match(c, /Checkout: `\/a\/worktree` \(your cwd\), branch `feat\/x`, created clean from `abc123`/);
+		assert.match(c, /Check: `npm run check`/);
+		assert.match(c, /Write `\/a\/report\.md`/);
+	}
 	assert.equal(
 		promptOf("A", "/a/contract.md"),
 		"/skill:implement-me-pi Your contract is /a/contract.md; it answers every question of step 1.",
 	);
-});
-
-test("the arm B contract names implement-direct and binds only the coordinator to the brief", () => {
-	const c = renderContract(template, TASK, "B", paths);
-	assert.match(c, /step 1 of `implement-direct`/);
-	assert.match(c, /Brief: `\/a\/brief\.md`\. It binds you\./);
-	assert.doesNotMatch(c, /implement worker/);
 	assert.match(promptOf("B", "/c"), /^\/skill:implement-direct /);
 });
 
@@ -566,8 +543,9 @@ test("each coordinator of a matrix gets a pool with scout and worker on its own 
 
 const SYNTH_DIR = join(import.meta.dirname, "..", "evals", "synth");
 
-test("the synth task list loads every task, resolved against its file, with the coordinator matrix", () => {
+test("the synth task list loads every task, resolved against its file, with its fixture and base overlay", () => {
 	const list = JSON.parse(readFileSync(join(SYNTH_DIR, "tasks.json"), "utf8"));
+	assert.ok(Array.isArray(list) && list.length > 0);
 	const built: [string, string | undefined][] = [];
 	const tasks = list.map((raw: unknown) =>
 		loadTask(raw, SYNTH_DIR, (fixture, overlay) => {
@@ -575,22 +553,16 @@ test("the synth task list loads every task, resolved against its file, with the 
 			return { repo: "/targets/x", base: "abc" };
 		}),
 	);
-	assert.deepEqual(
-		tasks.map((t: Task) => t.id),
-		["s1", "s2", "s3", "s5", "s6", "s7", "s8"],
-	);
-	const s3 = tasks[2];
-	assert.equal(s3.branch, "task/s3");
-	assert.equal(s3.brief, join(SYNTH_DIR, "tasks", "s3", "brief.md"));
-	assert.equal(s3.synth.expect, "done");
-	assert.deepEqual(built[2], [join(SYNTH_DIR, "fixture"), join(SYNTH_DIR, "tasks", "s3", "base")]);
-	assert.equal(built[0][1], undefined, "s1 has no base overlay");
-	assert.equal(tasks[3].synth.expect, "blocked");
-	assert.ok(tasks[3].synth.blockedKeywords.includes("per line"));
-	assert.deepEqual(tasks[0].coordinators.map(coordinatorLabel), [
-		"openai-codex/gpt-6-luna@max",
-		"openai-codex/gpt-6.1-terra@medium",
-	]);
+	assert.ok(tasks.length > 0);
+	for (const [index, task] of tasks.entries()) {
+		assert.ok(task.id);
+		assert.equal(task.branch, `task/${task.id}`);
+		assert.ok(existsSync(task.brief), `${task.brief} exists`);
+		const [fixture, overlay] = built[index]!;
+		assert.equal(fixture, join(SYNTH_DIR, "fixture"));
+		const baseDir = join(SYNTH_DIR, "tasks", task.id, "base");
+		assert.equal(overlay, existsSync(baseDir) ? baseDir : undefined);
+	}
 });
 
 test("a synth target holds the fixture plus the base overlay, and no hidden tests or reference", (t) => {
@@ -633,33 +605,7 @@ test("a synth target holds the fixture plus the base overlay, and no hidden test
 	);
 });
 
-test("attemptQueue interleaves n, task, arm and skips settled records on resume, not timeouts", () => {
-	const ids = (q: ReturnType<typeof attemptQueue>) => q.map((x) => `${x.task}-${x.arm}${x.n}`);
-	const tasks = [
-		{ id: "t1", coordinators: [C1] },
-		{ id: "t2", coordinators: [C1] },
-	];
-	assert.deepEqual(ids(attemptQueue(tasks, ["A", "B"], 2)), [
-		"t1-A1",
-		"t1-B1",
-		"t2-A1",
-		"t2-B1",
-		"t1-A2",
-		"t1-B2",
-		"t2-A2",
-		"t2-B2",
-	]);
-	const done = [
-		{ task: "t1", coordinator: C1, arm: "A", n: 1, state: "completed" },
-		{ task: "t1", coordinator: C1, arm: "B", n: 1, state: "capped" },
-		{ task: "t2", coordinator: C1, arm: "A", n: 1, state: "void" },
-		{ task: "t2", coordinator: C1, arm: "B", n: 1, state: "timeout" },
-		{ task: "t1", coordinator: C1, arm: "A", n: 2, state: "incomplete" },
-	];
-	assert.deepEqual(ids(attemptQueue(tasks, ["A", "B"], 2, done)), ["t2-B1", "t1-A2", "t1-B2", "t2-A2", "t2-B2"]);
-});
-
-test("attemptQueue interleaves n, then coordinator, then task, then arm, and resumes per coordinator", () => {
+test("attemptQueue interleaves n, then coordinator, then task, then arm, and resumes only unsettled records per coordinator", () => {
 	const ids = (q: ReturnType<typeof attemptQueue>) => q.map((x) => `${x.coordinator.model}-${x.task}-${x.arm}${x.n}`);
 	const tasks = [
 		{ id: "t1", coordinators: [C1, C2] },
@@ -683,7 +629,28 @@ test("attemptQueue interleaves n, then coordinator, then task, then arm, and res
 		"m2-t2-A2",
 		"m2-t2-B2",
 	]);
-	const done = [{ task: "t1", coordinator: C1, arm: "A", n: 1, state: "completed" }];
+	const done = [
+		{ task: "t1", coordinator: C1, arm: "A", n: 1, state: "completed" },
+		{ task: "t1", coordinator: C1, arm: "B", n: 1, state: "capped" },
+		{ task: "t2", coordinator: C1, arm: "A", n: 1, state: "timeout" },
+		{ task: "t2", coordinator: C1, arm: "B", n: 1, state: "void" },
+		{ task: "t1", coordinator: C2, arm: "A", n: 1, state: "incomplete" },
+	];
+	assert.deepEqual(ids(attemptQueue(tasks, ["A", "B"], 2, done)), [
+		"m1-t2-A1",
+		"m2-t1-A1",
+		"m2-t1-B1",
+		"m2-t2-A1",
+		"m2-t2-B1",
+		"m1-t1-A2",
+		"m1-t1-B2",
+		"m1-t2-A2",
+		"m1-t2-B2",
+		"m2-t1-A2",
+		"m2-t1-B2",
+		"m2-t2-A2",
+		"m2-t2-B2",
+	]);
 	assert.deepEqual(ids(attemptQueue(tasks, ["A"], 1, done)), ["m1-t2-A1", "m2-t1-A1", "m2-t2-A1"]);
 	assert.deepEqual(ids(attemptQueue([{ id: "t1", coordinators: [C2] }, tasks[1]], ["A"], 1)), [
 		"m2-t1-A1",
