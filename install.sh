@@ -31,7 +31,7 @@ elif [ -e "$SKILLS_DESTINATION" ] && [ ! -d "$SKILLS_DESTINATION" ]; then
   exit 1
 fi
 
-for skill in implement-me-pi ticket-readiness; do
+for skill in implement-me-pi ticket-readiness test-audit; do
   source="$SKILLS_SOURCE/$skill"
   destination="$SKILLS_DESTINATION/$skill"
   global_name="$GLOBAL_SKILLS_DESTINATION/$skill"
@@ -177,6 +177,7 @@ mkdir -p "$PI_AGENT/extensions" "$SKILLS_DESTINATION"
 link_policy
 install_skill_pointer implement-me-pi
 install_skill_pointer ticket-readiness
+install_skill_pointer test-audit
 remove_stale_skill_link batch-chief
 
 pi install "$REPO"
