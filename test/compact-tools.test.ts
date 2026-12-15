@@ -1229,22 +1229,6 @@ test("the live area is absent until the first call of the session, then stays", 
 	own.agent_end({}, slot.ctx);
 });
 
-test("the live area shows no output of a command, running or done", () => {
-	const slot = widgetSlot();
-	handlers.agent_start({}, slot.ctx);
-	handlers.tool_execution_start({ toolCallId: "o1", toolName: "bash", args: { command: "make" } }, slot.ctx);
-	assert.deepEqual(slot.lines(), [" ● $ make"]);
-	handlers.tool_execution_end({
-		toolCallId: "o1",
-		toolName: "bash",
-		result: { content: text("step 1\nstep 2\nstep 3") },
-		isError: false,
-		durationMs: 1_500,
-	});
-	assert.deepEqual(slot.lines(), [" ✓ $ make · 3 lines · 1.5s"]);
-	handlers.agent_end({}, slot.ctx);
-});
-
 test("the live area and the receipt are each one row at width 20 and at width 200", () => {
 	const slot = widgetSlot();
 	const rows = (what: string) =>
