@@ -8,13 +8,13 @@ Module layout, seams, guard bridge, and safety boundaries of `@agmxyz/pi-repoctl
 
 ## Module layers
 
-Modules form a strict acyclic graph with one owning module per invariant (enforced by `test/repoctl-package.test.ts`):
+Modules form a strict acyclic graph with one owning module per invariant (acyclicity, package boundaries, and layer order are enforced by `test/repoctl-package.test.ts`):
 
 - **Core engine (Layers 0–8, no Pi TUI imports):**
   - **Layer 0:** `types.ts` (domain types, refusal errors), `guard-protocol.ts` (`pi.events`/env constants), `forge.ts` (`Forge` seam, GitHub and gitlab.com adapters, chosen by the `origin` URL).
   - **Layer 1:** `store.ts` (SQLite lock, event log, `.pi/repoctl.json` validation and trust), `workspace.ts` (plain-directory places and content hashing).
-  - **Layer 2:** `git.ts` (Git and plain checkout inspection, worktrees), `contract.ts` (brief validation, fenced contracts).
-  - **Layer 3:** `process.ts` (process ownership, the poll's reconcile, headless `pi` launch), `setup.ts` (`/repoctl setup` inspection, report, and starter `.pi/repoctl.json`), plus `stall.ts` (stall/deadline clocks and pre-kill snapshot formatting).
+  - **Layer 2:** `git.ts` (Git and plain checkout inspection, worktrees), `contract.ts` (brief validation, fenced contracts), `stall.ts` (stall/deadline clocks and pre-kill snapshot formatting).
+  - **Layer 3:** `process.ts` (process ownership, the poll's reconcile, headless `pi` launch), `setup.ts` (`/repoctl setup` inspection, report, and starter `.pi/repoctl.json`).
   - **Layer 4:** `delivery.ts` (PR gate, per-base merges, cleanup).
   - **Layer 5:** `approvals.ts` (approval requests, merge-when-green), `status.ts` (status views).
   - **Layer 6:** `runner.ts` (`Runner` implementation).

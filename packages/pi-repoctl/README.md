@@ -3,11 +3,11 @@
 [![check](https://github.com/agmxyz/me-pi/actions/workflows/check.yml/badge.svg)](https://github.com/agmxyz/me-pi/actions/workflows/check.yml)
 [![npm](https://img.shields.io/npm/v/@agmxyz/pi-repoctl)](https://www.npmjs.com/package/@agmxyz/pi-repoctl)
 
-Run `/repoctl` in a [Pi](https://github.com/earendil-works/pi) session to turn issues or tasks into reviewed, green pull requests. Pi splits the work and runs headless `pi` executors in isolated Git worktrees, while a local Node script owns the state machine, gates, approvals, and merges.
+Run `/repoctl` in a [Pi](https://github.com/earendil-works/pi) session to turn issues or tasks into reviewed, green pull requests. Repoctl splits work into tasks and runs headless `pi` executors in isolated Git worktrees, while its deterministic local state machine owns gates, approvals, and merges.
 
-The model cannot approve its own work, drop a task, lift a retry cap, clean up a worktree, or merge into a protected branch. The `repoctl` tool refuses those calls; only your typed `/repoctl` command or `ctrl+alt+a` approval box authorizes them.
+The model cannot approve its own work, drop a task, lift a retry cap, clean up a worktree, run `gc`/`setup`/`trust`, or answer in your words: the `repoctl` tool refuses those calls. Protected-base merges also require your approval, merge-when-green, or a trusted `"autoMerge": true` in `.pi/repoctl.json`; only your typed `/repoctl` command or `ctrl+alt+a` approval box grants user authorization.
 
-![pi-repoctl task state machine](docs/state-machine.jpg)
+![pi-repoctl task state machine](https://raw.githubusercontent.com/agmxyz/me-pi/main/packages/pi-repoctl/docs/state-machine.jpg)
 
 `gate` checks Git and the forge directly (`gh` or `glab`): clean worktree, `HEAD == PR head`, mergeable state, CI green on that exact commit, and required closing lines. `merge` pins to the gated commit and serializes writes per base branch. Everything is logged to an append-only `events.jsonl` under a SQLite lock, with hard caps (at most 4 live runs, 3 CI fix rounds, 3 repoctl answers before asking you, 2 consecutive failures before `/repoctl lift`) and a 15-minute stall clock that snapshots the hung process before killing it.
 

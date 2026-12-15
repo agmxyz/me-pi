@@ -22,7 +22,7 @@ Run `/repoctl` in an interactive Pi session inside the target Git repository or 
 
 ## User-only commands
 
-Drop, lift, cleanup, trust, setup, and an answer in your words are only typed by you: the `repoctl` tool refuses them, and the repoctl asks you, with its recommendation, when one is due.
+Drop, lift, cleanup, gc, trust, setup, and an answer in your words are only typed by you: the `repoctl` tool refuses them, and the repoctl asks you, with its recommendation, when one is due.
 
 - `/repoctl approve` or `ctrl+alt+a`: opens the oldest waiting approval request, one at a time. `/repoctl approve <task>` opens that task's request or records one approval for its next run.
 - `/repoctl answer <task> <words>`: answers a task in `ASKED(user)`.
@@ -58,3 +58,20 @@ On a `STALLED` wake, the repoctl may `cancel` the run without asking and start o
 Repoctl works in an existing plain non-Git directory with the `none` landing; later external edits are surfaced for the user. `branch`, `pr`, and `base` require Git and are refused there.
 
 Plain-directory state lives under `${REPOCTL_STATE_DIR}` or, when that is unset, `${XDG_STATE_HOME:-~/.local/state}/pi-repoctl`, so Repoctl stores nothing inside the plain directory. Plain directories have no `.pi/repoctl.json` and run with none of its keys.
+
+## Install options
+
+Add opt-in bash guardrails (`guard`) with a zero-overlap Git filter in `~/.pi/agent/settings.json`, then run `/reload`:
+
+```json
+{
+  "packages": [
+    {
+      "source": "git:github.com/agmxyz/me-pi",
+      "extensions": ["extensions/guard.ts"]
+    }
+  ]
+}
+```
+
+To track `main` from Git instead of npm, load `"extensions/repoctl.ts"` from `git:github.com/agmxyz/me-pi`. Do not combine overlapping Git filter entries with the npm packages.

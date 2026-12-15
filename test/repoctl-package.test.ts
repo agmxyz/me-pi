@@ -211,6 +211,7 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		["workspace.ts", 1],
 		["git.ts", 2],
 		["contract.ts", 2],
+		["stall.ts", 2],
 		["process.ts", 3],
 		["setup.ts", 3],
 		["delivery.ts", 4],
