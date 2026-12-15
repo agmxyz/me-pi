@@ -24,48 +24,65 @@ function addTask(dir: string, task: string) {
 }
 
 function traceEventLog(t: TestContext, path: string) {
-	const calls: string[] = [];
+	const cycles: string[][] = [];
+	let cycle: string[] | undefined;
 	const fds = new Set<number>();
 	const open = fs.openSync;
-	const write = fs.writeFileSync;
+	const writeFile = fs.writeFileSync;
+	const writeSync = fs.writeSync;
 	const fsync = fs.fsyncSync;
 	const close = fs.closeSync;
 	fs.openSync = ((file: fs.PathLike, ...rest: unknown[]) => {
 		const fd = (open as (...args: unknown[]) => number)(file, ...rest);
 		if (file === path && rest[0] !== "r" && rest[0] !== "r+") {
 			fds.add(fd);
-			calls.push(`open ${String(rest[0])} ${Number(rest[1]).toString(8)}`);
+			cycle = ["open"];
+			cycles.push(cycle);
 		}
 		return fd;
 	}) as typeof open;
+	const recordWrite = (file: unknown) => {
+		if (typeof file === "number" && fds.has(file)) cycle?.push("write");
+		if (file === path) cycle?.push("write-by-path");
+	};
 	fs.writeFileSync = ((file: unknown, data: unknown, ...rest: unknown[]) => {
-		if (typeof file === "number" && fds.has(file)) calls.push(`write ${JSON.parse(String(data)).task}`);
-		if (file === path) calls.push("write by path");
-		return (write as (...args: unknown[]) => void)(file, data, ...rest);
-	}) as typeof write;
+		recordWrite(file);
+		return (writeFile as (...args: unknown[]) => void)(file, data, ...rest);
+	}) as typeof writeFile;
+	fs.writeSync = ((fd: number, ...rest: unknown[]) => {
+		recordWrite(fd);
+		return (writeSync as (...args: unknown[]) => number)(fd, ...rest);
+	}) as typeof writeSync;
 	fs.fsyncSync = ((fd: number) => {
-		if (fds.has(fd)) calls.push("fsync");
+		if (fds.has(fd)) cycle?.push("fsync");
 		return fsync(fd);
 	}) as typeof fsync;
 	fs.closeSync = ((fd: number) => {
-		if (fds.delete(fd)) calls.push("close");
+		if (fds.delete(fd)) cycle?.push("close");
 		return close(fd);
 	}) as typeof close;
 	syncBuiltinESMExports();
 	t.after(() => {
-		Object.assign(fs, { openSync: open, writeFileSync: write, fsyncSync: fsync, closeSync: close });
+		Object.assign(fs, {
+			openSync: open,
+			writeFileSync: writeFile,
+			writeSync,
+			fsyncSync: fsync,
+			closeSync: close,
+		});
 		syncBuiltinESMExports();
 	});
-	return calls;
+	return cycles;
 }
 
 test("commit opens, writes, fsyncs and closes events.jsonl for every append, creating it 0o600", (t) => {
 	const dir = stateDir("append");
 	const path = join(dir, "events.jsonl");
-	const calls = traceEventLog(t, path);
+	const cycles = traceEventLog(t, path);
 	addTask(dir, "a");
 	addTask(dir, "b");
-	assert.deepEqual(calls, ["open a 600", "write a", "fsync", "close", "open a 600", "write b", "fsync", "close"]);
+	assert.equal(cycles.length, 2, "one open/write/fsync/close cycle per append");
+	for (const cycle of cycles) assert.deepEqual(cycle, ["open", "write", "fsync", "close"]);
 	assert.equal(statSync(path).mode & 0o777, 0o600);
 	assert.deepEqual([...replay(dir).tasks.keys()], ["a", "b"]);
 });

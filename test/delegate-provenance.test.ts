@@ -2,25 +2,11 @@ import "./helpers/test-home.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { bashExitCode, eventField, eventRecord, failedWithoutEffect, toolResultText } = await import(
+const { bashExitCode, failedWithoutEffect, toolResultText } = await import(
 	"../packages/pi-workers/extensions/delegate-provenance.ts"
 );
 
 const text = (...parts: string[]) => ({ content: parts.map((t) => ({ type: "text", text: t })) });
-
-test("eventRecord accepts plain objects only", () => {
-	for (const value of [undefined, null, 0, "x", true, [], [{ a: 1 }]]) assert.equal(eventRecord(value), undefined);
-	const obj = { a: 1 };
-	assert.equal(eventRecord(obj), obj);
-});
-
-test("eventField distinguishes present-but-undefined from absent", () => {
-	assert.deepEqual(eventField(undefined, "k"), { present: false });
-	assert.deepEqual(eventField({}, "k"), { present: false });
-	assert.deepEqual(eventField({ k: undefined }, "k"), { present: true, value: undefined });
-	assert.deepEqual(eventField({ k: null }, "k"), { present: true, value: null });
-	assert.deepEqual(eventField(Object.create({ k: 1 }), "k"), { present: false }, "inherited fields are absent");
-});
 
 test("bashExitCode accepts the canonical structuredContent.exit_code", () => {
 	assert.equal(bashExitCode({ structuredContent: { exit_code: 0 } }), 0);
@@ -48,6 +34,11 @@ test("bashExitCode: agreeing aliases keep the canonical code; any contradiction 
 	assert.equal(bashExitCode(agree), 3);
 	assert.equal(bashExitCode({ structuredContent: { exit_code: 0 }, details: { exitCode: 1 } }), undefined);
 	assert.equal(bashExitCode({ structuredContent: { exit_code: 0 }, exitCode: "0" }), undefined);
+	assert.equal(
+		bashExitCode({ structuredContent: { exit_code: 0 }, exitCode: undefined }),
+		undefined,
+		"an alias present as undefined vetoes the canonical code",
+	);
 });
 
 test("bashExitCode: missing, non-integer, non-object, and non-numeric values", () => {
@@ -65,6 +56,11 @@ test("bashExitCode: missing, non-integer, non-object, and non-numeric values", (
 		undefined,
 	);
 	assert.equal(bashExitCode({ structuredContent: { exit_code: "1234" } }), undefined);
+	assert.equal(
+		bashExitCode({ structuredContent: Object.create({ exit_code: 0 }) }),
+		undefined,
+		"prototype-inherited fields are absent",
+	);
 });
 
 test("toolResultText joins text parts and ignores the rest", () => {

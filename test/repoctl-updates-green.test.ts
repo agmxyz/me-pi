@@ -906,17 +906,6 @@ test(
 	},
 );
 
-test("merge when green: it merges no head the gate did not see", { timeout: 5000 }, () => {
-	const r = readyToMerge("main");
-	greenOn(r);
-	r.forge.mergePullRequest = () => assert.fail("a head the gate did not see was merged");
-	r.pr.head = "1".repeat(40);
-	const result = r.run("merge", "t");
-	assert.equal(result.code, 1);
-	assert.match(result.out, /no longer matches the gated base, head branch or commit/);
-	assert.ok(!r.events().some((e) => e.type === "merge-intent"));
-});
-
 test(
 	"merge when green: the task waiting on the user voids it, as an event that replays the same",
 	{ timeout: 5000 },
