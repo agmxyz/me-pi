@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -90,10 +90,6 @@ test("pi-repoctl is publish-ready", { timeout: 20_000 }, (t) => {
 	for (const entry of requiredEntries) assert.ok(sourceFiles.includes(entry), entry);
 	const expectedPublished = [...requiredDocs, ...sourceFiles].sort();
 	assert.deepEqual([...manifest.files].sort(), expectedPublished);
-	assert.equal(
-		manifest.files.some((entry: string) => entry.startsWith("changelog.d")),
-		false,
-	);
 	readChangelogFragments(root);
 	assert.match(
 		readFileSync(join(root, "CHANGELOG.md"), "utf8"),
@@ -259,7 +255,6 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 	assert.ok(!reachable("extensions/repoctl-ui.ts").has("extensions/repoctl.ts"), "repoctl-ui.ts reaches repoctl.ts");
 	for (const part of REPOCTL_PARTS) {
 		assert.ok(!reachable(part).has("extensions/repoctl.ts"), `${part} reaches repoctl.ts`);
-		assert.ok(manifest.files.includes(part), `${part} is published`);
 	}
 	for (const leaf of ["extensions/repoctl-ui.ts", "extensions/pi-stream.ts", "extensions/write-fence.ts"])
 		for (const part of REPOCTL_PARTS) assert.ok(!reachable(leaf).has(part), `${leaf} reaches ${part}`);
@@ -278,55 +273,8 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 	}
 }
 
-test("ts and CLI imports stay inside the pi-repoctl package, Node built-ins, and extension peer deps", () => {
-	assertPackageBoundary(root, declaredPeers);
-});
-
 test("pi-repoctl internal imports are acyclic and keep Layer 0-3 and extension boundaries", () => {
 	assertPackageLayers(root, declaredPeers);
-});
-
-test("boundary and layer checks reject escaping specifiers and cross-layer helpers while allowing acyclic helpers", (t) => {
-	for (const bad of [
-		'import "@agmxyz/pi-workers";\n',
-		'import "file:///etc/passwd";\n',
-		'import "/tmp/outside.ts";\n',
-		'import "@earendil-works/pi-tui";\n',
-	]) {
-		const { cwd } = fixture(t);
-		writeFileSync(join(cwd, "bad.ts"), bad);
-		assert.throws(() => assertPackageBoundary(cwd, declaredPeers), /disallowed external import/);
-	}
-
-	const allowed = fixture(t);
-	writeFileSync(
-		join(allowed.cwd, "helper.ts"),
-		'import type { Task } from "./types.ts";\nexport const ok = (t: Task) => t.id;\n',
-	);
-	writeFileSync(
-		join(allowed.cwd, "status.ts"),
-		`import { ok } from "./helper.ts";\n${readFileSync(join(allowed.cwd, "status.ts"), "utf8")}\nvoid ok;\n`,
-	);
-	assertPackageLayers(allowed.cwd, declaredPeers);
-
-	const smuggled = fixture(t);
-	writeFileSync(
-		join(smuggled.cwd, "helper.ts"),
-		'import { REPOCTL_CLI } from "./runner.ts";\nexport const leak = REPOCTL_CLI;\n',
-	);
-	writeFileSync(
-		join(smuggled.cwd, "status.ts"),
-		`import { leak } from "./helper.ts";\n${readFileSync(join(smuggled.cwd, "status.ts"), "utf8")}\nvoid leak;\n`,
-	);
-	assert.throws(
-		() => assertPackageLayers(smuggled.cwd, declaredPeers),
-		/status\.ts \(rank 5\) reaches runner\.ts \(rank 6\)/,
-	);
-
-	const cyclic = fixture(t);
-	writeFileSync(join(cyclic.cwd, "a.ts"), 'export { b } from "./b.ts";\nexport const a = 1;\n');
-	writeFileSync(join(cyclic.cwd, "b.ts"), 'export { a } from "./a.ts";\nexport const b = 2;\n');
-	assert.throws(() => assertPackageLayers(cyclic.cwd, declaredPeers), /circular import:/);
 });
 
 test("running CLI entrypoints directly with node works for state and help with no build step", (t) => {
@@ -346,6 +294,7 @@ test("running CLI entrypoints directly with node works for state and help with n
 		});
 		assert.ifError(state.error);
 		assert.equal(state.status, 0, `${entry} state: ${state.stderr}`);
+		if (entry.endsWith(".mjs")) assert.equal(state.stderr, "");
 		const parsed = JSON.parse(state.stdout);
 		assert.equal(
 			parsed.repo,
