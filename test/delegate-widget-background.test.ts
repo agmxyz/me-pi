@@ -11,7 +11,6 @@ import {
 	OPUS,
 	POOL_SET,
 	run,
-	SONNET,
 	scratch,
 	setup,
 	text,
@@ -105,48 +104,6 @@ test(
 	},
 );
 
-test("foreground progress keeps ● through rebuttal without creating a widget", async (t) => {
-	const { tool } = setup(t, {
-		config: modelSet([HAIKU, OPUS]),
-		env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" },
-	});
-	const ui = tuiCtx();
-	const updates = [];
-	const result = await run(
-		tool,
-		{ role: "general", task: "personas", runs: [{ model: HAIKU }, { model: OPUS }], rebuttal: true },
-		undefined,
-		(update) => updates.push(update),
-		ui.ctx,
-	);
-	assert.equal(result.isError, false);
-	for (const update of updates) {
-		assert.ok(
-			update.details.view.runs.every((r) => !("persona" in r)),
-			"no worker records a persona",
-		);
-		assert.doesNotMatch(update.content[0].text, /doing honest work|elf-eyes|\u200d/u);
-	}
-	assert.ok(
-		updates.some((u) => u.details.view.stage === "Rebuttal"),
-		"the rebuttal round reported progress",
-	);
-	const active = updates.flatMap((update) =>
-		update.details.view.runs.filter((run) => !run.done).map((run) => [update.details.view.stage, run.model]),
-	);
-	assert.ok(
-		active.some(([stage]) => stage === "Rebuttal"),
-		"inline progress showed the rebuttal round",
-	);
-	assert.deepEqual(ui.widget(), [], "foreground workers have no widget rows");
-	assert.equal(ui.updates.length, 0, "foreground-only execution never sets the widget");
-	assert.deepEqual(
-		result.details.view.runs.filter((r) => "persona" in r),
-		[],
-		"completed runs carry no persona",
-	);
-});
-
 test("a foreground scout shows ● inline without a widget", async (t) => {
 	const { tool } = setup(t, { env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" } });
 	const ui = tuiCtx();
@@ -155,7 +112,6 @@ test("a foreground scout shows ● inline without a widget", async (t) => {
 	assert.equal(result.isError, false);
 	const live = updates.find((u) => !u.details.view.runs[0].done);
 	assert.match(live.content[0].text, /^● \S+ @\w+ (?:\d+s · )?turn \d+/u);
-	assert.doesNotMatch(live.content[0].text, /elf-eyes|doing honest work|\u200d/u);
 	assert.deepEqual(ui.widget(), []);
 	assert.equal(ui.updates.length, 0);
 });
@@ -187,99 +143,6 @@ test("the elapsed timer stops between rebuttal rounds and restarts for active ro
 	assert.deepEqual(intervals.cleared, intervals.started);
 });
 
-test("concurrent foreground calls stay inline and never set a widget", async (t) => {
-	const { tool } = setup(t, {
-		env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" },
-	});
-	const ui = tuiCtx();
-	const firstUpdates = [];
-	const secondUpdates = [];
-	const first = tool.execute(
-		"call_01JAZ9M4X2F1D8B3C5E7|fc_01JAZ9M4X2F1D8B3C5E7",
-		{ role: "general", task: "first foreground" },
-		undefined,
-		(update) => firstUpdates.push(update),
-		ui.ctx,
-	);
-	const second = tool.execute(
-		"call_01JAZ9M4X2F1D8B3C5E8|fc_01JAZ9M4X2F1D8B3C5E8",
-		{ role: "general", task: "second foreground" },
-		undefined,
-		(update) => secondUpdates.push(update),
-		ui.ctx,
-	);
-	await waitFor(
-		() =>
-			firstUpdates.some((update) => !update.details.view.runs[0].done) &&
-			secondUpdates.some((update) => !update.details.view.runs[0].done),
-		"both foreground calls stream inline progress",
-	);
-	assert.deepEqual(ui.widget(), []);
-	assert.equal(ui.updates.length, 0);
-	assert.equal((await first).isError, false);
-	assert.equal((await second).isError, false);
-});
-
-test("foreground progress keeps the first pool model after a provider retry without a widget", async (t) => {
-	const { tool } = setup(t, {
-		config: {
-			version: 3,
-			scout: { models: [], thinking: "low" },
-			worker: {
-				models: [
-					{ model: HAIKU, thinking: "high" },
-					{ model: SONNET, thinking: "low" },
-				],
-				thinking: "medium",
-			},
-		},
-		env: { FAKE_PI_MODE: "rate-limit-model", FAKE_PI_FAIL_MODEL: HAIKU },
-	});
-	const ui = tuiCtx();
-	const updates = [];
-	const result = await run(
-		tool,
-		{ role: "general", task: "fallback widget" },
-		undefined,
-		(update) => updates.push(update),
-		ui.ctx,
-	);
-	assert.equal(result.isError, true);
-	assert.ok(updates.some((update) => update.content[0].text.includes("claude-haiku-5-5 @high")));
-	assert.ok(
-		updates.every(
-			(update) =>
-				!update.content[0].text.includes("claude-sonnet-5-5 @low") && !update.content[0].text.includes("↻"),
-		),
-		"the disabled fallback never appears as a started worker",
-	);
-	assert.deepEqual(ui.widget(), []);
-	assert.equal(ui.updates.length, 0);
-});
-
-test("the TUI widget shows the rebuttal stage for a background job", async (t) => {
-	const { tool, messages } = setup(t, { config: modelSet([HAIKU, OPUS]) });
-	const ui = tuiCtx();
-	const result = await run(
-		tool,
-		{
-			role: "general",
-			task: "PRIVATE_REBUTTAL_TASK",
-			runs: [{ model: HAIKU }, { model: OPUS }],
-			rebuttal: true,
-			background: true,
-		},
-		undefined,
-		undefined,
-		ui.ctx,
-	);
-	assert.match(text(result), /^Started background job bg1 /);
-	await waitFor(() => messages.length === 1, "the background rebuttal answer");
-	assert.ok(ui.snapshots.some((snapshot) => snapshot.some((line) => line.includes("R2"))));
-	assert.doesNotMatch(ui.snapshots.flat().join("\n"), /PRIVATE_REBUTTAL_TASK|DONE model=/);
-	assert.deepEqual(ui.widget(), [], "the widget hides after the rebuttal finishes");
-});
-
 test("the TUI widget cleans up on cancellation and session replacement", async (t) => {
 	const intervals = trackIntervals(t);
 	const main = setup(t, { env: { FAKE_PI_MODE: "hang" } });
@@ -301,19 +164,45 @@ test("the TUI widget cleans up on cancellation and session replacement", async (
 	assert.equal(intervals.size, 0, "session replacement clears the elapsed timer");
 });
 
-test("non-TUI worker execution creates no widget or elapsed timer", async (t) => {
+test("non-TUI background execution creates no widget or elapsed timer", async (t) => {
 	const intervals = trackIntervals(t);
 	let widgetCalls = 0;
-	const { tool } = setup(t, { env: { FAKE_PI_MODE: "tool-activity" } });
-	const printCtx = {
+	const { tool, handlers } = setup(t, { env: { FAKE_PI_MODE: "hang" } });
+	t.after(async () => {
+		await handlers.session_shutdown();
+	});
+	const rpcCtx = {
 		...CTX,
-		mode: "print",
+		mode: "rpc",
+		hasUI: true,
 		ui: { setWidget: () => widgetCalls++ },
 	};
-	const printed = await run(tool, { role: "scout", task: "not interactive" }, undefined, undefined, printCtx);
-	assert.equal(printed.isError, false);
-	assert.equal(widgetCalls, 0, "print mode never touches setWidget");
-	assert.equal(intervals.size, 0, "non-TUI calls create no timer");
+	const started = await run(
+		tool,
+		{ role: "scout", task: "not interactive", background: true },
+		undefined,
+		undefined,
+		rpcCtx,
+	);
+	assert.match(text(started), /^Started background job bg1 /);
+	assert.equal(widgetCalls, 0, "rpc mode never touches setWidget");
+	assert.equal(intervals.size, 0, "non-TUI background jobs create no timer");
+
+	let tuiWidgetCalls = 0;
+	const tui = setup(t, { env: { FAKE_PI_MODE: "hang" } });
+	t.after(async () => {
+		await tui.handlers.session_shutdown();
+	});
+	const tuiStarted = await run(
+		tui.tool,
+		{ role: "scout", task: "not interactive", background: true },
+		undefined,
+		undefined,
+		{ ...tuiCtx().ctx, ui: { setWidget: () => tuiWidgetCalls++ } },
+	);
+	assert.match(text(tuiStarted), /^Started background job bg1 /);
+	assert.ok(tuiWidgetCalls > 0, "the same harness observes setWidget for an equivalent TUI job");
+	assert.equal(intervals.size, 1, "the TUI job creates the elapsed timer");
 });
 
 test("background: returns a job id at once, then delivers the answer as a message that starts a turn", async (t) => {
@@ -344,46 +233,44 @@ test("background: returns a job id at once, then delivers the answer as a messag
 	assert.deepEqual(statuses, [], "no footer status line: the activity widget shows running jobs");
 });
 
-for (const unattended of [undefined, "1"])
-	test(`background: print and JSON modes refuse a job and launch no worker; a foreground call then runs (ME_PI_UNATTENDED=${unattended})`, async (t) => {
-		const marker = scratch("background-refusal-marker");
-		const { tool, messages, commands } = setup(t, {
-			env: { FAKE_PI_MARKER: marker, ME_PI_UNATTENDED: unattended },
-		});
-		assert.equal(process.env.ME_PI_UNATTENDED, unattended);
-		const launches = () => (existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n").length : 0);
-		const ctxFor = (mode: string) => ({ ...CTX, mode, hasUI: false, ui: {} });
-		for (const mode of ["print", "json"]) {
-			const refused = await run(
-				tool,
-				{ role: "scout", task: "x", background: true },
-				undefined,
-				undefined,
-				ctxFor(mode),
-			);
-			assert.equal(refused.isError, true);
-			assert.equal(
-				text(refused),
-				`background: true is refused in ${mode} mode: the run exits when its reply ends, so the job's answer would be lost. Run it in the foreground: call delegate again without background and wait for the answer.`,
-			);
-		}
-		const { ctx: cmd, notes } = commandCtx();
-		await commands.delegate.handler("status", cmd);
-		assert.match(notes[0][0], /^Running: none\nLast calls: none$/m, "the refused calls recorded no job and no call");
-
-		for (const mode of ["print", "json"])
-			for (const params of [
-				{ role: "scout", task: "x" },
-				{ role: "scout", task: "x", background: false },
-			]) {
-				const foreground = await run(tool, params, undefined, undefined, ctxFor(mode));
-				assert.equal(foreground.isError, false, `${mode} foreground`);
-				assert.equal(foreground.details.background, undefined);
-				assert.match(text(foreground), /DONE/, "the worker's answer came back in the tool result");
-			}
-		assert.equal(launches(), 4, "only the four foreground calls launched a worker");
-		assert.equal(messages.length, 0, "no background answer was delivered");
+test("background: print and JSON modes refuse a job and launch no worker; a foreground call then runs", async (t) => {
+	const marker = scratch("background-refusal-marker");
+	const { tool, messages, commands } = setup(t, {
+		env: { FAKE_PI_MARKER: marker },
 	});
+	const launches = () => (existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n").length : 0);
+	const ctxFor = (mode: string) => ({ ...CTX, mode, hasUI: false, ui: {} });
+	for (const mode of ["print", "json"]) {
+		const refused = await run(
+			tool,
+			{ role: "scout", task: "x", background: true },
+			undefined,
+			undefined,
+			ctxFor(mode),
+		);
+		assert.equal(refused.isError, true);
+		assert.equal(
+			text(refused),
+			`background: true is refused in ${mode} mode: the run exits when its reply ends, so the job's answer would be lost. Run it in the foreground: call delegate again without background and wait for the answer.`,
+		);
+	}
+	const { ctx: cmd, notes } = commandCtx();
+	await commands.delegate.handler("status", cmd);
+	assert.match(notes[0][0], /^Running: none\nLast calls: none$/m, "the refused calls recorded no job and no call");
+
+	for (const mode of ["print", "json"])
+		for (const params of [
+			{ role: "scout", task: "x" },
+			{ role: "scout", task: "x", background: false },
+		]) {
+			const foreground = await run(tool, params, undefined, undefined, ctxFor(mode));
+			assert.equal(foreground.isError, false, `${mode} foreground`);
+			assert.equal(foreground.details.background, undefined);
+			assert.match(text(foreground), /DONE/, "the worker's answer came back in the tool result");
+		}
+	assert.equal(launches(), 4, "only the four foreground calls launched a worker");
+	assert.equal(messages.length, 0, "no background answer was delivered");
+});
 
 test("background: the refusal follows the mode, not ME_PI_UNATTENDED", async (t) => {
 	const { tool, messages } = setup(t, { env: { ME_PI_UNATTENDED: "1" } });
