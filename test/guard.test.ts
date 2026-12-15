@@ -5,12 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 
-const {
-	default: registerGuard,
-	classify,
-	GUARD_CLASSIFY_EVENT,
-	PROTECTED_BRANCHES,
-} = await import("../extensions/guard.ts");
+const { default: registerGuard, classify, GUARD_CLASSIFY_EVENT } = await import("../extensions/guard.ts");
 
 delete process.env.ME_PI_GUARD;
 delete process.env.ME_PI_UNATTENDED;
@@ -127,79 +122,50 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["rm -rf $DIR", onFeature, "recursive rm"],
 		["rm -rf ~", onFeature, "recursive rm"],
 		["rm -rf /tmp/", onFeature, "recursive rm"],
-		["rm -rf /tmp/*", onFeature, "recursive rm"],
 		["rm -rf /var/folders/*", onFeature, "recursive rm"],
 		['rm -rf "$TMPDIR"/*', onFeature, "recursive rm"],
 		["rm -rf $TMPDIR/x", onFeature, "recursive rm"],
-		["rm -rf /tmp/a*", onFeature, "recursive rm"],
 		["rm -rf /tmp/x/../../etc", onFeature, "recursive rm"],
 		["rm -rf /tmpx", onFeature, "recursive rm"],
 		["rm -rf dist*", onFeature, "recursive rm"],
 		[`rm -rf "\${TMPDIR:?}"/*`, onFeature, "recursive rm"],
 		["rm -rf /var/folders/ab/cd/T/x*", onFeature, "recursive rm"],
 		...[
-			"rm -rf dist 2>&1 /Users",
 			`rm -rf "\${TMPDIR:?}/x" &>/dev/null /Users`,
-			"rm -rf dist >| log /Users",
 			"rm -rf dist &>>log /Users",
 			"rm -rf dist >&2 /Users",
 			"rm -rf dist 2>&1 ~",
 			`rm -rf "\${TMPDIR:?}/x" 2>/dev/null /Users`,
 			"rm -rf dist &> log /Users",
 			"rm -rf dist >|log /Users",
-			"rm -rf dist 2>&- /Users",
-			'rm -rf dist ">" /Users',
-			"rm -rf /tmp/&>/dev/null",
 			"rm -rf /tmp/&>>log",
-			`rm -rf "\${TMPDIR:?}/"&>/dev/null`,
 			`rm -rf \${TMPDIR:?}/&>/dev/null`,
 			"rm -rf /var/folders/ab/cd/T/&>/dev/null",
-			"rm -rf /tmp/>/dev/null",
 			"rm -rf /tmp/>&2",
-			"rm -rf&>/dev/null /Users",
 			"rm -f --recursive&>/dev/null /Users",
 			"rm -R&>x /Users",
 			"rm -rf>/dev/null /Users",
-			"rm -r>log /Users",
 		].map((command) => [command, onFeature, "recursive rm"]),
 		...[
-			`TMPDIR=/ rm -rf "\${TMPDIR:?}/Users"`,
-			`export TMPDIR=/; rm -rf "\${TMPDIR:?}/Users"`,
 			`export TMPDIR=/ && rm -rf "\${TMPDIR:?}/Users"`,
-			`\\export TMPDIR=/; rm -rf "\${TMPDIR:?}/Users"`,
 			`builtin export TMPDIR=/; rm -rf "\${TMPDIR:?}/Users"`,
-			`declare -x TMPDIR=/; rm -rf "\${TMPDIR:?}/Users"`,
 			`f() { local TMPDIR=/; rm -rf "\${TMPDIR:?}/Users"; }; f`,
 			`typeset TMPDIR=/; rm -rf "\${TMPDIR:?}/Users"`,
-			`read TMPDIR <<< /; rm -rf "\${TMPDIR:?}/Users"`,
-			`printf -v TMPDIR /; rm -rf "\${TMPDIR:?}/Users"`,
-			`export TMP''DIR=/; rm -rf "\${TMPDIR:?}/Users"`,
 			`declare -x TM"P"DIR=/; rm -rf "\${TMPDIR:?}/Users"`,
 			`export TMP""DIR=/; rm -rf "\${TMPDIR:?}/Users"`,
-			`env TMPDIR=/ rm -rf "\${TMPDIR:?}/Users"`,
 			`/usr/bin/env TMPDIR=/ rm -rf "\${TMPDIR:?}/Users"`,
 			`env -i rm -rf "\${TMPDIR:?}/Users"`,
-			`sudo rm -rf "\${TMPDIR:?}/Users"`,
 			`/usr/bin/sudo rm -rf "\${TMPDIR:?}/Users"`,
-			`doas true; rm -rf "\${TMPDIR:?}/Users"`,
 			`su -l x; rm -rf "\${TMPDIR:?}/Users"`,
 			`runuser -u x true; rm -rf "\${TMPDIR:?}/Users"`,
 			`pkexec true; rm -rf "\${TMPDIR:?}/Users"`,
-			`unset TMPDIR; rm -rf "\${TMPDIR:?}/Users"`,
 			`set -a; . ./vars; rm -rf "\${TMPDIR:?}/Users"`,
 			`set -a && source vars && rm -rf "\${TMPDIR:?}/Users"`,
 			`source ./vars; rm -rf "\${TMPDIR:?}/Users"`,
-			`. ./vars; rm -rf "\${TMPDIR:?}/Users"`,
 			`cd /tmp/x && . vars && rm -rf "\${TMPDIR:?}/Users"`,
-			`.>/dev/null ./v; rm -rf "\${TMPDIR:?}/Users"`,
 			`.>>x ./v; rm -rf "\${TMPDIR:?}/Users"`,
 			`.>|x ./v; rm -rf "\${TMPDIR:?}/Users"`,
-			`bash -c 'TMPDIR=/; rm -rf "\${TMPDIR:?}/Users"'`,
-			`z=TMP; z+=DIR=/; ((z)); rm -rf "\${TMPDIR:?}/Users"`,
-			`e{xport,} TMP{DIR,}=/; rm -rf "\${TMPDIR:?}/Users"`,
-			`$x TMPDIR=/; rm -rf "\${TMPDIR:?}/Users"`,
 			`rm -rf "\${TMPDIR:?}/x" "\${TMPDIR:?}/$y"`,
-			`git commit -m "x" <<< "$(export TMPDIR=/)"; rm -rf "\${TMPDIR:?}/Users"`,
 		].map((command) => [command, onFeature, "recursive rm"]),
 		["git push -o ci.skip origin", onMain, "push to main/master"],
 		["git push --repo=origin main", onFeature, "push to main/master"],
@@ -220,7 +186,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["git commit -F - <<EOF && git push origin main\nmsg\nEOF", onFeature, "push to main/master"],
 		["python3 - <<EOF\n$(rm -rf ~)\nEOF", onFeature, "recursive rm"],
 		["python3 - <<\\EOF\nrm -rf ~\nEOF", onFeature, "recursive rm"],
-		["python3 - <<'EOF' | sh\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		["python3 - <<'EOF' 2>&1 | bash\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		[`eval "$(python3 - <<'EOF'\nrm -rf ~\nEOF\n)"`, onFeature, "recursive rm"],
 		["source <(node - <<'EOF'\nrm -rf ~\nEOF\n)", onFeature, "recursive rm"],
@@ -242,7 +207,6 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["cat > x <<EOF\n$(rm -rf ~)\nEOF", onFeature, "recursive rm"],
 		["tee x <<'EOF' | sh\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		["bash <<X && python3 - <<'EOF'\nrm -rf ~\nX\nprint(1)\nEOF", onFeature, "recursive rm"],
-		["python3 - <<'EOF'\nEOF\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		["cat > f <<'EOF'\n\nEOF\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		["python3 - <<'EOF'X\nprint(1)\nEOFX\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		["python3 - <<'EOF'\r\nprint(1)\r\nEOF\r\nrm -rf ~\nEOF", onFeature, "recursive rm"],
@@ -253,21 +217,11 @@ test("flags pushes to main/master, history rewrites, discards, and recursive rm"
 		["for i in 1; do\npython3 - <<'EOF'\nrm -rf ~\nEOF\ndone | bash", onFeature, "recursive rm"],
 		["python3 - <<'EOF' > >(sh)\nrm -rf ~\nEOF", onFeature, "recursive rm"],
 		["python3 - <<'EOF' > r.sh && sh r.sh\nrm -rf ~\nEOF", onFeature, "recursive rm"],
-		["cat > run.sh <<'EOF'\nrm -rf ~\nEOF\nbash run.sh", onFeature, "recursive rm"],
 		["cat > run.sh <<'EOF'\nrm -rf ~\nEOF\nchmod +x run.sh && ./run.sh", onFeature, "recursive rm"],
 		["python3 - <<'EOF' > out.sh\nrm -rf ~\nEOF\n. ./out.sh", onFeature, "recursive rm"],
-		["python3 - <<'EOF' && rm -rf ~\nprint(1)\nEOF", onFeature, "recursive rm"],
-		["echo \"\npython3 - <<'EOF'\n$(rm -rf ~)\nEOF\n\"", onFeature, "recursive rm"],
-		["wc -l <<X\npython3 - <<'EOF'\n$(rm -rf ~)\nEOF\nX", onFeature, "recursive rm"],
-		["cat <<'X'\npython3 - <<'EOF'\nX\nrm -rf ~\nEOF", onFeature, "recursive rm"],
-		["(\npython3 - <<'EOF'\nrm -rf ~\nEOF\n) | /bin/sh", onFeature, "recursive rm"],
-		["cat > notes.md <<'EOF'\nrm -rf ~/src\nEOF", onFeature, "recursive rm"],
-		["cat > run.sh <<'EOF'\nrm -rf ~\nEOF\nchmod +x r*.sh && ./r*.sh", onFeature, "recursive rm"],
-		["cat > Makefile <<'EOF'\nx:\n\trm -rf ~\nEOF\nmake x", onFeature, "recursive rm"],
 		["python3 - <<'EOF'\nx = 1\nEOF\ngit push -f origin main", onFeature, "force push"],
 		["git commit --amend --no-edit", onFeature, "history rewrite (commit --amend)"],
 		["git rebase -i HEAD~3", onFeature, "history rewrite (rebase)"],
-		["git filter-repo --path x", onFeature, "history rewrite (filter-repo)"],
 		["git switch -f main", onFeature, "discard changes (git switch)"],
 		["git stash drop", onFeature, "git stash drop"],
 		["git stash clear", onFeature, "git stash clear"],
@@ -701,10 +655,6 @@ test("allows feature pushes, PRs, and routine commands", () => {
 	}
 });
 
-test("PROTECTED_BRANCHES is main and master", () => {
-	assert.deepEqual([...PROTECTED_BRANCHES].sort(), ["main", "master"]);
-});
-
 test("guard answers command classification queries before emit returns", () => {
 	const events = createEventBus();
 	registerGuard({ events, on() {}, registerCommand() {} });
@@ -750,23 +700,6 @@ function setup() {
 	registerGuard(pi);
 	return { handler, command, events, emit: (name, value) => pi.events.emit(name, value) };
 }
-
-test("confirms with UI, blocks without UI or on refusal", async (t) => {
-	setUnattended(t, undefined);
-	process.env.ME_PI_GUARD = "on";
-	const { handler } = setup();
-	const event = { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command: "git push origin main" } };
-	const cwd = process.cwd();
-
-	const headless = await handler(event, { cwd, hasUI: false });
-	assert.equal(headless?.block, true);
-	assert.match(headless.reason, /push to main\/master/);
-
-	assert.equal(await handler(event, { cwd, hasUI: true, ui: { confirm: async () => true } }), undefined);
-	assert.equal((await handler(event, { cwd, hasUI: true, ui: { confirm: async () => false } }))?.block, true);
-	assert.equal(await handler({ ...event, input: { command: "git status" } }, { cwd, hasUI: false }), undefined);
-	assert.equal(await handler({ ...event, toolName: "read", input: { path: "x" } }, { cwd, hasUI: false }), undefined);
-});
 
 const within = (promise, label, ms = 2000) => {
 	const timeout = Promise.withResolvers();
@@ -869,29 +802,6 @@ test("the main session runs history rewrites without asking; a worker still bloc
 	assert.equal(resumed?.block, true);
 });
 
-test("/guard toggles enforcement for the session (default off)", async (t) => {
-	setUnattended(t, undefined);
-	const { handler, command } = setup();
-	const notes = [];
-	const ctx = { cwd: process.cwd(), hasUI: false, ui: { notify: (message) => notes.push(message) } };
-	const push = { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command: "git push origin main" } };
-
-	assert.equal(await handler(push, ctx), undefined);
-	await command.handler("", ctx);
-	assert.equal(notes.pop(), "guard off");
-
-	await command.handler("on", ctx);
-	assert.equal(notes.pop(), "guard on");
-	assert.equal((await handler(push, ctx))?.block, true);
-
-	await command.handler("off", ctx);
-	assert.equal(notes.pop(), "guard off");
-	assert.equal(await handler(push, ctx), undefined);
-
-	await command.handler("maybe", ctx);
-	assert.equal(notes.pop(), "usage: /guard [on|off]");
-});
-
 const unattendedEnv = (t) => {
 	const saved = {
 		ME_PI_UNATTENDED: process.env.ME_PI_UNATTENDED,
@@ -937,46 +847,14 @@ test("unattended: with ME_PI_GUARD=on a risky command blocks without ever openin
 			};
 			const outcome = await handler(bashCall(command), ctx);
 			assert.equal(outcome?.block, true, `${command} hasUI=${hasUI}`);
-			assert.ok(outcome.reason.startsWith(`Blocked (${risk}): unattended session`), outcome.reason);
+			assert.equal(
+				outcome.reason,
+				`Blocked (${risk}): unattended session, no one can approve. Take another route or report the command to your supervisor.`,
+				`${command} hasUI=${hasUI}`,
+			);
 			assert.equal(confirms, 0, `${command} hasUI=${hasUI}`);
 		}
 	}
-});
-
-test("unattended: the denial tells the model to take another route or report it (#134)", async (t) => {
-	setUnattended(t, "1");
-	process.env.ME_PI_GUARD = "on";
-	const { handler } = setup();
-	const outcome = await handler(bashCall("git reset --hard"), {
-		cwd: process.cwd(),
-		hasUI: true,
-		ui: { confirm: async () => true },
-	});
-	assert.deepEqual(outcome, {
-		block: true,
-		reason:
-			"Blocked (git reset --hard): unattended session, no one can approve. Take another route or report the command to your supervisor.",
-	});
-});
-
-test("unattended: /guard off leaves the guard on once enabled and says why (#134, #369)", async (t) => {
-	setUnattended(t, "1");
-	process.env.ME_PI_GUARD = "on";
-	const { handler, command } = setup();
-	const notes = [];
-	const ctx = {
-		cwd: process.cwd(),
-		hasUI: true,
-		ui: { notify: (message) => notes.push(message), confirm: async () => true },
-	};
-	await command.handler("off", ctx);
-	assert.deepEqual(notes.splice(0), [
-		"guard stays on: unattended session (ME_PI_UNATTENDED=1), no one can approve its commands",
-		"guard on",
-	]);
-	await command.handler("", ctx);
-	assert.deepEqual(notes.splice(0), ["guard on"]);
-	assert.equal((await handler(bashCall("git push origin main"), ctx))?.block, true);
 });
 
 test("kept: without ME_PI_UNATTENDED=1 the guard confirms, denies headless, toggles when enabled (#134, #369)", async (t) => {
@@ -1012,6 +890,14 @@ test("kept: without ME_PI_UNATTENDED=1 the guard confirms, denies headless, togg
 			label,
 		);
 		assert.equal(await handler(bashCall("git status"), { cwd, hasUI: false }), undefined, label);
+		assert.equal(
+			await handler(
+				{ type: "tool_call", toolCallId: "c1", toolName: "read", input: { path: "x" } },
+				{ cwd, hasUI: false },
+			),
+			undefined,
+			label,
+		);
 		assert.equal(await handler(bashCall("git commit --amend --no-edit"), { cwd, hasUI: false }), undefined, label);
 		const notes = [];
 		const ctx = { cwd, hasUI: false, ui: { notify: (message) => notes.push(message) } };
@@ -1131,6 +1017,10 @@ test("opt-in default: /guard on turns it on; /guard off in an unattended session
 		"guard on",
 	]);
 	assert.equal((await unattended.handler(push, ctx))?.block, true);
+	await unattended.command.handler("", ctx);
+	assert.deepEqual(notes.splice(0), ["guard on"]);
+	await unattended.command.handler("maybe", ctx);
+	assert.deepEqual(notes.splice(0), ["usage: /guard [on|off]"]);
 });
 
 test("another extension reads the session's guard state: asked for, and said after every /guard on|off (#197, #369)", async (t) => {

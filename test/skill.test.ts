@@ -85,8 +85,11 @@ test("implement-me-pi loads through the Skill tool with its body", async () => {
 	await start(skills);
 	const res = await call("implement-me-pi");
 	assert.equal(res.isError, undefined);
-	assert.match(res.content[0].text, /^<skill name="implement-me-pi" location=/);
-	assert.match(res.content[0].text, /User entry: `\/skill:implement-me-pi`/);
+	const text = res.content[0].text;
+	assert.match(text, /^<skill name="implement-me-pi" location=/);
+	const body = text.slice(text.indexOf("\n\n") + 2, -"\n</skill>".length);
+	assert.ok(body.trim().length > 0, "skill body is not empty");
+	assert.doesNotMatch(body, /^---$/m);
 });
 
 test("before any run, no skills are available", async () => {
