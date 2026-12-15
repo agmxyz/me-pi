@@ -8,7 +8,7 @@ Nothing in this repository is a sandbox: extensions, workers, and executors run 
 
 ![Plain Pi vs Pi + me-pi side-by-side comparison](docs/img/plain-vs-mepi.png)
 
-*Same natural prompt on a Python HTTP retry & circuit-breaker repo (`retrykit`) in Plain Pi (left) vs Pi + me-pi (right): `compact-tools` replaces verbose tool boxes with one-line rows and red failure excerpts, `choose` turns multi-part API decisions into a tabbed TUI picker (`Backoff jitter` / `Max half-open probes` / `Submit`), `autocompact` pins compaction at 42%, and `minimal-footer` keeps status to one row.*
+*Same Python `retrykit` task in Plain Pi (left) vs Pi + me-pi (right): `compact-tools` replaces giant diff and tool boxes with one-line rows and red failure excerpts, `choose` collapses multi-part decisions into two lines, `hide-thinking-label` removes `Thinking...`, `autocompact` pins compaction at 42%, and `minimal-footer` keeps status to one row.*
 
 ## Extensions
 
