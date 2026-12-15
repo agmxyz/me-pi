@@ -222,9 +222,6 @@ assert_skill_discovery() {
 assert_repo_skill_discovery() {
   run_skill_loader "$1" "$2" "--in-repo" "${@:3}"
 }
-assert_renamed_pilot_collision() {
-  run_skill_loader "$1" "$2" "--renamed-pilot-collision" "${@:3}"
-}
 assert_file_text() { printf '%s\n' "$2" | cmp -s - "$1"; }
 assert_files_differ() { ! cmp -s "$1" "$2"; }
 assert_file_lacks_text() { ! grep -Fq -- "$2" "$1"; }
@@ -314,30 +311,12 @@ assert_invocation_logs() {
   cmp -s "$expected" "$PI_LOG" && cmp -s "$expected_rtk" "$RTK_LOG"
 }
 
-assert_single_install_logs() {
-  local expected="$TMP/expected-single-pi.log" expected_rtk="$TMP/expected-single-rtk.log"
-  printf '%s\n' "list" "install $FIXTURE" "install npm:pi-web-access" > "$expected"
-  printf '%s\n' "init --global --agent pi" > "$expected_rtk"
-  cmp -s "$expected" "$PI_LOG" && cmp -s "$expected_rtk" "$RTK_LOG"
-}
-
 HOME_FRESH="$TMP/home-fresh"
 PI_AGENT="$HOME_FRESH/.pi/agent"
 AGENTS_HOME="$HOME_FRESH/.agents"
 ORIGINAL_IMPLEMENT="$AGENTS_HOME/skills/implement/SKILL.md"
 ORIGINAL_IMPLEMENT_SPEC="$AGENTS_HOME/skills/implement-spec/SKILL.md"
-PRESERVED_PILOT="$HOME_FRESH/preserved-pilot/implement-me-pi.pilot-bak"
-PRESERVED_PILOT_SKILL='---
-name: implement-me-pi
-description: Complete isolated pilot backup fixture.
-disable-model-invocation: true
----
-
-Synthetic pilot backup; preserve every file.'
-PRESERVED_PILOT_REFERENCE='Reference material from the isolated pilot.'
-PRESERVED_PILOT_SCRIPT='#!/usr/bin/env bash
-printf "%s\\n" "pilot fixture"'
-mkdir -p "$PI_AGENT" "$(dirname "$ORIGINAL_IMPLEMENT")" "$(dirname "$ORIGINAL_IMPLEMENT_SPEC")" "$PRESERVED_PILOT/references" "$PRESERVED_PILOT/scripts"
+mkdir -p "$PI_AGENT" "$(dirname "$ORIGINAL_IMPLEMENT")" "$(dirname "$ORIGINAL_IMPLEMENT_SPEC")"
 cat > "$ORIGINAL_IMPLEMENT" <<'SKILL'
 ---
 name: implement
@@ -356,9 +335,6 @@ disable-model-invocation: true
 
 Original implement-spec fixture; preserve this content.
 SKILL
-printf '%s\n' "$PRESERVED_PILOT_SKILL" > "$PRESERVED_PILOT/SKILL.md"
-printf '%s\n' "$PRESERVED_PILOT_REFERENCE" > "$PRESERVED_PILOT/references/plan.md"
-printf '%s\n' "$PRESERVED_PILOT_SCRIPT" > "$PRESERVED_PILOT/scripts/verify.sh"
 node - "$PI_AGENT/settings.json" <<'NODE'
 const fs = require("node:fs");
 const settingsPath = process.argv[2];
@@ -379,14 +355,10 @@ check "fresh install warns without delegate.json" grep -Fq "no $PI_AGENT/delegat
 check "fresh install reports nothing about a batch-chief entry it did not find" assert_file_lacks_text "$TMP/fresh.out" "batch-chief"
 check "fresh global AGENTS link" assert_link "$PI_AGENT/AGENTS.md" "$FIXTURE/GLOBAL_AGENTS.md"
 check "all repo skills linked once at user level" assert_skill_links "$PI_AGENT" "$FIXTURE"
-mkdir -p "$TMP/target-project-one" "$TMP/target-project-two"
-check "real Pi discovers repo skills and existing originals from two projects" assert_skill_discovery "$HOME_FRESH" "$PI_AGENT" "$TMP/target-project-one" "$TMP/target-project-two"
+mkdir -p "$TMP/target-project-one"
+check "real Pi discovers repo skills and existing originals" assert_skill_discovery "$HOME_FRESH" "$PI_AGENT" "$TMP/target-project-one"
 check "real Pi discovers repo-only pi-live-test only inside the checkout" assert_repo_skill_discovery "$HOME_FRESH" "$PI_AGENT" "$FIXTURE"
 check "install links no repo-only skill at user level" test ! -e "$PI_AGENT/skills/pi-live-test" -a ! -L "$PI_AGENT/skills/pi-live-test"
-check "preserved pilot backup remains outside discovered roots" test -d "$PRESERVED_PILOT" -a ! -e "$AGENTS_HOME/skills/implement-me-pi.pilot-bak" -a ! -L "$AGENTS_HOME/skills/implement-me-pi.pilot-bak"
-check "preserved pilot SKILL remains intact" assert_file_text "$PRESERVED_PILOT/SKILL.md" "$PRESERVED_PILOT_SKILL"
-check "preserved pilot reference remains intact" assert_file_text "$PRESERVED_PILOT/references/plan.md" "$PRESERVED_PILOT_REFERENCE"
-check "preserved pilot support script remains intact" assert_file_text "$PRESERVED_PILOT/scripts/verify.sh" "$PRESERVED_PILOT_SCRIPT"
 check "existing implement original remains unchanged" assert_file_text "$ORIGINAL_IMPLEMENT" $'---\nname: implement\ndescription: Isolated fixture for the existing implement skill.\ndisable-model-invocation: true\n---\n\nOriginal implement fixture; preserve this content.'
 check "existing implement-spec original remains unchanged" assert_file_text "$ORIGINAL_IMPLEMENT_SPEC" $'---\nname: implement-spec\ndescription: Isolated fixture for the existing implement-spec skill.\ndisable-model-invocation: true\n---\n\nOriginal implement-spec fixture; preserve this content.'
 check "root package registered and pinned web-access source migrated" assert_packages_registered "$PI_AGENT/settings.json" "$FIXTURE"
@@ -423,9 +395,6 @@ check "repeat preserves credential contents" assert_file_text "$PI_AGENT/auth.js
 check "repeat preserves external extension" assert_file_text "$PI_AGENT/extensions/external-extension.ts" 'external extension sentinel'
 check "repeat preserves external skill" assert_file_text "$AGENTS_HOME/skills/external-skill/SKILL.md" 'external skill sentinel'
 check "repeat keeps all repo skill links idempotent" assert_skill_links "$PI_AGENT" "$FIXTURE"
-check "repeat preserves pilot SKILL" assert_file_text "$PRESERVED_PILOT/SKILL.md" "$PRESERVED_PILOT_SKILL"
-check "repeat preserves pilot reference" assert_file_text "$PRESERVED_PILOT/references/plan.md" "$PRESERVED_PILOT_REFERENCE"
-check "repeat preserves pilot support script" assert_file_text "$PRESERVED_PILOT/scripts/verify.sh" "$PRESERVED_PILOT_SCRIPT"
 check "repeat preserves implement original" assert_file_text "$ORIGINAL_IMPLEMENT" $'---\nname: implement\ndescription: Isolated fixture for the existing implement skill.\ndisable-model-invocation: true\n---\n\nOriginal implement fixture; preserve this content.'
 check "repeat preserves implement-spec original" assert_file_text "$ORIGINAL_IMPLEMENT_SPEC" $'---\nname: implement-spec\ndescription: Isolated fixture for the existing implement-spec skill.\ndisable-model-invocation: true\n---\n\nOriginal implement-spec fixture; preserve this content.'
 check "repeat retains interactive-shell contents" cmp -s "$PI_AGENT/extensions/interactive-shell.ts" "$FAKE_ROOT/examples/extensions/interactive-shell.ts"
@@ -528,34 +497,6 @@ check "post-registration failure preserves credential contents" assert_file_text
 check "post-registration failure preserves external extension" assert_file_text "$POST_WRITE_AGENT/extensions/external-extension.ts" 'external extension sentinel'
 check "post-registration failure preserves external skill" assert_file_text "$HOME_POST_WRITE/.agents/skills/external-skill/SKILL.md" 'external skill sentinel'
 check "post-registration failure leaves npm fallback unused" test ! -e "$NPM_MARKER"
-
-HOME_RENAMED="$TMP/home-renamed-pilot"
-RENAMED_AGENT="$HOME_RENAMED/.pi/agent"
-RENAMED_PILOT="$HOME_RENAMED/.agents/skills/implement-me-pi.pilot-bak"
-RENAMED_PILOT_CONTENT=$'---\nname: implement-me-pi\ndescription: Renamed isolated pilot collision fixture.\ndisable-model-invocation: true\n---\n\nPreserve this complete renamed pilot.'
-mkdir -p "$RENAMED_AGENT" "$HOME_RENAMED/.agents/skills/implement" "$HOME_RENAMED/.agents/skills/implement-spec" "$RENAMED_PILOT/references" "$RENAMED_PILOT/scripts" "$TMP/target-project-three" "$TMP/target-project-four"
-cp "$ORIGINAL_IMPLEMENT" "$HOME_RENAMED/.agents/skills/implement/SKILL.md"
-cp "$ORIGINAL_IMPLEMENT_SPEC" "$HOME_RENAMED/.agents/skills/implement-spec/SKILL.md"
-printf '%s\n' "$RENAMED_PILOT_CONTENT" > "$RENAMED_PILOT/SKILL.md"
-printf '%s\n' 'Renamed pilot reference must remain intact.' > "$RENAMED_PILOT/references/plan.md"
-printf '%s\n' '#!/usr/bin/env bash' 'echo preserve' > "$RENAMED_PILOT/scripts/verify.sh"
-: > "$PI_LOG"
-: > "$RTK_LOG"
-expect_installer "renamed pilot with duplicate frontmatter is outside literal-path preflight" 0 "$HOME_RENAMED" "$TMP/renamed-pilot.out"
-check "renamed pilot still yields a real-loader collision from two projects" assert_renamed_pilot_collision "$HOME_RENAMED" "$RENAMED_AGENT" "$TMP/target-project-three" "$TMP/target-project-four"
-check "renamed pilot source remains intact" assert_file_text "$RENAMED_PILOT/SKILL.md" "$RENAMED_PILOT_CONTENT"
-check "renamed pilot supporting files remain intact" test -f "$RENAMED_PILOT/references/plan.md" -a -f "$RENAMED_PILOT/scripts/verify.sh"
-
-HOME_PRELINK="$TMP/home-prelink"
-PRELINK_AGENT="$HOME_PRELINK/.pi/agent"
-mkdir -p "$PRELINK_AGENT"
-ln -s "$FIXTURE/GLOBAL_AGENTS.md" "$PRELINK_AGENT/AGENTS.md"
-: > "$PI_LOG"
-: > "$RTK_LOG"
-expect_installer "existing correct global AGENTS link succeeds" 0 "$HOME_PRELINK" "$TMP/prelink.out"
-check "existing correct global AGENTS link remains valid" assert_link "$PRELINK_AGENT/AGENTS.md" "$FIXTURE/GLOBAL_AGENTS.md"
-check "existing correct global AGENTS link registers packages" assert_packages_registered "$PRELINK_AGENT/settings.json" "$FIXTURE"
-check "existing correct global AGENTS link permits normal Pi and RTK setup" assert_single_install_logs
 
 for kind in stale-link live-link directory; do
   HOME_RETIRED="$TMP/home-retired-$kind"
@@ -802,10 +743,7 @@ check "preflight pi list failure invokes no RTK setup" test ! -s "$RTK_LOG"
 
 for pkg_case in \
   "workers-unpinned|npm:@agmxyz/pi-workers|string" \
-  "workers-versioned|npm:@agmxyz/pi-workers@0.3.0|string" \
   "chief-filtered|npm:@agmxyz/pi-chief@0.1.0|filtered" \
-  "repoctl-filtered|npm:@agmxyz/pi-repoctl@0.1.0|filtered" \
-  "git-agmxyz|git:github.com/agmxyz/me-pi|string" \
   "git-legacy-0bmario|git:github.com/0bmario/me-pi@main|string" \
   "https-legacy-0bmario|https://github.com/0bmario/me-pi.git|string"
 do

@@ -18,7 +18,7 @@ Tests point `HOME`, `TMPDIR` and `PI_CODING_AGENT_DIR` into a temp dir before im
 - `overWide` reports a compact-tools row that draws nothing, and the delegate widget's width test fails on an empty render: an empty row proves nothing about width.
 - The `scopeWorkerPrompt` test asserts the real `GLOBAL_AGENTS.md` still has its `(coordinator only)` headings, because a renamed marker would make the filter keep the section silently.
 - `creditUrls` returns every `url:` value on every frontmatter line, at any nesting and in block or flow style, so a layout the scan does not model is still checked instead of reading as "no credits".
-- `test/implementation-skills.test.ts` pins the wording of `implement-me-pi` (a coordinator that writes its own change, its closed list of stops, its steps) and the recovery and migration sections of the delegate guide: these are prose, and nothing else fails when a rule is reworded away.
+- Superseded by #501: `test/implementation-skills.test.ts` was deleted; skill/guide prose is not pinned by tests (`docs/coding-standards.md:9`).
 
 ### Margins
 

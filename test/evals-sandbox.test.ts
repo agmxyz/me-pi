@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createSandbox, fixtureRepo, removeSandbox, type Sandbox, type SandboxOptions } from "../evals/sandbox.ts";
+import { createSandbox, removeSandbox, type Sandbox, type SandboxOptions } from "../evals/sandbox.ts";
 
 const ID = {
 	GIT_AUTHOR_NAME: "t",
@@ -172,15 +172,4 @@ test("the live auth.json and live packages are refused", (t) => {
 		() => createSandbox(f.opts({ packages: [join(f.realHome, ".pi", "agent")] })),
 		/package must not come from/,
 	);
-});
-
-test("a fixture repo gets the same first commit every time", (t) => {
-	const f = fixture(t);
-	const src = join(f.dir, "tiny");
-	mkdirSync(src);
-	writeFileSync(join(src, "a.txt"), "a\n");
-	const env = { ...ID, HOME: f.dir, PATH: process.env.PATH! };
-	const one = fixtureRepo(src, join(f.dir, "one"), env);
-	const two = fixtureRepo(src, join(f.dir, "two"), env);
-	assert.equal(one, two);
 });

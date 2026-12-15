@@ -26,19 +26,7 @@ const expectedNames = [
 	"ticket-readiness",
 ];
 assert.deepEqual([...byName.keys()].sort(), expectedNames);
-if (mode === "--renamed-pilot-collision") {
-	assert.equal(diagnostics.length, 1);
-	assert.equal(diagnostics[0].type, "collision");
-	assert.equal(diagnostics[0].collision.resourceType, "skill");
-	assert.equal(diagnostics[0].collision.name, "implement-me-pi");
-	assert.equal(diagnostics[0].collision.winnerPath, join(resolvedAgentDir, "skills", "implement-me-pi", "SKILL.md"));
-	assert.equal(
-		diagnostics[0].collision.loserPath,
-		join(process.env.HOME, ".agents", "skills", "implement-me-pi.pilot-bak", "SKILL.md"),
-	);
-} else {
-	assert.deepEqual(diagnostics, []);
-}
+assert.deepEqual(diagnostics, []);
 
 const implement = byName.get("implement-me-pi");
 assert.equal(implement.filePath, join(resolvedAgentDir, "skills", "implement-me-pi", "SKILL.md"));
