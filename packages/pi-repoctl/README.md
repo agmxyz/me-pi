@@ -3,31 +3,25 @@
 [![check](https://github.com/agmxyz/me-pi/actions/workflows/check.yml/badge.svg)](https://github.com/agmxyz/me-pi/actions/workflows/check.yml)
 [![npm](https://img.shields.io/npm/v/@agmxyz/pi-repoctl)](https://www.npmjs.com/package/@agmxyz/pi-repoctl)
 
-Deterministic task and pull-request delivery for [Pi](https://github.com/earendil-works/pi).
+Run `/repoctl` in a [Pi](https://github.com/earendil-works/pi) session to turn issues or tasks into reviewed, green pull requests. Pi splits the work and runs headless `pi` executors in isolated Git worktrees, while a local Node script owns the state machine, gates, approvals, and merges.
 
-In an interactive Pi session, `/repoctl` claims the repo lease and drives headless `pi` executors in isolated worktrees to write, check, commit, and deliver PRs. **The model coordinates; the script owns state, gates, approvals, and merges**—so an agent cannot approve its own work, silently drop a task, or merge into a protected branch.
+The model cannot approve its own work, drop a task, lift a retry cap, clean up a worktree, or merge into a protected branch. The `repoctl` tool refuses those calls; only your typed `/repoctl` command or `ctrl+alt+a` approval box authorizes them.
 
 ![pi-repoctl task state machine](docs/state-machine.jpg)
 
-## What the script enforces
-
-- **User-only authority:** The `repoctl` tool refuses protected-base merges, protected-path changes, drops, retry-cap lifts, worktree cleanups, and config trust. Only your typed `/repoctl` command or `ctrl+alt+a` approval box authorizes them.
-- **Git- and forge-verified gates:** `gate` checks clean worktree, `HEAD == PR head`, mergeable state, CI green on the exact commit, and required closing lines. `merge` pins to the gated commit and serializes writes per base.
-- **Append-only event log:** State lives in `events.jsonl` under a SQLite lock; untrusted inputs sit inside unclosable fences in executor contracts, so text inside a report or file is never an approval.
-- **Hard budgets & two-clock recovery:** At most 4 live runs, 3 red-CI fix rounds, 3 grounded answers before escalating, and 2 consecutive failures before `/repoctl lift`; 15-minute `STALLED` snapshot with one auto-fix, 90-minute `OVERDUE` deadline.
-- **Zero runtime dependencies:** Runs natively on Node ≥22.19 with no build step; supports GitHub (`gh`), gitlab.com (`glab`), local branches, and plain non-Git directories.
+`gate` checks Git and the forge directly (`gh` or `glab`): clean worktree, `HEAD == PR head`, mergeable state, CI green on that exact commit, and required closing lines. `merge` pins to the gated commit and serializes writes per base branch. Everything is logged to an append-only `events.jsonl` under a SQLite lock, with hard caps (at most 4 live runs, 3 CI fix rounds, 3 repoctl answers before asking you, 2 consecutive failures before `/repoctl lift`) and a 15-minute stall clock that snapshots the hung process before killing it.
 
 ## Install
 
-Requires Node ≥22.19.0 with `git`, `ps`, and `pi` on `PATH` (`gh` for GitHub, `glab` for gitlab.com).
+Requires Node ≥22.19.0 with `git`, `ps`, and `pi` on `PATH` (`gh` for GitHub, `glab` for gitlab.com). Zero runtime dependencies and no build step.
 
 ```sh
 pi install npm:@agmxyz/pi-repoctl
 ```
 
-Restart Pi or run `/reload`, then run `/repoctl` in your repo (or `/repoctl setup` first to inspect forge settings and generate a starter `.pi/repoctl.json`). Optional companions: [`@agmxyz/pi-workers`](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/README.md) for read-only research/review workers and [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) for opt-in risky-bash protection.
+Restart Pi or run `/reload`, then run `/repoctl` in your repo (or `/repoctl setup` first to inspect forge settings and print a starter `.pi/repoctl.json`). Optional companions: [`@agmxyz/pi-workers`](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/README.md) for read-only research/review workers and [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) for opt-in risky-bash protection.
 
-> Repoctl is not an OS sandbox: it and its executors run with your OS permissions, the repo write fence covers `edit`/`write` (not `bash`), and `events.jsonl` is a local trust store.
+Repoctl is not a sandbox: it and its executors run with your OS permissions, the repo write fence covers `edit` and `write` (not `bash`), and `events.jsonl` is a local trust store.
 
 ## Docs
 
