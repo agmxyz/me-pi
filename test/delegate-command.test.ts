@@ -73,21 +73,19 @@ test("/delegate status omits a worker's latest tool when none is available", asy
 	assert.match(output, /\n {4}Worker: claude-opus-5-5 @medium \d+s\n/);
 });
 
-test("/delegate status keeps the existing running summary without worker metadata", async () => {
-	const active = new Map([["bg9", { role: "scout", models: [HAIKU], start: Date.now(), job: "bg9" }]]);
-	const output = await statusFor(active)();
+test("/delegate status keeps the existing running summary without worker metadata or stage detail", async () => {
+	const plain = new Map([["bg9", { role: "scout", models: [HAIKU], start: Date.now(), job: "bg9" }]]);
+	const output = await statusFor(plain)();
 	assert.match(output, /\nRunning \(1\):\n {2}bg9 scout: claude-haiku-5-5 \d+s\n/);
 	assert.doesNotMatch(output, /\n {4}(?:Stage:|Worker(?: \d+)?:)/);
-});
 
-test("/delegate status keeps the existing running summary for stage-only calls", async () => {
-	const active = new Map([
+	const stageOnly = new Map([
 		["bg10", { role: "general", models: [OPUS], start: 1_000, job: "bg10", stage: "Rebuttal" }],
 	]);
 	const originalNow = Date.now;
 	Date.now = () => 4_000;
 	try {
-		const output = await statusFor(active)();
+		const output = await statusFor(stageOnly)();
 		assert.match(output, /\nRunning \(1\):\n {2}bg10 general: claude-opus-5-5 3s\n/);
 		assert.doesNotMatch(output, /\n {4}(?:Stage:|Worker(?: \d+)?:)/);
 	} finally {
@@ -185,23 +183,6 @@ test("/delegate status keeps the last 20 calls", async (t) => {
 	assert.equal(notes[0][0].split("\n").filter((l) => l.includes("general claude-haiku")).length, 20);
 });
 
-test("/delegate status tells logged-in-but-unavailable from not logged in", async (t) => {
-	const main = setup(t, {
-		config: { version: 3, scout: pool([HAIKU], "low"), worker: pool([UNAUTHENTICATED], "high") },
-	});
-	const { ctx, notes } = commandCtx({ catalog: [HAIKU, UNAUTHENTICATED], available: [HAIKU] });
-	ctx.modelRegistry = registryFixture({
-		catalog: [HAIKU, UNAUTHENTICATED],
-		available: [HAIKU],
-		authenticated: ["anthropic", "unauthed"],
-	});
-	await main.commands.delegate.handler("status", ctx);
-	assert.ok(
-		notes[0][0].includes(`1. ${UNAUTHENTICATED} (high) \u2717 not available (logged in to unauthed)`),
-		notes[0][0],
-	);
-});
-
 test("/delegate status without registry lookup marks each entry unchecked", async (t) => {
 	const main = setup(t, { config: { version: 3, scout: pool([HAIKU], "low"), worker: pool([SONNET], "high") } });
 	const { ctx, notes } = commandCtx();
@@ -212,7 +193,22 @@ test("/delegate status without registry lookup marks each entry unchecked", asyn
 	assert.ok(notes[0][0].includes(`Worker pool: 1. ${SONNET} (high) ${cannot}`), notes[0][0]);
 });
 
-test("/delegate status shows what each model ref resolves to", async (t) => {
+test("/delegate status distinguishes logged-in-but-unavailable and shows what each model ref resolves to", async (t) => {
+	const unavailable = setup(t, {
+		config: { version: 3, scout: pool([HAIKU], "low"), worker: pool([UNAUTHENTICATED], "high") },
+	});
+	const unavailableCtx = commandCtx({ catalog: [HAIKU, UNAUTHENTICATED], available: [HAIKU] });
+	unavailableCtx.ctx.modelRegistry = registryFixture({
+		catalog: [HAIKU, UNAUTHENTICATED],
+		available: [HAIKU],
+		authenticated: ["anthropic", "unauthed"],
+	});
+	await unavailable.commands.delegate.handler("status", unavailableCtx.ctx);
+	assert.ok(
+		unavailableCtx.notes[0][0].includes(`1. ${UNAUTHENTICATED} (high) \u2717 not available (logged in to unauthed)`),
+		unavailableCtx.notes[0][0],
+	);
+
 	const OR = "openrouter/z-ai/glm-5.3-flash";
 	const main = setup(t, {
 		config: {

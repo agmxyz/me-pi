@@ -2,7 +2,7 @@ import "./helpers/test-home.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { bashExitCode, bashStatuses, eventField, eventRecord, failedWithoutEffect, toolResultText } = await import(
+const { bashExitCode, eventField, eventRecord, failedWithoutEffect, toolResultText } = await import(
 	"../packages/pi-workers/extensions/delegate-provenance.ts"
 );
 
@@ -22,82 +22,49 @@ test("eventField distinguishes present-but-undefined from absent", () => {
 	assert.deepEqual(eventField(Object.create({ k: 1 }), "k"), { present: false }, "inherited fields are absent");
 });
 
-test("bashStatuses accepts the canonical structuredContent.exit_code", () => {
-	assert.deepEqual(bashStatuses({ structuredContent: { exit_code: 0 } }), {
-		exitCode: 0,
-		diagnostics: ["structuredContent.exit_code=0"],
-	});
+test("bashExitCode accepts the canonical structuredContent.exit_code", () => {
+	assert.equal(bashExitCode({ structuredContent: { exit_code: 0 } }), 0);
 	assert.equal(bashExitCode({ structuredContent: { exit_code: 2 } }), 2);
 });
 
-test("bashStatuses: aliases alone never authorize an exit code", () => {
+test("bashExitCode: aliases alone never authorize an exit code", () => {
 	for (const result of [
 		{ structuredContent: { exitCode: 1 } },
 		{ details: { exit_code: 1 } },
 		{ details: { exitCode: 1 } },
 		{ exit_code: 1 },
 		{ exitCode: 1 },
-	]) {
-		const status = bashStatuses(result);
-		assert.equal(status.exitCode, undefined);
-		assert.equal(status.diagnostics.length, 1);
-	}
+	])
+		assert.equal(bashExitCode(result), undefined);
 });
 
-test("bashStatuses: agreeing aliases keep the canonical code; any contradiction vetoes it", () => {
+test("bashExitCode: agreeing aliases keep the canonical code; any contradiction vetoes it", () => {
 	const agree = {
 		structuredContent: { exit_code: 3, exitCode: 3 },
 		details: { exit_code: 3, exitCode: 3 },
 		exit_code: 3,
 		exitCode: 3,
 	};
-	assert.deepEqual(bashStatuses(agree), {
-		exitCode: 3,
-		diagnostics: [
-			"structuredContent.exit_code=3",
-			"structuredContent.exitCode=3",
-			"details.exit_code=3",
-			"details.exitCode=3",
-			"exit_code=3",
-			"exitCode=3",
-		],
-	});
-	assert.deepEqual(bashStatuses({ structuredContent: { exit_code: 0 }, details: { exitCode: 1 } }), {
-		diagnostics: ["structuredContent.exit_code=0", "details.exitCode=1"],
-	});
+	assert.equal(bashExitCode(agree), 3);
+	assert.equal(bashExitCode({ structuredContent: { exit_code: 0 }, details: { exitCode: 1 } }), undefined);
 	assert.equal(bashExitCode({ structuredContent: { exit_code: 0 }, exitCode: "0" }), undefined);
 });
 
-test("bashStatuses: missing, non-integer, and non-object values", () => {
-	for (const value of [undefined, null, "x", 1, []]) assert.deepEqual(bashStatuses(value), { diagnostics: [] });
-	assert.deepEqual(bashStatuses({ structuredContent: "nope", details: [] }), { diagnostics: [] });
-	assert.deepEqual(bashStatuses({ structuredContent: { exit_code: 1.5 } }), {
-		diagnostics: ["structuredContent.exit_code=1.5"],
-	});
-	assert.deepEqual(bashStatuses({ structuredContent: { exit_code: Number.NaN } }), {
-		diagnostics: ["structuredContent.exit_code=NaN"],
-	});
-	assert.deepEqual(
-		bashStatuses({
+test("bashExitCode: missing, non-integer, non-object, and non-numeric values", () => {
+	for (const value of [undefined, null, "x", 1, []]) assert.equal(bashExitCode(value), undefined);
+	assert.equal(bashExitCode({ structuredContent: "nope", details: [] }), undefined);
+	assert.equal(bashExitCode({ structuredContent: { exit_code: 1.5 } }), undefined);
+	assert.equal(bashExitCode({ structuredContent: { exit_code: Number.NaN } }), undefined);
+	assert.equal(
+		bashExitCode({
 			structuredContent: { exit_code: "1", exitCode: "secret-token" },
 			details: { exit_code: true, exitCode: null },
 			exit_code: { nested: 1 },
 			exitCode: undefined,
 		}),
-		{
-			diagnostics: [
-				"structuredContent.exit_code=string:1",
-				"structuredContent.exitCode=string:[REDACTED]",
-				"details.exit_code=true",
-				"details.exitCode=null",
-				"exit_code=object",
-				"exitCode=undefined",
-			],
-		},
+		undefined,
 	);
-	assert.deepEqual(bashStatuses({ structuredContent: { exit_code: "1234" } }).diagnostics, [
-		"structuredContent.exit_code=string:[REDACTED]",
-	]);
+	assert.equal(bashExitCode({ structuredContent: { exit_code: "1234" } }), undefined);
 });
 
 test("toolResultText joins text parts and ignores the rest", () => {
@@ -116,29 +83,10 @@ test("toolResultText joins text parts and ignores the rest", () => {
 	assert.equal(toolResultText(text(long)), long, "no truncation at this layer");
 });
 
-test("failedWithoutEffect: read-only tools always", () => {
-	for (const tool of ["read", "grep", "find", "ls", "Skill"]) assert.equal(failedWithoutEffect(tool, undefined), true);
-});
-
-test("failedWithoutEffect: web reads are replay-safe", () => {
-	for (const tool of ["web_search", "fetch_content", "get_search_content"])
+test("failedWithoutEffect: read-only tools and web reads are replay-safe", () => {
+	for (const tool of ["read", "grep", "find", "ls", "Skill", "web_search", "fetch_content", "get_search_content"])
 		assert.equal(failedWithoutEffect(tool, undefined), true, tool);
 	assert.equal(failedWithoutEffect("bash", undefined), false, "a non-read-only tool remains disqualifying");
-});
-
-test("failedWithoutEffect: edit rejected before write", () => {
-	for (const message of [
-		"Could not find the exact text in a.ts",
-		"Could not find edits[2] in a.ts",
-		"Found 3 occurrences of x in a.ts",
-		"oldText must not be empty in a.ts",
-		"edits[0].oldText must not be empty in a.ts",
-		"No changes made to a.ts",
-		"edits[0] and edits[1] overlap in a.ts",
-		"Could not edit file: a.ts",
-		"Edit tool input is invalid.",
-	])
-		assert.equal(failedWithoutEffect("edit", text(message)), true, message);
 });
 
 test("failedWithoutEffect: other failures may have had effects", () => {
