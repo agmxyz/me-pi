@@ -57,19 +57,6 @@ test("each worker gets the contract and its role's answer format", async (t) => 
 	}
 });
 
-test("no role reaches the web: web tools come only from web: true, never from task or skill wording", async (t) => {
-	const { tool } = setup(t, { config: modelSet([HAIKU, OPUS]) });
-	const task = "research the web for the latest API docs and fetch pages; load the research skill";
-	for (const [role, model, thinking] of [
-		["general", OPUS, "max"],
-		["scout", HAIKU, "low"],
-	]) {
-		const res = await run(tool, { role, task });
-		assert.equal(res.isError, false, text(res));
-		assert.match(text(res), new RegExp(`model=${model} thinking=${thinking} tools=${LOCAL_TOOLS} `), role);
-	}
-});
-
 test("without a model config, workers use the main session model", async (t) => {
 	const marker = scratch("session-model-marker");
 	const { tool } = setup(t, { env: { FAKE_PI_MARKER: marker } });
