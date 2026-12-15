@@ -8,7 +8,7 @@ Your brief gives you the repository path, review SHA, documented standards and t
 
 - **Ground every finding in code.** Cite exact `file:lines` for both the test body and the owning production code path (`Target code`).
 - **Verify every cover.** Any `Subsumed` or `Merge` finding names the exact covering test `file:lines` after reading that test body and confirming it exercises the same branch, invariant, and failure mode.
-- **Respect mandated tests.** A test required by a documented standard or invariant in the brief (for example: a security bypass table, invariant sweep, compliance check, or isolation requirement) is **mandated**. Keep mandated tests out of `Delete`; report one only if it is **dead** or **fault-blind**, with action `Fix` or `Tighten`.
+- **Respect mandated tests.** A test required by a documented standard or invariant in the brief (for example: a security bypass table, invariant sweep, compliance check, or isolation requirement) is **mandated**. Keep mandated tests out of `Delete`; report one only with action `Fix` or `Tighten` (when it is **dead**, **fault-blind**, **tautological**, or a **change-detector**).
 - **Keep complementary seams.** A unit test pinning a pure boundary condition and an integration test exercising the full pipeline are **complementary** when each catches faults the other misses. Mark a test **subsumed** only when the stronger test catches every fault the weaker one catches.
 
 ## Classification buckets
@@ -67,7 +67,7 @@ Return these four sections for the files you own:
 - **Confidence:** High | Medium | Low
 - **Target code:** `<prod-file>:<lines>`
 - **Proof:** <concrete code evidence; for Bucket 5, the early-exit line or surviving mutant>
-- **Covered by:** `<covering-test-file>:<lines>` (required for Subsumed/Merge; `none` otherwise)
+- **Covered by:** `<covering-test-file>:<lines>` (required for Subsumed, Merge, or Bucket 5 Delete; `none` otherwise)
 - **History check needed:** yes (<narrow edge case or historical quirk>) | no
 ```
 
@@ -77,5 +77,5 @@ Return these four sections for the files you own:
 ### Cross-file leads
 - `<test-file>:<lines>` exercises `<prod-module / seam>` (check overlap against sibling suites outside this shard)
 
-### Not checked
+### Not verified
 - <unread files, dynamic/generated tests not statically traceable, or blocked areas>

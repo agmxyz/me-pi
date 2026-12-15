@@ -724,30 +724,37 @@ for kind in file link; do
 done
 check "shared-document collision checks invoke no network npm" test ! -e "$NPM_MARKER"
 
-for kind in skill-file skill-link pilot-name; do
+for kind in skill-file skill-link test-audit-file pilot-name; do
   HOME_SKILL_COLLISION="$TMP/home-skill-$kind"
   COLLISION_AGENT="$HOME_SKILL_COLLISION/.pi/agent"
   mkdir -p "$COLLISION_AGENT"
   case "$kind" in
     skill-file)
       collision_path="$COLLISION_AGENT/skills/implement-me-pi"
-      other_skill_path="$COLLISION_AGENT/skills/ticket-readiness"
+      other_skills="ticket-readiness test-audit"
       mkdir -p "$(dirname "$collision_path")"
       printf '%s\n' 'user skill file sentinel' > "$collision_path"
       expected_collision_message="$collision_path already exists and is not a link"
       ;;
     skill-link)
       collision_path="$COLLISION_AGENT/skills/ticket-readiness"
-      other_skill_path="$COLLISION_AGENT/skills/implement-me-pi"
+      other_skills="implement-me-pi test-audit"
       collision_target="$TMP/user-skill-link-sentinel.md"
       mkdir -p "$(dirname "$collision_path")"
       printf '%s\n' 'user skill link sentinel' > "$collision_target"
       ln -s "$collision_target" "$collision_path"
       expected_collision_message="$collision_path already exists and is not a link"
       ;;
+    test-audit-file)
+      collision_path="$COLLISION_AGENT/skills/test-audit"
+      other_skills="implement-me-pi ticket-readiness"
+      mkdir -p "$(dirname "$collision_path")"
+      printf '%s\n' 'user test-audit file sentinel' > "$collision_path"
+      expected_collision_message="$collision_path already exists and is not a link"
+      ;;
     pilot-name)
       collision_path="$HOME_SKILL_COLLISION/.agents/skills/implement-me-pi/SKILL.md"
-      other_skill_path="$COLLISION_AGENT/skills/ticket-readiness"
+      other_skills="implement-me-pi ticket-readiness test-audit"
       PILOT_CONTENT=$'---\nname: implement-me-pi\ndescription: Isolated personal pilot collision fixture.\ndisable-model-invocation: true\n---\n\nPersonal pilot source remains intact.'
       mkdir -p "$(dirname "$collision_path")"
       printf '%s\n' "$PILOT_CONTENT" > "$collision_path"
@@ -761,14 +768,13 @@ for kind in skill-file skill-link pilot-name; do
   check "$kind collision preserves the existing entry" test -e "$collision_path"
   check "$kind collision creates no settings file" test ! -e "$COLLISION_AGENT/settings.json"
   check "$kind collision creates no extensions directory" test ! -e "$COLLISION_AGENT/extensions"
-  check "$kind collision creates no other skill pointer" test ! -e "$other_skill_path" -a ! -L "$other_skill_path" -a ! -e "$COLLISION_AGENT/skills/test-audit" -a ! -L "$COLLISION_AGENT/skills/test-audit"
-  if [ "$kind" = pilot-name ]; then
-    check "pilot name collision creates no repo skill pointer" test ! -e "$COLLISION_AGENT/skills/implement-me-pi" -a ! -L "$COLLISION_AGENT/skills/implement-me-pi" -a ! -e "$COLLISION_AGENT/skills/ticket-readiness" -a ! -L "$COLLISION_AGENT/skills/ticket-readiness" -a ! -e "$COLLISION_AGENT/skills/test-audit" -a ! -L "$COLLISION_AGENT/skills/test-audit"
-  fi
+  for other_skill in $other_skills; do
+    check "$kind collision creates no $other_skill skill pointer" test ! -e "$COLLISION_AGENT/skills/$other_skill" -a ! -L "$COLLISION_AGENT/skills/$other_skill"
+  done
   check "$kind collision creates no global policy link" test ! -e "$COLLISION_AGENT/AGENTS.md" -a ! -L "$COLLISION_AGENT/AGENTS.md"
   check "$kind collision invokes neither Pi nor RTK" test ! -s "$PI_LOG" -a ! -s "$RTK_LOG"
   case "$kind" in
-    skill-file) check "skill file collision remains a regular file" test ! -L "$collision_path" ;;
+    skill-file|test-audit-file) check "$kind collision remains a regular file" test ! -L "$collision_path" ;;
     skill-link) check "skill link collision retains its target" assert_link "$collision_path" "$collision_target" ;;
     pilot-name) check "personal pilot content remains intact" assert_file_text "$collision_path" "$PILOT_CONTENT" ;;
   esac
