@@ -1,6 +1,6 @@
 {
   "name": "@agmxyz/pi-repoctl",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Coordinate repository tasks and track their delivery in Pi",
   "type": "module",
   "license": "MIT",

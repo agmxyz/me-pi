@@ -1,1 +1,0 @@
-- Rewrite `README.md` around the deterministic state machine and move detailed configuration, setup recipes, operational reference, and architecture docs into `docs/configuration.md`, `docs/reference.md`, and `docs/architecture.md`.
