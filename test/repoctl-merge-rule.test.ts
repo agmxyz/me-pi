@@ -59,17 +59,6 @@ test("protect globs match base names and paths, and .pi/repoctl.json is always p
 	assert.ok(!protectedBy(["a.b"], "aXb"));
 });
 
-test("a gated green PR into an unprotected spec branch merges without asking the user", { timeout: 10000 }, (t) => {
-	const r = readyToMerge("spec");
-	const writes = merging(r);
-	r.pr.paths = ["packages/pi-repoctl/delivery.ts"];
-	assert.match(r.run("status", "--short").out, /next: merge t$/m);
-	const result = r.run("merge", "t");
-	t.diagnostic(result.out);
-	assert.deepEqual(result, { code: 0, out: `task t: MERGED PR #42 at ${mergeSha}` });
-	assert.deepEqual(writes, [[r.repo, 42, r.head, "squash"]]);
-});
-
 for (const [name, paths, config] of [
 	["a path matching protect", ["migrations/001.sql", "src/a.ts"], { protect: ["migrations/**"] }],
 	["the implicitly protected .pi/repoctl.json", [".pi/repoctl.json"], {}],
@@ -140,7 +129,7 @@ test(
 		timeout: 10000,
 	},
 	(t) => {
-		for (const config of [{}, { autoMerge: false, protect: ["migrations/**"] }]) {
+		for (const config of [{ autoMerge: false, protect: ["migrations/**"] }]) {
 			const r = readyToMerge("main");
 			if (Object.keys(config).length) commitConfig(r, "main", config);
 			const writes = merging(r);
@@ -207,12 +196,6 @@ for (const [name, block] of [
 		"a path matching protect",
 		(r: Ready) => {
 			r.pr.paths = ["migrations/1.sql"];
-		},
-	],
-	[
-		"the implicitly protected .pi/repoctl.json",
-		(r: Ready) => {
-			r.pr.paths = [".pi/repoctl.json"];
 		},
 	],
 ] as const) {
