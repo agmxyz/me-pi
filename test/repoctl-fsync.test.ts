@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import fs, { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import fs, { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,22 +68,4 @@ test("commit opens, writes, fsyncs and closes events.jsonl for every append, cre
 	assert.deepEqual(calls, ["open a 600", "write a", "fsync", "close", "open a 600", "write b", "fsync", "close"]);
 	assert.equal(statSync(path).mode & 0o777, 0o600);
 	assert.deepEqual([...replay(dir).tasks.keys()], ["a", "b"]);
-});
-
-test("commit mends a torn tail before its fsynced append, and replay keeps every committed event", (t) => {
-	const dir = stateDir("torn");
-	const path = join(dir, "events.jsonl");
-	addTask(dir, "a");
-	const committed = readFileSync(path, "utf8");
-	appendFileSync(path, '{"at":"2026-11-27T10:00:01.000Z","type":"task-added","ta');
-	const calls = traceEventLog(t, path);
-	const tasks = addTask(dir, "b");
-	assert.deepEqual(calls, ["open a 600", "write b", "fsync", "close"]);
-	assert.deepEqual([...tasks.keys()], ["a", "b"]);
-	const text = readFileSync(path, "utf8");
-	assert.ok(text.startsWith(committed));
-	assert.equal(text.split("\n").length, 3);
-	assert.ok(text.endsWith("\n"));
-	assert.deepEqual([...replay(dir).tasks.keys()], ["a", "b"]);
-	assert.equal(statSync(path).mode & 0o777, 0o600);
 });

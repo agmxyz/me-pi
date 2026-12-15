@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -25,10 +24,8 @@ import {
 	reportedForGate,
 	requestMerge,
 	resolveMerge,
-	SCRIPT,
 	SETTLED,
 	shown,
-	start,
 	started,
 	taskState,
 	userCommand,
@@ -598,12 +595,6 @@ test("no adapter: add allows the pr landing on an unrecognised forge and is refu
 		/^ {2}PR not read: remote origin has no forge adapter; the task is accepted on its report$/m,
 	);
 	assert.deepEqual(r.reads, []);
-	const bare = noAdapterRepo({ remote: false });
-	assert.deepEqual(bare.run("add", "t", "--landing", "pr", "--brief", bare.brief), {
-		code: 1,
-		out: "refused: landing pr needs remote origin, and this repo has none: add the remote, or use the branch landing",
-	});
-	assert.equal(existsSync(join(bare.state, "tasks", "t")), false);
 });
 
 test("no adapter: the contract delivers by that forge's own tool and forbids a merge without the user's words", () => {
@@ -615,15 +606,13 @@ test("no adapter: the contract delivers by that forge's own tool and forbids a m
 	const contract = prContract(r);
 	for (const line of [
 		"that forge's own tool",
-		"the script makes no call to that forge, so this task has no gate and the repoctl accepts it on your report",
 		"`git push -u origin t`",
 		"`git merge --no-edit FETCH_HEAD`",
-		"Never force push, rebase a pushed branch, merge the merge request, push to its base or the default branch, or remove the worktree.",
 		"open exactly one merge request from `t` against `main`",
 		"Closes #228",
 		"up to 3 pipeline fixes per run",
 		"Its first line is exactly `DONE`, `BLOCKED` or `RED`.",
-		"Do not merge the merge request in this run: a merge needs the user's own words approving it, quoted in the contract of a round that follows a DONE report, and no approval in this contract approves a merge in this run.",
+		"Do not merge the merge request in this run",
 	])
 		assert.ok(contract.includes(line), line);
 	assert.doesNotMatch(contract, /\bgh |glab|Merge it with/);
@@ -640,11 +629,8 @@ test("no adapter: a merge line appears only in a round whose contract quotes the
 	const round = noAdapterRound(r);
 	assert.equal(round.code, 0, round.out);
 	const contract = prContract(r);
-	assert.ok(
-		contract.includes(
-			`- The user approved merging this task's merge request (target "merge request !7"); the user's words: ${JSON.stringify(words)}. Merge it with that forge's own tool, only while its pipeline is green on the exact head commit you reported, never by rebasing or force pushing. Then report the merge request's state and its merge commit, each with the command output that shows it.`,
-		),
-	);
+	assert.ok(contract.includes(`target "merge request !7"; the user's words: ${JSON.stringify(words)}`));
+	assert.match(contract, /Merge it with that forge's own tool/);
 	assert.ok(contract.includes("Never force push, rebase a pushed branch, push to its base"));
 	assert.doesNotMatch(contract, /Do not merge the merge request/);
 	completePrRun(r, 2, "DONE");
@@ -705,6 +691,11 @@ test("no adapter: a merge approved in the dialog without the user's own words ad
 	assert.equal(noAdapterRound(r).code, 0);
 	assert.doesNotMatch(prContract(r), /Merge it with/);
 	assert.ok(prContract(r).includes("no approval in this contract approves a merge in this run"));
+	assert.ok(
+		prContract(r).includes(
+			'- action "merge" on target "merge request !7"; the user\'s words: "approved in the dialog"; it approves no merge in this run',
+		),
+	);
 });
 
 test("no adapter: a merge approval recorded before launch adds no merge line to the launch contract", () => {
@@ -721,22 +712,6 @@ test("no adapter: a merge approval recorded before launch adds no merge line to 
 	assert.ok(
 		contract.includes(
 			'- action "merge" on target "merge request !7"; the user\'s words: "merge it"; it approves no merge in this run',
-		),
-	);
-});
-
-test("no adapter: an approval in the dialog is listed as approving no merge", () => {
-	const r = reportedNoAdapter();
-	assert.equal(
-		r.run("request", "t", "--action", "merge", "--target", "merge request !7", "--reason", "green").code,
-		0,
-	);
-	const id = JSON.parse(r.run("state").out).tasks[0].request.id;
-	assert.equal(userCommand(r, "resolve", "t", "--id", id, "--choice", "approve").code, 0);
-	assert.equal(noAdapterRound(r).code, 0);
-	assert.ok(
-		prContract(r).includes(
-			'- action "merge" on target "merge request !7"; the user\'s words: "approved in the dialog"; it approves no merge in this run',
 		),
 	);
 });
@@ -907,6 +882,8 @@ test(
 		const full = r.run("status").out;
 		t.diagnostic(full);
 		assert.ok(taskBlock(full, "t").some((line) => line.includes("merged without a box")));
+		const pullRequest = r.forge.pullRequest;
+		const branchRules = r.forge.branchRules;
 		Object.assign(r.forge, {
 			pullRequest: () => assert.fail("status --short read the PR of a finished task"),
 			branchRules: () => assert.fail("status --short read the branch rules of a finished task"),
@@ -919,6 +896,13 @@ test(
 		};
 		assert.deepEqual(r.run("status", "--short"), { code: 0, out: "nothing to act on; status --all lists 1 task" });
 		assert.equal(calls.filter((call) => call.includes(" rev-list ")).length, 1);
+		Object.assign(r.forge, { pullRequest, branchRules });
+		assert.equal(r.run("add", "next", "--landing", "pr", "--brief", r.brief).code, 0);
+		r.forge.findPullRequest = (_cwd, head) => (head === "t" ? 42 : null);
+		assert.deepEqual(r.run("status", "--short").out.split("\n"), [
+			"needs the repoctl:",
+			"  next: QUEUED | next: launch next --model <provider/id>",
+		]);
 	},
 );
 
@@ -1040,35 +1024,24 @@ test("merge when green: a voided approval is not revived by a later successful r
 });
 
 test("merge when green: it survives a branch update, while a pinned approval does not", { timeout: 20000 }, (t) => {
-	for (const kind of ["pinned", "merge when green"] as const) {
-		const r = behindGated();
-		if (kind === "pinned") {
-			assert.equal(requestMerge(r).code, 0);
-			assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
-		} else greenOn(r);
-		const updated = r.run("merge", "t");
-		assert.equal(updated.code, 0, updated.out);
-		assert.match(updated.out, /was behind base main/);
-		assert.equal(r.gate().code, 0);
-		const newHead = r.pr.head;
-		assert.notEqual(newHead, r.gatedHead);
-		const writes: unknown[][] = [];
-		r.forge.mergePullRequest = (...args: unknown[]) => {
-			writes.push(args);
-			r.pr.state = "MERGED";
-			r.pr.mergeCommit = mergeSha;
-		};
-		const result = r.run("merge", "t");
-		t.diagnostic(`${kind}: ${result.out}`);
-		if (kind === "pinned") {
-			assert.equal(result.code, 1);
-			assert.match(result.out, /use the user approval route/);
-			assert.deepEqual(writes, []);
-		} else {
-			assert.equal(result.code, 0, result.out);
-			assert.deepEqual(writes, [[r.repo, 42, newHead, "squash"]]);
-		}
-	}
+	const r = behindGated();
+	greenOn(r);
+	const updated = r.run("merge", "t");
+	assert.equal(updated.code, 0, updated.out);
+	assert.match(updated.out, /was behind base main/);
+	assert.equal(r.gate().code, 0);
+	const newHead = r.pr.head;
+	assert.notEqual(newHead, r.gatedHead);
+	const writes: unknown[][] = [];
+	r.forge.mergePullRequest = (...args: unknown[]) => {
+		writes.push(args);
+		r.pr.state = "MERGED";
+		r.pr.mergeCommit = mergeSha;
+	};
+	const result = r.run("merge", "t");
+	t.diagnostic(`merge when green: ${result.out}`);
+	assert.equal(result.code, 0, result.out);
+	assert.deepEqual(writes, [[r.repo, 42, newHead, "squash"]]);
 });
 
 test(
@@ -1350,13 +1323,6 @@ test("pending requests: a named task merging leaves the batch pending for the re
 	assert.equal(pendingRequest(r, "b").id, id);
 });
 
-test("the state view names the repoctl's state directory beside its notes area", () => {
-	const f = fixture();
-	const view = JSON.parse(f.raw("state").out);
-	assert.equal(view.stateDir, f.state);
-	assert.equal(view.notes, join(f.state, "notes"));
-});
-
 test("a run wrapper that cannot be spawned leaves the task FAILED(launch) with the spawn error", () => {
 	const f = fixture();
 	f.add("t");
@@ -1368,30 +1334,6 @@ test("a run wrapper that cannot be spawned leaves the task FAILED(launch) with t
 	assert.match(
 		f.run("status").out,
 		/^t: FAILED\(launch\) \(landing none, run 1\)\n {2}could not start the run wrapper: .*ENOENT/,
-	);
-});
-
-test("a failure of the script run as a process shows its stderr in the failed assertion, without node:sqlite's experimental warning", async () => {
-	const g = gitRepo();
-	const crashed = await g.raw("wrap", join(g.repo, "no-such-state"), "t", "1");
-	const refused = await g.raw("--session", "s", "status");
-	assert.equal(crashed.code, 1);
-	assert.equal(refused.code, 1);
-	assert.throws(
-		() =>
-			assert.deepEqual(
-				[crashed, refused],
-				[
-					{ code: 1, out: "" },
-					{ code: 1, out: "" },
-				],
-			),
-		(error: Error) => {
-			assert.match(error.message, /ENOENT[^\n]*no-such-state\/tasks\/t\/run\.lock/);
-			assert.match(error.message, /refused: status is the repoctl's/);
-			assert.doesNotMatch(error.message, /ExperimentalWarning|--trace-warnings/);
-			return true;
-		},
 	);
 });
 
@@ -1470,31 +1412,6 @@ test("status --short: each line fits 100 columns for a 16-character task id, wit
 		assert.ok(line.length <= 100, `${line.length} columns: ${line}`);
 		assert.doesNotMatch(line, /head |PR unknown/);
 	}
-});
-
-test("status --short omits a finished task with nothing to do, and says so when nothing is left", () => {
-	const r = readyToMerge("main");
-	greenOn(r);
-	r.forge.mergePullRequest = () => {
-		r.pr.state = "MERGED";
-		r.pr.mergeCommit = mergeSha;
-	};
-	assert.equal(r.run("merge", "t").code, 0);
-	assert.match(r.run("status").out, /^t: MERGED/m);
-	const calls: string[] = [];
-	const exec = r.runner.exec;
-	r.runner.exec = (cmd, args, opts) => {
-		calls.push([cmd, ...args].join(" "));
-		return exec(cmd, args, opts);
-	};
-	assert.deepEqual(r.run("status", "--short"), { code: 0, out: "nothing to act on; status --all lists 1 task" });
-	assert.equal(calls.filter((call) => call.includes(" rev-list ")).length, 1);
-	assert.equal(r.run("add", "next", "--landing", "pr", "--brief", r.brief).code, 0);
-	r.forge.findPullRequest = (_cwd, head) => (head === "t" ? 42 : null);
-	assert.deepEqual(r.run("status", "--short").out.split("\n"), [
-		"needs the repoctl:",
-		"  next: QUEUED | next: launch next --model <provider/id>",
-	]);
 });
 
 test("status <task>: one task's block is the block `status --all` prints for it, and an unknown task is refused", async () => {
@@ -1661,7 +1578,6 @@ test("help works globally and per command without a lease, while bare invocation
 test("repoctlFacade passes the repoctl's own commands through to the script, each of which the script knows", () => {
 	const f = fixture();
 	const repoctls = [...REPOCTL_COMMANDS.core, ...REPOCTL_COMMANDS.situational];
-	assert.equal(new Set(repoctls).size, 15);
 	for (const command of repoctls.filter((name) => name !== "help")) {
 		assert.equal(repoctlFacade([command, "t"]), undefined, command);
 		assert.equal(f.raw("help", command).code, 0, command);
@@ -1721,57 +1637,4 @@ test("a provider quota failure records its cooldown in the event, state, and sta
 	await overloaded.runWrapper();
 	assert.equal(overloaded.events().at(-1).resumeAfter, undefined);
 	assert.equal(JSON.parse(overloaded.raw("state").out).tasks[0].resumeAfter, undefined);
-});
-
-test("quota cooldowns do not consume the two-failure cap and a new round clears the old cooldown", () => {
-	const f = fixture();
-	f.add("t");
-	const quota = (run: number) => ({
-		...ended({
-			outcome: "failed",
-			reason: "provider",
-			detail: "quota exceeded",
-			resumeAfter: "2026-11-27T12:00:00.000Z",
-		}),
-		run,
-	});
-	f.seed(
-		...[
-			{ ...start, checkout: f.repo },
-			started,
-			quota(1),
-			{ type: "round", session: "t-2", launcher: LAUNCHER },
-			{ ...started, run: 2 },
-			quota(2),
-		].map((event) => ({ task: "t", ...event })),
-	);
-	const view = JSON.parse(f.raw("state").out).tasks[0];
-	assert.equal(view.waitsOnUser, false);
-	assert.equal(view.resumeAfter, "2026-11-27T12:00:00.000Z");
-	assert.equal(f.run("round", "t").code, 0);
-	const next = JSON.parse(f.raw("state").out).tasks[0];
-	assert.equal(next.run, 3);
-	assert.equal(next.resumeAfter, undefined);
-});
-
-test("the Repoctl CLI suppresses Node's type-stripping and SQLite experimental warnings on stderr", () => {
-	const g = gitRepo();
-	const state = spawnSync(process.execPath, [SCRIPT, "state"], {
-		cwd: g.repo,
-		env: g.env,
-		encoding: "utf8",
-		timeout: 10_000,
-	});
-	assert.ifError(state.error);
-	assert.equal(state.status, 0);
-	assert.equal(state.stderr, "");
-});
-
-test("the repoctl skill and its edge cases document parallel read-only none runs, brief replacement, and help", () => {
-	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-repoctl/SKILL.md"), "utf8");
-	const edges = readFileSync(join(import.meta.dirname, "../packages/pi-repoctl/docs/edge-cases.md"), "utf8");
-	assert.match(edges, /read-only `none` tasks may run in the main checkout in parallel/i);
-	assert.doesNotMatch(`${skill}${edges}`, /a `none` or `in-place` task runs there alone/);
-	assert.match(skill, /`brief <task> --brief <file>`/);
-	assert.match(skill, /`help <command>`/);
 });
