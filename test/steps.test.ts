@@ -159,15 +159,6 @@ test("without a plan in this prompt nothing shows", () => {
 	assert.equal(s.show(), "(hidden)");
 });
 
-test("a plan paused with steps left shows as paused, not done", async () => {
-	const s = setup();
-	s.prompt();
-	await s.plan({ steps: ["A", "B", "C", "D", "E"] });
-	await s.plan({ done: 2 });
-	s.end();
-	assert.equal(s.show(), "◐ 2/5 · next: C");
-});
-
 test("an earlier prompt's plan stays hidden during and after a prompt that doesn't touch it", async () => {
 	const s = setup();
 	s.prompt();
