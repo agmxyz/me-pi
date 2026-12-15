@@ -108,6 +108,46 @@ test("ledger: bash exit codes decide the effect; contradictory aliases leave it 
 	);
 });
 
+test("ledger: shell-429 bash failure without a structured exit code records an unknown tool-failure effect", () => {
+	const { provenance } = ledgerFor(
+		[
+			pi.toolStart("shell-429", "bash", { command: "echo 429 rate_limit_error" }),
+			pi.toolEnd("shell-429", "bash", true, pi.textResult("429 rate_limit_error: too many requests")),
+			reply("", { stopReason: "error", errorMessage: "429 rate_limit_error: too many requests" }),
+		],
+		{ exit: 1 },
+	);
+	assert.ok(provenance.stopFacts.some((fact) => fact.cause === "tool-failure"));
+	assert.equal(provenance.toolEffects[0].effect, "unknown");
+	assert.equal(provenance.toolEffects[0].partialResultObserved, undefined);
+});
+
+test("ledger: partial-result-then-retry observes a partial result and keeps the failed effect unknown", () => {
+	const toolCallId = "partial-result";
+	const { provenance } = ledgerFor(
+		[
+			pi.toolStart(toolCallId, "bash", { command: "printf before-failure" }),
+			{
+				type: "tool_execution_update",
+				toolCallId,
+				toolName: "bash",
+				args: { command: "printf before-failure" },
+				partialResult: { ...pi.textResult("partial output"), details: {} },
+			},
+			pi.toolEnd(toolCallId, "bash", true, {
+				...pi.textResult("tool failed after partial output"),
+				details: {},
+			}),
+			...pi.providerRetry(MODEL, "temporary provider failure"),
+		],
+		{ exit: 1 },
+	);
+	assert.ok(provenance.stopFacts.some((fact) => fact.cause === "tool-failure"));
+	assert.equal(provenance.toolEffects[0].effect, "unknown");
+	assert.equal(provenance.toolEffects[0].partialResultObserved, true);
+	assert.notEqual(provenance.toolEffects[0].effect, "partial");
+});
+
 test("ledger: a guard denial marker is retained as a denied owner fact", () => {
 	const fact = pi.guardDenialFact("job-1", 1);
 	const foreign = pi.guardDenialFact("other-job", 1);
