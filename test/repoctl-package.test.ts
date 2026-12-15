@@ -29,8 +29,12 @@ const requiredDocs = [
 	"LICENSE",
 	"README.md",
 	"SKILL.md",
+	"docs/architecture.md",
+	"docs/configuration.md",
 	"docs/edge-cases.md",
+	"docs/reference.md",
 	"docs/spec-flow.md",
+	"docs/state-machine.jpg",
 	"docs/tracker-sync.md",
 ];
 const requiredEntries = ["repoctl-cli.mjs", "cli.ts", "extensions/repoctl.ts"];
@@ -207,6 +211,7 @@ function assertPackageLayers(pkgDir: string, allowedPeers: string[]) {
 		["workspace.ts", 1],
 		["git.ts", 2],
 		["contract.ts", 2],
+		["stall.ts", 2],
 		["process.ts", 3],
 		["setup.ts", 3],
 		["delivery.ts", 4],
