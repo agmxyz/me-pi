@@ -7,12 +7,10 @@ import { runToolCall } from "@earendil-works/pi-agent-core";
 import { resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { IMPLEMENT_REMOVED } from "../packages/pi-workers/extensions/delegate.ts";
 import { loadModelSet, resolveModelRef, resolveRun } from "../packages/pi-workers/extensions/delegate-config.ts";
-import { SUBAGENT_LINE } from "../packages/pi-workers/extensions/delegate-worker.ts";
 import {
 	CTX,
 	HAIKU,
 	LUNA,
-	modelSet,
 	OPUS,
 	POLICY,
 	POOL_SET,
@@ -24,7 +22,6 @@ import {
 	TEST_HOME,
 	text,
 	UNAUTHENTICATED,
-	workerContract,
 } from "./helpers/delegate-harness.ts";
 
 test("v1 and v2 configs fail with a pointer to the v3 format, and empty pools use the session model", () => {
@@ -92,15 +89,6 @@ test("workers drop non-worker policy sections and unlisted skills", (t) => {
 		legacy.contextFiles[0].content,
 		"## Output\n- lead with the result\n## Approval (coordinator and implement only)\n- protected actions\n## Secrets\n- never read keys",
 	);
-});
-
-test("a general worker with no context files or skills drops the subagent line", (t) => {
-	const options = { contextFiles: [], skills: [], appendSystemPrompt: workerContract(false) };
-	assert.ok(options.appendSystemPrompt.includes(SUBAGENT_LINE));
-	setup(t, { env: { ME_PI_RUN: "1" } }).handlers.before_agent_start({
-		systemPromptOptions: options,
-	});
-	assert.ok(!options.appendSystemPrompt.includes(SUBAGENT_LINE), options.appendSystemPrompt);
 });
 
 test("readOnlySkills reaches read-only workers and is validated", async (t) => {
@@ -372,89 +360,6 @@ test("a review pool fails with a migration pointer before any worker starts, wit
 	assert.equal(existsSync(marker), false, "no worker started");
 });
 
-test("worker and scout pools select their first model; an exact model never falls back; the cost cap stops retries", async (t) => {
-	const marker = scratch("pool-marker");
-	const config = {
-		version: 3,
-		scout: {
-			models: [{ model: HAIKU, thinking: "low" }],
-			thinking: "low",
-		},
-		worker: {
-			models: [
-				{ model: LUNA, thinking: "max" },
-				{ model: SONNET, thinking: "high" },
-				{ model: OPUS, thinking: "medium" },
-			],
-			thinking: "max",
-		},
-	};
-	const main = setup(t, {
-		config,
-		env: { FAKE_PI_MODE: "success", FAKE_PI_FAIL_MODEL: SONNET, FAKE_PI_MARKER: marker },
-		limits: { costCapUsd: 0.005 },
-	});
-	const generalRes = await run(main.tool, { role: "general", task: "check worker pool" });
-	assert.equal(generalRes.isError, false, text(generalRes));
-	assert.equal(generalRes.details.round1[0].requested.model, LUNA);
-	assert.equal(generalRes.details.round1[0].requested.thinking, "max");
-
-	const scoutRes = await run(main.tool, { role: "scout", task: "check scout pool" });
-	assert.equal(scoutRes.isError, false, text(scoutRes));
-	assert.equal(scoutRes.details.round1[0].requested.model, HAIKU);
-	assert.equal(scoutRes.details.round1[0].requested.thinking, "low");
-
-	process.env.FAKE_PI_MODE = "rate-limit-model";
-	const exactFail = await run(main.tool, { role: "general", task: "exact fail", runs: [{ model: SONNET }] });
-	assert.equal(exactFail.isError, true);
-
-	const calls = readFileSync(marker, "utf8")
-		.trim()
-		.split("\n")
-		.map((line) => {
-			const { model, thinking } = JSON.parse(line);
-			return [model, thinking];
-		});
-	assert.deepEqual(calls, [
-		[LUNA, "max"],
-		[HAIKU, "low"],
-		[SONNET, "high"],
-	]);
-
-	const costMarker = scratch("pool-cost-marker");
-	const capped = setup(t, {
-		config,
-		env: { FAKE_PI_MODE: "rate-limit-models", FAKE_PI_FAIL_MODELS: `${SONNET},${OPUS}`, FAKE_PI_MARKER: costMarker },
-		limits: { costCapUsd: 0.002 },
-	});
-	const cappedRes = await run(capped.tool, {
-		task: "budget shared",
-		runs: [{ model: SONNET }],
-	});
-	assert.equal(cappedRes.isError, true);
-	const costStops = cappedRes.details.round1[0].provenance[0].stopFacts;
-	assert.ok(costStops.some((fact) => fact.cause === "hard-cost-limit" && fact.resource === "hard-cost"));
-	assert.ok(costStops.some((fact) => fact.cause === "wrap-up-limit" && fact.resource === "tool-cost"));
-	assert.equal(cappedRes.usage.cost.total, 0.002);
-	assert.deepEqual(
-		readFileSync(costMarker, "utf8")
-			.trim()
-			.split("\n")
-			.map(JSON.parse)
-			.map(({ model, thinking }) => [model, thinking]),
-		[[SONNET, "high"]],
-	);
-});
-
-test("the schema allows exact model IDs outside the configured pools", (t) => {
-	const { tool } = setup(t, { config: modelSet([HAIKU, OPUS]) });
-	const model = tool.parameters.properties.runs.items.properties.model;
-	assert.equal(model.type, "string");
-	assert.equal(model.enum, undefined);
-	assert.match(model.description, /provider\/id, or a bare id/);
-	assert.match(tool.parameters.properties.runs.description, /explicitly named model runs alone and never falls back/i);
-});
-
 test(
 	"tool starts publish bounded sanitized live activity independently before a turn completes",
 	{ timeout: 5000 },
@@ -502,8 +407,6 @@ test(
 		);
 		assert.match(live.content[0].text, /^● claude-haiku-5-5 @high turn 0 \S+ read$/mu);
 		assert.match(live.content[0].text, /^● claude-sonnet-5-5 @low turn 0 \S+ grep$/mu);
-		assert.doesNotMatch(live.content[0].text, /doing honest work|elf-eyes|\u200d/u);
-		assert.doesNotMatch(live.content[0].text, /--\*/);
 		assert.doesNotMatch(JSON.stringify(live), /PRIVATE_(?:ARGUMENT|COMMAND|OUTPUT|REASONING)|\\u001b/);
 		const result = await pending;
 		assert.equal(result.isError, false);

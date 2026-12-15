@@ -35,22 +35,6 @@ const run = (over = {}) => ({
 	...over,
 });
 const long = "x".repeat(300);
-const FARMER = { emoji: "🧑🏽‍🌾", phrase: "doing honest work" };
-const ELF = { emoji: "🧝🏻", phrase: "what do your elf-eyes see?" };
-
-test("worker rows use one-cell status glyphs and no flavor copy", () => {
-	const view = {
-		stage: "Workers",
-		web: false,
-		runs: [run({ done: false, lastTool: "read a.ts" }), run({}), run({ failure: "exit 1" })],
-	};
-	assert.deepEqual(progressLines(view), [
-		"● claude-haiku-5-5 @low 6s · turn 2 · $0.0017 · read a.ts",
-		"✓ claude-haiku-5-5 @low turn 2 · $0.0017",
-		"✗ claude-haiku-5-5 @low turn 2 · $0.0017",
-	]);
-	assert.doesNotMatch(progressLines(view).join("\n"), /doing honest work|elf-eyes/u);
-});
 
 test("running rows use deterministic live elapsed time and omit zero time and cost", (t) => {
 	t.mock.method(Date, "now", () => 176_000);
@@ -66,63 +50,6 @@ test("running rows use deterministic live elapsed time and omit zero time and co
 		"● claude-haiku-5-5 @low 176s · turn 14 · $0.3804 · read",
 		"● claude-haiku-5-5 @low turn 0",
 	]);
-});
-
-test("an active run shows ● with its last tool, whatever the role", () => {
-	const view = { stage: "Workers", web: false, runs: [run({ done: false, lastTool: "read" })] };
-	assert.deepEqual(
-		draw(renderResult({ content: [], details: { view } }, { expanded: false, isPartial: true }, theme), 200),
-		["● claude-haiku-5-5 @low 6s · turn 2 · $0.0017 · read"],
-	);
-});
-
-test("a session entry saved with a persona renders safely and drops the old flavor copy", () => {
-	const legacy = (over, persona) => ({ ...run(over), persona });
-	const done = {
-		stage: "Done",
-		web: false,
-		runs: [legacy({}, FARMER), legacy({ failure: "exit 1" }, ELF)],
-	};
-	const result = renderResult({ content: [], details: { view: done } }, { expanded: false, isPartial: false }, theme);
-	assert.deepEqual(draw(result, 200), [
-		"✓ claude-haiku-5-5 @low $0.0017 6s First line of the answer.",
-		"✗ claude-haiku-5-5 @low $0.0017 6s exit 1",
-	]);
-	const progress = {
-		stage: "Workers",
-		web: false,
-		runs: [legacy({ done: false, lastTool: "read" }, ELF), legacy({ done: false, lastTool: "grep" }, FARMER)],
-	};
-	const partial = renderResult(
-		{ content: [], details: { view: progress } },
-		{ expanded: false, isPartial: true },
-		theme,
-	);
-	assert.deepEqual(draw(partial, 200), [
-		"● claude-haiku-5-5 @low 6s · turn 2 · $0.0017 · read",
-		"● claude-haiku-5-5 @low 6s · turn 2 · $0.0017 · grep",
-	]);
-	for (const component of [result, partial]) {
-		const text = draw(component, 200).join("\n");
-		assert.doesNotMatch(text, /\u200d|[🏻🏼🏽🏾🏿]|doing honest work|elf-eyes/u);
-		for (let width = 1; width <= 20; width++) assertFits(component, width);
-	}
-	const expanded = renderResult({ content: [], details: { view: done } }, { expanded: true, isPartial: false }, theme);
-	assert.doesNotMatch(draw(expanded, 200).join("\n"), /doing honest work|elf-eyes/u);
-});
-
-test("no chef, farmer, or elf emoji and no flavor copy remain in the worker extensions", async () => {
-	const { readdir, readFile } = await import("node:fs/promises");
-	const dir = new URL("../packages/pi-workers/extensions/", import.meta.url);
-	for (const name of await readdir(dir)) {
-		const source = await readFile(new URL(name, dir), "utf8");
-		assert.doesNotMatch(source, /\u{1F373}|\\u\{1F373\}|time to cook|doing honest work|elf-eyes/iu, name);
-	}
-	const render = await readFile(new URL("delegate-render.ts", dir), "utf8");
-	assert.doesNotMatch(
-		render,
-		/\u{1F33E}|\\u\{1F33E\}|\u{1F9DD}|\\u\{1F9DD\}|\u200d|\\u200d|[\u{1F3FB}-\u{1F3FF}]|pickPersona|SKIN_TONES|DEFAULT_PERSONA/u,
-	);
 });
 
 test("the activity widget is compact, bounded, themed, sanitized, and Unicode-width-safe", () => {
@@ -155,7 +82,6 @@ test("the activity widget is compact, bounded, themed, sanitized, and Unicode-wi
 		lines.map(withoutElapsed),
 		"a rerender keeps each worker's row",
 	);
-	assert.doesNotMatch(lines.join("\n"), /doing honest work|elf-eyes/u);
 	assert.equal(lines[4], "… 2 more workers");
 	assert.ok(colors.includes("warning") && colors.includes("accent"));
 	assert.ok(colors.includes("dim") && colors.includes("toolTitle"));
@@ -196,7 +122,6 @@ test("a foreground row shows only the model, without a call id, role, or provide
 	assert.match(row, /^● gpt-6-luna @low/u);
 	assert.match(row, /gpt-6-luna @low/);
 	assert.doesNotMatch(row, /\/|\bfg\d|general|call_|fc_/, "no provider, call id, or role");
-	assert.doesNotMatch(row, /doing honest work|elf-eyes/u);
 	assertFits(component, 90);
 });
 

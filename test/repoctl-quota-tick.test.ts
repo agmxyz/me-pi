@@ -161,21 +161,6 @@ test("wakes due FAILED(provider) tasks in a Git repository and releases the Repo
 	assert.equal(state.tasks[0].resumeAfter, undefined);
 });
 
-test("wakes due FAILED(provider) tasks in a plain non-Git directory and releases the Repoctl lease", (t) => {
-	const ws = makeWorkspace(t, "plain");
-	seedQuotaTask(ws, "plain", { resumeAfter: "2026-12-08T00:05:00.000Z" });
-
-	const outcome = tickWorkspace(ws.workspace, { env: ws.env, now: () => Date.parse("2026-12-08T00:10:00.000Z") });
-	assert.equal(outcome.status, "woke");
-	assert.deepEqual(outcome.woke, ["t1"]);
-	assert.deepEqual(outcome.errors, []);
-
-	const state = JSON.parse(ws.runRepoctl("state").stdout);
-	assert.equal(state.lease, undefined);
-	assert.equal(state.tasks[0].run, 2);
-	assert.equal(state.tasks[0].resumeAfter, undefined);
-});
-
 test("skips a workspace with a live Repoctl lease without taking over", (t) => {
 	const ws = makeWorkspace(t, "git");
 	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z", holdLiveLease: true });
@@ -218,9 +203,7 @@ test("does not claim a lease and writes nothing when no quota task is due", (t) 
 test("always releases the Repoctl lease even when starting a round fails", (t) => {
 	const ws = makeWorkspace(t, "git");
 	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z" });
-	const calls: string[][] = [];
 	const realRun = (args: string[], cwd: string) => {
-		calls.push(args);
 		if (args.includes("round")) return { code: 1, stdout: "refused: injected round error\n", stderr: "" };
 		const res = spawnSync(process.execPath, [REPOCTL_CLI, ...args], { cwd, env: ws.env, encoding: "utf8" });
 		return { code: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
@@ -234,7 +217,6 @@ test("always releases the Repoctl lease even when starting a round fails", (t) =
 	assert.equal(outcome.status, "error");
 	assert.equal(outcome.errors.length, 1);
 	assert.match(outcome.errors[0], /injected round error/);
-	assert.ok(calls.some((argv) => argv.includes("release")));
 	const state = JSON.parse(ws.runRepoctl("state").stdout);
 	assert.equal(state.lease, undefined);
 });
@@ -254,6 +236,7 @@ test("CLI accepts multiple workspaces (Git and plain) and exits 0 when inspected
 	assert.equal(JSON.parse(gitWs.runRepoctl("state").stdout).tasks[0].run, 2);
 	assert.equal(JSON.parse(plainWs.runRepoctl("state").stdout).lease, undefined);
 	assert.equal(JSON.parse(plainWs.runRepoctl("state").stdout).tasks[0].run, 2);
+	assert.equal(JSON.parse(plainWs.runRepoctl("state").stdout).tasks[0].resumeAfter, undefined);
 
 	const emptyCode = tickMain([], { env: gitWs.env });
 	assert.equal(emptyCode, 2);

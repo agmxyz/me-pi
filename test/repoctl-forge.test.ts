@@ -5,6 +5,7 @@ import test from "node:test";
 import {
 	ForgeUnavailable,
 	githubForge,
+	githubRepo,
 	gitlabForge,
 	gitlabProject,
 	readBranchRules,
@@ -113,15 +114,6 @@ test("GitHub adapter reads recorded default branch, rules and PR including attem
 	});
 });
 
-test("an unrecognised remote is no forge", () => {
-	const forge = githubForge((_cmd, args) => ({
-		code: 0,
-		stdout: args[0] === "remote" ? "origin\n" : "git@gitlab.com:agmxyz/me-pi.git\n",
-		stderr: "",
-	}));
-	assert.equal(forge.branchRules("/repo", "main"), null);
-});
-
 test("classic branch protection contributes PR and required checks", () => {
 	const forge = githubForge((cmd, args) => {
 		if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "origin\n", stderr: "" };
@@ -184,32 +176,6 @@ test("an expected status context is pending", () => {
 	});
 });
 
-test("a GitHub HTTPS remote with username is recognised", () => {
-	const forge = githubForge((cmd, args) =>
-		cmd === "git"
-			? {
-					code: 0,
-					stdout: args[0] === "remote" ? "origin" : "https://mario@github.com/agmxyz/me-pi.git",
-					stderr: "",
-				}
-			: ok({ default_branch: "main" }),
-	);
-	assert.equal(forge.defaultBranch("/repo"), "main");
-});
-
-test("a GitHub HTTPS remote with user information is recognised", () => {
-	const forge = githubForge((cmd, args) =>
-		cmd === "git"
-			? {
-					code: 0,
-					stdout: args[0] === "remote" ? "origin" : "https://user:placeholder@github.com/agmxyz/me-pi.git",
-					stderr: "",
-				}
-			: ok({ default_branch: "main" }),
-	);
-	assert.equal(forge.defaultBranch("/repo"), "main");
-});
-
 test("a timed-out remote URL lookup refuses rather than counting as no forge", () => {
 	const forge = githubForge((_cmd, args) =>
 		args[0] === "remote" ? { code: 0, stdout: "origin", stderr: "" } : { code: 124, stdout: "", stderr: "ETIMEDOUT" },
@@ -233,11 +199,6 @@ test("GitHub delivery commands quote branch arguments and address a single faile
 	assert.equal(commands.wait, 'gh pr checks "$pr" --repo agmxyz/me-pi --watch --interval 10');
 	assert.match(commands.runs, /--commit "\$head"/);
 	assert.equal(commands.rerun, 'gh run rerun "$run" --repo agmxyz/me-pi --job "$job"');
-});
-
-test("GitHub delivery commands are unavailable for a non-GitHub task remote", () => {
-	const forge = githubForge(() => ({ code: 0, stdout: "https://example.org/team/repo.git\n", stderr: "" }));
-	assert.equal(forge.deliveryCommands("/repo", "origin", "main", "t"), null);
 });
 
 test("GitHub finds the same-repo PR by head even if retargeted and refuses ambiguous open PRs", () => {
@@ -541,10 +502,6 @@ test("GitLab reads protected main as PR-only with the required pipeline", () => 
 	});
 	assert.deepEqual(forge.branchRules("/repo", "main"), { prOnly: true, checks: ["pipeline"], upToDate: false });
 	assert.equal(forge.defaultBranch("/repo"), "main");
-	assert.equal(
-		gitlab({ [gitlabProjectPath]: () => ok({ default_branch: "trunk" }) }).forge.defaultBranch("/repo"),
-		"trunk",
-	);
 	assert.deepEqual(forge.mergeMethods?.("/repo"), ["merge", "squash"]);
 });
 
@@ -771,6 +728,8 @@ test("the remote URL picks the forge, and self-hosted GitLab gets none", () => {
 	assert.equal(gitlabProject("https://gitlab.com/a/b/c.git"), "a/b/c");
 	assert.equal(gitlabProject("ssh://git@gitlab.com/a/b"), "a/b");
 	assert.equal(gitlabProject("git@gitlab.example.com:a/b.git"), null);
+	assert.equal(githubRepo("https://mario@github.com/agmxyz/me-pi.git"), "agmxyz/me-pi");
+	assert.equal(githubRepo("https://user:placeholder@github.com/agmxyz/me-pi.git"), "agmxyz/me-pi");
 	assert.equal(
 		remoteForge(pick(gitlabRemote), "/repo").pullRequestUrl("/repo", 1),
 		"https://gitlab.com/nestersoftware/backend/backend-monorepo/-/merge_requests/1",

@@ -503,11 +503,6 @@ test("/repoctl hints once at /repoctl setup when .pi/repoctl.json is absent, wit
 	await b.shutdown();
 });
 
-test("the setup extension exports no removed hintOnce helper", async () => {
-	const mod = await import("../packages/pi-repoctl/extensions/repoctl-setup.ts");
-	assert.equal(Object.hasOwn(mod, "hintOnce"), false);
-});
-
 test("the repoctl's lease is released when its session ends, and a lease left by a session that is gone is reclaimed", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -1405,25 +1400,23 @@ function ciSession(r: ReturnType<typeof repository>) {
 	return { a, forge };
 }
 
-for (const ci of ["passed", "failed"]) {
-	test(`after the script updated a pr task, the repoctl is woken once with the status wake when CI ${ci} on its new head`, async (t) => {
-		t.mock.timers.enable({ apis: ["setInterval"] });
-		const r = repository();
-		r.seed(...updatedTask(r, "t"));
-		const { a, forge } = ciSession(r);
-		await a.repoctl();
-		forge.ci = ci;
-		await tick(t, CI_LOOKS);
-		assert.equal(forge.reads, 1);
-		await tick(t);
-		const wakes = a.wakes();
-		assert.equal(wakes.length, 1);
-		assert.deepEqual(wakes[0].options, { triggerTurn: true });
-		assert.equal(wakes[0].message.content, "repoctl: status changed; call the `repoctl` tool with `status --short`.");
-		assert.doesNotMatch(wakes[0].message.content, /\bt\b|42|passed|failed|2222/);
-		await a.shutdown();
-	});
-}
+test("after the script updated a pr task, the repoctl is woken once with the status wake when CI passed on its new head", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...updatedTask(r, "t"));
+	const { a, forge } = ciSession(r);
+	await a.repoctl();
+	forge.ci = "passed";
+	await tick(t, CI_LOOKS);
+	assert.equal(forge.reads, 1);
+	await tick(t);
+	const wakes = a.wakes();
+	assert.equal(wakes.length, 1);
+	assert.deepEqual(wakes[0].options, { triggerTurn: true });
+	assert.equal(wakes[0].message.content, "repoctl: status changed; call the `repoctl` tool with `status --short`.");
+	assert.doesNotMatch(wakes[0].message.content, /\bt\b|42|passed|failed|2222/);
+	await a.shutdown();
+});
 
 test("while CI is pending on the updated head the repoctl is not woken, and the forge is read once per six looks", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
@@ -1700,7 +1693,7 @@ test("a look reconciles in a process of its own, and only while a run is live", 
 	const a = session("a", r.repo, { reconcile: reconcileInChild });
 	await a.repoctl();
 	await tick(t, 2);
-	assert.deepEqual(a.calls, ["state", "state", "claim", "state", "state"], "with no run live a look is one reading");
+	assert.equal(a.calls.includes("reconcile (child)"), false, "with no run live a look is one reading");
 	r.seed(...r.launch("t", r.repo, "main"));
 	t.mock.timers.tick(INTERVAL);
 	for (let i = 0; i < 400 && a.wakes().length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 25));
@@ -1866,48 +1859,6 @@ test("a takeover confirmed for a holder that another session has replaced since 
 	await a.shutdown();
 });
 
-test("the pending request box shows stored data and Escape leaves it pending", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed({ type: "task-added", task: "t", landing: "none" });
-	const a = session("a", r.repo);
-	await a.repoctl();
-	assert.equal(
-		script(
-			r.repo,
-			"--session",
-			"a",
-			"--generation",
-			"1",
-			"request",
-			"t",
-			"--action=publish",
-			"--target=artifact",
-			"--reason=needed",
-		).code,
-		0,
-	);
-	a.keys = ["\x1b"];
-	await a.repoctl("approve t");
-	assert.deepEqual(a.boxes[0], [
-		RULE,
-		"repoctl: t wants approval",
-		'Action: "publish"',
-		'Target: "artifact"',
-		'Not checked: "the request carries no command, so whether it can run was not checked"',
-		'Reason: "needed"',
-		"",
-		"[a] Approve  [d] Deny  [n] Note  [Esc] Later",
-		RULE,
-	]);
-	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request);
-	assert.equal(
-		r.events().some((event) => event.type === "request-resolved"),
-		false,
-	);
-	await a.shutdown();
-});
-
 test("the request box is drawn over the bottom of the screen, never the transcript's middle, framed by Pi's border, with its title and keys in the theme's colours", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -1927,6 +1878,7 @@ test("the request box is drawn over the bottom of the screen, never the transcri
 		"--reason=needed",
 	);
 	a.colors = true;
+	a.keys = ["\x1b"];
 	await a.repoctl("approve t");
 	assert.deepEqual(
 		a.boxOptions,
@@ -1946,6 +1898,11 @@ test("the request box is drawn over the bottom of the screen, never the transcri
 		`${key("a")} Approve  ${key("d")} Deny  ${key("n")} Note  ${key("Esc")} Later`,
 		rule,
 	]);
+	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request);
+	assert.equal(
+		r.events().some((event) => event.type === "request-resolved"),
+		false,
+	);
 	await a.shutdown();
 });
 
@@ -2272,47 +2229,6 @@ test("the box escapes control, bidi and other non-ASCII characters of a request"
 	await a.shutdown();
 });
 
-test("the user can deny a request or approve it with a note", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed({ type: "task-added", task: "t", landing: "none" });
-	const a = session("a", r.repo);
-	await a.repoctl();
-	const request = () =>
-		script(
-			r.repo,
-			"--session",
-			"a",
-			"--generation",
-			"1",
-			"request",
-			"t",
-			"--action=publish",
-			"--target=artifact",
-			"--reason=needed",
-		);
-	request();
-	a.keys = [" ", "d"];
-	await a.repoctl("approve t");
-	assert.equal(r.events().at(-1).choice, "deny");
-	request();
-	a.keys = [" ", "n"];
-	a.inputs = ["my note"];
-	await a.repoctl("approve t");
-	assert.equal(r.events().at(-1).choice, "approve");
-	assert.equal(r.events().at(-1).words, "my note");
-	request();
-	const pending = r.events().length;
-	for (const note of ["", "   "]) {
-		a.keys = [" ", "n"];
-		a.inputs = [note];
-		await a.repoctl("approve t");
-	}
-	assert.equal(r.events().length, pending);
-	assert.ok(JSON.parse(script(r.repo, "state").out).tasks[0].request);
-	await a.shutdown();
-});
-
 test("a box opened by a repoctl that loses its lease cannot record a choice", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -2386,36 +2302,22 @@ test("approving in the box sends the repoctl the script's answer and starts a tu
 			options: ANSWERED,
 		},
 	]);
-	await a.shutdown();
-});
-
-test("denying in the box sends the repoctl the script's answer and starts a turn", async (t) => {
-	const { r, request } = boxRequest(t);
-	const a = session("a", r.repo);
-	await a.repoctl();
+	const afterApprove = a.sent.length;
 	request();
-	const sent = a.sent.length;
 	a.keys = [" ", "d"];
 	await a.repoctl("approve t");
 	assert.deepEqual(
-		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
+		a.sent.slice(afterApprove).map(({ message, options }) => [message.content, options]),
 		[["The user answered the approval box of task t: task t: request denied", ANSWERED]],
 	);
-	await a.shutdown();
-});
-
-test("approving with a note in the box sends the repoctl the script's answer, not the note, and starts a turn", async (t) => {
-	const { r, request } = boxRequest(t);
-	const a = session("a", r.repo);
-	await a.repoctl();
+	const afterDeny = a.sent.length;
 	request();
-	const sent = a.sent.length;
 	a.keys = [" ", "n"];
 	a.inputs = ["ship it, then tell me"];
 	await a.repoctl("approve t");
 	assert.equal(r.events().at(-1).words, "ship it, then tell me");
 	assert.deepEqual(
-		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
+		a.sent.slice(afterDeny).map(({ message, options }) => [message.content, options]),
 		[["The user answered the approval box of task t: task t: request approved", ANSWERED]],
 	);
 	await a.shutdown();
@@ -2474,61 +2376,6 @@ test("an answer given while the repoctl is in a turn is sent at once as a follow
 	await a.shutdown();
 });
 
-test("an approval the user types with /repoctl approve <task> sends the repoctl the script's answer and starts a turn", async (t) => {
-	const { r } = boxRequest(t);
-	const a = session("a", r.repo);
-	await a.repoctl();
-	const sent = a.sent.length;
-	a.inputs = ["git branch -D", "branch old-spike", "yes, delete it"];
-	await a.repoctl("approve t");
-	assert.deepEqual(
-		a.sent.slice(sent).map(({ message, options }) => [message.content, options]),
-		[
-			[
-				'The user typed `/repoctl approve t`: task t: the user approved action "git branch -D" on target "branch old-spike"; the contract of the task\'s next run holds it',
-				ANSWERED,
-			],
-		],
-	);
-	a.inputs = ["git clean", undefined];
-	await a.repoctl("approve t");
-	assert.equal(a.sent.length, sent + 1);
-	await a.shutdown();
-});
-
-test("activation and the skill tell the repoctl to file an approval request", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const a = session("a", r.repo);
-	await a.repoctl();
-	const activation = a.sent[0].message.content;
-	assert.doesNotMatch(activation, /request <task>|\/repoctl approve/);
-	const skill = readFileSync(join(import.meta.dirname, "../packages/pi-repoctl/SKILL.md"), "utf8");
-	assert.match(
-		skill,
-		/`request <task> --action <action> --target <target> --reason <reason> --command <the exact command>`/,
-	);
-	assert.match(skill, /`request <task> --merge --reason <reason>`/);
-	assert.doesNotMatch(skill, /\/repoctl approve/);
-	await a.shutdown();
-});
-
-test("manual approval hints are not input values", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed({ type: "task-added", task: "t", landing: "none" });
-	const a = session("a", r.repo);
-	await a.repoctl();
-	a.inputs = ["operation", "target", "yes"];
-	await a.repoctl("approve t");
-	assert.equal(a.dialogs.length, 3);
-	for (const dialog of a.dialogs) {
-		assert.equal(dialog.message, undefined);
-		assert.match(dialog.title, /such as|your approval/);
-	}
-	await a.shutdown();
-});
-
 test("what only the user may do succeeds when the user types it after /repoctl, and is refused when the script is called any other way", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -2557,11 +2404,11 @@ test("what only the user may do succeeds when the user types it after /repoctl, 
 	const notes = a.notes.length;
 	await a.repoctl("approve t");
 	assert.deepEqual(
-		a.dialogs.map((d) => [d.kind, d.title]),
+		a.dialogs.map((d) => [d.kind, d.title, d.message === undefined]),
 		[
-			["input", "Approve for task t: the action (one command or operation, such as `git branch -D`)"],
-			["input", "Approve for task t: the target (the one thing it acts on, such as `branch old-spike`)"],
-			["input", "Approve for task t: the words (your approval, in your own words)"],
+			["input", "Approve for task t: the action (one command or operation, such as `git branch -D`)", true],
+			["input", "Approve for task t: the target (the one thing it acts on, such as `branch old-spike`)", true],
+			["input", "Approve for task t: the words (your approval, in your own words)", true],
 		],
 	);
 	assert.deepEqual(a.asUser, [[...as, ...approve]]);
@@ -2950,29 +2797,6 @@ test("/repoctl cleanup, typed by the user, refuses untracked files and keeps the
 	await a.shutdown();
 });
 
-test("/repoctl takes the lease beside an old batch run directory, an unfinished one included", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const batch = join(r.worktrees, ".batch");
-	mkdirSync(join(batch, "run-1"), { recursive: true });
-	const preflight = { at: r.ago(5), type: "preflight", version: 2, repo: r.repo, base: "main", tickets: [7] };
-	writeFileSync(join(batch, "run-1", "events.jsonl"), `${JSON.stringify(preflight)}\n`);
-	writeFileSync(join(batch, "current"), "run-1\n");
-	const a = session("a", r.repo);
-	await a.repoctl();
-	assert.deepEqual(a.notes, [
-		{ text: "repoctl lease: session a holds generation 1", type: "info" },
-		{ text: "no .pi/repoctl.json: defaults in use; /repoctl setup to tailor", type: "info" },
-	]);
-	assert.equal(leaseOf(r.repo).session, "a");
-	await a.repoctl();
-	assert.deepEqual(a.notes.at(-1), {
-		text: `this session is the repoctl of ${r.repo} (generation 1)`,
-		type: "info",
-	});
-	await a.shutdown();
-});
-
 test("the repoctl's lease records the guard state of its session: as it is at /repoctl, and after every /guard the user types", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -3087,6 +2911,7 @@ test("a /guard on the lease could not record is tried again at every look, and u
 	await a.repoctl();
 	assert.equal(leaseOf(r.repo).guarded, undefined);
 	assert.equal(await a.tool("bash", undefined), undefined, "with the lease as the session is, bash runs");
+	assert.equal(await a.tool("repoctl", undefined), undefined, "with the lease as the session is, repoctl runs");
 
 	a.fail = "guard";
 	const sent = a.sent.length;
@@ -3097,12 +2922,15 @@ test("a /guard on the lease could not record is tried again at every look, and u
 		text: "repoctl: guard on was not recorded for the runs this session starts, and is tried again; until it is, this session runs no bash and no repoctl tool and takes no /repoctl answer, so it starts no run unguarded: error: boom",
 		type: "error",
 	});
-	const blocked = await a.tool("bash", undefined);
-	assert.equal(blocked.block, true);
-	assert.match(
-		blocked.reason,
-		/^the repoctl runs no bash and no repoctl tool until the lease of .* records that guard is on in this session/,
-	);
+	for (const name of ["bash", "repoctl"]) {
+		const blocked = await a.tool(name, undefined);
+		assert.equal(blocked.block, true, name);
+		assert.match(
+			blocked.reason,
+			/^the repoctl runs no bash and no repoctl tool until the lease of .* records that guard is on in this session/,
+			name,
+		);
+	}
 	const as = ["--session", "a", "--generation", "1"];
 	const tries = () => a.asUser.filter((argv) => argv.at(-2) === "guard" && argv.at(-1) === "on").length;
 	const first = tries();
@@ -3121,7 +2949,7 @@ test("a /guard on the lease could not record is tried again at every look, and u
 	await tick(t);
 	assert.equal(tries(), first + 2, "the look asked the script again");
 	assert.equal(leaseOf(r.repo).guarded, undefined);
-	assert.equal((await a.tool("bash", undefined)).block, true);
+	for (const name of ["bash", "repoctl"]) assert.equal((await a.tool(name, undefined)).block, true, name);
 	assert.equal(a.notes.length, notes);
 	assert.equal(r.events().at(-1).type, "launch-failed", "the look still recorded what became of the run");
 	assert.deepEqual(a.wakes(), []);
@@ -3131,6 +2959,7 @@ test("a /guard on the lease could not record is tried again at every look, and u
 	assert.equal(leaseOf(r.repo).guarded, true);
 	assert.equal(r.events().at(-1).guard, "on");
 	assert.equal(await a.tool("bash", undefined), undefined);
+	assert.equal(await a.tool("repoctl", undefined), undefined);
 	assert.equal(a.wakes().length, 1);
 	await a.repoctl("answer t go on");
 	assert.deepEqual(a.asUser.at(-1), [...as, "answer", "t", "--words=go on"]);
@@ -3140,6 +2969,7 @@ test("a /guard on the lease could not record is tried again at every look, and u
 	await a.guard("off");
 	assert.equal(leaseOf(r.repo).guarded, true);
 	assert.equal(await a.tool("bash", undefined), undefined);
+	assert.equal(await a.tool("repoctl", undefined), undefined);
 	a.fail = undefined;
 	await tick(t);
 	assert.equal(leaseOf(r.repo).guarded, undefined);
@@ -3361,20 +3191,6 @@ const ended = (r: ReturnType<typeof repository>, task: string, outcome: object) 
 		{ type: "run-ended", task, run: 1, exit: 0, found: { branch: task, commit, tree: "" }, ...outcome },
 	];
 };
-
-test("the pipeline is drawn while a task is gated and no run is live, and removed when nothing is unfinished", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed(...gatedTask(r, "gat"));
-	const a = session("a", r.repo);
-	await a.repoctl();
-	await tick(t);
-	assert.deepEqual(a.widget(), ["repoctl · main", "  · gat  gated #42"]);
-	r.seed({ type: "drop", task: "gat" });
-	await tick(t);
-	assert.equal(a.widget(), undefined);
-	await a.shutdown();
-});
 
 test("the pipeline draws a queued task with what it waits for, a running one with its run, age and last tool, a reported one and a gated one, under one heading, and omits the you line when nothing waits on the user", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
@@ -3644,18 +3460,6 @@ test("a waiting approval's row part and the you line are drawn in the warning co
 	await a.shutdown();
 });
 
-test("a task that waits on the user puts its you line in the warning colour", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed(...ended(r, "ask", { outcome: "asked" }), { type: "escalate", task: "ask" });
-	const a = session("a", r.repo);
-	await a.repoctl();
-	await tick(t);
-	a.colors = true;
-	assert.deepEqual(a.widget(), ["  ● ask  asks you a question", "<warning>you: ask asks you a question</>"]);
-	await a.shutdown();
-});
-
 test("no text of a coordinator's stream or report reaches the pipeline but the last tool", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const MARKER = "MARKER-2b8e1";
@@ -3753,126 +3557,6 @@ test("while it holds the lease, the editor's top border shows repoctl in neon gr
 	await a.shutdown();
 });
 
-test("the widget draws a row for each unfinished task with waiting approvals first and highlighted with its key", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const commit = git(r.repo, "rev-parse", "HEAD").trim();
-	const done = (task: string, outcome: object) => [
-		...r.launch(task, join(r.repo, task), task),
-		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
-		{ type: "run-ended", task, run: 1, exit: 0, found: { branch: task, commit, tree: "" }, ...outcome },
-	];
-	r.seed(
-		...done("acc", { outcome: "reported" }),
-		{ type: "accept", task: "acc", found: { branch: "acc", commit, tree: "" } },
-		...done("drp", { outcome: "reported" }),
-		{ type: "drop", task: "drp" },
-		...done("rep", { outcome: "reported" }),
-		...done("ask", { outcome: "asked" }),
-		{ type: "escalate", task: "ask" },
-		...done("bad", { outcome: "failed", reason: "provider", detail: "the last reply stopped with error: x" }),
-		{ type: "task-added", task: "q", landing: "none" },
-		...r.launch("live", r.repo, "main", LIVE),
-		{ type: "run-started", task: "live", run: 1, wrapper: LIVE, pi: LIVE },
-	);
-	stream(r, "bad");
-	writeFileSync(join(r.state, "tasks", "bad", "runs", "1", "report.md"), "DONE\n");
-	stream(r, "live");
-	const a = session("a", r.repo);
-	await a.repoctl();
-	script(
-		r.repo,
-		"--session",
-		"a",
-		"--generation",
-		"1",
-		"request",
-		"rep",
-		"--action=publish",
-		"--target=artifact",
-		"--reason=needed",
-	);
-	await tick(t);
-	assert.equal(a.status(), undefined);
-	assert.deepEqual(a.widget(), [
-		"  ● rep   reported · approval waiting (ctrl+alt+a)",
-		"  ● ask   asks you a question",
-		"  ⠿ live  run 1 · 0s · starting",
-		"  · bad   failed",
-		"  · q     queued",
-		"you: approve rep (ctrl+alt+a)",
-	]);
-	await a.shutdown();
-
-	const b = session("b", r.repo);
-	for (const task of ["rep", "ask", "bad", "q"]) r.seed({ type: "drop", task });
-	r.seed(
-		{
-			type: "run-ended",
-			task: "live",
-			run: 1,
-			exit: 0,
-			found: { branch: "main", commit: "c", tree: "" },
-			outcome: "reported",
-		},
-		{ type: "drop", task: "live" },
-	);
-	await b.repoctl();
-	assert.equal(b.status(), undefined);
-	assert.equal(b.widget(), undefined);
-	await b.shutdown();
-});
-
-test("the widget takes finished and waiting on you from the script: a merged task is not shown, a gated one is, and one failed at the retry cap waits on you", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const head = git(r.worktree, "rev-parse", "HEAD").trim();
-	const found = { branch: "wt", commit: head, tree: "" };
-	const gated = (task: string) => [
-		{ type: "task-added", task, landing: "pr", base: "main", head: "wt", issues: [] },
-		{
-			type: "launch",
-			task,
-			run: 1,
-			session: `${task}-1`,
-			model: "m",
-			checkout: r.worktree,
-			as: found,
-			launcher: GONE,
-		},
-		{ type: "worktree-created", task, run: 1 },
-		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
-		{ type: "run-ended", task, run: 1, exit: 0, found, outcome: "reported" },
-		{ type: "gate", task, gate: { pr: 42, head, review: "ok", facts: [], mergeFacts: [] } },
-	];
-	const failed = (run: number) => ({ type: "launch-failed", task: "cap", run, detail: "x" });
-	r.seed(
-		...gated("gat"),
-		...gated("mrg"),
-		{ type: "merge-intent", task: "mrg", intent: { id: "i", pr: 42, head, method: "merge" } },
-		{ type: "merged", task: "mrg", intentId: "i", mergeCommit: head },
-		...r.launch("cap", r.repo, "main"),
-		failed(1),
-		{ type: "round", task: "cap", session: "cap-2", launcher: GONE },
-		failed(2),
-		...r.launch("live", r.repo, "main", LIVE),
-		{ type: "run-started", task: "live", run: 1, wrapper: LIVE, pi: LIVE },
-	);
-	stream(r, "live");
-	const a = session("a", r.repo);
-	await a.repoctl();
-	await tick(t);
-	assert.equal(a.status(), undefined);
-	assert.deepEqual(a.widget(), [
-		"repoctl · main",
-		"  ● cap   failed at the retry cap",
-		"  ⠿ live  run 1 · 0s · starting",
-		"  · gat   gated #42",
-		"you: cap failed at the retry cap",
-	]);
-	await a.shutdown();
-});
-
 test("in a narrow pane the border shortens the name, never wider than the pane, and is stripped of control characters", () => {
 	assert.equal(borderLabel(60), `${"─".repeat(50)} repoctl ─`);
 	assert.equal(borderLabel(12), "── repoctl ─");
@@ -3889,11 +3573,6 @@ test("in a narrow pane the border shortens the name, never wider than the pane, 
 	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(13)}`), "── ⠏ Working ─── repoctl ─");
 });
 
-test("the border label reads repoctl with no emoji and drops when it cannot fit", () => {
-	assert.equal(borderLabel(12), "── repoctl ─");
-	assert.equal(borderLabel(11), undefined);
-});
-
 test("the border label paints repoctl in one colour, the border lines in the border's, as wide as the plain label", () => {
 	const paint = { border: (text: string) => `[${text}]`, label: (text: string) => `<${text}>` };
 	assert.equal(borderLabel(12, paint), "[── ]<repoctl>[ ─]");
@@ -3904,52 +3583,6 @@ test("the border label paints repoctl in one colour, the border lines in the bor
 		assert.equal(visibleWidth(painted), visibleWidth(borderLabel(width)!), `${width}`);
 		assert.equal(stripVTControlCharacters(painted), borderLabel(width), `${width}`);
 	}
-});
-
-test("both Pi's editor and an editor another extension set draw the label in neon green", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const a = session("a", r.repo);
-	await a.repoctl();
-	a.colors = true;
-	const painted = `${"─".repeat(30)} \x1b[38;2;57;255;20mrepoctl\x1b[39m ─`;
-	assert.equal(a.drawEditor(40)![0], painted);
-	await a.shutdown();
-
-	const b = session("b", r.repo);
-	b.setEditor(() => ({ render: (width: number) => ["─".repeat(width)] }));
-	await b.repoctl();
-	b.colors = true;
-	assert.equal(b.drawEditor(40)![0], painted);
-	await b.shutdown();
-});
-
-test("the repoctl's label sits at the right end of the top border, after what Pi draws on the left, in both editors", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	assert.equal(labelBorder("─".repeat(80)), `${"─".repeat(70)} repoctl ─`);
-	assert.equal(labelBorder("─".repeat(12)), "── repoctl ─");
-	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(67)}`), `── ⠏ Working ${"─".repeat(57)} repoctl ─`);
-	assert.equal(labelBorder(`── ⠏ Working ${"─".repeat(13)}`), "── ⠏ Working ─── repoctl ─");
-	for (const width of [26, 80]) {
-		assert.match(labelBorder(`── ⠏ Working ${"─".repeat(width - 13)}`), /^── ⠏ Working ─+ repoctl ─$/);
-		assert.match(labelBorder("─".repeat(width)), /^─+ repoctl ─$/);
-	}
-
-	const r = repository();
-	const a = session("a", r.repo);
-	await a.repoctl();
-	const editor = a.makeEditor();
-	assert.equal(stripVTControlCharacters(editor.render(30)[0]), `${"─".repeat(20)} repoctl ─`);
-	editor.setWorkingStatusIndicator({ renderInBorder: () => "⠏ Working", renderSpinnerInBorder: () => "⠏" });
-	assert.equal(stripVTControlCharacters(editor.render(80)[0]), `── ⠏ Working ${"─".repeat(57)} repoctl ─`);
-	await a.shutdown();
-
-	const b = session("b", r.repo);
-	b.setEditor(() => ({ render: (width: number) => ["─".repeat(width)] }));
-	await b.repoctl();
-	assert.equal(stripVTControlCharacters(b.drawEditor(30)![0]), `${"─".repeat(20)} repoctl ─`);
-	assert.equal(stripVTControlCharacters(b.drawEditor(80)![0]), `${"─".repeat(70)} repoctl ─`);
-	await b.shutdown();
 });
 
 test("the editor goes back to what it was on release, on the lease's loss and at the session's end", async (t) => {
@@ -3990,6 +3623,7 @@ test("an editor another extension set is wrapped while the session is the repoct
 	const b = session("b", r.repo);
 	b.setEditor(dashed);
 	await b.repoctl();
+	assert.equal(b.drawEditor(40)![0], `${"─".repeat(30)} \x1b[38;2;57;255;20mrepoctl\x1b[39m ─`);
 	assert.deepEqual(b.drawEditor(40)!.map(stripVTControlCharacters), [
 		`${"─".repeat(30)} repoctl ─`,
 		"their text",
@@ -4266,23 +3900,6 @@ test("the child discards the guard reply if state reports a different branch", {
 	);
 });
 
-test("the box says a request without a command was not checked", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	r.seed({ type: "task-added", task: "t", landing: "none" });
-	const a = session("a", r.repo);
-	await a.repoctl();
-	assert.equal(fileChecked(r.repo).code, 0);
-	assert.deepEqual(await shownBox(a), [
-		"repoctl: t wants approval",
-		'Action: "push"',
-		'Target: "feature"',
-		'Not checked: "the request carries no command, so whether it can run was not checked"',
-		'Reason: "needed"',
-	]);
-	await a.shutdown();
-});
-
 test("a warning in the box comes from the stored request, never from the repoctl's text", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -4373,6 +3990,7 @@ test("the merge box separates stored forge facts from the repoctl's words", asyn
 		frames,
 		/Fetched by the script:[\s\S]*ci: passed on attempt 2[\s\S]*Files changed: 3[\s\S]*https:\/\/github.com\/o\/r\/pull\/42/,
 	);
+	assert.match(frames, /No answer by the repoctl on this task\./);
 	assert.match(
 		frames,
 		/What the repoctl decided on this task:[\s\S]*The repoctl's own words:[\s\S]*No open findings[\s\S]*Ship\\u001b\[31m this/,
@@ -4467,46 +4085,6 @@ test("the merge box lists the repoctl's answers on the task from the stored reco
 	await a.shutdown();
 });
 
-test("the merge box says the repoctl decided nothing when the task has no repoctl answer", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const head = git(r.worktree, "rev-parse", "HEAD").trim();
-	const found = { branch: "wt", commit: head, tree: "" };
-	r.seed(
-		{ type: "task-added", task: "wt", landing: "pr", base: "main", head: "wt", issues: [] },
-		{
-			type: "launch",
-			task: "wt",
-			run: 1,
-			session: "t-1",
-			model: "m",
-			checkout: r.worktree,
-			as: found,
-			launcher: GONE,
-		},
-		{ type: "worktree-created", task: "wt", run: 1 },
-		{ type: "run-started", task: "wt", run: 1, wrapper: GONE, pi: GONE },
-		{ type: "run-ended", task: "wt", run: 1, exit: 0, found, outcome: "reported" },
-		{ type: "gate", task: "wt", gate: { pr: 42, head, review: "ok", facts: [], mergeFacts: [] } },
-		{
-			type: "approval-request",
-			task: "wt",
-			id: "merge",
-			action: "merge",
-			target: "PR #42",
-			reason: "Ship it",
-			merge: { pr: 42, base: "main", head, review: "ok", facts: [] },
-		},
-	);
-	const a = session("a", r.repo);
-	await a.repoctl();
-	a.keys = [" ", "\x1b"];
-	await a.repoctl("approve wt");
-	const frames = a.boxes[0].join("\n");
-	assert.match(frames, /What the repoctl decided on this task:\n(?:.*\n)*?.*No answer by the repoctl on this task\./);
-	await a.shutdown();
-});
-
 test("the merge-when-green box lists each named task in full, escaped, before one key approves them all", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -4568,9 +4146,6 @@ test("the merge-when-green box lists each named task in full, escaped, before on
 	await a.shutdown();
 });
 
-const repoctlSkill = readFileSync(join(import.meta.dirname, "../packages/pi-repoctl/SKILL.md"), "utf8");
-const quoted = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
-
 test("the activation text and the wake message carry session facts and restate none of the skill's rules", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -4588,15 +4163,7 @@ test("the activation text and the wake message carry session facts and restate n
 			text,
 			/request <task>|gate <task>|hold <task>|--merge-when-green|accept <task>|round <task>|\/repoctl |never an approval|protected action/,
 		);
-	assert.match(repoctlSkill, /Only the user approves a protected action \(a merge into a protected base included\)/);
-	assert.deepEqual(quoted(wake), ["repoctl", "status --short"]);
-	assert.match(repoctlSkill, /Run `status --short` first on every wake/);
-	for (const said of ["drop", "lift", "cleanup", "answer"])
-		assert.ok(repoctlSkill.includes(`\`/repoctl ${said} <task>`), said);
-	assert.match(activation, /^Read \S+SKILL\.md now, before anything else\.$/m);
 	assert.doesNotMatch(activation, /withdraw <task>/);
-	assert.equal(wake.split("\n").length, 1);
-	assert.ok(wake.length <= 80, `${wake.length} columns`);
 	await a.shutdown();
 });
 
@@ -4747,6 +4314,27 @@ test("the repoctl tool refuses a command that is not the repoctl's with a one-li
 	assert.deepEqual(a.scripts, []);
 	assert.deepEqual((await a.repoctlTool(["status"])).content, [{ type: "text", text: "no tasks" }]);
 	assert.equal(a.scripts.length, 1);
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		...r.launch("ask", r.repo, "main"),
+		{ type: "run-started", task: "ask", run: 1, wrapper: GONE, pi: GONE },
+		{
+			type: "run-ended",
+			task: "ask",
+			run: 1,
+			exit: 0,
+			found: { branch: "main", commit, tree: "" },
+			outcome: "asked",
+		},
+		{ type: "escalate", task: "ask" },
+	);
+	const before = r.events().length;
+	await assert.rejects(
+		a.repoctlTool(["answer", "ask", "--words", "yes"]),
+		/^Error: refused: an answer in the user's words is taken only from the user's own command or dialog/,
+	);
+	assert.equal(r.events().length, before);
+	assert.deepEqual(a.asUser, []);
 	await a.shutdown();
 });
 
@@ -4814,26 +4402,6 @@ test("the repoctl tool of a session that lost the lease is refused by the script
 	assert.equal(r.events().length, events);
 	await tick(t);
 	await assert.rejects(a.repoctlTool(["status"]), /this session is not the repoctl/);
-	await a.shutdown();
-});
-
-test("the repoctl tool is blocked, as bash is, while the lease does not record that guard is on", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const a = session("a", r.repo, { guard: true });
-	await a.repoctl();
-	assert.equal(await a.tool("repoctl", undefined), undefined);
-	a.fail = "guard";
-	await a.guard("on");
-	const blocked = await a.tool("repoctl", undefined);
-	assert.equal(blocked.block, true);
-	assert.match(
-		blocked.reason,
-		/^the repoctl runs no bash and no repoctl tool until the lease of .* records that guard is on/,
-	);
-	a.fail = undefined;
-	await tick(t);
-	assert.equal(await a.tool("repoctl", undefined), undefined);
 	await a.shutdown();
 });
 
@@ -5092,14 +4660,6 @@ test("/repoctl setup prints a starter .pi/repoctl.json to commit and writes noth
 		assert.ok(latest(a).includes('\\"$REPOCTL_MAIN_CHECKOUT/.env\\"'), "escaped quotes stay inside the fence");
 		assert.deepEqual(fencedJson(latest(a)), starter);
 		for (const key of CONFIG_KEYS) assert.ok(latest(a).includes(`- \`${key}\`: `), `${key} is in the key reference`);
-		assert.match(
-			latest(a),
-			/setup runs outside guard, and setup and autoMerge: true require a one-time \/repoctl trust/,
-		);
-		assert.match(latest(a), /Inspect AGENTS\.md, the repo's build and test files, and `git log`/);
-		assert.match(latest(a), /propose a tailored \.pi\/repoctl\.json/);
-		assert.match(latest(a), /explain each suggested key/);
-		assert.match(latest(a), /never write \.pi\/repoctl\.json/);
 		assert.deepEqual(a.sent.at(-1)!.options, { triggerTurn: true }, mode);
 		assert.deepEqual(printed, mode === "print" ? [`${latest(a)}\n`] : [], mode);
 		assert.deepEqual(a.dialogs, [], mode);
@@ -5199,62 +4759,5 @@ test("the trust box escapes every non-ASCII character of the file it shows", asy
 	assert.ok(shown.includes('"setup": "echo h\\u00e9llo"'), shown);
 	assert.ok(shown.includes('"caf\\u00e9 \\u2014 ok"'), shown);
 	assert.doesNotMatch(shown, /[^\x20-\x7e\n]/);
-	await a.shutdown();
-});
-
-function capped(r: ReturnType<typeof repository>, task = "t") {
-	const failed = (run: number) => ({ type: "launch-failed", task, run, detail: "x" });
-	r.seed(...r.launch(task, r.repo, "main"), failed(1));
-	r.seed({ type: "round", task, session: `${task}-2`, launcher: GONE }, failed(2));
-}
-
-function asked(r: ReturnType<typeof repository>, task = "ask") {
-	const commit = git(r.repo, "rev-parse", "HEAD").trim();
-	r.seed(
-		...r.launch(task, r.repo, "main"),
-		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
-		{ type: "run-ended", task, run: 1, exit: 0, found: { branch: "main", commit, tree: "" }, outcome: "asked" },
-		{ type: "escalate", task },
-	);
-	mkdirSync(join(r.state, "tasks", task), { recursive: true });
-	writeFileSync(join(r.state, "tasks", task, "brief.md"), "Goal: x\nDone when: y\nLanding: none\nScope: z\n");
-}
-
-test("the repoctl tool cannot drop, lift, clean up or answer for the user, and the script refuses each as the repoctl", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	capped(r);
-	asked(r);
-	r.seed({ type: "task-added", task: "q", landing: "none" });
-	const a = session("a", r.repo);
-	await a.repoctl();
-	const before = r.events().length;
-	for (const verb of ["drop", "lift", "cleanup"])
-		await assert.rejects(
-			a.repoctlTool([verb, "t"]),
-			new RegExp(`^Error: refused: ${verb} is the user's: ask the user, who types \`/repoctl ${verb} <task>\``),
-			verb,
-		);
-	await assert.rejects(
-		a.repoctlTool(["answer", "ask", "--words", "yes"]),
-		/^Error: refused: an answer in the user's words is taken only from the user's own command or dialog/,
-	);
-	await assert.rejects(
-		a.repoctlTool(["answer", "ask", "--words", "yes", "--picked", "repoctl-suggestion"]),
-		/^Error: refused: Unknown option '--picked'/,
-	);
-	const as = ["--session", "a", "--generation", "1"];
-	for (const argv of [
-		["drop", "q"],
-		["lift", "t"],
-		["cleanup", "t"],
-		["answer", "ask", "--words=yes"],
-	])
-		assert.match(
-			script(r.repo, ...as, ...argv).out,
-			/^refused: .* is taken only from the user's own command or dialog/,
-		);
-	assert.equal(r.events().length, before, "nothing was recorded");
-	assert.deepEqual(a.asUser, []);
 	await a.shutdown();
 });

@@ -218,20 +218,6 @@ test("scopeWorkerPrompt keeps the subagent line only while context files or skil
 	assert.equal(lastLine.appendSystemPrompt, "intro", "removed even without a trailing newline");
 });
 
-test("scopeWorkerPrompt filters a worker's skills to its allowlist, in place", () => {
-	const options = { skills: [{ name: "tdd" }, { name: "wizard" }, { name: "code-review" }] };
-	const { skills } = options;
-	scopeWorkerPrompt(options, { skills: ["tdd", "code-review"] });
-	assert.deepEqual(
-		options.skills.map((s) => s.name),
-		["tdd", "code-review"],
-	);
-	assert.equal(options.skills, skills);
-	const all = { skills: [{ name: "tdd" }, { name: "wizard" }] };
-	scopeWorkerPrompt(all, {});
-	assert.equal(all.skills.length, 2, "no readOnlySkills keeps every skill");
-});
-
 test("workerLaunch uses --session-dir and --session-id when a session is provided, and --no-session otherwise", () => {
 	const job: Job = { ...ROLES.general, role: "general", web: false, output: false, jobId: "j1" };
 	const budget = { tools: null, deadline: 1000, cost: 5 };

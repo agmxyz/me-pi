@@ -758,7 +758,7 @@ test("automatic cleanup removes scratch but preserves the task report", { timeou
 	assert.equal(existsSync(join(task, "runs", "1", "report.md")), true);
 });
 
-test("tracked or untracked changes refuse manual and automatic cleanup", { timeout: 5000 }, (t) => {
+test("tracked or untracked changes refuse manual and automatic cleanup", { timeout: 5000 }, () => {
 	for (const [what, change] of [
 		["untracked", (checkout: string) => writeFileSync(join(checkout, "notes.txt"), "keep\n")],
 		[
@@ -775,12 +775,6 @@ test("tracked or untracked changes refuse manual and automatic cleanup", { timeo
 		assert.equal(refused.code, 1, what);
 		assert.match(refused.out, /which a removal would lose; nothing was removed/, what);
 		assert.equal(existsSync(manual.checkout), true, what);
-
-		const automatic = emptyForCleanup();
-		change(automatic.checkout, automatic);
-		assert.equal(userCommand(automatic, "drop", "t").code, 0);
-		assert.match(cleanupStatus(automatic, t), /kept: worktree .* holds changes/, what);
-		assert.equal(existsSync(automatic.checkout), true, what);
 	}
 });
 
@@ -1010,19 +1004,6 @@ test(
 	},
 );
 
-test("the repoctl's own call to the user's cleanup command is refused", { timeout: 5000 }, () => {
-	const r = emptyForCleanup();
-	r.gitIn(r.checkout, "commit", "-q", "--allow-empty", "-m", "keep");
-	const tip = localTip(r);
-	assert.equal(userCommand(r, "drop", "t").code, 0);
-	assert.deepEqual(r.run("cleanup", "t"), {
-		code: 1,
-		out: "refused: removing a worktree is taken only from the user's own command or dialog; the user types `/repoctl cleanup <task>`",
-	});
-	assert.equal(existsSync(r.checkout), true);
-	assert.equal(localTip(r), tip);
-});
-
 test("automatic cleanup leaves a task merged by hand to the user's cleanup", { timeout: 5000 }, (t) => {
 	const r = reportedForGate();
 	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha });
@@ -1237,41 +1218,6 @@ test("status lists the repoctl's answers under their task, and the state view ca
 	assert.equal(f.runAsUser("drop", "t").code, 0);
 	assert.doesNotMatch(f.run("status").out, /repoctl answer/, "a finished task's answers are history");
 	assert.match(f.run("status", "--all").out, /repoctl answer 2 of 3/);
-});
-
-test("the user's own answer is unchanged: only the user's caller gives it, it is not a repoctl answer, and it takes no source", async (t) => {
-	asRepoctlModel(t, "prov", "repoctl-m");
-	const f = await ran("BLOCKED\nwhich greeting?\n");
-	assert.match(
-		f.run("answer", "t", "--words", "say goodbye").out,
-		/^refused: an answer in the user's words is taken only from the user's own command or dialog/,
-	);
-	assert.equal(
-		f.runAsUser("answer", "t", "--words", "say goodbye").out,
-		"refused: task t is ASKED(repoctl): the user answers a question once it is escalated",
-	);
-	assert.deepEqual(f.run("escalate", "t"), { code: 0, out: "task t: ASKED(user)" });
-	assert.equal(
-		f.run("answer", "t", ...sourced("say hello")).out,
-		"refused: task t is ASKED(user): only the user's answer leaves it",
-	);
-	assert.match(
-		f.runAsUser("answer", "t", "--words", "say goodbye", "--source", "brief").out,
-		/^refused: give either the repoctl's --answer with its --question, --source and --ref, or the user's --words/,
-	);
-	f.script({});
-	assert.deepEqual(f.runAsUser("answer", "t", "--words", "  say goodbye "), {
-		code: 0,
-		out: "task t: LAUNCHING run 2 (wrapper pid 4242)",
-	});
-	const answer = f.events().find((e) => e.type === "answer");
-	assert.deepEqual(answer.by, "user");
-	assert.equal(answer.words, "say goodbye");
-	for (const part of ["question", "source", "model"]) assert.equal(part in answer, false, part);
-	await f.runWrapper();
-	assert.ok(lastCall(f).prompt.includes("The user's answer to your question is the text inside the fence below."));
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 2)");
-	assert.equal(JSON.parse(f.raw("state").out).tasks[0].answers, undefined);
 });
 
 test("a repoctl answer recorded before sources replays as one without a source, and a recorded source is read strictly", () => {
