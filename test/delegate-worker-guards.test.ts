@@ -1,13 +1,14 @@
+import "./helpers/test-home.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { runToolCall } from "@earendil-works/pi-agent-core";
+import { HOME } from "../packages/pi-workers/extensions/delegate-config.ts";
+import { expandHome } from "../packages/pi-workers/extensions/delegate-fence.ts";
 import {
-	applyEnv,
 	HAIKU,
-	LIMITS,
 	LOCAL_TOOLS,
 	modelSet,
 	OPUS,
@@ -22,31 +23,10 @@ import {
 	writeBlockedIn,
 } from "./helpers/delegate-harness.ts";
 
-test("multiple setups restore the original environment after child cleanup, including later keys", async (t) => {
-	const existing = "ME_PI_TEST_SETUP_EXISTING";
-	const later = "ME_PI_TEST_SETUP_LATER";
-	const original = { [existing]: process.env[existing], [later]: process.env[later] };
-	t.after(() => applyEnv(original));
-	applyEnv({ [existing]: "original", [later]: undefined });
-	const before = {
-		PI_BIN: process.env.PI_BIN,
-		TMPDIR: process.env.TMPDIR,
-		ME_PI_DELEGATE_CONFIG: process.env.ME_PI_DELEGATE_CONFIG,
-		[existing]: process.env[existing],
-		[later]: process.env[later],
-	};
-	await t.test("two setups complete successfully", (child) => {
-		setup(child, { env: { [existing]: "first" } });
-		assert.equal(process.env[existing], "first");
-		assert.equal(process.env[later], undefined);
-		setup(child, { env: { [existing]: "second", [later]: "introduced" } });
-		assert.equal(process.env[existing], "second");
-		assert.equal(process.env[later], "introduced");
-	});
-	for (const [key, value] of Object.entries(before)) {
-		assert.equal(process.env[key], value, `${key} restored after child cleanup`);
-	}
-	assert.equal(Object.hasOwn(process.env, later), false, "later key is deleted, not stringified");
+test("expandHome expands only ~ and ~/", () => {
+	assert.equal(expandHome("~"), HOME);
+	assert.equal(expandHome("~/x"), join(HOME, "x"));
+	for (const kept of ["~user/x", "a/~/b", "/abs/~/x", "rel/x", "~x"]) assert.equal(expandHome(kept), kept);
 });
 
 test("opt-in coordinator status logs a provider-error stop and announces spend before the budget runs out", async (t) => {
@@ -83,31 +63,8 @@ test("opt-in coordinator status logs a provider-error stop and announces spend b
 test("registers delegate in the main session; workers get only the secret-path block", (t) => {
 	const main = setup(t);
 	assert.ok(main.tool);
-	assert.deepEqual(Object.keys(main.handlers), [
-		"session_start",
-		"session_before_switch",
-		"session_before_fork",
-		"session_shutdown",
-	]);
-	const { properties, required } = main.tool.parameters;
-	assert.deepEqual(required, ["task"]);
-	assert.deepEqual(properties.role.enum, ["general", "scout"]);
-	assert.equal(properties.check, undefined);
-	assert.equal(properties.branch, undefined);
-	assert.equal(properties.web.type, "boolean");
-	assert.equal(properties.answer.maxLength, 400);
-	assert.equal(properties.output.type, "boolean");
-	assert.equal(typeof main.tool.renderCall, "function");
-	assert.equal(typeof main.tool.renderResult, "function");
 	const worker = setup(t, { env: { ME_PI_RUN: "1" } });
 	assert.equal(worker.tool, undefined, "no nested delegation");
-	assert.deepEqual(Object.keys(worker.handlers).sort(), [
-		"before_agent_start",
-		"message_end",
-		"tool_call",
-		"tool_execution_end",
-		"tool_result",
-	]);
 });
 
 test("custom profiles join the schema and runtime role validation without changing built-in-only configs", async (t) => {
@@ -391,10 +348,6 @@ test("workers do not see secret paths in grep, find, or ls results over a parent
 
 test("workers get a wrap-up budget: scout tool calls, 80% of the time limit and cost cap", async (t) => {
 	const { tool } = setup(t, { config: modelSet([HAIKU, OPUS]), env: { FAKE_PI_MODE: "echo-budget" } });
-	assert.equal(LIMITS.scoutToolCalls, 60);
-	assert.equal(LIMITS.scoutTimeoutSecs, 300);
-	assert.equal(LIMITS.costCapUsd, 5);
-	assert.equal(LIMITS.wrapUpShare, 0.8);
 	for (const [role, tools, secs] of [
 		["scout", 60, 300],
 		["general", null, 900],

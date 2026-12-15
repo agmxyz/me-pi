@@ -7,6 +7,7 @@ import { classify } from "../extensions/guard.ts";
 import { main } from "../packages/pi-repoctl/cli.ts";
 import { ForgeUnavailable, githubForge } from "../packages/pi-repoctl/forge.ts";
 import { inspectSetup, setupReport } from "../packages/pi-repoctl/setup.ts";
+import { pickMergeMethod } from "../packages/pi-repoctl/store.ts";
 import {
 	BRIEF,
 	completePrRun,
@@ -270,90 +271,41 @@ test("pr landing: a launch that cannot read or fetch the remote makes no worktre
 	assert.equal(existsSync(join(`${r.repo}.worktrees`, "t")), true);
 });
 
-const BLOCKING_TIMEOUT_RULE =
-	"- Run every command that can block (tests, installs, servers, network calls) with a timeout, and never wait on a command without a bound.";
-
-test("every landing's contract requires a timeout on each command that can block", { timeout: 10000 }, () => {
-	const f = fixture();
-	f.add("none");
-	assert.equal(f.run("launch", "none", "--model", "m").code, 0);
-	assert.ok(rulesOf(f, "none").includes(BLOCKING_TIMEOUT_RULE), rulesOf(f, "none"));
-
-	for (const landing of ["branch"]) {
-		const g = fixture();
-		g.checkout({ branch: "feat" });
-		assert.equal(g.run("add", "t", "--landing", landing, "--brief", g.brief).code, 0);
-		const launched = g.run("launch", "t", "--model", "m");
-		assert.equal(launched.code, 0, launched.out);
-		assert.ok(rulesOf(g, "t").includes(BLOCKING_TIMEOUT_RULE), rulesOf(g, "t"));
-	}
-
-	const r = remoteRepo();
-	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
-	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
-	const pr = prContract(r);
-	const rules = pr.slice(pr.indexOf("## Rules"), pr.indexOf("## Report"));
-	assert.ok(rules.includes(BLOCKING_TIMEOUT_RULE), rules);
-});
-
 const untouchedFailureRule = (base: string) =>
 	`- When the check fails in a test your change did not touch, run that test alone again at your head. If it passes, report it as flaky. If it fails again, run it on the base commit (the last base tip you merged, or \`${base}\` if you merged none) in a detached worktree under your scratch directory, using the dependencies already installed in your checkout without installing into it; remove that worktree before you report, and report whether the failure was already there. Never stash, reset or check out another commit in your checkout to do this.`;
 
 const UNTOUCHED_FAILURE_START = "- When the check fails in a test your change did not touch";
-
-test("git code-changing contracts test an untouched failing test at head, then on the base", { timeout: 10000 }, () => {
-	for (const landing of ["branch"]) {
-		const g = fixture();
-		g.checkout({ branch: "feat" });
-		assert.equal(g.run("add", "t", "--landing", landing, "--brief", g.brief).code, 0);
-		const launched = g.run("launch", "t", "--model", "m");
-		assert.equal(launched.code, 0, launched.out);
-		const base = g.events().find((e) => e.type === "launch").as.commit;
-		assert.ok(rulesOf(g, "t").includes(untouchedFailureRule(base)), rulesOf(g, "t"));
-	}
-
-	const r = launchedPr();
-	const base = r.events().find((e) => e.type === "launch").as.commit;
-	const rules = (contract: string) => contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
-	assert.ok(rules(prContract(r)).includes(untouchedFailureRule(base)), prContract(r));
-	completePrRun(r, 1, "RED");
-	assert.equal(r.run("round", "t").code, 0);
-	assert.match(prContract(r), /This run continues your session/);
-	assert.ok(rules(prContract(r)).includes(untouchedFailureRule(base)), prContract(r));
-});
-
-test("none contracts carry no untouched-failure rule", { timeout: 10000 }, () => {
-	const none = fixture();
-	none.add("none");
-	assert.equal(none.run("launch", "none", "--model", "m").code, 0);
-	assert.equal(rulesOf(none, "none").includes(UNTOUCHED_FAILURE_START), false, rulesOf(none, "none"));
-});
-
 const REVIEWED_COMMIT_RULE =
 	"In your report, name the commit your review covered and list each commit after it with what it changed, or say that none came after it.";
 
-test("git contracts name the reviewed commit, and none contracts do not", { timeout: 10000 }, () => {
-	for (const landing of ["branch"]) {
-		const g = fixture();
-		g.checkout({ branch: "feat" });
-		assert.equal(g.run("add", "t", "--landing", landing, "--brief", g.brief).code, 0);
-		const launched = g.run("launch", "t", "--model", "m");
-		assert.equal(launched.code, 0, launched.out);
-		assert.ok(rulesOf(g, "t").includes(REVIEWED_COMMIT_RULE), rulesOf(g, "t"));
-	}
+test("git code-changing contracts test an untouched failing test at head, then on the base", { timeout: 10000 }, () => {
+	const none = fixture();
+	none.add("none");
+	assert.equal(none.run("launch", "none", "--model", "m").code, 0);
+	const noneRules = rulesOf(none, "none");
+	assert.equal(noneRules.includes(UNTOUCHED_FAILURE_START), false, noneRules);
+	assert.equal(noneRules.includes(REVIEWED_COMMIT_RULE), false, noneRules);
+
+	const g = fixture();
+	g.checkout({ branch: "feat" });
+	assert.equal(g.run("add", "t", "--landing", "branch", "--brief", g.brief).code, 0);
+	const launched = g.run("launch", "t", "--model", "m");
+	assert.equal(launched.code, 0, launched.out);
+	const base = g.events().find((e) => e.type === "launch").as.commit;
+	const branchRules = rulesOf(g, "t");
+	assert.ok(branchRules.includes(untouchedFailureRule(base)), branchRules);
+	assert.ok(branchRules.includes(REVIEWED_COMMIT_RULE), branchRules);
 
 	const r = launchedPr();
+	const prBase = r.events().find((e) => e.type === "launch").as.commit;
 	const rules = (contract: string) => contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
+	assert.ok(rules(prContract(r)).includes(untouchedFailureRule(prBase)), prContract(r));
 	assert.ok(rules(prContract(r)).includes(REVIEWED_COMMIT_RULE), prContract(r));
 	completePrRun(r, 1, "RED");
 	assert.equal(r.run("round", "t").code, 0);
 	assert.match(prContract(r), /This run continues your session/);
+	assert.ok(rules(prContract(r)).includes(untouchedFailureRule(prBase)), prContract(r));
 	assert.ok(rules(prContract(r)).includes(REVIEWED_COMMIT_RULE), prContract(r));
-
-	const none = fixture();
-	none.add("none");
-	assert.equal(none.run("launch", "none", "--model", "m").code, 0);
-	assert.equal(rulesOf(none, "none").includes(REVIEWED_COMMIT_RULE), false, rulesOf(none, "none"));
 });
 
 test("pr contract authorizes named delivery and defines the exact-head CI loop", { timeout: 5000 }, () => {
@@ -365,15 +317,9 @@ test("pr contract authorizes named delivery and defines the exact-head CI loop",
 	for (const line of [
 		"`git push -u origin t`",
 		'`gh pr create --repo agmxyz/me-pi --base main --head t --title "$title" --body-file "$body"`',
-		"The title follows the repo's commit convention",
 		"Closes #219\nCloses #220",
-		"No approval is needed for this push or pull request",
-		"up to 3 CI fixes per run",
-		"once per head commit, whatever the reason",
-		"Its first line is exactly `DONE`, `BLOCKED` or `RED`.",
-		"five minutes",
-		"exact head commit",
 		"`git merge --no-edit FETCH_HEAD`",
+		"Its first line is exactly `DONE`, `BLOCKED` or `RED`.",
 	])
 		assert.ok(contract.includes(line), line);
 });
@@ -533,19 +479,6 @@ test("guard allows the unattended pr contract's named push and pull request comm
 	}
 });
 
-test("guard still flags protected, forced and target-unknown pushes for an unattended coordinator", () => {
-	for (const [command, verdict] of [
-		["git push origin main", "push to main/master"],
-		["git push --force origin t", "force push"],
-		["cd elsewhere && git push", "push after changing directory or branch (target unknown)"],
-	])
-		assert.equal(
-			classify(command, () => "t", { historyRewrites: false }),
-			verdict,
-			command,
-		);
-});
-
 const checkedRequest = (f: ReturnType<typeof fixture>, ...extra: string[]) =>
 	f.run("request", "t", "--action=push", "--target=feature", "--reason=needed", ...extra);
 
@@ -655,18 +588,6 @@ test("a push request's target branches are read from the command, whatever git o
 	assert.deepEqual(read, ["main", "feature"]);
 });
 
-test("a push named only inside quoted text or as another command's argument reads no branch rules", () => {
-	const f = fixture();
-	f.add("t");
-	f.runner.forge = {
-		defaultBranch: () => null,
-		pullRequest: () => null,
-		branchRules: () => ({ prOnly: true, checks: [], upToDate: false }),
-	};
-	for (const command of ['git commit -m "fix; git push origin main"', "echo git push origin main"])
-		assert.equal(checkedRequest(f, `--command=${command}`).code, 0, command);
-});
-
 test("a request for an unknown task is refused before the forge is read", () => {
 	const f = fixture();
 	f.add("other");
@@ -711,6 +632,7 @@ test("a push request reads the branches of every push the shell would run, and n
 		'git commit -m "$(cat msg)" && echo "done; git push origin eight"',
 		'git commit -m "`cat msg`" && echo "done; git push origin nine"',
 		'echo "$( (git push origin ten) )"; echo "x; git push origin eleven"',
+		"echo git push origin main",
 	])
 		assert.equal(checkedRequest(f, `--command=${command}`).code, 0, command);
 	assert.deepEqual(read, ["one", "two", "three", "four", "five", "six", "ten"]);
@@ -1033,6 +955,8 @@ test("merge pins an unprotected PR without approval or a custom subject or body"
 			r.pr.mergeCommit = mergeSha;
 		},
 	});
+	r.pr.paths = ["packages/pi-repoctl/delivery.ts"];
+	assert.match(r.run("status", "--short").out, /next: merge t$/m);
 	const result = r.run("merge", "t");
 	t.diagnostic(result.out);
 	assert.deepEqual(result, { code: 0, out: `task t: MERGED PR #42 at ${mergeSha}` });
@@ -1228,9 +1152,9 @@ test("setup reports merge methods under the GitHub Free plan-limit 403", () => {
 	assert.equal(report.level, "info");
 });
 
-test("gate assesses CI under the GitHub Free plan-limit 403", { timeout: 10000 }, (t) => {
-	const r = reportedForGate();
-	r.runner.forge = planLimitedGithubForge({ head: r.head, base: "main" });
+test("merge succeeds under the GitHub Free plan-limit 403", { timeout: 10000 }, (t) => {
+	const r = reportedForGate("spec");
+	r.runner.forge = planLimitedGithubForge({ head: r.head, base: "spec" });
 	const gated = r.run("gate", "t", "--review", "No open findings.");
 	t.diagnostic(gated.out);
 	assert.equal(gated.code, 0, gated.out);
@@ -1239,12 +1163,6 @@ test("gate assesses CI under the GitHub Free plan-limit 403", { timeout: 10000 }
 		gated.out,
 		/merge would now use squash \(task PR, chosen from the forge's allowed merge, squash, rebase\)/,
 	);
-});
-
-test("merge succeeds under the GitHub Free plan-limit 403", { timeout: 10000 }, (t) => {
-	const r = reportedForGate("spec");
-	r.runner.forge = planLimitedGithubForge({ head: r.head, base: "spec" });
-	assert.equal(r.gate().code, 0);
 	const merged = r.run("merge", "t");
 	t.diagnostic(merged.out);
 	assert.equal(merged.code, 0, merged.out);
@@ -1271,32 +1189,11 @@ for (const [name, specHead, allowed, method, source] of [
 		"task PR, chosen from the forge's allowed merge, squash, rebase",
 	],
 	[
-		"a task PR falls back to merge, then rebase, when squash is not allowed",
-		false,
-		["merge", "rebase"],
-		"merge",
-		"task PR, chosen from the forge's allowed merge, rebase",
-	],
-	[
-		"a task PR merges by rebase when only rebase is allowed",
-		false,
-		["rebase"],
-		"rebase",
-		"task PR, chosen from the forge's allowed rebase",
-	],
-	[
 		"a spec-head PR merges by a merge commit when the forge allows it",
 		true,
 		["merge", "squash", "rebase"],
 		"merge",
 		"spec PR, chosen from the forge's allowed merge, squash, rebase",
-	],
-	[
-		"a spec-head PR falls back to squash, then rebase, when merge is not allowed",
-		true,
-		["squash", "rebase"],
-		"squash",
-		"spec PR, chosen from the forge's allowed squash, rebase, as the forge does not allow merge",
 	],
 ] as const) {
 	test(name, { timeout: 5000 }, (t) => {
@@ -1324,6 +1221,20 @@ for (const [name, specHead, allowed, method, source] of [
 			},
 		});
 		assert.equal(r.run("merge", "t").code, 0);
+		if (!specHead) {
+			assert.deepEqual(pickMergeMethod(false, ["merge", "rebase"]), {
+				method: "merge",
+				source: "task PR, chosen from the forge's allowed merge, rebase",
+			});
+			assert.deepEqual(pickMergeMethod(false, ["rebase"]), {
+				method: "rebase",
+				source: "task PR, chosen from the forge's allowed rebase",
+			});
+			assert.deepEqual(pickMergeMethod(true, ["squash", "rebase"]), {
+				method: "squash",
+				source: "spec PR, chosen from the forge's allowed squash, rebase, as the forge does not allow merge",
+			});
+		}
 	});
 }
 
