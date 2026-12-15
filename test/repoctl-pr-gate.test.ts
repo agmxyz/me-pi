@@ -955,6 +955,8 @@ test("merge pins an unprotected PR without approval or a custom subject or body"
 			r.pr.mergeCommit = mergeSha;
 		},
 	});
+	r.pr.paths = ["packages/pi-repoctl/delivery.ts"];
+	assert.match(r.run("status", "--short").out, /next: merge t$/m);
 	const result = r.run("merge", "t");
 	t.diagnostic(result.out);
 	assert.deepEqual(result, { code: 0, out: `task t: MERGED PR #42 at ${mergeSha}` });
