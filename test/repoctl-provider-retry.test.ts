@@ -80,8 +80,9 @@ test("four consecutive transient provider failures auto-resume without counting;
 	const f = fixture();
 	f.add("t");
 	const message = "getaddrinfo ENOTFOUND api.example.com";
+	const messages = ["usage limit", "GoUsageLimitError: usage limit reached", "usage limit", message];
 	for (let attempt = 1; attempt <= 4; attempt++) {
-		const ended = await failRun(f, attempt === 1 ? "launch" : "round", message);
+		const ended = await failRun(f, attempt === 1 ? "launch" : "round", messages[attempt - 1]);
 		assert.equal(ended.reason, "provider", `attempt ${attempt}`);
 		assert.equal(typeof ended.resumeAfter, "string", `attempt ${attempt}`);
 		const view = JSON.parse(f.raw("state").out).tasks[0];
@@ -128,19 +129,6 @@ test("lifting the cap after exhausted provider retries starts the automatic retr
 	const ended = await failRun(f, "round", message);
 	assert.equal(typeof ended.resumeAfter, "string");
 	assert.equal(JSON.parse(f.raw("state").out).tasks[0].waitsOnUser, false);
-});
-
-test("usage limit quota cooldowns count toward the four automatic provider retries", async () => {
-	const f = fixture();
-	f.add("t");
-	const messages = ["usage limit", "GoUsageLimitError: usage limit reached", "usage limit", "429 Too Many Requests"];
-	for (const [index, message] of messages.entries()) {
-		const ended = await failRun(f, index === 0 ? "launch" : "round", message);
-		assert.equal(typeof ended.resumeAfter, "string", message);
-	}
-	const fifth = await failRun(f, "round", "usage limit");
-	assert.equal(fifth.resumeAfter, undefined);
-	assert.equal(JSON.parse(f.raw("state").out).tasks[0].resumeAfter, undefined);
 });
 
 const waited = (ended: { at: string; resumeAfter: string }) => Date.parse(ended.resumeAfter) - Date.parse(ended.at);
