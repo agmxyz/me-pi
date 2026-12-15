@@ -26,7 +26,7 @@ Record branch and tip, fixed review point as a SHA (never a moving `HEAD`), exac
 
 ## 2. Loop until the goal holds
 
-1. Read the owning code, tests, and repo conventions (delegate broad reading); make the smallest change moving one criterion forward—extend an existing behavioral test over adding a narrow or prose-matching one, and skip tests that duplicate coverage or mirror implementation. Load `tdd` only when the task or repository requires test-first work.
+1. Read the owning code, tests, and repo conventions (delegate broad reading); make the smallest change moving one criterion forward—extend an existing behavioral test over adding a narrow or prose-matching one, and skip tests that duplicate coverage or mirror implementation. Verify a new behavioral test fails against the bug or missing behavior it guards before the fix, then passes with it. Load `tdd` only when the task or repository requires test-first work.
 2. Run fast static checks (lint, typecheck) and name-filtered focused tests with a per-test timeout, repairing failures without asking until fast checks pass.
 3. Run the full exact check alone once fast checks pass (or at milestones on multi-part tasks); on green, **commit at once** per repo conventions and record criterion evidence.
 
