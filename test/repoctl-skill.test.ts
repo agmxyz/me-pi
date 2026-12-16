@@ -12,6 +12,7 @@ const commands = [
 		m.trim(),
 	),
 	"help",
+	"propose",
 ];
 const docs = [...skill.matchAll(/`(docs\/[\w-]+\.md)`/g)].map((m) => m[1]);
 const companion = (doc: string) => readFileSync(join(root, doc), "utf8");
@@ -36,9 +37,17 @@ test("the repoctl skill is loaded only on request and stays within its byte budg
 test("the repoctl skill leaks no internal detail of the script", () => {
 	assert.doesNotMatch(skill, /\bcoordinator\b|batch-chief/i);
 	assert.doesNotMatch(skill, /events\.jsonl|LAUNCHING|STOPPING|--deadline|run\.lock/);
-	assert.doesNotMatch(skill, /\b(?:propose|withdraw|attach|reconcile|ctrl\+alt\+a)\b/);
+	assert.doesNotMatch(skill, /\b(?:withdraw|attach|reconcile|ctrl\+alt\+a)\b/);
 	assert.doesNotMatch(skill, /in-place/);
 	assert.doesNotMatch(companion("docs/edge-cases.md"), /\battach\b/);
+});
+
+test("the repoctl skill routes user-only actions through propose and restricts propose run", () => {
+	assert.match(skill, /propose drop\|cleanup\|lift\|answer <task>/);
+	assert.match(skill, /propose run --command <cmd>/);
+	assert.match(skill, /housekeeping chore/);
+	assert.match(skill, /never code edits, builds, tests, merges or replacing executor tasks/);
+	assert.doesNotMatch(skill, /ctrl\+alt\+a/);
 });
 
 test("the repoctl skill names the four brief fields and has executors rule and go on", () => {

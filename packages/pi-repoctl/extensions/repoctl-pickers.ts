@@ -122,7 +122,7 @@ export async function refuseDrift(
 	session: RepoctlSession,
 	dialogs: Pick<ExtensionCommandContext["ui"], "notify">,
 	reload: ReloadHook | undefined,
-	verb: PickVerb,
+	verb: PickVerb | "run",
 	refused: string,
 	retry?: { idle: string; busy: string },
 ): Promise<boolean> {
@@ -135,11 +135,12 @@ export async function refuseDrift(
 		);
 		return true;
 	}
+	const fallback = verb === "run" ? "open it again" : `open \`/repoctl ${verb}\` again`;
 	await reloadOnDrift(
 		session,
 		{ ...reload, notify: (text, type) => dialogs.notify(text, type) },
 		`${driftNote(changed)}: ${refused}`,
-		retry ?? { idle: `open \`/repoctl ${verb}\` again`, busy: `\`/repoctl ${verb}\` again` },
+		retry ?? { idle: fallback, busy: fallback },
 	);
 	return true;
 }

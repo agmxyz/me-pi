@@ -358,6 +358,11 @@ async function tick(t: { mock: { timers: { tick(ms: number): void } } }, looks =
 	}
 }
 
+async function waitFor(check: () => boolean) {
+	for (let i = 0; i < 400 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.ok(check());
+}
+
 const script = (cwd: string, ...argv: string[]) => main(argv, systemRunner, cwd);
 const leaseOf = (cwd: string) => JSON.parse(script(cwd, "state").out).lease;
 
@@ -5328,6 +5333,268 @@ test("pickers refuse stale task changes, mid-dialog drift, lease loss, dialog ov
 		false,
 	);
 	await e.shutdown();
+});
+
+test("propose run validates its command, refuses flags and blocked commands across compound shells, and writes no events", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	const made = await a.repoctlTool(["propose", "run", "--command", "printf ok"]);
+	assert.match(made.content[0].text, /waits for the user under ctrl\+alt\+a/);
+	assert.equal(r.events().length, before);
+	assert.equal(a.notes.at(-1)!.type, "warning");
+	assert.match(a.notes.at(-1)!.text, /proposes run; press ctrl\+alt\+a/);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	const dup = await a.repoctlTool(["propose", "run", "--command=printf ok"]);
+	assert.match(dup.content[0].text, /already waiting/);
+	assert.equal(r.events().length, before);
+	for (const args of [
+		["propose", "run"],
+		["propose", "run", "--command"],
+		["propose", "run", "--command", ""],
+		["propose", "run", "--command", "   "],
+		["propose", "run", "--command", "a\0b"],
+		["propose", "run", "--command", "a".repeat(2001)],
+		["propose", "run", "--command", "echo hi", "--reason=why"],
+		["propose", "run", "--reason=why"],
+		["propose", "run", "--cwd=/tmp", "--command", "echo hi"],
+		["propose", "run", "--label=x", "--command", "echo hi"],
+		["propose", "run", "--command", "echo hi", "extra"],
+	])
+		await assert.rejects(a.repoctlTool(args), /^Error: refused:/, args.join(" "));
+	for (const command of [
+		`cat ${r.state}/events.jsonl`,
+		`true && cat ${r.state}/events.jsonl`,
+		`true; echo x >> ${r.state}/events.jsonl`,
+		`echo $(cat ${r.state}/tasks)`,
+		`echo $(cat "$REPOCTL_STATE_DIR/events.jsonl")`,
+		`cat ${r.worktrees}/.repoctl/tasks`,
+		"gh pr merge 1",
+		"true && gh pr merge 1",
+		"echo $(gh pr merge 1)",
+		"echo `glab mr merge 2`",
+		"git status; git worktree remove /tmp/wt",
+		`echo $(git worktree remove ${r.worktree})`,
+		"bash -c 'gh pr merge 1'",
+		'sh -c "git worktree remove /tmp/wt"',
+		"node packages/pi-repoctl/repoctl-cli.mjs status",
+		"./repoctl-cli.mjs state",
+		"git push origin main",
+		"git push origin HEAD:refs/heads/main",
+		"git push",
+		"git push --all",
+		"true; git push origin master",
+	])
+		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(r.events().length, before);
+	assert.deepEqual(a.dialogs, []);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await a.shutdown();
+});
+
+test("propose run refuses direct pushes to PR-only and forge default branches but allows another branch", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const forge = {
+		name: "TestForge",
+		deliveryCommands: () => ({ open: "gh pr create" }),
+		defaultBranch: () => "trunk",
+		branchRules: (_cwd: string, branch: string) => ({ prOnly: branch === "spec-525", checks: [], upToDate: false }),
+	};
+	const runner = { ...systemRunner, forge } as typeof systemRunner;
+	const a = session("a", r.repo, { runner });
+	await a.repoctl();
+	const before = r.events().length;
+	for (const command of ["git push origin trunk", "git push origin spec-525", "git push origin +spec-525"])
+		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(r.events().length, before);
+	await a.repoctlTool(["propose", "run", "--command", "git push origin feature"]);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	assert.equal(r.events().length, before);
+	await a.shutdown();
+});
+
+test("propose run overlay pages a multiline command, locks Run and ignores Enter, previews guard off and unavailable, and notes none tasks", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...r.launch("n", r.repo, "main"));
+	const a = session("a", r.repo, { guard: true });
+	await a.repoctl();
+	await a.guard("off");
+	await a.repoctlTool(["propose", "run", "--command", "echo one\ngit push --force origin feature"]);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	const sentBefore = a.sent.length;
+	a.steps = [
+		{ key: "r", width: 120, rows: 40 },
+		{ key: ENTER, width: 120, rows: 40 },
+		{ key: " ", width: 120, rows: 40 },
+		{ key: ENTER, width: 120, rows: 40 },
+		{ key: "\x1b", width: 120, rows: 40 },
+	];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.boxOptions, [
+		{ overlay: true, overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: 9 } },
+	]);
+	assert.equal(keyRow(a.frames[0]), "[space] More  [Esc] Later");
+	assert.equal(keyRow(a.frames[1]), "[space] More  [Esc] Later");
+	assert.equal(keyRow(a.frames[2]), "[space] More  [Esc] Later");
+	assert.equal(keyRow(a.frames[3]), "[r] Run  [d] Decline  [Esc] Later");
+	assert.equal(keyRow(a.frames[4]), "[r] Run  [d] Decline  [Esc] Later");
+	const shown = a.frames.flatMap(body).join("\n");
+	assert.match(shown, /Working directory: /);
+	assert.match(shown, /Command: echo one/);
+	assert.match(shown, /^git push --force origin feature$/m);
+	assert.match(shown, /Guard preview: warnings only, not a clearance check\./);
+	assert.match(shown, /Warning: .*force push/);
+	assert.match(shown, /task n \(landing none, .*\) occupies the main checkout and awaits accept/);
+	assert.equal(a.sent.length, sentBefore);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await a.shutdown();
+
+	const plain = repository();
+	const b = session("b", plain.repo);
+	await b.repoctl();
+	await b.repoctlTool(["propose", "run", "--command", "printf ok"]);
+	b.steps = [{ key: "\x1b", width: 120, rows: 40 }];
+	await b.shortcut("ctrl+alt+a");
+	assert.equal(keyRow(b.frames[0]), "[r] Run  [d] Decline  [Esc] Later");
+	const unavailable = b.frames[0].join("\n");
+	assert.match(unavailable, /Guard preview: warnings only, not a clearance check\./);
+	assert.match(unavailable, /Guard: unavailable/);
+	assert.doesNotMatch(unavailable, /Warning:/);
+	await b.shutdown();
+});
+
+test("propose run confirms asynchronously in the main checkout, bounds output, relays a follow-up, declines, and keeps on Esc", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const confirm = async (key = "r") => {
+		a.keys = [" ", key];
+		await a.shortcut("ctrl+alt+a");
+	};
+	await a.repoctlTool(["propose", "run", "--command", 'printf "%s" "$PWD"']);
+	await confirm();
+	await waitFor(() =>
+		a.sent.some(({ options }) => options?.triggerTurn === true && options?.deliverAs === "followUp"),
+	);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 0/);
+	assert.ok(a.sent.at(-1)!.message.content.includes(r.repo));
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	await a.repoctlTool(["propose", "run", "--command", "printf out; printf err >&2; exit 3"]);
+	const sent = a.sent.length;
+	await confirm();
+	await waitFor(() => a.sent.length > sent);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 3/);
+	const failed = a.sent.at(-1)!.message.content as string;
+	assert.match(failed, /out/);
+	assert.match(failed, /err/);
+	await a.repoctlTool(["propose", "run", "--command", "head -c 20000 /dev/zero | tr '\\0' a"]);
+	const capped = a.sent.length;
+	await confirm();
+	await waitFor(() => a.sent.length > capped);
+	const cappedContent = a.sent.at(-1)!.message.content as string;
+	assert.match(cappedContent, /truncated at 8 KB/);
+	assert.equal(Buffer.byteLength(cappedContent.split("Output:\n")[1]!), 8192);
+	const marker = join(r.repo, "declined.txt");
+	await a.repoctlTool(["propose", "run", "--command", `touch ${marker}`]);
+	await confirm("d");
+	assert.match(a.sent.at(-1)!.message.content, /declined the proposal to run the command/);
+	assert.equal(existsSync(marker), false);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: run command")));
+	const keptMarker = join(r.repo, "escaped.txt");
+	await a.repoctlTool(["propose", "run", "--command", `touch ${keptMarker}`]);
+	const beforeEsc = a.sent.length;
+	a.keys = ["\x1b"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.sent.length, beforeEsc);
+	assert.equal(existsSync(keptMarker), false);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await a.shutdown();
+});
+
+test("propose run refuses a second in-flight command, drift, lease loss, and another open dialog", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const marker = join(r.repo, "second.txt");
+	await a.repoctlTool(["propose", "run", "--command", "sleep 0.2; printf first"]);
+	a.keys = [" ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	await a.repoctlTool(["propose", "run", "--command", `touch ${marker}`]);
+	a.keys = [" ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.notes.at(-1)!.text, /a proposed command is still running/);
+	assert.equal(existsSync(marker), false);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await waitFor(() =>
+		a.sent.some(({ options }) => options?.triggerTurn === true && options?.deliverAs === "followUp"),
+	);
+	assert.match(a.sent.at(-1)!.message.content, /first/);
+	a.keys = [" ", "d"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(existsSync(marker), false);
+	await a.shutdown();
+
+	const driftRepo = repository();
+	let changed: string[] = [];
+	const b = session("b", driftRepo.repo, { drifted: () => changed });
+	await b.repoctl();
+	const driftMarker = join(driftRepo.repo, "drift.txt");
+	await b.repoctlTool(["propose", "run", "--command", `touch ${driftMarker}`]);
+	changed = ["extensions/repoctl-ui.ts"];
+	await b.shortcut("ctrl+alt+a");
+	assert.deepEqual(b.dialogs, []);
+	assert.match(b.notes.at(-1)!.text, /the run box is refused and nothing was run/);
+	changed = [];
+	b.beforeKey = () => {
+		b.beforeKey = () => {};
+		changed = ["extensions/repoctl-ui.ts"];
+	};
+	b.keys = [" ", "r"];
+	await b.shortcut("ctrl+alt+a");
+	assert.match(b.notes.at(-1)!.text, /changed on disk.*the run box is refused and nothing was run/);
+	assert.equal(existsSync(driftMarker), false);
+	assert.equal(b.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await b.shutdown();
+
+	const lostRepo = repository();
+	const c = session("c", lostRepo.repo);
+	await c.repoctl();
+	const lostMarker = join(lostRepo.repo, "lost.txt");
+	await c.repoctlTool(["propose", "run", "--command", `touch ${lostMarker}`]);
+	c.beforeKey = () => {
+		c.beforeKey = () => {};
+		lostRepo.seed({ type: "lease-claimed", session: "other", generation: 2, holder: LIVE, takeover: true });
+	};
+	c.keys = [" ", "r"];
+	await c.shortcut("ctrl+alt+a");
+	assert.match(c.notes.at(-1)!.text, /refused: this session no longer holds the repoctl lease; nothing was run/);
+	assert.equal(existsSync(lostMarker), false);
+	await c.shutdown();
+
+	const overlapRepo = repository();
+	branchTask(overlapRepo, "t", overlapRepo.worktree, "wt");
+	overlapRepo.seed(failedOnce("t"));
+	const d = session("d", overlapRepo.repo);
+	await d.repoctl();
+	await d.repoctlTool(["propose", "run", "--command", "printf overlap"]);
+	d.selects = [undefined];
+	let shortcut: Promise<void> | undefined;
+	d.beforeSelect = () => {
+		d.beforeSelect = () => undefined;
+		shortcut = d.shortcut("ctrl+alt+a");
+	};
+	await d.repoctl("drop");
+	await shortcut;
+	assert.match(d.notes.at(-1)!.text, /another repoctl dialog is open/);
+	assert.equal(d.dialogs.length, 1);
+	assert.equal(d.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await d.shutdown();
 });
 
 test("propose validates live eligibility, refuses flags and ineligible tasks, writes no events, deduplicates, and toasts without opening a box", async (t) => {
