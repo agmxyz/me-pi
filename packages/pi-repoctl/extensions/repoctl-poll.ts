@@ -12,6 +12,7 @@ import {
 	type RepoctlSession,
 	runOf,
 } from "./repoctl-lease.ts";
+import { pruneProposals } from "./repoctl-proposals.ts";
 import { APPROVE_KEY } from "./repoctl-ui.ts";
 
 const CI_EVERY_LOOKS = 6;
@@ -136,6 +137,7 @@ export function createPoll(
 		}
 		shown = undefined;
 		wake(repoctl, view);
+		pruneProposals(session, repoctl);
 		display.showActivity(view);
 		display.showBadge();
 		for (const task of view.tasks) {

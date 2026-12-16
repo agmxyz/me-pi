@@ -1,13 +1,21 @@
-import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { InspectTask, InspectView } from "../cli.ts";
 import { driftNote } from "./repoctl-drift.ts";
 import type { Guard } from "./repoctl-guard.ts";
-import { ANSWERED, asRepoctl, type Held, heldBy, KEY, type RepoctlSession } from "./repoctl-lease.ts";
+import {
+	ANSWERED,
+	asRepoctl,
+	dropProposalsForArgv,
+	type Held,
+	heldBy,
+	KEY,
+	type RepoctlSession,
+} from "./repoctl-lease.ts";
 import { answerInputBox, boundedAscii, confirmationBox } from "./repoctl-ui.ts";
 
 const FAILED = "the script failed, and may or may not have recorded it; read `status` before typing it again";
 
-const ANSWER_GUARD_REFUSED =
+export const ANSWER_GUARD_REFUSED =
 	"/repoctl answer: refused: the lease does not yet record that guard is on in this session, so the run this answer starts would be unguarded; nothing was recorded. Type it again once /guard on is recorded.";
 
 const VERBS = ["setup", "trust", "approve", "drop", "lift", "cleanup", "gc", "answer"];
@@ -69,10 +77,12 @@ export function runUserArgv(
 	repoctl: Held,
 	argv: string[],
 	dialogs: { notify(text: string, type?: "info" | "warning" | "error"): void },
+	options: { followUp?: boolean } = {},
 ) {
 	const { pi, call } = session;
 	if (repoctl.unrecorded) guard.record(repoctl, repoctl.unrecorded, "again");
 	if (repoctl.unrecorded?.enabled && argv[0] === "answer") return dialogs.notify(ANSWER_GUARD_REFUSED, "error");
+	dropProposalsForArgv(repoctl, argv);
 	const done = call([...asRepoctl(repoctl), ...argv], repoctl.places.repo, "user");
 	if (argv[0] === "cleanup" && argv.length > 2 && done.code !== 0) {
 		const content = `The user typed \`/repoctl cleanup ${argv.slice(1).join(" ")}\`: ${done.out}`;
@@ -86,10 +96,11 @@ export function runUserArgv(
 	if (done.code !== 0) return dialogs.notify(`/repoctl ${argv[0]}: ${FAILED}: ${done.out}`, "error");
 	const typedLine = ["/repoctl", ...(argv[0] === "cleanup" || argv[0] === "gc" ? argv : argv.slice(0, 2))].join(" ");
 	const content = `The user typed \`${typedLine}\`: ${done.out}`;
-	pi.sendMessage({ customType: KEY, content, display: true }, argv[0] === "approve" ? ANSWERED : undefined);
+	const followUp = argv[0] === "approve" || (options.followUp && argv[0] !== "answer");
+	pi.sendMessage({ customType: KEY, content, display: true }, followUp ? ANSWERED : undefined);
 }
 
-function readInspect(
+export function readInspect(
 	session: RepoctlSession,
 	repoctl: Held,
 ): { ok: true; view: InspectView } | { ok: false; out: string } {
@@ -98,7 +109,7 @@ function readInspect(
 	return { ok: true, view: JSON.parse(read.out) as InspectView };
 }
 
-function leaseLost(session: RepoctlSession, repoctl: Held): boolean {
+export function leaseLost(session: RepoctlSession, repoctl: Held): boolean {
 	if (session.held !== repoctl) return true;
 	try {
 		return heldBy(session, repoctl) === undefined;
@@ -107,22 +118,42 @@ function leaseLost(session: RepoctlSession, repoctl: Held): boolean {
 	}
 }
 
-async function refuseDrift(
+export async function refuseDrift(
 	session: RepoctlSession,
 	dialogs: Pick<ExtensionCommandContext["ui"], "notify">,
-	reload: ReloadHook,
+	reload: ReloadHook | undefined,
 	verb: PickVerb,
 	refused: string,
+	retry?: { idle: string; busy: string },
 ): Promise<boolean> {
 	const changed = session.drifted();
 	if (changed.length === 0) return false;
+	if (!reload) {
+		dialogs.notify(
+			`${driftNote(changed)}: ${refused}; type /reload, then open it again (or /repoctl approve, which auto-reloads when idle)`,
+			"error",
+		);
+		return true;
+	}
 	await reloadOnDrift(
 		session,
 		{ ...reload, notify: (text, type) => dialogs.notify(text, type) },
 		`${driftNote(changed)}: ${refused}`,
-		{ idle: `open \`/repoctl ${verb}\` again`, busy: `\`/repoctl ${verb}\` again` },
+		retry ?? { idle: `open \`/repoctl ${verb}\` again`, busy: `\`/repoctl ${verb}\` again` },
 	);
 	return true;
+}
+
+export function ensureAnswerGuard(
+	guard: Guard,
+	repoctl: Held,
+	dialogs: Pick<ExtensionCommandContext["ui"], "notify">,
+): boolean {
+	if (!repoctl.unrecorded?.enabled) return true;
+	guard.record(repoctl, repoctl.unrecorded, "again");
+	if (!repoctl.unrecorded?.enabled) return true;
+	dialogs.notify(ANSWER_GUARD_REFUSED, "error");
+	return false;
 }
 
 const DROP_RANK: Record<string, number> = {
@@ -194,7 +225,7 @@ function prText(task: InspectTask): string {
 	return `Pull request: #${task.pr.number ?? "unassigned"}, base ${task.pr.base}, head branch ${task.pr.head}`;
 }
 
-function factsFor(verb: PickVerb, task: InspectTask): string[] {
+export function factsFor(verb: PickVerb, task: InspectTask): string[] {
 	const lines = [
 		`Task: ${task.id} is ${task.state} (landing ${task.landing}, run ${task.run})`,
 		prText(task),
@@ -220,13 +251,13 @@ function batchFacts(verb: PickVerb, tasks: InspectTask[]): string[] {
 	}
 	return lines;
 }
-type RecheckText = { lease: string; drift: string; stale: (id: string) => string };
+export type RecheckText = { lease: string; drift: string; stale: (id: string) => string };
 
-async function recheckTargets(
+export async function recheckTargets(
 	session: RepoctlSession,
 	repoctl: Held,
 	dialogs: Pick<ExtensionCommandContext["ui"], "notify">,
-	reload: ReloadHook,
+	reload: ReloadHook | undefined,
 	verb: PickVerb,
 	baseline: Map<string, string>,
 	text: RecheckText,
@@ -252,6 +283,69 @@ async function recheckTargets(
 	return { refused: false, tasks };
 }
 
+export interface TaskBoxHooks {
+	followUp?: boolean;
+	onDecline?: () => Promise<"done" | "notify" | "abort">;
+	beforeExecute?: () => void;
+}
+
+export async function openTaskBox(
+	session: RepoctlSession,
+	guard: Guard,
+	repoctl: Held,
+	verb: PickVerb,
+	targets: InspectTask[],
+	batch: boolean,
+	dialogs: ExtensionUIContext,
+	reload: ReloadHook | undefined,
+	hooks: TaskBoxHooks = {},
+) {
+	if (verb === "answer") {
+		const target = targets[0];
+		const stamp = JSON.stringify(target);
+		const words = await answerInputBox(
+			dialogs,
+			`Answer task ${target.id} in your own words`,
+			factsFor("answer", target),
+		);
+		if (words === undefined) return;
+		const trimmed = words.trim();
+		if (!trimmed) return dialogs.notify("/repoctl answer: no answer was given, and nothing was answered", "warning");
+		const checked = await recheckTargets(session, repoctl, dialogs, reload, verb, new Map([[target.id, stamp]]), {
+			lease: "/repoctl answer: refused: this session no longer holds the repoctl lease; nothing was answered",
+			drift: "the answer box is refused and nothing was answered",
+			stale: (id) =>
+				`/repoctl answer: refused: task ${id} changed while the answer box was open; nothing was answered`,
+		});
+		if (checked.refused) return;
+		hooks.beforeExecute?.();
+		runUserArgv(session, guard, repoctl, ["answer", target.id, `--words=${trimmed}`], dialogs);
+		return;
+	}
+	const ids = targets.map((task) => task.id);
+	const stamps = new Map(targets.map((task) => [task.id, JSON.stringify(task)]));
+	const title = batch ? `Cleanup ${ids.length} finished worktrees?` : confirmationTitle(verb, ids[0]);
+	const facts = batch ? batchFacts(verb, targets) : factsFor(verb, targets[0]);
+	const yes = batch ? `Yes, cleanup ${ids.length} finished worktrees` : yesLabel(verb, ids[0]);
+	const choice = await confirmationBox(dialogs, title, facts, yes);
+	if (choice === undefined) return;
+	if (choice === "no") {
+		const outcome = hooks.onDecline ? await hooks.onDecline() : "notify";
+		if (outcome !== "notify") return;
+		return dialogs.notify(VERB_TEXT[verb].nothing, "info");
+	}
+	const checked = await recheckTargets(session, repoctl, dialogs, reload, verb, stamps, {
+		lease: `/repoctl ${verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
+		drift: `the ${verb} box is refused and nothing was changed`,
+		stale: (id) => `/repoctl ${verb}: refused: task ${id} changed while the box was open; nothing was done`,
+	});
+	if (checked.refused) return;
+	hooks.beforeExecute?.();
+	runUserArgv(session, guard, repoctl, verb === "cleanup" ? ["cleanup", ...ids] : [verb, ids[0]], dialogs, {
+		followUp: hooks.followUp,
+	});
+}
+
 export async function routePickers(
 	session: RepoctlSession,
 	guard: Guard,
@@ -266,10 +360,7 @@ export async function routePickers(
 	if (session.dialogOpen) return dialogs.notify("another repoctl dialog is open", "warning");
 	session.dialogOpen = true;
 	try {
-		if (verb === "answer" && repoctl.unrecorded?.enabled) {
-			guard.record(repoctl, repoctl.unrecorded, "again");
-			if (repoctl.unrecorded?.enabled) return dialogs.notify(ANSWER_GUARD_REFUSED, "error");
-		}
+		if (verb === "answer" && !ensureAnswerGuard(guard, repoctl, dialogs)) return;
 		const initial = readInspect(session, repoctl);
 		if (!initial.ok) return dialogs.notify(`/repoctl ${verb}: ${initial.out}`, "error");
 		let targets: InspectTask[] = [];
@@ -332,55 +423,19 @@ export async function routePickers(
 				batch = chosen.batch;
 			}
 		}
-		if (verb === "answer") {
-			const target = targets[0];
-			const stamp = JSON.stringify(target);
-			const words = await answerInputBox(
-				dialogs,
-				`Answer task ${target.id} in your own words`,
-				factsFor("answer", target),
-			);
-			if (words === undefined) return;
-			const trimmed = words.trim();
-			if (!trimmed)
-				return dialogs.notify("/repoctl answer: no answer was given, and nothing was answered", "warning");
-			const checked = await recheckTargets(session, repoctl, dialogs, reload, verb, new Map([[target.id, stamp]]), {
-				lease: "/repoctl answer: refused: this session no longer holds the repoctl lease; nothing was answered",
-				drift: "the answer box is refused and nothing was answered",
-				stale: (id) =>
-					`/repoctl answer: refused: task ${id} changed while the answer box was open; nothing was answered`,
-			});
-			if (checked.refused) return;
-			runUserArgv(session, guard, repoctl, ["answer", target.id, `--words=${trimmed}`], dialogs);
-			return;
-		}
-		const ids = targets.map((task) => task.id);
-		const stamps = new Map(targets.map((task) => [task.id, JSON.stringify(task)]));
-		const title = batch ? `Cleanup ${ids.length} finished worktrees?` : confirmationTitle(verb, ids[0]);
-		const facts = batch ? batchFacts(verb, targets) : factsFor(verb, targets[0]);
-		const yes = batch ? `Yes, cleanup ${ids.length} finished worktrees` : yesLabel(verb, ids[0]);
-		const choice = await confirmationBox(dialogs, title, facts, yes);
-		if (choice === undefined) return;
-		if (choice === "no") return dialogs.notify(VERB_TEXT[verb].nothing, "info");
-		const checked = await recheckTargets(session, repoctl, dialogs, reload, verb, stamps, {
-			lease: `/repoctl ${verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
-			drift: `the ${verb} box is refused and nothing was changed`,
-			stale: (id) => `/repoctl ${verb}: refused: task ${id} changed while the box was open; nothing was done`,
-		});
-		if (checked.refused) return;
-		runUserArgv(session, guard, repoctl, verb === "cleanup" ? ["cleanup", ...ids] : [verb, ids[0]], dialogs);
+		await openTaskBox(session, guard, repoctl, verb, targets, batch, dialogs, reload);
 	} finally {
 		session.dialogOpen = false;
 	}
 }
 
-function confirmationTitle(verb: "drop" | "cleanup" | "lift", id: string): string {
+export function confirmationTitle(verb: "drop" | "cleanup" | "lift", id: string): string {
 	if (verb === "drop") return `Drop task ${id}?`;
 	if (verb === "lift") return `Lift the retry cap of task ${id}?`;
 	return `Cleanup task ${id}?`;
 }
 
-function yesLabel(verb: "drop" | "cleanup" | "lift", id: string): string {
+export function yesLabel(verb: "drop" | "cleanup" | "lift", id: string): string {
 	if (verb === "drop") return `Yes, drop ${id}`;
 	if (verb === "lift") return `Yes, lift ${id}`;
 	return `Yes, cleanup ${id}`;

@@ -115,10 +115,16 @@ export function waitingOnKey(tasks: StateView["tasks"]): RepoctlTask[] {
 	return tasks.filter((task) => task.request).sort((a, b) => a.requestOrder! - b.requestOrder!);
 }
 
-function youLine(tasks: StateView["tasks"]): string | undefined {
+type ProposalLine = { verb: string; task: string };
+
+function youLine(tasks: StateView["tasks"], proposals: readonly ProposalLine[] = []): string | undefined {
 	const [next, ...more] = waitingOnKey(tasks);
 	if (next)
 		return `you: approve ${sanitize(next.id, MAX_NAME)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
+	if (proposals.length > 0) {
+		const [first, ...rest] = proposals;
+		return `you: decide ${sanitize(first!.verb, 20)} ${sanitize(first!.task, MAX_NAME)} (${APPROVE_KEY})${rest.length ? ` +${rest.length} more` : ""}`;
+	}
 	const waiting = tasks
 		.filter((task) => task.waitsOnUser)
 		.map((task) => `${sanitize(task.id, MAX_NAME)} ${waitText(task)}`);
@@ -134,6 +140,7 @@ function pipelineLines(
 	now: number,
 	dim: (text: string) => string,
 	warn: (text: string) => string,
+	proposals: readonly ProposalLine[] = [],
 ): string[] {
 	const done = tasks.filter((task) => task.finished && task.finishedThisGeneration && task.state !== "DROPPED");
 	const open = tasks.filter((task) => !task.finished).sort((a, b) => urgency(a) - urgency(b));
@@ -153,7 +160,7 @@ function pipelineLines(
 			? bases.map((base) => ({ base, rows: kept.filter((task) => task.pr?.base === base) }))
 			: [{ base: named[0], rows: kept }];
 	const merged = done.every((task) => task.state === "MERGED");
-	const you = youLine(tasks);
+	const you = youLine(tasks, proposals);
 	return [
 		...groups.flatMap(({ base, rows }) => [
 			...(base === undefined ? [] : [`repoctl · ${sanitize(base, MAX_NAME)}`]),
@@ -171,6 +178,7 @@ export function renderPipeline(
 	now: number,
 	width: number,
 	theme: Pick<Theme, "fg">,
+	proposals: readonly ProposalLine[] = [],
 ): string[] {
 	return pipelineLines(
 		tasks,
@@ -178,6 +186,7 @@ export function renderPipeline(
 		now,
 		(line) => theme.fg("dim", line),
 		(text) => theme.fg("warning", text),
+		proposals,
 	).map((line) => truncateToWidth(line, width, "…"));
 }
 

@@ -4233,7 +4233,6 @@ const NOT_REPOCTLS = [
 	"attach",
 	"reconcile",
 	"withdraw",
-	"propose",
 	"decline",
 	"decision",
 ];
@@ -4252,6 +4251,7 @@ const REPOCTL_CALLABLE = [
 	"base",
 	"brief",
 	"hold",
+	"propose",
 	"help",
 ];
 
@@ -4304,7 +4304,7 @@ test("the repoctl tool refuses a command that is not the repoctl's with a one-li
 			["reconcile"],
 			/^Error: refused: reconcile is the extension's own, run on each poll and by status; call \["status", "--short"\]$/,
 		],
-		...["attach", "detach", "propose", "decline", "decision", "withdraw"].map((verb): [string[], RegExp] => [
+		...["attach", "detach", "decline", "decision", "withdraw"].map((verb): [string[], RegExp] => [
 			[verb, "t"],
 			new RegExp(`^Error: refused: unknown repoctl command ${verb}; call \\["help"\\] for repoctl commands$`),
 		]),
@@ -5327,6 +5327,410 @@ test("pickers refuse stale task changes, mid-dialog drift, lease loss, dialog ov
 		e.asUser.some((argv) => argv.includes("answer")),
 		false,
 	);
+	await e.shutdown();
+});
+
+test("propose validates live eligibility, refuses flags and ineligible tasks, writes no events, deduplicates, and toasts without opening a box", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "bad", r.worktree, "wt");
+	r.seed(failedOnce("bad"));
+	seedTwoFailures(r, "cap");
+	seedAsked(r, "ask", true);
+	seedAsked(r, "wait", false);
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	const direct = script(r.repo, "--session", "a", "--generation", "1", "propose", "drop", "q");
+	assert.equal(direct.code, 1);
+	assert.equal(r.events().length, before);
+	assert.equal(a.widget(), undefined);
+	const notes = a.notes.length;
+	const made = await a.repoctlTool(["propose", "drop", "q"]);
+	assert.match(made.content[0].text, /waits for the user under ctrl\+alt\+a/);
+	assert.equal(r.events().length, before);
+	assert.equal(a.scripts.length, 0);
+	assert.equal(a.dialogs.length, 0);
+	assert.equal(a.boxes.length, 0);
+	assert.equal(a.notes.length, notes + 1);
+	assert.equal(a.notes.at(-1)!.type, "warning");
+	assert.match(a.notes.at(-1)!.text, /task q proposes drop; press ctrl\+alt\+a/);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	const dup = await a.repoctlTool(["propose", "drop", "q"]);
+	assert.match(dup.content[0].text, /already waiting/);
+	assert.equal(a.notes.length, notes + 1);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	for (const args of [
+		["propose"],
+		["propose", "drop"],
+		["propose", "run", "q"],
+		["propose", "drop", "q", "--reason=why"],
+		["propose", "answer", "ask", "--suggestion=hi"],
+		["propose", "drop", "q", "extra"],
+		["propose", "drop", "--flag"],
+		["propose", "drop", "missing"],
+		["propose", "answer", "wait"],
+		["propose", "lift", "q"],
+	])
+		await assert.rejects(a.repoctlTool(args), /^Error: refused:/, args.join(" "));
+	assert.equal(r.events().length, before);
+	assert.equal(a.dialogs.length, 0);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	assert.match((await a.repoctlTool(["propose", "--help"])).content[0].text, /^usage: propose /);
+	await a.repoctlTool(["propose", "drop", "bad"]);
+	await a.repoctlTool(["propose", "cleanup", "bad"]);
+	await a.repoctlTool(["propose", "lift", "cap"]);
+	await a.repoctlTool(["propose", "answer", "ask"]);
+	assert.equal(r.events().length, before);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a) +4 more");
+	await a.shutdown();
+});
+
+test("tool-queued proposals cap at eight and keep the oldest first", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	for (let i = 0; i < 9; i++) r.seed({ type: "task-added", task: `t${i}`, landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	const results = [];
+	for (let i = 0; i < 9; i++) results.push(await a.repoctlTool(["propose", "drop", `t${i}`]));
+	assert.match(results[8]!.content[0].text, /was not proposed because 8 proposals/);
+	assert.equal(r.events().length, before);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t0 (ctrl+alt+a) +7 more");
+	assert.equal(a.notes.filter((note) => note.type === "warning" && /proposes drop/.test(note.text)).length, 8);
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.dialogs.at(-1)!.title, /^Drop task t0\?/);
+	await a.shutdown();
+});
+
+test("a proposal keeps the activity widget visible with you: decide even when all tasks are finished", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "t", r.worktree, "wt");
+	writeFileSync(join(r.worktree, "ahead.txt"), "x");
+	git(r.worktree, "add", "ahead.txt");
+	git(r.worktree, "commit", "-qm", "ahead");
+	r.seed(failedOnce("t"));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctl("drop t");
+	assert.equal(a.widget(), undefined);
+	await a.repoctlTool(["propose", "cleanup", "t"]);
+	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
+	await a.repoctl("approve");
+	assert.equal(a.notes.at(-1)!.text, "no approval request is waiting");
+	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
+	await tick(t);
+	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
+	const events = r.events().length;
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(r.events().length, events);
+	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
+	a.selects = ["No"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(r.events().length, events);
+	assert.equal(a.widget(), undefined);
+	await a.shutdown();
+});
+
+test("ctrl+alt+a serves approval requests before proposals and opens the oldest proposal after", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" }, { type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=artifact",
+		"--reason=needed",
+	);
+	await a.repoctlTool(["propose", "drop", "q"]);
+	assert.equal(a.widget()!.at(-1), "you: approve t (ctrl+alt+a)");
+	a.keys = ["\x1b"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.boxes.length, 1);
+	assert.match(a.boxes[0].join(""), /repoctl: t wants approval/);
+	assert.ok(
+		a.dialogs.every((dialog) => dialog.kind !== "select"),
+		"the proposal box did not open ahead of the approval",
+	);
+	assert.equal(a.widget()!.at(-1), "you: approve t (ctrl+alt+a)");
+	a.keys = ["a"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.boxes.length, 2);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.dialogs.at(-1)!.title, /^Drop task q\?/);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	a.selects = ["No"];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.sent.at(-1)!.message.content, /declined the proposal to drop task q/);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
+	await a.shutdown();
+});
+
+test("proposal Esc retains, No clears and advances, and Yes runs as user and clears with a follow-up turn", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "bad", r.worktree, "wt");
+	r.seed(failedOnce("bad"));
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "drop", "bad"]);
+	await a.repoctlTool(["propose", "drop", "q"]);
+	const before = r.events().length;
+	const sent = a.sent.length;
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(r.events().length, before);
+	assert.equal(a.sent.length, sent);
+	assert.equal(a.widget()!.at(-1), "you: decide drop bad (ctrl+alt+a) +1 more");
+	a.selects = ["No"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(r.events().length, before);
+	assert.match(a.sent.at(-1)!.message.content, /declined the proposal to drop task bad/);
+	assert.equal(
+		a.asUser.some((argv) => argv.includes("bad")),
+		false,
+	);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "drop", "q"]);
+	assert.match(a.sent.at(-1)!.message.content, /^The user typed `\/repoctl drop q`: task q: DROPPED/);
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	assert.ok(r.events().some((event) => event.type === "drop" && event.task === "q"));
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
+	await a.shutdown();
+});
+
+test("proposal confirmations run cleanup and lift as user with follow-up turns, and typed matching commands prune proposals", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "cx", r.worktree, "wt");
+	r.seed(failedOnce("cx"));
+	seedTwoFailures(r, "cap");
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "cleanup", "cx"]);
+	await a.repoctlTool(["propose", "lift", "cap"]);
+	await a.repoctlTool(["propose", "drop", "q"]);
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(existsSync(r.worktree), false);
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "cleanup", "cx"]);
+	assert.equal(r.events().at(-1).type, "cleanup");
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "lift", "cap"]);
+	assert.equal(r.events().at(-1).type, "cap-lifted");
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	const events = r.events().length;
+	await a.repoctl("drop q");
+	assert.equal(r.events().length, events + 1);
+	assert.equal(a.sent.at(-1)!.options, undefined);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
+	await a.shutdown();
+});
+
+test("answer proposals use the answer input, retain on Esc, execute as user with words, and clear on submit", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	seedAsked(r, "ask", true);
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "answer", "ask"]);
+	const events = r.events().length;
+	const sent = a.sent.length;
+	a.inputs = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.at(-1)!.kind, "input");
+	assert.match(a.dialogs.at(-1)!.title, /^Answer task ask in your own words/);
+	assert.equal(r.events().length, events);
+	assert.equal(a.sent.length, sent);
+	assert.equal(a.widget()!.at(-1), "you: decide answer ask (ctrl+alt+a)");
+	a.inputs = ["  use the old flag  "];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.asUser.at(-1), [
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"answer",
+		"ask",
+		"--words=use the old flag",
+	]);
+	const answer = r
+		.events()
+		.slice(events)
+		.find((event) => event.type === "answer");
+	assert.deepEqual([answer.task, answer.by, answer.words], ["ask", "user", "use the old flag"]);
+	assert.equal(a.sent.at(-1)!.options, undefined);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
+	await a.shutdown();
+});
+
+test("polling and ctrl+alt+a prune obsolete proposals", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(
+		{ type: "task-added", task: "t1", landing: "none" },
+		{ type: "task-added", task: "t2", landing: "none" },
+		{ type: "task-added", task: "t3", landing: "none" },
+	);
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "drop", "t1"]);
+	await a.repoctlTool(["propose", "drop", "t2"]);
+	await a.repoctlTool(["propose", "drop", "t3"]);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t1 (ctrl+alt+a) +2 more");
+	r.seed({ type: "drop", task: "t1" });
+	await tick(t);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t2 (ctrl+alt+a) +1 more");
+	r.seed({ type: "drop", task: "t2" });
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.dialogs.at(-1)!.title, /^Drop task t3\?/);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t3 (ctrl+alt+a)");
+	await a.shutdown();
+});
+
+test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, and unrecorded guard on answer", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "t", r.worktree, "wt");
+	r.seed(failedOnce("t"));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "drop", "t"]);
+	a.selects = ["Yes"];
+	a.beforeSelect = () => {
+		a.beforeSelect = () => undefined;
+		r.seed({ type: "checkout-changed", task: "t", detail: "moved" });
+	};
+	await a.shortcut("ctrl+alt+a");
+	assert.match(
+		a.notes.at(-1)!.text,
+		/^\/repoctl drop: refused: task t changed while the box was open; nothing was done$/,
+	);
+	assert.equal(r.events().filter((event) => event.type === "drop").length, 0);
+	assert.equal(
+		a.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t (ctrl+alt+a)");
+	await a.shutdown();
+
+	const drift = repository();
+	branchTask(drift, "t", drift.worktree, "wt");
+	drift.seed(failedOnce("t"));
+	let changed: string[] = [];
+	const b = session("b", drift.repo, { drifted: () => changed });
+	await b.repoctl();
+	await b.repoctlTool(["propose", "drop", "t"]);
+	changed = ["extensions/repoctl-ui.ts"];
+	await b.shortcut("ctrl+alt+a");
+	assert.deepEqual(b.dialogs, []);
+	assert.match(
+		b.notes.at(-1)!.text,
+		/changed on disk.*extensions\/repoctl-ui\.ts.*the drop box is refused and nothing was done; type \/reload/,
+	);
+	assert.equal(b.reloads(), 0);
+	changed = [];
+	b.selects = ["Yes"];
+	b.beforeSelect = () => {
+		b.beforeSelect = () => undefined;
+		changed = ["extensions/repoctl-ui.ts"];
+	};
+	await b.shortcut("ctrl+alt+a");
+	assert.equal(b.reloads(), 0);
+	assert.match(b.notes.at(-1)!.text, /changed on disk.*the drop box is refused and nothing was changed/);
+	assert.equal(drift.events().filter((event) => event.type === "drop").length, 0);
+	assert.equal(
+		b.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	await b.shutdown();
+
+	const lost = repository();
+	branchTask(lost, "t", lost.worktree, "wt");
+	lost.seed(failedOnce("t"));
+	const c = session("c", lost.repo);
+	await c.repoctl();
+	await c.repoctlTool(["propose", "drop", "t"]);
+	c.selects = ["Yes"];
+	c.beforeSelect = () => {
+		c.beforeSelect = () => undefined;
+		lost.seed({ type: "lease-claimed", session: "other", generation: 2, holder: LIVE, takeover: true });
+	};
+	await c.shortcut("ctrl+alt+a");
+	assert.match(c.notes.at(-1)!.text, /refused: this session no longer holds the repoctl lease; nothing was done/);
+	assert.equal(lost.events().filter((event) => event.type === "drop").length, 0);
+	assert.equal(
+		c.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	await c.shutdown();
+
+	const overlap = repository();
+	branchTask(overlap, "t", overlap.worktree, "wt");
+	overlap.seed(failedOnce("t"));
+	overlap.seed({ type: "task-added", task: "q", landing: "none" });
+	const d = session("d", overlap.repo);
+	await d.repoctl();
+	await d.repoctlTool(["propose", "drop", "t"]);
+	d.selects = [undefined];
+	let shortcut: Promise<void> | undefined;
+	d.beforeSelect = () => {
+		d.beforeSelect = () => undefined;
+		shortcut = d.shortcut("ctrl+alt+a");
+	};
+	await d.repoctl("drop");
+	await shortcut;
+	assert.match(d.notes.at(-1)!.text, /another repoctl dialog is open/);
+	assert.equal(d.dialogs.length, 1, "no proposal box opened over the picker");
+	assert.equal(d.widget()!.at(-1), "you: decide drop t (ctrl+alt+a)");
+	await d.shutdown();
+
+	const guarded = repository();
+	seedAsked(guarded, "ask", true);
+	const e = session("e", guarded.repo, { guard: true });
+	await e.repoctl();
+	e.fail = "guard";
+	await e.guard("on");
+	assert.equal(leaseOf(guarded.repo).guarded, undefined);
+	const tries = () => e.asUser.filter((argv) => argv.at(-2) === "guard" && argv.at(-1) === "on").length;
+	const first = tries();
+	await e.repoctlTool(["propose", "answer", "ask"]);
+	e.inputs = ["go on"];
+	await e.shortcut("ctrl+alt+a");
+	assert.equal(tries(), first + 1);
+	assert.deepEqual(e.notes.at(-1), {
+		text: "/repoctl answer: refused: the lease does not yet record that guard is on in this session, so the run this answer starts would be unguarded; nothing was recorded. Type it again once /guard on is recorded.",
+		type: "error",
+	});
+	assert.deepEqual(e.dialogs, []);
+	assert.equal(guarded.events().filter((event) => event.type === "answer").length, 0);
+	assert.equal(
+		e.asUser.some((argv) => argv.includes("answer")),
+		false,
+	);
+	assert.equal(e.widget()!.at(-1), "you: decide answer ask (ctrl+alt+a)");
 	await e.shutdown();
 });
 

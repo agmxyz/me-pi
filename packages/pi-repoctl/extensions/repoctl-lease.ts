@@ -14,6 +14,13 @@ export type Call = (argv: string[], cwd: string, caller?: Caller, at?: Where) =>
 
 export type ViewTask = StateView["tasks"][number];
 
+export type ProposalVerb = "drop" | "cleanup" | "lift" | "answer";
+
+export interface Proposal {
+	verb: ProposalVerb;
+	task: string;
+}
+
 export interface Held {
 	session: string;
 	generation: number;
@@ -28,6 +35,7 @@ export interface Held {
 	ciDone: Map<string, { update: string; head: string }>;
 	ciWoken: Set<string>;
 	ciFailed?: Error;
+	proposals: Proposal[];
 	isIdle: () => boolean;
 	model: () => string | undefined;
 	unrecorded?: GuardState;
@@ -63,4 +71,30 @@ export function heldBy({ call }: RepoctlSession, repoctl: Held): StateView | und
 	const view = readState(call, repoctl.places.repo, repoctl.at);
 	if ("refused" in view) return undefined;
 	return view.lease?.session === repoctl.session && view.lease.generation === repoctl.generation ? view : undefined;
+}
+
+export const PROPOSAL_CAP = 8;
+
+export function addProposal(repoctl: Held, verb: ProposalVerb, task: string): "added" | "duplicate" | "full" {
+	if (repoctl.proposals.some((waiting) => waiting.verb === verb && waiting.task === task)) return "duplicate";
+	if (repoctl.proposals.length >= PROPOSAL_CAP) return "full";
+	repoctl.proposals.push({ verb, task });
+	return "added";
+}
+
+export function dropProposal(repoctl: Held, verb: ProposalVerb, task: string): boolean {
+	const at = repoctl.proposals.findIndex((waiting) => waiting.verb === verb && waiting.task === task);
+	if (at < 0) return false;
+	repoctl.proposals.splice(at, 1);
+	return true;
+}
+
+export function dropProposalsForArgv(repoctl: Held, argv: string[]): boolean {
+	const [verb, ...tasks] = argv;
+	if (verb === "drop" || verb === "lift" || verb === "answer")
+		return tasks[0] ? dropProposal(repoctl, verb, tasks[0]) : false;
+	if (verb !== "cleanup") return false;
+	let dropped = false;
+	for (const task of tasks) if (!task.startsWith("-") && dropProposal(repoctl, "cleanup", task)) dropped = true;
+	return dropped;
 }
