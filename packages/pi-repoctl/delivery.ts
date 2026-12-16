@@ -24,6 +24,7 @@ import {
 	originPin,
 	originUrl,
 	places,
+	pruneOrigin,
 	removableCheckout,
 	removeWorktree,
 	repoConfig,
@@ -863,7 +864,7 @@ function pruneStreams(dir: string, id: string): { files: number; bytes: number }
 	return pruned;
 }
 
-export function gcStreams(dir: string, runner: Runner, by: Repoctl): string {
+export function gcStreams(dir: string, runner: Runner, by: Repoctl, repo?: string): string {
 	const tasks = [...commitEvent(dir, runner, by, () => undefined).values()].filter(finished);
 	const total = { files: 0, bytes: 0 };
 	for (const task of tasks) {
@@ -871,7 +872,12 @@ export function gcStreams(dir: string, runner: Runner, by: Repoctl): string {
 		total.files += files;
 		total.bytes += bytes;
 	}
-	return `gc: removed ${total.files} stream.jsonl ${total.files === 1 ? "file" : "files"}, reclaiming ${total.bytes} bytes, from ${tasks.length} finished ${tasks.length === 1 ? "task" : "tasks"}`;
+	const pruned = repo === undefined ? [] : pruneOrigin(runner, repo);
+	const refs =
+		pruned.length === 0
+			? "no stale origin refs"
+			: `${pruned.length} stale origin ${pruned.length === 1 ? "ref" : "refs"}: ${pruned.join(", ")}`;
+	return `gc: removed ${total.files} stream.jsonl ${total.files === 1 ? "file" : "files"}, reclaiming ${total.bytes} bytes, from ${tasks.length} finished ${tasks.length === 1 ? "task" : "tasks"}, pruned ${refs}`;
 }
 
 export function automaticCleanup(
@@ -984,7 +990,10 @@ export function automaticCleanup(
 		const pending = snapshot.autoCleanup === "started" ? snapshot : update(false);
 		if (pending.autoCleanup !== "started") return { task: pending, cleanupLine: undefined };
 		const cleaned = update(true);
-		if (cleaned.autoCleanup === "done") pruneStreams(dir, id);
+		if (cleaned.autoCleanup === "done") {
+			pruneStreams(dir, id);
+			if (snapshot.state === "MERGED") pruneOrigin(runner, repo);
+		}
 		return { task: cleaned, cleanupLine: undefined };
 	} catch (error) {
 		if (error instanceof UncertainRemoval) return refuse(error.message, true);

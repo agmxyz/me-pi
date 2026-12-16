@@ -1,0 +1,1 @@
+- `status` retries fast-forwarding the main checkout to a merged task's base once it is clean and idle, reports why it was held, and leaves it untouched while an unfinished `none`-landing task awaits `accept`; `/repoctl gc` and completed `MERGED` automatic cleanup prune stale `origin/*` refs.

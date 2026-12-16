@@ -12,7 +12,7 @@ import {
 } from "./delivery.ts";
 import type { BranchRules, Forge } from "./forge.ts";
 import { tryForge } from "./forge.ts";
-import { behindCount, configRef, landedLine, places, repoConfig, topOf } from "./git.ts";
+import { behindCount, configRef, fastForwardMain, landedLine, places, repoConfig, topOf } from "./git.ts";
 import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
 import {
@@ -73,10 +73,11 @@ function greenLine(task: Task): string {
 	return `  merge when green: voided, ${GREEN_WHY[why.why]}${reason}; only a new approval from the user restores it`;
 }
 
-function mainBehind(runner: Runner, repo: string, base: string, tip: string): string[] {
-	const behind = behindCount(runner, repo, base, tip);
+function mainBehind(base: string, behind: number | undefined, held?: string): string[] {
 	if (behind === undefined) return [`  main checkout: ${base} behind count unknown`];
-	return behind ? [`  main checkout: ${base} is ${behind} commit${behind === 1 ? "" : "s"} behind`] : [];
+	if (!behind) return [];
+	const why = held === undefined ? "" : `; fast-forward held: ${held}`;
+	return [`  main checkout: ${base} is ${behind} commit${behind === 1 ? "" : "s"} behind${why}`];
 }
 
 export { lastProgress };
@@ -251,11 +252,23 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Repo
 	if (taskId !== undefined && !tasks.has(taskId)) throw new Refusal(`there is no task ${taskId}; add it first`);
 	if (tasks.size === 0) return [...(short ? [] : settingsLines), "no tasks"].join("\n");
 	const now = runner.now();
+	const behindCounts = new Map<string, number | undefined>();
+	const fastForwardHeld = new Map<string, string>();
+	const measureBehind = (task: Task) => {
+		if (!task.mergeCommit || !task.pr || task.handMerge?.onTaskBase === false) return;
+		const base = task.pr.base;
+		let behind = behindCount(runner, repo, base, task.mergeCommit);
+		if (task.state === "MERGED" && behind !== undefined && behind > 0) {
+			const why = fastForwardMain(dir, runner, repo, by, base, task.mergeCommit);
+			behind = behindCount(runner, repo, base, task.mergeCommit);
+			if ((behind ?? 0) > 0) fastForwardHeld.set(task.id, why ?? "the base branch stayed behind after fast-forward");
+		}
+		behindCounts.set(task.id, behind);
+	};
+	for (const task of tasks.values()) measureBehind(task);
 	const rulesCache = new Map<string, BranchRules | null | undefined>();
 	const behindMain = (task: Task) =>
-		!!task.mergeCommit &&
-		task.handMerge?.onTaskBase !== false &&
-		(behindCount(runner, repo, task.pr!.base, task.mergeCommit) ?? 0) > 0;
+		!!task.mergeCommit && task.handMerge?.onTaskBase !== false && (behindCounts.get(task.id) ?? 0) > 0;
 	const listed = [...tasks.values()]
 		.filter(
 			(task) =>
@@ -276,6 +289,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Repo
 			read: pr,
 			...automaticCleanup(dir, runner, repo, by, task, pr),
 		}));
+	for (const { task } of listed) if (!behindCounts.has(task.id)) measureBehind(task);
 	const current = new Map([...tasks, ...listed.map(({ task }) => [task.id, task] as const)]);
 	const stalls = new Map(
 		listed.flatMap(({ task }) => {
@@ -334,7 +348,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Repo
 							`  merge commit ${task.mergeCommit}`,
 							...(task.handMerge?.onTaskBase === false
 								? []
-								: mainBehind(runner, repo, task.pr!.base, task.mergeCommit)),
+								: mainBehind(task.pr!.base, behindCounts.get(task.id), fastForwardHeld.get(task.id))),
 						]
 					: []),
 				...(overdue(task, now) ? [`  ${late(task)}`] : []),
