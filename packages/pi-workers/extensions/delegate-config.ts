@@ -60,7 +60,7 @@ export function loadModelSet(path = configPath()): ModelSet {
 	return validModelSet(raw, where);
 }
 
-function modelEntries(value: unknown, where: string, scout: boolean): ModelEntry[] {
+function modelEntries(value: unknown, where: string): ModelEntry[] {
 	if (!Array.isArray(value)) throw new Error(`${where} must be an array of { model, thinking } entries`);
 	const seen = new Set<string>();
 	return value.map((entry, i) => {
@@ -74,27 +74,25 @@ function modelEntries(value: unknown, where: string, scout: boolean): ModelEntry
 			throw new Error(`${itemWhere}.model must be a non-empty model id`);
 		if (seen.has(entry.model)) throw new Error(`${where} lists model ${JSON.stringify(entry.model)} twice`);
 		seen.add(entry.model);
-		const levels = scout ? ["low", "off"] : THINKING_LEVELS;
-		if (!levels.includes(entry.thinking))
-			throw new Error(`${itemWhere}.thinking must be one of ${levels.join(", ")}`);
+		if (!THINKING_LEVELS.includes(entry.thinking))
+			throw new Error(`${itemWhere}.thinking must be one of ${THINKING_LEVELS.join(", ")}`);
 		return { model: entry.model, thinking: entry.thinking };
 	});
 }
 
-function poolThinking(value: unknown, where: string, scout: boolean): string {
-	const levels = scout ? ["low", "off"] : THINKING_LEVELS;
-	if (typeof value !== "string" || !levels.includes(value))
-		throw new Error(`${where} must be one of ${levels.join(", ")}`);
+function poolThinking(value: unknown, where: string): string {
+	if (typeof value !== "string" || !THINKING_LEVELS.includes(value))
+		throw new Error(`${where} must be one of ${THINKING_LEVELS.join(", ")}`);
 	return value as string;
 }
 
-function validV3Pool(raw: any, where: string, scout: boolean): ModelPool {
+function validV3Pool(raw: any, where: string): ModelPool {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${where}: expected an object`);
 	const unknown = Object.keys(raw).filter((k) => k !== "models" && k !== "thinking");
 	if (unknown.length) throw new Error(`${where}: unknown key(s) ${unknown.join(", ")} (allowed: models, thinking)`);
-	const models = modelEntries(raw.models, `${where}.models`, scout);
+	const models = modelEntries(raw.models, `${where}.models`);
 	if (raw.thinking === undefined) return { models };
-	return { models, thinking: poolThinking(raw.thinking, `${where}.thinking`, scout) };
+	return { models, thinking: poolThinking(raw.thinking, `${where}.thinking`) };
 }
 
 function validModelSet(raw: any, where: string): ModelSet {
@@ -117,8 +115,8 @@ function validModelSet(raw: any, where: string): ModelSet {
 		throw new Error(`${where}: unknown key(s) ${unknown.join(", ")} (allowed: ${allowed.join(", ")})`);
 	return {
 		version: 3,
-		scout: validV3Pool(raw.scout, `${where}.scout`, true),
-		worker: validV3Pool(raw.worker, `${where}.worker`, false),
+		scout: validV3Pool(raw.scout, `${where}.scout`),
+		worker: validV3Pool(raw.worker, `${where}.worker`),
 		...(raw.readOnlySkills !== undefined
 			? { readOnlySkills: skillNames(raw.readOnlySkills, `${where}.readOnlySkills`) }
 			: {}),
@@ -245,8 +243,7 @@ export function resolveRun(
 ): ResolvedRun {
 	const canonical = (model?: string) => (model && model !== sessionModel ? canonicalModel(model, registry) : model);
 	const selectedModel = canonical(run.model);
-	const scout = role === "scout";
-	const poolName = scout ? "scout" : "worker";
+	const poolName = role === "scout" ? "scout" : "worker";
 	const pool = set[poolName];
 	const unlisted = () => {
 		const thinking = run.thinking ?? pool.thinking ?? sessionThinking;
@@ -272,7 +269,7 @@ export function resolveRun(
 			}
 		: (pool.models[0] ?? { model: sessionModel, thinking: unlisted() });
 	const requested = run.thinking ?? selected.thinking;
-	return { model: canonical(selected.model), thinking: scout ? (requested === "off" ? "off" : "low") : requested };
+	return { model: canonical(selected.model), thinking: requested };
 }
 
 export interface ResolveRunsOptions {

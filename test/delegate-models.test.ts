@@ -115,7 +115,7 @@ test("model pools resolve per-model thinking, the first pool model, and independ
 	});
 	assert.deepEqual(resolveRun("scout", { thinking: "high" }, POOL_SET), {
 		model: LUNA,
-		thinking: "low",
+		thinking: "high",
 	});
 	assert.deepEqual(resolveRun("scout", { model: ONE_OFF, thinking: "off" }, POOL_SET), {
 		model: ONE_OFF,
@@ -123,7 +123,7 @@ test("model pools resolve per-model thinking, the first pool model, and independ
 	});
 	assert.deepEqual(resolveRun("scout", { model: ONE_OFF, thinking: "high" }, POOL_SET), {
 		model: ONE_OFF,
-		thinking: "low",
+		thinking: "high",
 	});
 });
 

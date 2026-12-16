@@ -84,7 +84,7 @@ test("without a model config, workers use the main session model", async (t) => 
 			}),
 		[
 			["anthropic/claude-session", "medium"],
-			["anthropic/claude-session", "low"],
+			["anthropic/claude-session", "medium"],
 		],
 	);
 });
@@ -123,11 +123,11 @@ test("web: true adds web tools and a badge to progress and results; web: false k
 	);
 });
 
-test("web does not lift scout's thinking cap", async (t) => {
+test("a scout honors a higher thinking level with web tools", async (t) => {
 	const { tool } = setup(t, { config: modelSet([HAIKU, OPUS]) });
 	const res = await run(tool, { role: "scout", task: "x", web: true, runs: [{ thinking: "high" }] });
-	assert.match(text(res), new RegExp(`^DONE model=${HAIKU} thinking=low tools=${WEB_TOOLS} .* role=scout `));
-	assert.match(text(res), /\n\[claude-haiku-5-5 @low web \$/);
+	assert.match(text(res), new RegExp(`^DONE model=${HAIKU} thinking=high tools=${WEB_TOOLS} .* role=scout `));
+	assert.match(text(res), /\n\[claude-haiku-5-5 @high web \$/);
 });
 
 test("a call's answer replaces the role's format, up to 400 characters", async (t) => {
@@ -180,8 +180,8 @@ test("profiles provide custom roles and defaults, with explicit call parameters 
 		runs: [{ thinking: "xhigh" }],
 	});
 	assert.match(text(overridden), new RegExp(`thinking=xhigh tools=${LOCAL_TOOLS},mcp__\\* .* mcp=on role=general `));
-	const scout = await run(tool, { role: "scout", task: "profile cap" });
-	assert.match(text(scout), new RegExp(`thinking=low tools=${LOCAL_TOOLS} .* role=scout `));
+	const scout = await run(tool, { role: "scout", task: "profile thinking" });
+	assert.match(text(scout), new RegExp(`thinking=high tools=${LOCAL_TOOLS} .* role=scout `));
 	const ops = await run(tool, { role: "ops", task: "custom role" });
 	assert.equal(ops.isError, false, text(ops));
 	assert.match(
@@ -263,7 +263,7 @@ test("resume continues a worker with its cached role, model, and session, and ac
 	const roleOnly = await run(tool, { task: "role-only override", resume: "w1", role: "scout" });
 	assert.equal(roleOnly.isError, false, text(roleOnly));
 	assert.equal(roleOnly.details.round1[0].requested.model, SONNET);
-	assert.equal(roleOnly.details.round1[0].requested.thinking, "low");
+	assert.equal(roleOnly.details.round1[0].requested.thinking, "high");
 	assert.equal(roleOnly.details.sessions.w1.role, "scout");
 	assert.equal(roleOnly.details.sessions.w1.model, SONNET);
 	assert.match(text(roleOnly), /role=scout /);
@@ -336,7 +336,7 @@ test("forkFrom branches single and parallel workers from an existing handle with
 	assert.deepEqual(Object.keys(panel.details.sessions), ["w3", "w4"]);
 	assert.equal(panel.details.sessions.w3.role, "scout");
 	assert.equal(panel.details.sessions.w3.model, SONNET);
-	assert.equal(panel.details.sessions.w3.thinking, "low");
+	assert.equal(panel.details.sessions.w3.thinking, "high");
 	assert.equal(panel.details.sessions.w3.sessionId, "w3");
 	assert.equal(panel.details.sessions.w4.role, "scout");
 	assert.equal(panel.details.sessions.w4.model, OPUS);
