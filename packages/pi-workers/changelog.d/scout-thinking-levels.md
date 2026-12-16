@@ -1,0 +1,1 @@
+- Scout workers can now use any thinking level (`off` through `max`) in `delegate.json` pool entries, pool defaults, profiles, and per-run overrides instead of being capped at `low`.

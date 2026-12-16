@@ -168,9 +168,7 @@ test("/delegate status without a config names the main session model and thinkin
 	const main = setup(t);
 	const { ctx, notes } = commandCtx();
 	await main.commands.delegate.handler("status", ctx);
-	assert.ok(
-		notes[0][0].includes("Scout pool: main session model (main session thinking, capped at low, no fallback models)"),
-	);
+	assert.ok(notes[0][0].includes("Scout pool: main session model (main session thinking, no fallback models)"));
 	assert.ok(notes[0][0].includes("Worker pool: main session model (main session thinking, no fallback models)"));
 });
 

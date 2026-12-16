@@ -227,7 +227,7 @@ test("background: returns a job id at once, then delivers the answer as a messag
 	const drawn = messageRenderers.delegate(message, { expanded: false, outputPad: 1 }, plain).render(200);
 	assert.deepEqual(
 		drawn.map((l) => l.trimEnd().replace(/\$[\d.]+ \d+s DONE .*/, "$X Ns DONE")),
-		[" delegate job bg1", " ✓ claude-session @low $X Ns DONE"],
+		[" delegate job bg1", " ✓ claude-session @high $X Ns DONE"],
 		"the handback collapses to its job line and its run",
 	);
 	assert.deepEqual(statuses, [], "no footer status line: the activity widget shows running jobs");

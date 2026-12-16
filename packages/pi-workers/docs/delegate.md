@@ -31,7 +31,7 @@ A failed handback links this section by absolute path. Recovery is coordinator p
 
 ## Configure model pools
 
-Optional model pools live at `~/.pi/agent/delegate.json` (set `ME_PI_DELEGATE_CONFIG` to use another path). Without a file, workers use the main session's model and thinking level; `scout` thinking is capped at `low` (or remains `off`).
+Optional model pools live at `~/.pi/agent/delegate.json` (set `ME_PI_DELEGATE_CONFIG` to use another path). Without a file, workers use the main session's model and thinking level.
 
 ```json
 {
@@ -60,18 +60,18 @@ Edit the file yourself, then `/reload`. `/delegate models` prints a config to pa
 
 - **Pools.** `scout` serves scouts; `worker` serves `general`. The first entry is the role's default model. Later entries are not a failover sequence: they only set the thinking level for a run that names that model. The coordinator is not told the pool, so a later entry runs only when you ask for it by name, for example "review this with Sonnet".
 - **Model refs.** A ref is `provider/id` or, as with Pi's `--model`, a bare model id when exactly one logged-in provider offers it (for example `z-ai/glm-5.3-flash` resolves to `openrouter/z-ai/glm-5.3-flash`). An ambiguous ref fails the call; a ref Pi's catalog does not match is passed to Pi unchanged.
-- **Thinking.** Each entry needs a `thinking` value: scout entries accept `low` or `off`; worker entries accept `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. An optional pool-level `thinking` applies to models without an entry of their own; without it the session level is used.
+- **Thinking.** Each entry needs a `thinking` value from `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. An optional pool-level `thinking` applies to models without an entry of their own; without it the session level is used.
 - **`readOnlySkills`** (optional, top level) lists the skills workers see in their prompt and can load with `Skill`, for example `["code-review", "research"]`. Without it they see all discovered skills. A listed name that Pi did not discover is ignored.
 - **`costCapUsd`** (optional, top level) is the hard cap on Pi's estimated cost per worker run: a positive number of USD (`"costCapUsd": 2`), or `false` for no cost cap (`"costCapUsd": false`). The default is $5. Any other value (`0`, a negative number, a string, `true`, `null`) fails every call with an error naming `costCapUsd`. With a subscription (for example `claude-code` or `openai-codex`), Pi's cost is an estimate at API list prices, not a charge, so a subscription-only setup can use `false` and rely on the time limits, which do not change.
 - **`profiles`** (optional, top level) maps worker names to defaults. Names match `/^[a-z][a-z0-9-]*$/`; `implement` is reserved. A profile can set `thinking`, `timeoutSecs`, `costCapUsd`, `toolCalls`, `web`, `output`, `mcp`, `prompt`, `answer`, and `skills`. Unknown keys and invalid values fail with the profile path. `prompt` is a non-empty system-prompt suffix of at most 2000 characters; `answer` is at most 400. `skills` replaces `readOnlySkills` for that profile. `timeoutSecs` must be positive and finite, and `toolCalls` is a positive integer or `false` for no count cap. Profiles never add `edit`, `bash`, or repository `write`; only the existing `output` temp-directory exception is available.
 - **Profile MCP.** MCP is off by default. `"mcp": true` omits `--no-mcp` and appends `mcp__*` to `--tools` so direct-exposure MCP tools (`"exposure": "direct"` in `mcp.json`) are callable. An array such as `["mcp__ops__status"]` enables only those literal MCP tool names (wildcards are rejected) and the worker fence denies every other `mcp__*` call; an empty array is MCP-off. MCP servers and their permissions remain Pi configuration; review what they can do before opting in.
-- **Precedence.** Explicit `web`, `output`, and `answer` call parameters override profile defaults, as does `runs[].thinking`. A profile `costCapUsd` overrides the top-level value for that role. Custom roles use the `worker` pool. Built-in scout thinking remains capped at `low` (or `off`).
+- **Precedence.** Explicit `web`, `output`, and `answer` call parameters override profile defaults, as does `runs[].thinking`. A profile `costCapUsd` overrides the top-level value for that role. Custom roles use the `worker` pool.
 
 Only `"version": 3` is accepted. An older file (v1 `{ "models": [...], "default": ... }` or v2 string-list pools) fails every call until it is rewritten in the shape above, and so does a file with an unknown key; the file is never rewritten for you. A session must `/reload` after an upgrade before you add a key the new version introduced.
 
 The `review` pool was removed, and a file that still has a `review` key fails every call. Move the `review.models` entries not already listed into `worker.models` after the first entry, delete `review`, and `/reload`. For a second-opinion review, pass `runs: [{ model: "<review model>" }]`.
 
-A run can set either field for one call, for example `runs: [{ model: "provider/model", thinking: "high" }]`; this never changes `delegate.json`. A model named this way need not be in a pool, but Pi must report it as available. An omitted thinking level falls back to the model's entry, then the pool level, then the session level; scouts stay capped at `low`.
+A run can set either field for one call, for example `runs: [{ model: "provider/model", thinking: "high" }]`; this never changes `delegate.json`. A model named this way need not be in a pool, but Pi must report it as available. An omitted thinking level falls back to the model's entry, then the pool level, then the session level.
 
 Each run uses exactly one model and never switches to another pool entry or provider, whatever the failure. Choosing another model after a failure is the coordinator's call, with the user's consent.
 

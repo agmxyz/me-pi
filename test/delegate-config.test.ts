@@ -191,6 +191,17 @@ test("v3 model configs validate per-model thinking", (t) => {
 	);
 	assert.deepEqual(loadModelSet(write(JSON.stringify(POOL_SET))), POOL_SET);
 	assert.equal(loadModelSet(write(JSON.stringify(POOL_SET))).worker.models[1].thinking, "max");
+	const highScout = write(
+		JSON.stringify({
+			version: 3,
+			scout: { models: [{ model: HAIKU, thinking: "high" }], thinking: "max" },
+			worker: { models: [] },
+		}),
+	);
+	assert.deepEqual(loadModelSet(highScout).scout, {
+		models: [{ model: HAIKU, thinking: "high" }],
+		thinking: "max",
+	});
 	for (const [content, error] of [
 		["{", /delegate config .*: /],
 		["[]", /expected a JSON object/],
@@ -198,10 +209,10 @@ test("v3 model configs validate per-model thinking", (t) => {
 		[
 			JSON.stringify({
 				version: 3,
-				scout: { models: [{ model: HAIKU, thinking: "high" }], thinking: "low" },
+				scout: { models: [{ model: HAIKU, thinking: "bogus" }], thinking: "low" },
 				worker: { models: [], thinking: "max" },
 			}),
-			/scout.models\[0\].thinking must be one of low, off/,
+			/scout.models\[0\].thinking must be one of off, minimal, low, medium, high, xhigh, max/,
 		],
 		[
 			JSON.stringify({
