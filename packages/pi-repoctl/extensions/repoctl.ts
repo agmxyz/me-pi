@@ -8,6 +8,7 @@ import { createDisplay } from "./repoctl-display.ts";
 import { watchDrift } from "./repoctl-drift.ts";
 import { createGuard } from "./repoctl-guard.ts";
 import { type Answer, asRepoctl, type Call, KEY, ownLease, type RepoctlSession, readState } from "./repoctl-lease.ts";
+import { argumentCompletions } from "./repoctl-pickers.ts";
 import { createPoll, type Reconcile } from "./repoctl-poll.ts";
 import { routeSetup, routeTrust, setupVerb, trustVerb } from "./repoctl-setup.ts";
 import { type RunScript, repoctlToolRegistrar } from "./repoctl-tool.ts";
@@ -72,6 +73,7 @@ export function createRepoctl({
 		pi.registerCommand(KEY, {
 			description:
 				"Make this session the repoctl of this repo; setup [--check] checks .pi/repoctl.json and prints a starter; as the repoctl: trust, approve, drop, lift, cleanup, gc, answer",
+			getArgumentCompletions: (prefix) => argumentCompletions(session, prefix),
 			handler: async (args, ctx) => {
 				const setup = setupVerb(args.trim());
 				if (!setup && ctx.mode !== "tui")
