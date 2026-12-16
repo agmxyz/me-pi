@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { gitSubcommand, pushCommandTargets, shellCommands, stripCommandPrefixes } from "../approvals.ts";
 import { type InspectTask, systemRunner } from "../cli.ts";
 import { type Forge, ForgeUnavailable, forgeMergeCommandReason, readBranchRules, tryForge } from "../forge.ts";
 import { forgeOf } from "../git.ts";
@@ -113,140 +114,7 @@ export function propose(session: RepoctlSession, repoctl: Held, args: string[]):
 	};
 }
 
-const WRAPPERS = new Set([
-	"sudo",
-	"env",
-	"command",
-	"exec",
-	"time",
-	"nohup",
-	"nice",
-	"xargs",
-	"doas",
-	"setsid",
-	"timeout",
-	"stdbuf",
-]);
-
-const WRAPPER_VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
-	sudo: new Set(["-u", "-g", "-C", "-p", "-r", "-t", "-U", "-h"]),
-	env: new Set(["-u", "-S", "-C", "--unset", "--chdir"]),
-	nice: new Set(["-n", "--adjustment"]),
-	timeout: new Set(["-s", "--signal", "-k", "--kill-after"]),
-	xargs: new Set(["-I", "-n", "-P", "-d", "-L", "-s", "-a", "-E", "-R", "-J"]),
-	stdbuf: new Set(["-i", "-o", "-e"]),
-};
-
-const GIT_VALUE_OPTIONS = new Set([
-	"-C",
-	"-c",
-	"--git-dir",
-	"--work-tree",
-	"--namespace",
-	"--config-env",
-	"--exec-path",
-]);
-
-const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
-
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
-
-function shellCommands(command: string): string[][] {
-	const commands: string[][] = [[]];
-	let word: string | undefined;
-	let quote: string | undefined;
-	let escaped = false;
-	let comment = false;
-	const outer: { quote: string | undefined; closer: string; depth: number }[] = [];
-	const end = () => {
-		if (word !== undefined) commands.at(-1)!.push(word);
-		word = undefined;
-	};
-	const split = () => {
-		end();
-		commands.push([]);
-	};
-	const chars = [...command];
-	for (let i = 0; i < chars.length; i++) {
-		const char = chars[i]!;
-		if (comment) {
-			if (char === "\n") {
-				comment = false;
-				split();
-			}
-		} else if (escaped) {
-			word = (word ?? "") + char;
-			escaped = false;
-		} else if (char === "\\" && quote !== "'") escaped = true;
-		else if (
-			(char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
-			(char === ")" && quote === undefined && outer.at(-1)?.closer === ")" && outer.at(-1)!.depth === 0)
-		) {
-			quote = outer.pop()!.quote;
-			split();
-		} else if (quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
-			if (char === "$") i++;
-			outer.push({ quote, closer: char === "$" ? ")" : "`", depth: 0 });
-			quote = undefined;
-			split();
-		} else if (quote) {
-			if (char === quote) quote = undefined;
-			else word = (word ?? "") + char;
-		} else if (char === '"' || char === "'") {
-			quote = char;
-			word ??= "";
-		} else if (char === "#" && word === undefined) comment = true;
-		else if (/[;&|\n()]/.test(char)) {
-			const frame = outer.at(-1);
-			if (frame?.closer === ")") frame.depth += char === "(" ? 1 : char === ")" ? -1 : 0;
-			split();
-		} else if (/\s/.test(char)) end();
-		else word = (word ?? "") + char;
-	}
-	end();
-	return commands.filter((words) => words.length > 0);
-}
-
-function withoutRedirects(words: string[]): string[] {
-	const out: string[] = [];
-	for (let i = 0; i < words.length; i++) {
-		const word = words[i]!;
-		if (/^(?:\d*|&)[<>]/.test(word)) {
-			if (/^(?:\d*|&)[<>]+$/.test(word)) i++;
-			continue;
-		}
-		out.push(word);
-	}
-	return out;
-}
-
-function stripPrefixes(words: string[]): string[] {
-	let at = 0;
-	while (at < words.length) {
-		const word = words[at]!;
-		if (/^[A-Za-z_]\w*=/.test(word)) {
-			at++;
-			continue;
-		}
-		const name = basename(word);
-		if (!WRAPPERS.has(name)) break;
-		at++;
-		const values = WRAPPER_VALUE_OPTIONS[name];
-		while (at < words.length) {
-			const option = words[at]!;
-			if (option === "--") {
-				at++;
-				break;
-			}
-			if (!option.startsWith("-") || option === "-") break;
-			at++;
-			if (values?.has(option)) at++;
-		}
-		if (name === "timeout" && at < words.length && !words[at]!.startsWith("-")) at++;
-		if (name === "env") while (at < words.length && /^[A-Za-z_]\w*=/.test(words[at]!)) at++;
-	}
-	return words.slice(at);
-}
 
 function nestedScript(words: string[]): string | undefined {
 	const name = basename(words[0] ?? "");
@@ -254,8 +122,11 @@ function nestedScript(words: string[]): string | undefined {
 		for (let i = 1; i < words.length; i++) {
 			const word = words[i]!;
 			if (word === "--") return undefined;
-			if (word === "-c" || (/^-[A-Za-z]*c[A-Za-z]*$/.test(word) && !word.startsWith("--")))
-				return words.slice(i + 1).join(" ") || undefined;
+			if (word === "-c" || (/^-[A-Za-z]*c[A-Za-z]*$/.test(word) && !word.startsWith("--"))) {
+				const script = words.slice(i + 1);
+				while (script[0] === "--") script.shift();
+				return script.join(" ") || undefined;
+			}
 			if (!word.startsWith("-")) return undefined;
 			if (["-o", "-O", "--rcfile", "--init-file"].includes(word)) i++;
 		}
@@ -265,21 +136,21 @@ function nestedScript(words: string[]): string | undefined {
 	return undefined;
 }
 
-function gitCommand(words: string[]): { sub: string; args: string[] } | undefined {
-	if (basename(words[0] ?? "") !== "git") return undefined;
-	let i = 1;
-	while (i < words.length) {
-		const word = words[i]!;
-		if (word === "--") {
-			i++;
-			break;
-		}
-		if (!word.startsWith("-")) break;
-		i++;
-		if (GIT_VALUE_OPTIONS.has(word)) i++;
+function envSplitScript(words: string[]): string | undefined {
+	let at = 0;
+	while (at < words.length && /^[A-Za-z_]\w*=/.test(words[at]!)) at++;
+	const word = words[at];
+	if (!word || basename(word) !== "env") return undefined;
+	for (let i = at + 1; i < words.length; i++) {
+		const option = words[i]!;
+		if (option === "-S" || option === "--split-string") return words[i + 1];
+		if (option.startsWith("-S") && option.length > 2) return option.slice(2);
+		if (option.startsWith("--split-string=")) return option.slice("--split-string=".length);
+		if (option === "--") return undefined;
+		if (!option.startsWith("-")) return undefined;
+		if (option === "-u" || option === "-C" || option === "--unset" || option === "--chdir") i++;
 	}
-	const sub = words[i];
-	return sub ? { sub, args: words.slice(i + 1) } : undefined;
+	return undefined;
 }
 
 const runnerOf = (repoctl: Held) => repoctl.runner ?? systemRunner;
@@ -319,38 +190,14 @@ function protectedPush(repoctl: Held, targets: string[]): string | undefined {
 }
 
 function pushReason(repoctl: Held, words: string[]): string | undefined {
-	const git = gitCommand(words);
-	if (!git || git.sub !== "push") return undefined;
-	let all = false;
-	const positionals: string[] = [];
-	for (let i = 0; i < git.args.length; i++) {
-		const word = git.args[i]!;
-		if (word === "--all" || word === "--mirror" || word === "--branches") all = true;
-		if (word.startsWith("-")) {
-			if (PUSH_VALUE_OPTIONS.has(word)) i++;
-			continue;
-		}
-		positionals.push(word);
-	}
-	if (all) return "a direct git push of every branch is refused";
-	const hasRepo = git.args.some((word) => word === "--repo" || word.startsWith("--repo="));
-	const refspecs = hasRepo ? positionals : positionals.slice(1);
-	const targets: string[] = [];
-	let current = refspecs.length === 0;
-	for (const refspec of refspecs) {
-		const colon = refspec.indexOf(":");
-		const rawTarget = colon >= 0 ? refspec.slice(colon + 1) : refspec;
-		const target = rawTarget.replace(/^\+/, "").replace(/^refs\/heads\//, "");
-		if (!target || target === "HEAD" || target === "@") current = true;
-		else if (target.includes("*")) return "a direct git push with a wildcard refspec is refused";
-		else targets.push(target);
-	}
-	if (current) {
-		const branch = currentBranch(repoctl);
-		if (!branch) return "a direct git push of the current branch is refused because its branch cannot be read";
-		targets.push(branch);
-	}
-	if (targets.length === 0) return undefined;
+	const current = currentBranch(repoctl);
+	const push = pushCommandTargets(words, current);
+	if (!push) return undefined;
+	if (push.all) return "a direct git push of every branch is refused";
+	const targets = push.targets.map((target) => (target === "@" ? (current ?? "") : target));
+	if (targets.some((target) => !target))
+		return "a direct git push of the current branch is refused because its branch cannot be read";
+	if (targets.some((target) => target.includes("*"))) return "a direct git push with a wildcard refspec is refused";
 	return protectedPush(repoctl, [...new Set(targets)]);
 }
 
@@ -386,7 +233,12 @@ function stateReference(repoctl: Held, text: string): string | undefined {
 }
 
 function repoctlCliReason(text: string): string | undefined {
-	if (text.includes("repoctl-cli.mjs") || text.includes("REPOCTL_CLI") || text.includes("pi-repoctl/cli.ts"))
+	if (
+		text.includes("repoctl-cli.mjs") ||
+		text.includes("REPOCTL_CLI") ||
+		text.includes("pi-repoctl/cli.ts") ||
+		(text.includes("cli.ts") && text.includes("pi-repoctl"))
+	)
 		return "invoking the repoctl CLI directly is refused (ADR 0009)";
 	return undefined;
 }
@@ -422,15 +274,22 @@ function firstPositional(words: string[]): string | undefined {
 }
 
 function worktreeRemoveReason(words: string[]): string | undefined {
-	const git = gitCommand(words);
+	const git = gitSubcommand(words);
 	if (git?.sub !== "worktree") return undefined;
 	return firstPositional(git.args) === "remove" ? "git worktree remove is refused" : undefined;
 }
 
 function scanShell(repoctl: Held, text: string, depth: number): string | undefined {
-	if (depth > 8) return undefined;
+	if (depth > 8) return "the command nests shells too deeply to check safely";
 	for (const rawWords of shellCommands(text)) {
-		const words = stripPrefixes(withoutRedirects(rawWords));
+		if (rawWords.length === 0) continue;
+		const split = envSplitScript(rawWords);
+		if (split !== undefined) {
+			const reason = scanShell(repoctl, split, depth + 1);
+			if (reason) return reason;
+			continue;
+		}
+		const words = stripCommandPrefixes(rawWords);
 		if (words.length === 0) continue;
 		const nested = nestedScript(words);
 		if (nested !== undefined) {
@@ -547,7 +406,7 @@ interface RunResult {
 	timedOut: boolean;
 }
 
-function runCommand(command: string, cwd: string): Promise<RunResult> {
+function runCommand(command: string, cwd: string, timeout: number): Promise<RunResult> {
 	return new Promise((resolveRun) => {
 		const chunks: Buffer[] = [];
 		let size = 0;
@@ -586,7 +445,7 @@ function runCommand(command: string, cwd: string): Promise<RunResult> {
 					if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
 				}
 			} else child?.kill("SIGKILL");
-		}, RUN_TIMEOUT);
+		}, timeout);
 		timer.unref();
 		try {
 			child = spawn("/bin/sh", ["-c", command], {
@@ -660,12 +519,13 @@ async function openRunProposal(
 		);
 		return;
 	}
+	const timeout = session.runTimeout ?? RUN_TIMEOUT;
 	dropProposal(repoctl, "run", command);
 	inFlight.add(cwd);
-	runCommand(command, cwd)
+	runCommand(command, cwd, timeout)
 		.then((result) => {
 			const content = [
-				`The user ran the proposed command in ${asciiOnly(cwd)}: \`${asciiOnly(command)}\` — exit code ${result.code}${result.timedOut ? " (timed out after 60 seconds)" : ""}`,
+				`The user ran the proposed command in ${asciiOnly(cwd)}: \`${asciiOnly(command)}\` — exit code ${result.code}${result.timedOut ? ` (timed out after ${timeout === RUN_TIMEOUT ? "60 seconds" : `${timeout} ms`})` : ""}`,
 				...(result.truncated ? ["Output was truncated at 8 KB."] : []),
 				"Output:",
 				result.output || "(no output)",

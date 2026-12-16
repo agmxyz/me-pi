@@ -47,6 +47,7 @@ export interface RepoctlSession {
 	ui?: ExtensionUIContext;
 	dialogOpen: boolean;
 	drifted: () => string[];
+	runTimeout?: number;
 }
 
 export const ownLease = (lease: StateView["lease"], session: string, pid: number) =>

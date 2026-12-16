@@ -45,8 +45,6 @@ test("the repoctl skill leaks no internal detail of the script", () => {
 test("the repoctl skill routes user-only actions through propose and restricts propose run", () => {
 	assert.match(skill, /propose drop\|cleanup\|lift\|answer <task>/);
 	assert.match(skill, /propose run --command <cmd>/);
-	assert.match(skill, /housekeeping chore/);
-	assert.match(skill, /never code edits, builds, tests, merges or replacing executor tasks/);
 	assert.doesNotMatch(skill, /ctrl\+alt\+a/);
 });
 

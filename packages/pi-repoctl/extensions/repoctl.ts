@@ -52,6 +52,7 @@ export function createRepoctl({
 	runScript = (argv, cwd, signal, guardCheck) => reconcileInChild(argv, cwd, 0, signal, guardCheck),
 	where = (cwd) => whereOf(systemRunner, cwd),
 	interval = INTERVAL,
+	runTimeout = 60_000,
 	pid = process.pid,
 	drifted = watchDrift(),
 	runner = systemRunner,
@@ -61,12 +62,13 @@ export function createRepoctl({
 	runScript?: RunScript;
 	where?: (cwd: string) => Where;
 	interval?: number;
+	runTimeout?: number;
 	pid?: number;
 	drifted?: () => string[];
 	runner?: Runner;
 } = {}) {
 	return (pi: ExtensionAPI) => {
-		const session: RepoctlSession = { pi, call, dialogOpen: false, drifted };
+		const session: RepoctlSession = { pi, call, dialogOpen: false, drifted, runTimeout };
 		const display = createDisplay(session);
 		const guard = createGuard(session);
 		const poll = createPoll(session, { display, guard, reconcile, interval });

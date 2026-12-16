@@ -104,6 +104,7 @@ function session(
 		where = (cwd: string) => whereOf(runner, cwd),
 		reconcile = async (argv: string[], cwd: string): Promise<Answer> => main(argv, systemRunner, cwd),
 		drifted = (): string[] => [],
+		runTimeout = undefined as number | undefined,
 	} = {},
 ) {
 	const handlers: Record<string, ((event: any, ctx: any) => unknown)[]> = {};
@@ -183,6 +184,7 @@ function session(
 	if (guard) registerGuard(pi);
 	createRepoctl({
 		interval: INTERVAL,
+		runTimeout,
 		call: (argv, cwd, caller, at) => {
 			calls.push(argv.at(-1) === String(process.pid) ? "claim" : argv.at(-1)!);
 			if (caller === "user") asUser.push(argv);
@@ -5513,6 +5515,30 @@ test("propose run confirms asynchronously in the main checkout, bounds output, r
 	assert.equal(a.sent.length, beforeEsc);
 	assert.equal(existsSync(keptMarker), false);
 	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await a.shutdown();
+});
+
+test("propose run times out a long command, kills it, reports exit code 124, and clears the in-flight guard", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo, { runTimeout: 80 });
+	await a.repoctl();
+	await a.repoctlTool(["propose", "run", "--command", "sleep 5; printf late"]);
+	a.keys = [" ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	await waitFor(() =>
+		a.sent.some(({ options }) => options?.triggerTurn === true && options?.deliverAs === "followUp"),
+	);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 124/);
+	assert.match(a.sent.at(-1)!.message.content, /timed out/);
+	assert.match(a.sent.at(-1)!.message.content, /Output:\n\(no output\)/);
+	await a.repoctlTool(["propose", "run", "--command", "printf after"]);
+	const sent = a.sent.length;
+	a.keys = [" ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	await waitFor(() => a.sent.length > sent);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 0/);
+	assert.match(a.sent.at(-1)!.message.content, /after/);
 	await a.shutdown();
 });
 
