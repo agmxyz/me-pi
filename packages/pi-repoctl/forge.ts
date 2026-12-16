@@ -788,3 +788,31 @@ export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
 		},
 	};
 }
+
+const MERGE_COMMAND_VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
+	gh: new Set(["--repo", "-R", "--hostname", "--config", "--git-protocol", "--http-agent", "--cache"]),
+	glab: new Set(["-R", "--repo", "--hostname", "--config", "--git-protocol"]),
+};
+
+export function forgeMergeCommandReason(words: string[]): string | undefined {
+	const raw = words[0] ?? "";
+	const name = raw.slice(raw.lastIndexOf("/") + 1);
+	const values = MERGE_COMMAND_VALUE_OPTIONS[name];
+	if (!values) return undefined;
+	const args: string[] = [];
+	for (let i = 1; i < words.length; i++) {
+		const word = words[i]!;
+		if (word === "--") {
+			args.push(...words.slice(i + 1));
+			break;
+		}
+		if (word.startsWith("-")) {
+			if (values.has(word)) i++;
+			continue;
+		}
+		args.push(word);
+	}
+	if (name === "gh" && args[0] === "pr" && args[1] === "merge") return "gh pr merge is refused (ADR 0006)";
+	if (name === "glab" && args[0] === "mr" && args[1] === "merge") return "glab mr merge is refused (ADR 0006)";
+	return undefined;
+}

@@ -5,7 +5,7 @@
 
 Run `/repoctl` in a [Pi](https://github.com/earendil-works/pi) session to turn issues or tasks into reviewed, green pull requests. Repoctl splits work into tasks and runs headless `pi` executors in isolated Git worktrees, while code owns the state machine, gates, approvals, and merges.
 
-The model cannot approve its own work, drop a task, lift a retry cap, clean up a worktree, run `gc`/`setup`/`trust`, or answer in your words: the `repoctl` tool refuses those calls. Protected-base merges also require your approval, merge-when-green, or a trusted `"autoMerge": true` in `.pi/repoctl.json`; only your typed `/repoctl` command or `ctrl+alt+a` approval box grants user authorization.
+The model cannot approve its own work, drop a task, lift a retry cap, clean up a worktree, run `gc`/`setup`/`trust`, or answer in your words: the `repoctl` tool refuses those calls and only queues ephemeral `propose` boxes (`drop`, `cleanup`, `lift`, `answer`, or one focused main-checkout `propose run --command <cmd>` chore) that you decide under `ctrl+alt+a` without writing `events.jsonl`. Protected-base merges also require your approval, merge-when-green, or a trusted `"autoMerge": true` in `.pi/repoctl.json`; only your typed `/repoctl` command or `ctrl+alt+a` approval box grants user authorization.
 
 ![pi-repoctl task state machine](https://raw.githubusercontent.com/agmxyz/me-pi/main/packages/pi-repoctl/docs/state-machine.jpg)
 

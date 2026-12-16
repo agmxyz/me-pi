@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { Caller, StateView, Where } from "../cli.ts";
 import type { GuardState } from "../guard-protocol.ts";
+import type { Runner } from "../types.ts";
 
 export const KEY = "repoctl";
 export const ANSWERED = { triggerTurn: true, deliverAs: "followUp" } as const;
@@ -14,12 +15,9 @@ export type Call = (argv: string[], cwd: string, caller?: Caller, at?: Where) =>
 
 export type ViewTask = StateView["tasks"][number];
 
-export type ProposalVerb = "drop" | "cleanup" | "lift" | "answer";
+export type ProposalVerb = "drop" | "cleanup" | "lift" | "answer" | "run";
 
-export interface Proposal {
-	verb: ProposalVerb;
-	task: string;
-}
+export type Proposal = { verb: Exclude<ProposalVerb, "run">; task: string } | { verb: "run"; command: string };
 
 export interface Held {
 	session: string;
@@ -36,6 +34,7 @@ export interface Held {
 	ciWoken: Set<string>;
 	ciFailed?: Error;
 	proposals: Proposal[];
+	runner?: Runner;
 	isIdle: () => boolean;
 	model: () => string | undefined;
 	unrecorded?: GuardState;
@@ -48,6 +47,7 @@ export interface RepoctlSession {
 	ui?: ExtensionUIContext;
 	dialogOpen: boolean;
 	drifted: () => string[];
+	runTimeout?: number;
 }
 
 export const ownLease = (lease: StateView["lease"], session: string, pid: number) =>
@@ -75,15 +75,24 @@ export function heldBy({ call }: RepoctlSession, repoctl: Held): StateView | und
 
 export const PROPOSAL_CAP = 8;
 
-export function addProposal(repoctl: Held, verb: ProposalVerb, task: string): "added" | "duplicate" | "full" {
-	if (repoctl.proposals.some((waiting) => waiting.verb === verb && waiting.task === task)) return "duplicate";
+export function addProposal(repoctl: Held, verb: ProposalVerb, key: string): "added" | "duplicate" | "full" {
+	if (verb === "run") {
+		if (repoctl.proposals.some((waiting) => waiting.verb === "run" && waiting.command === key)) return "duplicate";
+		if (repoctl.proposals.length >= PROPOSAL_CAP) return "full";
+		repoctl.proposals.push({ verb: "run", command: key });
+		return "added";
+	}
+	if (repoctl.proposals.some((waiting) => "task" in waiting && waiting.verb === verb && waiting.task === key))
+		return "duplicate";
 	if (repoctl.proposals.length >= PROPOSAL_CAP) return "full";
-	repoctl.proposals.push({ verb, task });
+	repoctl.proposals.push({ verb, task: key });
 	return "added";
 }
 
-export function dropProposal(repoctl: Held, verb: ProposalVerb, task: string): boolean {
-	const at = repoctl.proposals.findIndex((waiting) => waiting.verb === verb && waiting.task === task);
+export function dropProposal(repoctl: Held, verb: ProposalVerb, key: string): boolean {
+	const at = repoctl.proposals.findIndex(
+		(waiting) => waiting.verb === verb && (waiting.verb === "run" ? waiting.command === key : waiting.task === key),
+	);
 	if (at < 0) return false;
 	repoctl.proposals.splice(at, 1);
 	return true;

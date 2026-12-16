@@ -3,7 +3,7 @@ import { guardRequest, REPOCTL_COMMANDS, repoctlFacade } from "../cli.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardCheck, type GuardClassifyQuery } from "../guard-protocol.ts";
 import type { Display } from "./repoctl-display.ts";
 import { type Answer, asRepoctl, heldBy, KEY, type RepoctlSession } from "./repoctl-lease.ts";
-import { PROPOSE_SYNTAX, PROPOSE_USAGE, propose } from "./repoctl-proposals.ts";
+import { PROPOSE_RUN_USAGE, PROPOSE_SYNTAX, PROPOSE_USAGE, propose } from "./repoctl-proposals.ts";
 import { APPROVE_KEY, renderToolResult } from "./repoctl-ui.ts";
 
 export type RunScript = (argv: string[], cwd: string, signal?: AbortSignal, guardCheck?: GuardCheck) => Promise<Answer>;
@@ -26,7 +26,7 @@ export function repoctlToolRegistrar(
 		pi.registerTool({
 			name: KEY,
 			label: "Repoctl",
-			description: `Run one command of the repoctl's script as this session, which holds the repoctl lease: \`args\` are the command and its options, one word each, such as \`["status", "--short"]\`, \`["status", "<task>"]\` or \`["gate", "<task>", "--review", "<line>"]\`. \`["propose", "drop"|"cleanup"|"lift"|"answer", "<task>"]\` queues an ephemeral proposal for the user to decide with ${APPROVE_KEY}. The tool adds the session and generation itself. Core: ${REPOCTL_COMMANDS.core.join(", ")}. Situational: ${REPOCTL_COMMANDS.situational.join(", ")}. \`["help", "<command>"]\` gives a command's usage.`,
+			description: `Run one command of the repoctl's script as this session, which holds the repoctl lease: \`args\` are the command and its options, one word each, such as \`["status", "--short"]\`, \`["status", "<task>"]\` or \`["gate", "<task>", "--review", "<line>"]\`. \`["propose", "drop"|"cleanup"|"lift"|"answer", "<task>"]\` and \`["propose", "run", "--command", "<cmd>"]\` queue ephemeral proposals for the user to decide with ${APPROVE_KEY}. The tool adds the session and generation itself. Core: ${REPOCTL_COMMANDS.core.join(", ")}. Situational: ${REPOCTL_COMMANDS.situational.join(", ")}. \`["help", "<command>"]\` gives a command's usage.`,
 			parameters: Type.Object({ args: Type.Array(Type.String(), { minItems: 1 }) }),
 			async execute(_id, { args }, signal) {
 				if (!session.held) throw new Error("this session is not the repoctl: the user types /repoctl first");
@@ -35,10 +35,14 @@ export function repoctlToolRegistrar(
 				if (command === "propose") {
 					if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h"))
 						return { content: [{ type: "text", text: PROPOSE_USAGE }], details: undefined };
+					if (rest.length === 2 && rest[0] === "run" && (rest[1] === "--help" || rest[1] === "-h"))
+						return { content: [{ type: "text", text: PROPOSE_RUN_USAGE }], details: undefined };
 					const result = propose(session, repoctl, rest);
 					if (result.status === "added")
 						session.ui?.notify(
-							`task ${result.task} proposes ${result.verb}; press ${APPROVE_KEY} (oldest first) to decide`,
+							result.verb === "run"
+								? `a command proposes ${result.verb}; press ${APPROVE_KEY} (oldest first) to decide`
+								: `task ${result.task} proposes ${result.verb}; press ${APPROVE_KEY} (oldest first) to decide`,
 							"warning",
 						);
 					if (session.held === repoctl) {

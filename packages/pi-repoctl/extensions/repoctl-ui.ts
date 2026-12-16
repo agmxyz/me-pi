@@ -115,7 +115,7 @@ export function waitingOnKey(tasks: StateView["tasks"]): RepoctlTask[] {
 	return tasks.filter((task) => task.request).sort((a, b) => a.requestOrder! - b.requestOrder!);
 }
 
-type ProposalLine = { verb: string; task: string };
+type ProposalLine = { verb: string; task?: string };
 
 function youLine(tasks: StateView["tasks"], proposals: readonly ProposalLine[] = []): string | undefined {
 	const [next, ...more] = waitingOnKey(tasks);
@@ -123,7 +123,11 @@ function youLine(tasks: StateView["tasks"], proposals: readonly ProposalLine[] =
 		return `you: approve ${sanitize(next.id, MAX_NAME)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
 	if (proposals.length > 0) {
 		const [first, ...rest] = proposals;
-		return `you: decide ${sanitize(first!.verb, 20)} ${sanitize(first!.task, MAX_NAME)} (${APPROVE_KEY})${rest.length ? ` +${rest.length} more` : ""}`;
+		const what =
+			first!.verb === "run"
+				? "run command"
+				: `decide ${sanitize(first!.verb, 20)} ${sanitize(first!.task ?? "", MAX_NAME)}`;
+		return `you: ${what} (${APPROVE_KEY})${rest.length ? ` +${rest.length} more` : ""}`;
 	}
 	const waiting = tasks
 		.filter((task) => task.waitsOnUser)
@@ -369,7 +373,9 @@ const display = (value: string) =>
 const displayRaw = (value: string) => display(value).slice(1, -1);
 
 const wrap = (line: string, columns: number) =>
-	Array.from({ length: Math.ceil(line.length / columns) }, (_, i) => line.slice(i * columns, (i + 1) * columns));
+	line === ""
+		? [""]
+		: Array.from({ length: Math.ceil(line.length / columns) }, (_, i) => line.slice(i * columns, (i + 1) * columns));
 
 function describeApproval(
 	task: Pick<RepoctlTask, "id" | "answers">,
@@ -425,6 +431,104 @@ function describeApproval(
 			...(request.unchecked === undefined ? [] : [`Not checked: ${display(request.unchecked)}`]),
 			`Reason: ${display(request.reason)}`,
 		],
+	};
+}
+
+export type RunChoice = "run" | "decline" | undefined;
+
+export interface RunPreview {
+	cwd: string;
+	command: string;
+	guard: { unavailable: boolean; risk?: string };
+	notes: string[];
+}
+
+export function runOverlay({ cwd, command, guard, notes }: RunPreview) {
+	const commandLines = asciiOnly(command).split("\n");
+	const lines = [
+		`Working directory: ${display(cwd)}`,
+		`Command: ${commandLines[0] ?? ""}`,
+		...commandLines.slice(1),
+		"Guard preview: warnings only, not a clearance check.",
+		...(guard.unavailable
+			? ["Guard: unavailable"]
+			: guard.risk
+				? [`Warning: ${display(`guard would block this command (${guard.risk})`)}`]
+				: ["Guard: no risk found"]),
+		...notes,
+	];
+	const titleText = "repoctl: run this command?";
+	const maxRows = BOX_ROWS;
+	return {
+		options: {
+			overlay: true as const,
+			overlayOptions: {
+				anchor: "bottom-center" as const,
+				width: "100%" as const,
+				maxHeight: maxRows,
+			},
+		},
+		create: (
+			tui: Pick<TUI, "terminal" | "requestRender">,
+			theme: Pick<Theme, "fg" | "bold">,
+			keys: Pick<KeybindingsManager, "matches">,
+			done: (choice: RunChoice) => void,
+		): Component & { handleInput(data: string): void } => {
+			let offset = 0;
+			let total = 0;
+			let page = 1;
+			let previousWidth = 0;
+			let previousRows = 0;
+			let previousColumns = 0;
+			let rendered = false;
+			const rule = new DynamicBorder((text) => theme.fg("borderAccent", text));
+			const key = (name: string) => theme.fg("accent", theme.bold(`[${name}]`));
+			return {
+				render: (width) => {
+					if (width !== previousWidth || tui.terminal.rows !== previousRows) offset = 0;
+					previousWidth = width;
+					previousRows = tui.terminal.rows;
+					previousColumns = tui.terminal.columns;
+					if (width <= 0) {
+						rendered = false;
+						return [];
+					}
+					rendered = true;
+					const title = wrap(titleText, width).map((line) => theme.fg("accent", theme.bold(line)));
+					const body = lines.flatMap((line) => wrap(line, width));
+					const rows = Math.min(maxRows, tui.terminal.rows);
+					const framed = rows - title.length - FRAME_ROWS >= 1;
+					const heading = framed ? title : [];
+					const paged = framed ? body : [...title, ...body];
+					page = rows - heading.length - (framed ? FRAME_ROWS : 1);
+					total = paged.length;
+					if (page < 1) return [truncateToWidth(`${key("Esc")} Later`, width, "…")];
+					const hint =
+						offset + page < total
+							? `${key("space")} More  ${key("Esc")} Later`
+							: `${key("r")} Run  ${key("d")} Decline  ${key("Esc")} Later`;
+					const visible = paged.slice(offset, offset + page);
+					const keyRow = truncateToWidth(hint, width, "…");
+					if (!framed) return [...visible, keyRow];
+					const [border] = rule.render(width);
+					return [border, ...heading, ...visible, "", keyRow, border];
+				},
+				handleInput: (data) => {
+					if (keys.matches(data, "tui.select.cancel")) done(undefined);
+					else if (!rendered || tui.terminal.rows !== previousRows || tui.terminal.columns !== previousColumns)
+						return;
+					else if (offset + page < total) {
+						if (data === " ") {
+							offset += page;
+							rendered = false;
+							tui.requestRender();
+						}
+					} else if (data === "r") done("run");
+					else if (data === "d") done("decline");
+				},
+				invalidate() {},
+			};
+		},
 	};
 }
 
