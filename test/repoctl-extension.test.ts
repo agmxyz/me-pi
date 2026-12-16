@@ -107,7 +107,13 @@ function session(
 	} = {},
 ) {
 	const handlers: Record<string, ((event: any, ctx: any) => unknown)[]> = {};
-	const commands: Record<string, { handler: (args: string, ctx: any) => Promise<void> }> = {};
+	const commands: Record<
+		string,
+		{
+			handler: (args: string, ctx: any) => Promise<void>;
+			getArgumentCompletions?: (prefix: string) => unknown;
+		}
+	> = {};
 	const tools: Record<string, any> = {};
 	const shortcuts: Record<string, { handler: (ctx: any) => Promise<void> }> = {};
 	const sent: { message: any; options: any }[] = [];
@@ -139,6 +145,7 @@ function session(
 		beforeKey: () => {},
 		inputOpen: undefined as Promise<unknown> | undefined,
 		beforeSelect: (): unknown => undefined,
+		beforeInput: (): unknown => undefined,
 		model: { provider: "some-provider", id: "model-x" } as { provider: string; id: string } | undefined,
 	};
 	const asUser: string[][] = [];
@@ -256,6 +263,7 @@ function session(
 				}),
 			input: async (title: string, message?: string) => {
 				dialogs.push({ kind: "input", title, message });
+				self.beforeInput();
 				await self.inputOpen;
 				return self.inputs.shift();
 			},
@@ -283,6 +291,7 @@ function session(
 	};
 	return Object.assign(self, {
 		repoctl: (args = "") => commands.repoctl.handler(args, ctx),
+		completions: (prefix: string) => commands.repoctl.getArgumentCompletions?.(prefix) as any,
 		shortcut: (key: string) => shortcuts[key].handler(ctx),
 		guard: (args = "") => commands.guard.handler(args, ctx),
 		start: (reason = "startup") => fire("session_start", { reason }),
@@ -2465,7 +2474,7 @@ test("what only the user may do succeeds when the user types it after /repoctl, 
 	const calls = a.asUser.length;
 	await a.repoctl("approve");
 	assert.equal(a.notes.at(-1)!.text, "no approval request is waiting");
-	for (const args of ["drop q now", "answer t", "claim --takeover 1", "accept t", "status"]) {
+	for (const args of ["drop q now", "claim --takeover 1", "accept t", "status"]) {
 		await a.repoctl(args);
 		assert.match(a.notes.at(-1)!.text, /^usage: \/repoctl, \/repoctl setup \[--check\], or as the repoctl: /, args);
 	}
@@ -4759,5 +4768,669 @@ test("the trust box escapes every non-ASCII character of the file it shows", asy
 	assert.ok(shown.includes('"setup": "echo h\\u00e9llo"'), shown);
 	assert.ok(shown.includes('"caf\\u00e9 \\u2014 ok"'), shown);
 	assert.doesNotMatch(shown, /[^\x20-\x7e\n]/);
+	await a.shutdown();
+});
+
+const worktreeAt = (r: ReturnType<typeof repository>, id: string, branch: string) => {
+	const checkout = join(r.worktrees, id);
+	git(r.repo, "worktree", "add", "-q", "-b", branch, checkout);
+	return checkout;
+};
+
+const branchTask = (
+	r: ReturnType<typeof repository>,
+	id: string,
+	checkout: string,
+	branch: string,
+	landing: "branch" | "pr" = "branch",
+) => {
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		landing === "pr"
+			? { type: "task-added", task: id, landing: "pr", base: "main", head: branch, issues: [] }
+			: { type: "task-added", task: id, landing: "branch" },
+		{
+			type: "launch",
+			task: id,
+			run: 1,
+			session: `${id}-1`,
+			model: "m",
+			checkout,
+			as: { branch, commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: id, run: 1 },
+	);
+};
+
+const failedOnce = (task: string, run = 1) => ({ type: "launch-failed", task, run, detail: "x" });
+
+const seedTwoFailures = (r: ReturnType<typeof repository>, id: string) => {
+	r.seed(...r.launch(id, r.repo, "main"), failedOnce(id, 1));
+	r.seed({ type: "round", task: id, session: `${id}-2`, launcher: GONE }, failedOnce(id, 2));
+};
+
+const seedAsked = (r: ReturnType<typeof repository>, id: string, user: boolean) => {
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: id, landing: "none" },
+		{
+			type: "launch",
+			task: id,
+			run: 1,
+			session: `${id}-1`,
+			model: "m",
+			checkout: r.repo,
+			as: { branch: "main", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "run-started", task: id, run: 1, wrapper: GONE, pi: GONE },
+		{
+			type: "run-ended",
+			task: id,
+			run: 1,
+			exit: 0,
+			found: { branch: "main", commit, tree: "" },
+			outcome: "asked",
+		},
+	);
+	if (user) r.seed({ type: "escalate", task: id });
+	mkdirSync(join(r.state, "tasks", id), { recursive: true });
+	writeFileSync(join(r.state, "tasks", id, "brief.md"), `Goal: ${id}\nDone when: y\nLanding: none\nScope: z\n`);
+};
+
+test("/repoctl drop picker sorts FAILED and ASKED(user) first, confirms with No first, keeps explicit commands direct, and handles no tasks", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "bad", r.worktree, "wt");
+	r.seed(failedOnce("bad"));
+	seedAsked(r, "ask", true);
+	r.seed({ type: "task-added", task: "done", landing: "none" }, { type: "drop", task: "done" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const beforeEvents = r.events().length;
+	const beforeSent = a.sent.length;
+	const beforeNotes = a.notes.length;
+	a.selects = [ENTER, ENTER];
+	await a.repoctl("drop");
+	assert.deepEqual(
+		a.dialogs.map((dialog) => dialog.kind),
+		["select", "select"],
+	);
+	const picker = a.dialogs[0]!;
+	assert.equal(picker.title, "Drop which task?");
+	assert.ok(
+		picker.message!.indexOf("bad: FAILED(launch), landing branch") <
+			picker.message!.indexOf("ask: ASKED(user), landing none"),
+	);
+	assert.doesNotMatch(picker.message!, /done/);
+	const confirm = a.dialogs[1]!;
+	assert.match(confirm.title, /^Drop task bad\?/);
+	assert.match(confirm.title, /Task: bad is FAILED\(launch\) \(landing branch, run 1\)/);
+	assert.match(confirm.title, /Pull request: none/);
+	assert.match(confirm.title, /Worktree: /);
+	assert.match(
+		confirm.title,
+		/automatic cleanup preview \(auto-clean preview\): removes the worktree and local branch/,
+	);
+	assert.match(confirm.title, /Unfinished dependents \(--after\): none/);
+	assert.match(confirm.message!, /^No Yes, drop bad$/);
+	assert.equal(r.events().length, beforeEvents, "No changes nothing");
+	assert.equal(a.sent.length, beforeSent, "No sends no chat message");
+	assert.match(a.notes.at(-1)!.text, /nothing was dropped/);
+	assert.ok(a.notes.length > beforeNotes);
+
+	a.selects = ["ask", "Yes"];
+	await a.repoctl("drop");
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "drop", "ask"]);
+	assert.match(a.sent.at(-1)!.message.content, /^The user typed `\/repoctl drop ask`: task ask: DROPPED/);
+	assert.ok(r.events().some((event) => event.type === "drop" && event.task === "ask"));
+
+	const dialogs = a.dialogs.length;
+	await a.repoctl("drop bad");
+	assert.equal(a.dialogs.length, dialogs, "an explicit drop opens no dialog");
+	assert.ok(r.events().some((event) => event.type === "drop" && event.task === "bad"));
+	await a.shutdown();
+
+	const empty = repository();
+	const b = session("b", empty.repo);
+	await b.repoctl();
+	await b.repoctl("drop");
+	assert.deepEqual(b.dialogs, []);
+	assert.match(b.notes.at(-1)!.text, /no task can be dropped/);
+	assert.deepEqual(b.asUser, []);
+	await b.shutdown();
+});
+
+test("/repoctl drop confirmation shows dirty entries, wrong branch, attached status, base-relative unpushed commits, PR info, dependents and keeps a dirty worktree", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	writeFileSync(join(r.worktree, "ahead.txt"), "x");
+	git(r.worktree, "add", "ahead.txt");
+	git(r.worktree, "commit", "-qm", "ahead");
+	git(r.worktree, "checkout", "-q", "-b", "other");
+	writeFileSync(join(r.worktree, "dirty.txt"), "d");
+	branchTask(r, "bad", r.worktree, "wt", "pr");
+	r.seed(failedOnce("bad"), { type: "attach", task: "bad", holder: GONE, group: 42 });
+	r.seed({ type: "task-added", task: "dep", landing: "none", after: ["bad"] });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	a.selects = ["bad", ENTER];
+	await a.repoctl("drop");
+	const confirm = a.dialogs.at(-1)!;
+	assert.equal(confirm.kind, "select");
+	assert.match(confirm.title, /Pull request: #unassigned, base main, head branch wt/);
+	assert.match(confirm.title, /dirty: 1 entry \(\?\? dirty\.txt\)/);
+	assert.match(confirm.title, /wrong branch: on other, expected wt/);
+	assert.match(confirm.title, /Attached checkout: yes; Commits ahead of base \(unpushed\): 1/);
+	assert.match(confirm.title, /Commits ahead of base \(unpushed\): 1/);
+	assert.match(confirm.title, /automatic cleanup preview \(auto-clean preview\): keeps the worktree/);
+	assert.match(confirm.title, /Unfinished dependents \(--after\): dep/);
+	assert.doesNotMatch(confirm.title, /[^\x20-\x7e\n]/);
+	assert.equal(r.events().length, before);
+	await a.shutdown();
+});
+
+test("/repoctl cleanup offers batch cleanup of finished worktrees, tags unfinished tasks with the ASKED(user) warning, and confirms with facts", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const one = r.worktree;
+	const two = worktreeAt(r, "two", "two");
+	const three = worktreeAt(r, "three", "three");
+	for (const [id, checkout, branch] of [
+		["one", one, "wt"],
+		["two", two, "two"],
+		["three", three, "three"],
+	]) {
+		branchTask(r, id, checkout, branch);
+		r.seed(failedOnce(id));
+	}
+	r.seed({ type: "drop", task: "one" }, { type: "drop", task: "two" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	a.selects = ["All 2 finished worktrees", "Yes"];
+	await a.repoctl("cleanup");
+	const picker = a.dialogs[0]!;
+	assert.equal(picker.title, "Clean up which task's worktree?");
+	assert.match(picker.message!, /All 2 finished worktrees/);
+	assert.match(picker.message!, /one: DROPPED, landing branch/);
+	assert.match(picker.message!, /two: DROPPED, landing branch/);
+	assert.match(picker.message!, /three: FAILED\(launch\), landing branch.*cleanup moves it to ASKED\(user\)/);
+	assert.ok(picker.message!.indexOf("one: DROPPED") < picker.message!.indexOf("All 2 finished worktrees"));
+	const confirm = a.dialogs[1]!;
+	assert.match(confirm.title, /^Cleanup 2 finished worktrees\?/);
+	assert.match(confirm.title, /one: DROPPED/);
+	assert.match(confirm.title, /two: DROPPED/);
+	assert.match(confirm.title, / {2}Worktree: /);
+	assert.match(confirm.message!, /^No Yes, cleanup 2 finished worktrees$/);
+	assert.equal(existsSync(one), false);
+	assert.equal(existsSync(two), false);
+	assert.equal(existsSync(three), true);
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "cleanup", "one", "two"]);
+	assert.deepEqual(
+		r
+			.events()
+			.filter((event) => event.type === "cleanup")
+			.map((event) => event.task),
+		["one", "two"],
+	);
+	assert.match(a.sent.at(-1)!.message.content, /^The user typed `\/repoctl cleanup one two`:/);
+
+	a.selects = [ENTER];
+	await a.repoctl("cleanup");
+	assert.match(a.dialogs.at(-1)!.title, /^Cleanup task three\?/);
+	assert.match(a.dialogs.at(-1)!.title, /Warning: task is unfinished: cleanup moves it to ASKED\(user\)/);
+	assert.equal(existsSync(three), true);
+	a.selects = ["Yes"];
+	await a.repoctl("cleanup");
+	assert.equal(existsSync(three), false);
+	assert.equal(r.events().at(-1).type, "cleanup");
+	assert.equal(r.events().at(-1).task, "three");
+	await a.shutdown();
+
+	const direct = repository();
+	branchTask(direct, "x", direct.worktree, "wt");
+	direct.seed(failedOnce("x"));
+	const b = session("b", direct.repo);
+	await b.repoctl();
+	await b.repoctl("cleanup x");
+	assert.deepEqual(b.dialogs, []);
+	assert.equal(existsSync(direct.worktree), false);
+	assert.equal(direct.events().at(-1).type, "cleanup");
+	await b.shutdown();
+
+	const empty = repository();
+	empty.seed({ type: "task-added", task: "none", landing: "none" });
+	const c = session("c", empty.repo);
+	await c.repoctl();
+	await c.repoctl("cleanup");
+	assert.deepEqual(c.dialogs, []);
+	assert.match(c.notes.at(-1)!.text, /no task has a worktree to remove/);
+	await c.shutdown();
+});
+
+test("/repoctl lift picks only tasks at the retry cap, confirms with No first, lifts on Yes, and keeps explicit commands direct", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	seedTwoFailures(r, "a");
+	seedTwoFailures(r, "b");
+	r.seed(...r.launch("c", r.repo, "main"), failedOnce("c", 1));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	a.selects = [ENTER, ENTER];
+	await a.repoctl("lift");
+	assert.equal(a.dialogs.length, 2);
+	assert.equal(a.dialogs[0]!.title, "Lift the retry cap of which task?");
+	assert.doesNotMatch(a.dialogs[0]!.message!, /\bc:/);
+	assert.match(a.dialogs[1]!.title, /^Lift the retry cap of task a\?/);
+	assert.match(a.dialogs[1]!.title, /Task: a is FAILED\(launch\)/);
+	assert.match(a.dialogs[1]!.message!, /^No Yes, lift a$/);
+	assert.equal(r.events().length, before);
+
+	a.selects = [ENTER, "Yes"];
+	await a.repoctl("lift");
+	assert.equal(r.events().at(-1).type, "cap-lifted");
+	assert.equal(r.events().at(-1).task, "a");
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "lift", "a"]);
+
+	const dialogs = a.dialogs.length;
+	await a.repoctl("lift b");
+	assert.equal(a.dialogs.length, dialogs);
+	assert.equal(r.events().at(-1).type, "cap-lifted");
+	assert.equal(r.events().at(-1).task, "b");
+	await a.repoctl("lift");
+	assert.deepEqual(a.dialogs.length, dialogs);
+	assert.match(a.notes.at(-1)!.text, /no task can have its retry cap lifted/);
+	await a.shutdown();
+});
+
+test("/repoctl answer picks eligible tasks, asks for words in an input, handles answer <task>, and cancels cleanly on Esc", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	seedAsked(r, "ask1", true);
+	seedAsked(r, "ask2", false);
+	seedAsked(r, "ask3", true);
+	seedAsked(r, "ask4", true);
+	const runner = { ...systemRunner, startWrapper: () => process.pid };
+	const a = session("a", r.repo, { runner });
+	await a.repoctl();
+	const before = r.events().length;
+	a.selects = [ENTER];
+	a.inputs = ["  use the old flag  "];
+	await a.repoctl("answer");
+	assert.equal(a.dialogs.length, 2);
+	assert.equal(a.dialogs[0]!.kind, "select");
+	assert.equal(a.dialogs[0]!.title, "Answer which task?");
+	assert.match(a.dialogs[0]!.message!, /ask1: ASKED\(user\)/);
+	assert.doesNotMatch(a.dialogs[0]!.message!, /ask2/);
+	const beforeRefusal = a.dialogs.length;
+	await a.repoctl("answer ask2");
+	assert.equal(a.dialogs.length, beforeRefusal);
+	assert.match(
+		a.notes.at(-1)!.text,
+		/^\/repoctl answer: refused: task ask2 is ASKED\(repoctl\): answer is not allowed$/,
+	);
+	assert.equal(a.dialogs[1]!.kind, "input");
+	assert.match(a.dialogs[1]!.title, /^Answer task ask1 in your own words/);
+	assert.match(a.dialogs[1]!.title, /Task: ask1 is ASKED\(user\)/);
+	assert.deepEqual(a.asUser.at(-1), [
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"answer",
+		"ask1",
+		"--words=use the old flag",
+	]);
+	const answer1 = r
+		.events()
+		.slice(before)
+		.find((event) => event.type === "answer");
+	assert.deepEqual([answer1.task, answer1.by, answer1.words], ["ask1", "user", "use the old flag"]);
+	assert.match(a.sent.at(-1)!.message.content, /^The user typed `\/repoctl answer ask1`:/);
+	r.seed(
+		{ type: "run-started", task: "ask1", run: 2, wrapper: LIVE, pi: LIVE },
+		{
+			type: "run-ended",
+			task: "ask1",
+			run: 2,
+			exit: 0,
+			found: { branch: "main", commit: git(r.repo, "rev-parse", "HEAD").trim(), tree: "" },
+			outcome: "reported",
+		},
+	);
+
+	const dialogs = a.dialogs.length;
+	a.inputs = ["go ahead"];
+	await a.repoctl("answer ask4");
+	assert.equal(a.dialogs.length, dialogs + 1);
+	assert.equal(a.dialogs.at(-1)!.kind, "input");
+	assert.match(a.dialogs.at(-1)!.title, /^Answer task ask4 in your own words/);
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "answer", "ask4", "--words=go ahead"]);
+	assert.ok(r.events().some((event) => event.type === "answer" && event.task === "ask4"));
+
+	const events = r.events().length;
+	const sent = a.sent.length;
+	a.inputs = [undefined];
+	await a.repoctl("answer ask3");
+	assert.equal(r.events().length, events);
+	assert.equal(a.sent.length, sent);
+
+	const beforeExplicit = a.dialogs.length;
+	await a.repoctl("answer ask3  in my words");
+	assert.equal(a.dialogs.length, beforeExplicit);
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "answer", "ask3", "--words=in my words"]);
+	await a.shutdown();
+
+	const empty = repository();
+	const b = session("b", empty.repo);
+	await b.repoctl();
+	await b.repoctl("answer");
+	assert.deepEqual(b.dialogs, []);
+	assert.match(b.notes.at(-1)!.text, /no task is waiting for an answer/);
+	await b.shutdown();
+});
+
+test("optional pickers work in a plain non-Git directory", async () => {
+	const dir = join(ROOT, `plain-picker-${repos++}`);
+	mkdirSync(dir);
+	const stateRoot = join(ROOT, `plain-picker-state-${repos++}`);
+	const before = process.env.REPOCTL_STATE_DIR;
+	process.env.REPOCTL_STATE_DIR = stateRoot;
+	const a = session("a", dir);
+	try {
+		await a.repoctl();
+		const view = JSON.parse(script(dir, "state").out);
+		mkdirSync(view.stateDir, { recursive: true });
+		appendFileSync(
+			join(view.stateDir, "events.jsonl"),
+			`${[
+				{
+					at: new Date().toISOString(),
+					type: "task-added",
+					task: "p",
+					landing: "none",
+				},
+				{
+					at: new Date().toISOString(),
+					type: "launch",
+					task: "p",
+					run: 1,
+					session: "p-1",
+					model: "m",
+					checkout: dir,
+					as: { branch: "(plain)", commit: "(plain)", tree: "" },
+					launcher: GONE,
+				},
+				{
+					at: new Date().toISOString(),
+					type: "launch-failed",
+					task: "p",
+					run: 1,
+					detail: "x",
+				},
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n")}\n`,
+		);
+		a.selects = [ENTER];
+		await a.repoctl("drop");
+		assert.equal(a.dialogs.length, 1);
+		assert.match(a.dialogs[0]!.title, /^Drop task p\?/);
+		assert.match(a.dialogs[0]!.title, /Plain directory: /);
+		assert.match(a.dialogs[0]!.title, /Commits ahead of base \(unpushed\): not applicable/);
+		a.selects = ["Yes"];
+		await a.repoctl("drop");
+		assert.equal(JSON.parse(script(dir, "state").out).tasks.find((task: any) => task.id === "p").state, "DROPPED");
+		const dialogs = a.dialogs.length;
+		await a.repoctl("answer");
+		assert.equal(a.dialogs.length, dialogs);
+		assert.match(a.notes.at(-1)!.text, /no task is waiting for an answer/);
+		await a.repoctl("cleanup");
+		assert.match(a.notes.at(-1)!.text, /no task has a worktree to remove/);
+		await a.shutdown();
+	} finally {
+		if (before === undefined) delete process.env.REPOCTL_STATE_DIR;
+		else process.env.REPOCTL_STATE_DIR = before;
+	}
+});
+
+test("pickers refuse stale task changes, mid-dialog drift, lease loss, dialog overlap, and unrecorded guard on answer", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "t", r.worktree, "wt");
+	r.seed(failedOnce("t"));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	a.selects = ["Yes"];
+	a.beforeSelect = () => {
+		a.beforeSelect = () => undefined;
+		r.seed({ type: "checkout-changed", task: "t", detail: "moved" });
+	};
+	const beforeDrop = r.events().filter((event) => event.type === "drop").length;
+	await a.repoctl("drop");
+	assert.match(
+		a.notes.at(-1)!.text,
+		/^\/repoctl drop: refused: task t changed while the box was open; nothing was done$/,
+	);
+	assert.equal(r.events().filter((event) => event.type === "drop").length, beforeDrop);
+	assert.equal(
+		a.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	await a.shutdown();
+
+	const drift = repository();
+	branchTask(drift, "t", drift.worktree, "wt");
+	drift.seed(failedOnce("t"));
+	let changed: string[] = [];
+	const b = session("b", drift.repo, { drifted: () => changed });
+	await b.repoctl();
+	b.selects = ["Yes"];
+	b.beforeSelect = () => {
+		b.beforeSelect = () => undefined;
+		changed = ["extensions/repoctl-pickers.ts"];
+	};
+	const beforeDrift = drift.events().filter((event) => event.type === "drop").length;
+	await b.repoctl("drop");
+	assert.equal(b.reloads(), 1);
+	assert.match(
+		b.sent.at(-1)!.message.content,
+		/changed on disk.*extensions\/repoctl-pickers\.ts.*the drop box is refused and nothing was changed/,
+	);
+	assert.equal(drift.events().filter((event) => event.type === "drop").length, beforeDrift);
+	assert.equal(
+		b.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	await b.shutdown();
+
+	const lost = repository();
+	branchTask(lost, "t", lost.worktree, "wt");
+	lost.seed(failedOnce("t"));
+	const c = session("c", lost.repo);
+	await c.repoctl();
+	c.selects = ["Yes"];
+	c.beforeSelect = () => {
+		c.beforeSelect = () => undefined;
+		lost.seed({ type: "lease-claimed", session: "other", generation: 2, holder: LIVE, takeover: true });
+	};
+	await c.repoctl("drop");
+	assert.match(c.notes.at(-1)!.text, /refused: this session no longer holds the repoctl lease; nothing was done/);
+	assert.equal(lost.events().filter((event) => event.type === "drop").length, 0);
+	assert.equal(
+		c.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	await c.shutdown();
+
+	const overlap = repository();
+	branchTask(overlap, "t", overlap.worktree, "wt");
+	overlap.seed(failedOnce("t"));
+	const d = session("d", overlap.repo);
+	await d.repoctl();
+	script(
+		overlap.repo,
+		"--session",
+		"d",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=artifact",
+		"--reason=needed",
+	);
+	d.keys = ["\x1b", "\x1b"];
+	let opened: Promise<void> | undefined;
+	d.beforeKey = () => {
+		d.beforeKey = () => {};
+		opened = d.repoctl("drop");
+	};
+	await d.shortcut("ctrl+alt+a");
+	await opened;
+	assert.match(d.notes.at(-1)!.text, /another repoctl dialog is open/);
+	assert.deepEqual(d.dialogs, [], "no picker opened over the approval box");
+	d.selects = [ENTER];
+	let shortcut: Promise<void> | undefined;
+	d.beforeSelect = () => {
+		d.beforeSelect = () => undefined;
+		shortcut = d.shortcut("ctrl+alt+a");
+	};
+	await d.repoctl("drop");
+	await shortcut;
+	assert.ok(d.notes.some((note) => /another repoctl dialog is open/.test(note.text)));
+	assert.equal(d.boxes.length, 1, "the approval box did not open over the picker confirmation");
+	await d.shutdown();
+
+	const guardRepo = repository();
+	seedAsked(guardRepo, "ask", true);
+	const e = session("e", guardRepo.repo, { guard: true });
+	await e.repoctl();
+	e.fail = "guard";
+	await e.guard("on");
+	assert.equal(leaseOf(guardRepo.repo).guarded, undefined);
+	const tries = () => e.asUser.filter((argv) => argv.at(-2) === "guard" && argv.at(-1) === "on").length;
+	const first = tries();
+	const events = guardRepo.events().length;
+	e.inputs = ["go on"];
+	await e.repoctl("answer ask");
+	assert.equal(tries(), first + 1);
+	assert.deepEqual(e.notes.at(-1), {
+		text: "/repoctl answer: refused: the lease does not yet record that guard is on in this session, so the run this answer starts would be unguarded; nothing was recorded. Type it again once /guard on is recorded.",
+		type: "error",
+	});
+	assert.equal(guardRepo.events().length, events);
+	assert.equal(
+		e.asUser.some((argv) => argv.includes("answer")),
+		false,
+	);
+	await e.shutdown();
+});
+
+test("confirmation boxes bound and escape live facts", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const checkout = join(r.worktrees, "w\u00e9");
+	git(r.repo, "worktree", "add", "-q", "-b", "br\u00e9", checkout);
+	branchTask(r, "t", checkout, "br\u00e9");
+	for (let i = 0; i < 30; i++) writeFileSync(join(checkout, `file-${i}.txt`), "x");
+	r.seed(failedOnce("t"));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	a.selects = [ENTER];
+	await a.repoctl("drop");
+	const title = a.dialogs.at(-1)!.title;
+	assert.match(title, /w\\u00e9/);
+	assert.match(title, /Branch: on br\\u00e9/);
+	assert.doesNotMatch(title, /[^\x20-\x7e\n]/);
+	assert.match(title, /dirty: 30 entries \(\?\? file-0\.txt, \?\? file-1\.txt, \?\? file-10\.txt/);
+	assert.ok(title.split("\n").every((line) => line.length <= 200));
+	assert.ok(title.split("\n").length <= 14);
+	await a.shutdown();
+});
+
+test("/repoctl completes verbs and verb-filtered eligible task ids, setup options without a lease, and stays quiet on unreadable state", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const two = worktreeAt(r, "two", "two");
+	branchTask(r, "one", r.worktree, "wt");
+	r.seed(failedOnce("one"));
+	branchTask(r, "two", two, "two");
+	r.seed(failedOnce("two"));
+	r.seed({ type: "drop", task: "two" });
+	seedTwoFailures(r, "cap");
+	seedAsked(r, "ask", true);
+	const a = session("a", r.repo);
+	assert.deepEqual(await a.completions(""), [{ value: "setup", label: "setup" }]);
+	assert.deepEqual(await a.completions("setup "), [{ value: "setup --check", label: "setup --check" }]);
+	assert.deepEqual(await a.completions("drop "), []);
+	await a.repoctl();
+	assert.ok((await a.completions("")).some((item: any) => item.value === "drop"));
+	assert.deepEqual(await a.completions("d"), [{ value: "drop", label: "drop" }]);
+	assert.deepEqual(await a.completions("setup "), [{ value: "setup --check", label: "setup --check" }]);
+	assert.deepEqual(
+		(await a.completions("drop ")).map((item: any) => item.value),
+		["drop cap", "drop one", "drop ask"],
+	);
+	assert.deepEqual(
+		(await a.completions("lift ")).map((item: any) => item.value),
+		["lift cap"],
+	);
+	assert.deepEqual(
+		(await a.completions("cleanup ")).map((item: any) => item.value),
+		["cleanup two", "cleanup one"],
+	);
+	assert.deepEqual(
+		(await a.completions("cleanup two ")).map((item: any) => item.value),
+		["cleanup two one"],
+	);
+	assert.deepEqual(
+		(await a.completions("answer ")).map((item: any) => item.value),
+		["answer ask"],
+	);
+	assert.deepEqual(await a.completions("gc "), []);
+	const log = readFileSync(join(r.state, "events.jsonl"), "utf8");
+	writeFileSync(join(r.state, "events.jsonl"), `${log}{"type":"nonsense"}\n`);
+	await assert.doesNotReject(async () => {
+		assert.deepEqual(await a.completions("drop "), []);
+	});
+	writeFileSync(join(r.state, "events.jsonl"), log);
+	await a.shutdown();
+});
+
+test("confirmation preview finishes a partial automatic cleanup when the worktree is already gone", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const checkout = r.worktree;
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: "t", landing: "branch" },
+		{
+			type: "launch",
+			task: "t",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "t", run: 1 },
+		failedOnce("t"),
+		{ type: "drop", task: "t" },
+		{ type: "auto-cleanup-started", task: "t" },
+	);
+	rmSync(checkout, { recursive: true, force: true });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	a.selects = [ENTER];
+	await a.repoctl("cleanup");
+	const title = a.dialogs.at(-1)!.title;
+	assert.match(title, /^Cleanup task t\?/);
+	assert.match(title, /gone after partial automatic cleanup/);
+	assert.match(title, /removes the local branch; the worktree is already gone/);
 	await a.shutdown();
 });

@@ -1,6 +1,7 @@
 import {
 	CustomEditor,
 	DynamicBorder,
+	type ExtensionUIContext,
 	type KeybindingHints,
 	type KeybindingsManager,
 	type MessageRenderer,
@@ -307,6 +308,45 @@ export function renderToolResult(
 		more > 0 ? [theme.fg("muted", `… ${more} more lines, ${context.keyHint("app.tools.expand", "to expand")}`)] : [];
 	const color = context.isError ? "error" : "toolOutput";
 	return new Text([...shown.map((line) => theme.fg(color, line)), ...hint].join("\n"), 0, 0);
+}
+
+export const asciiOnly = (text: string) =>
+	text.replace(/[^\x20-\x7e\n]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+const FACT_LINES = 16;
+const FACT_WIDTH = 200;
+
+export function boundedAscii(text: string, width = FACT_WIDTH): string {
+	const escaped = asciiOnly(text.replace(/[\r\n\t]+/g, " "));
+	return escaped.length <= width ? escaped : `${escaped.slice(0, width - 3)}...`;
+}
+
+function factsTitle(title: string, facts: string[]): string {
+	const lines = facts.slice(0, FACT_LINES).map((line) => boundedAscii(line));
+	if (facts.length > FACT_LINES) lines.push(boundedAscii(`... and ${facts.length - FACT_LINES} more lines`));
+	return asciiOnly([boundedAscii(title), ...lines].join("\n"));
+}
+
+export type ConfirmationChoice = "yes" | "no" | undefined;
+
+export async function confirmationBox(
+	dialogs: Pick<ExtensionUIContext, "select">,
+	title: string,
+	facts: string[],
+	yes: string,
+): Promise<ConfirmationChoice> {
+	const picked = await dialogs.select(factsTitle(title, facts), ["No", boundedAscii(yes)]);
+	if (picked === undefined) return undefined;
+	if (picked === "No") return "no";
+	return /^Yes\b/i.test(picked) ? "yes" : undefined;
+}
+
+export async function answerInputBox(
+	dialogs: Pick<ExtensionUIContext, "input">,
+	title: string,
+	facts: string[],
+): Promise<string | undefined> {
+	return dialogs.input(factsTitle(title, facts));
 }
 
 export type ApprovalChoice = "approve" | "deny" | "note";
