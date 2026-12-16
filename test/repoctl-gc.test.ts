@@ -168,10 +168,13 @@ for (const failure of ["offline", "prune error"] as const) {
 					? { code: 1, stdout: "", stderr: "prune failed" }
 					: exec(cmd, args, opts);
 		}
-		assert.deepEqual(userCommand(r, "gc"), {
-			code: 0,
-			out: "gc: removed 0 stream.jsonl files, reclaiming 0 bytes, from 0 finished tasks, pruned no stale origin refs",
-		});
+		const gc = userCommand(r, "gc");
+		assert.equal(gc.code, 0, gc.out);
+		assert.match(
+			gc.out,
+			/^gc: removed 0 stream\.jsonl files, reclaiming 0 bytes, from 0 finished tasks, could not prune stale origin refs: /,
+		);
+		if (failure === "prune error") assert.match(gc.out, /prune failed$/);
 		assert.equal(
 			r.runner
 				.exec("git", ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/stale"], { cwd: r.repo })

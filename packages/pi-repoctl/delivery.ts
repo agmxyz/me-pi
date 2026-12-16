@@ -872,12 +872,14 @@ export function gcStreams(dir: string, runner: Runner, by: Repoctl, repo?: strin
 		total.files += files;
 		total.bytes += bytes;
 	}
-	const pruned = repo === undefined ? [] : pruneOrigin(runner, repo);
-	const refs =
-		pruned.length === 0
-			? "no stale origin refs"
-			: `${pruned.length} stale origin ${pruned.length === 1 ? "ref" : "refs"}: ${pruned.join(", ")}`;
-	return `gc: removed ${total.files} stream.jsonl ${total.files === 1 ? "file" : "files"}, reclaiming ${total.bytes} bytes, from ${tasks.length} finished ${tasks.length === 1 ? "task" : "tasks"}, pruned ${refs}`;
+	const pruned = repo === undefined ? { failed: "no git checkout" } : pruneOrigin(runner, repo);
+	const pruneLine =
+		"failed" in pruned
+			? `could not prune stale origin refs: ${pruned.failed}`
+			: pruned.refs.length === 0
+				? "pruned no stale origin refs"
+				: `pruned ${pruned.refs.length} stale origin ${pruned.refs.length === 1 ? "ref" : "refs"}: ${pruned.refs.join(", ")}`;
+	return `gc: removed ${total.files} stream.jsonl ${total.files === 1 ? "file" : "files"}, reclaiming ${total.bytes} bytes, from ${tasks.length} finished ${tasks.length === 1 ? "task" : "tasks"}, ${pruneLine}`;
 }
 
 export function automaticCleanup(

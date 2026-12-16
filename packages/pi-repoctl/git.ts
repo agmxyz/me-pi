@@ -455,7 +455,12 @@ export const originPin = (url: string | undefined) =>
 export const originMoved = (task: Task, runner: Runner, repo: string) =>
 	task.gated?.originPin !== originPin(originUrl(runner, repo));
 
-function mainFastForwardHold(runner: Runner, repo: string, tasks: Map<string, Task>, base: string): string | undefined {
+export function fastForwardMainHold(
+	runner: Runner,
+	repo: string,
+	tasks: Map<string, Task>,
+	base: string,
+): string | undefined {
 	const found = look(runner, repo);
 	if (typeof found === "string") return `the main checkout cannot be read: ${found}`;
 	if (found.at.branch !== base) return `it is on branch ${found.at.branch}, not ${base}`;
@@ -501,7 +506,7 @@ export function fastForwardMain(
 		return `fetching ${REMOTE}/${base} failed: ${fetched.stderr.trim() || `exit ${fetched.code}`}`;
 	let held: string | undefined;
 	commitEvent(dir, runner, by, (tasks) => {
-		held = mainFastForwardHold(runner, repo, tasks, base);
+		held = fastForwardMainHold(runner, repo, tasks, base);
 		if (held !== undefined) return undefined;
 		const out = runner.exec("git", ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", tip], {
 			cwd: repo,
@@ -512,16 +517,17 @@ export function fastForwardMain(
 	return held;
 }
 
-export function pruneOrigin(runner: Runner, repo: string): string[] {
+export function pruneOrigin(runner: Runner, repo: string): { refs: string[] } | { failed: string } {
 	const out = runner.exec("git", ["remote", "prune", REMOTE], { cwd: repo, timeout: 30_000 });
-	if (out.code !== 0) return [];
+	if (out.code !== 0)
+		return { failed: out.stderr.trim().split("\n")[0] || `git remote prune ${REMOTE} exited ${out.code}` };
 	const pruned = `${out.stdout}\n${out.stderr}`.split("\n").flatMap((line) => {
 		const current = /^\s*\*\s+\[pruned\]\s+(\S+)\s*$/.exec(line)?.[1];
 		const legacy = /^Pruning\s+(\S+)\s*$/.exec(line)?.[1];
 		const ref = current ?? legacy;
 		return ref?.startsWith(`${REMOTE}/`) ? [ref] : [];
 	});
-	return [...new Set(pruned)];
+	return { refs: [...new Set(pruned)] };
 }
 
 export function behindCount(runner: Runner, repo: string, base: string, tip: string): number | undefined {

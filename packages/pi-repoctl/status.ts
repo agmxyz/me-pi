@@ -12,7 +12,16 @@ import {
 } from "./delivery.ts";
 import type { BranchRules, Forge } from "./forge.ts";
 import { tryForge } from "./forge.ts";
-import { behindCount, configRef, fastForwardMain, landedLine, places, repoConfig, topOf } from "./git.ts";
+import {
+	behindCount,
+	configRef,
+	fastForwardMain,
+	fastForwardMainHold,
+	landedLine,
+	places,
+	repoConfig,
+	topOf,
+} from "./git.ts";
 import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
 import {
@@ -259,9 +268,15 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Repo
 		const base = task.pr.base;
 		let behind = behindCount(runner, repo, base, task.mergeCommit);
 		if (task.state === "MERGED" && behind !== undefined && behind > 0) {
-			const why = fastForwardMain(dir, runner, repo, by, base, task.mergeCommit);
-			behind = behindCount(runner, repo, base, task.mergeCommit);
-			if ((behind ?? 0) > 0) fastForwardHeld.set(task.id, why ?? "the base branch stayed behind after fast-forward");
+			const known = fastForwardMainHold(runner, repo, tasks, base);
+			if (known !== undefined) {
+				fastForwardHeld.set(task.id, known);
+			} else {
+				const why = fastForwardMain(dir, runner, repo, by, base, task.mergeCommit);
+				behind = behindCount(runner, repo, base, task.mergeCommit);
+				if ((behind ?? 0) > 0)
+					fastForwardHeld.set(task.id, why ?? "the base branch stayed behind after fast-forward");
+			}
 		}
 		behindCounts.set(task.id, behind);
 	};
