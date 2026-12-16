@@ -7,7 +7,16 @@ import { openOldest, routeTyped, stoppedOnDrift } from "./repoctl-commands.ts";
 import { createDisplay } from "./repoctl-display.ts";
 import { watchDrift } from "./repoctl-drift.ts";
 import { createGuard } from "./repoctl-guard.ts";
-import { type Answer, asRepoctl, type Call, KEY, ownLease, type RepoctlSession, readState } from "./repoctl-lease.ts";
+import {
+	type Answer,
+	asRepoctl,
+	type Call,
+	heldBy,
+	KEY,
+	ownLease,
+	type RepoctlSession,
+	readState,
+} from "./repoctl-lease.ts";
 import { argumentCompletions } from "./repoctl-pickers.ts";
 import { createPoll, type Reconcile } from "./repoctl-poll.ts";
 import { routeSetup, routeTrust, setupVerb, trustVerb } from "./repoctl-setup.ts";
@@ -62,12 +71,23 @@ export function createRepoctl({
 		const guard = createGuard(session);
 		const poll = createPoll(session, { display, guard, reconcile, interval });
 		const registerTool = repoctlToolRegistrar(session, { display, runScript });
+		const refreshActivity = () => {
+			const repoctl = session.held;
+			if (!repoctl) return;
+			const view = heldBy(session, repoctl);
+			if (!view) return;
+			display.showBadge();
+			display.showActivity(view);
+		};
 
 		pi.registerMessageRenderer<{ activation?: Activation }>(KEY, renderRepoctlMessage);
 
 		pi.registerShortcut(APPROVE_KEY, {
-			description: "Open the oldest repoctl approval request",
-			handler: (ctx) => openOldest(session, ctx.ui),
+			description: "Open the oldest repoctl approval request or proposal",
+			handler: async (ctx) => {
+				await openOldest(session, guard, ctx.ui);
+				refreshActivity();
+			},
 		});
 
 		pi.registerCommand(KEY, {
@@ -81,7 +101,11 @@ export function createRepoctl({
 				if (await stoppedOnDrift(session, args.trim(), ctx)) return;
 				if (setup) return routeSetup(session, runner, args.trim(), ctx);
 				if (trustVerb(args.trim())) return routeTrust(session, runner, args.trim(), ctx);
-				if (args.trim()) return routeTyped(session, guard, args.trim(), ctx);
+				if (args.trim()) {
+					await routeTyped(session, guard, args.trim(), ctx);
+					refreshActivity();
+					return;
+				}
 				return activate(session, ctx, { display, guard, poll, registerTool, where, pid, runner });
 			},
 		});

@@ -2,12 +2,20 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { InspectTask, InspectView } from "../cli.ts";
 import { driftNote } from "./repoctl-drift.ts";
 import type { Guard } from "./repoctl-guard.ts";
-import { ANSWERED, asRepoctl, type Held, heldBy, KEY, type RepoctlSession } from "./repoctl-lease.ts";
+import {
+	ANSWERED,
+	asRepoctl,
+	dropProposalsForArgv,
+	type Held,
+	heldBy,
+	KEY,
+	type RepoctlSession,
+} from "./repoctl-lease.ts";
 import { answerInputBox, boundedAscii, confirmationBox } from "./repoctl-ui.ts";
 
 const FAILED = "the script failed, and may or may not have recorded it; read `status` before typing it again";
 
-const ANSWER_GUARD_REFUSED =
+export const ANSWER_GUARD_REFUSED =
 	"/repoctl answer: refused: the lease does not yet record that guard is on in this session, so the run this answer starts would be unguarded; nothing was recorded. Type it again once /guard on is recorded.";
 
 const VERBS = ["setup", "trust", "approve", "drop", "lift", "cleanup", "gc", "answer"];
@@ -69,10 +77,12 @@ export function runUserArgv(
 	repoctl: Held,
 	argv: string[],
 	dialogs: { notify(text: string, type?: "info" | "warning" | "error"): void },
+	options: { followUp?: boolean } = {},
 ) {
 	const { pi, call } = session;
 	if (repoctl.unrecorded) guard.record(repoctl, repoctl.unrecorded, "again");
 	if (repoctl.unrecorded?.enabled && argv[0] === "answer") return dialogs.notify(ANSWER_GUARD_REFUSED, "error");
+	dropProposalsForArgv(repoctl, argv);
 	const done = call([...asRepoctl(repoctl), ...argv], repoctl.places.repo, "user");
 	if (argv[0] === "cleanup" && argv.length > 2 && done.code !== 0) {
 		const content = `The user typed \`/repoctl cleanup ${argv.slice(1).join(" ")}\`: ${done.out}`;
@@ -86,10 +96,11 @@ export function runUserArgv(
 	if (done.code !== 0) return dialogs.notify(`/repoctl ${argv[0]}: ${FAILED}: ${done.out}`, "error");
 	const typedLine = ["/repoctl", ...(argv[0] === "cleanup" || argv[0] === "gc" ? argv : argv.slice(0, 2))].join(" ");
 	const content = `The user typed \`${typedLine}\`: ${done.out}`;
-	pi.sendMessage({ customType: KEY, content, display: true }, argv[0] === "approve" ? ANSWERED : undefined);
+	const followUp = argv[0] === "approve" || (options.followUp && argv[0] !== "answer");
+	pi.sendMessage({ customType: KEY, content, display: true }, followUp ? ANSWERED : undefined);
 }
 
-function readInspect(
+export function readInspect(
 	session: RepoctlSession,
 	repoctl: Held,
 ): { ok: true; view: InspectView } | { ok: false; out: string } {
@@ -98,7 +109,7 @@ function readInspect(
 	return { ok: true, view: JSON.parse(read.out) as InspectView };
 }
 
-function leaseLost(session: RepoctlSession, repoctl: Held): boolean {
+export function leaseLost(session: RepoctlSession, repoctl: Held): boolean {
 	if (session.held !== repoctl) return true;
 	try {
 		return heldBy(session, repoctl) === undefined;
@@ -110,12 +121,19 @@ function leaseLost(session: RepoctlSession, repoctl: Held): boolean {
 async function refuseDrift(
 	session: RepoctlSession,
 	dialogs: Pick<ExtensionCommandContext["ui"], "notify">,
-	reload: ReloadHook,
+	reload: ReloadHook | undefined,
 	verb: PickVerb,
 	refused: string,
 ): Promise<boolean> {
 	const changed = session.drifted();
 	if (changed.length === 0) return false;
+	if (!reload) {
+		dialogs.notify(
+			`${driftNote(changed)}: ${refused}; type /reload, then open it again (or /repoctl approve, which auto-reloads when idle)`,
+			"error",
+		);
+		return true;
+	}
 	await reloadOnDrift(
 		session,
 		{ ...reload, notify: (text, type) => dialogs.notify(text, type) },
@@ -194,7 +212,7 @@ function prText(task: InspectTask): string {
 	return `Pull request: #${task.pr.number ?? "unassigned"}, base ${task.pr.base}, head branch ${task.pr.head}`;
 }
 
-function factsFor(verb: PickVerb, task: InspectTask): string[] {
+export function factsFor(verb: PickVerb, task: InspectTask): string[] {
 	const lines = [
 		`Task: ${task.id} is ${task.state} (landing ${task.landing}, run ${task.run})`,
 		prText(task),
@@ -220,13 +238,13 @@ function batchFacts(verb: PickVerb, tasks: InspectTask[]): string[] {
 	}
 	return lines;
 }
-type RecheckText = { lease: string; drift: string; stale: (id: string) => string };
+export type RecheckText = { lease: string; drift: string; stale: (id: string) => string };
 
-async function recheckTargets(
+export async function recheckTargets(
 	session: RepoctlSession,
 	repoctl: Held,
 	dialogs: Pick<ExtensionCommandContext["ui"], "notify">,
-	reload: ReloadHook,
+	reload: ReloadHook | undefined,
 	verb: PickVerb,
 	baseline: Map<string, string>,
 	text: RecheckText,
@@ -374,13 +392,13 @@ export async function routePickers(
 	}
 }
 
-function confirmationTitle(verb: "drop" | "cleanup" | "lift", id: string): string {
+export function confirmationTitle(verb: "drop" | "cleanup" | "lift", id: string): string {
 	if (verb === "drop") return `Drop task ${id}?`;
 	if (verb === "lift") return `Lift the retry cap of task ${id}?`;
 	return `Cleanup task ${id}?`;
 }
 
-function yesLabel(verb: "drop" | "cleanup" | "lift", id: string): string {
+export function yesLabel(verb: "drop" | "cleanup" | "lift", id: string): string {
 	if (verb === "drop") return `Yes, drop ${id}`;
 	if (verb === "lift") return `Yes, lift ${id}`;
 	return `Yes, cleanup ${id}`;

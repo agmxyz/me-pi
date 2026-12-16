@@ -3,6 +3,7 @@ import { driftNote } from "./repoctl-drift.ts";
 import type { Guard } from "./repoctl-guard.ts";
 import { ANSWERED, asRepoctl, type Held, heldBy, KEY, type RepoctlSession, type ViewTask } from "./repoctl-lease.ts";
 import { type ReloadHook, reloadOnDrift, routePickers, runUserArgv } from "./repoctl-pickers.ts";
+import { openOldestProposal } from "./repoctl-proposals.ts";
 import { type ApprovalChoice, approvalOverlay, waitingOnKey } from "./repoctl-ui.ts";
 
 const USAGE =
@@ -128,13 +129,18 @@ export async function requestBox(
 	}
 }
 
-export async function openOldest(session: RepoctlSession, dialogs: ExtensionUIContext, reload?: ReloadHook) {
+export async function openOldest(
+	session: RepoctlSession,
+	guard: Guard,
+	dialogs: ExtensionUIContext,
+	reload?: ReloadHook,
+) {
 	if (!session.held) return dialogs.notify("this session is not the repoctl", "warning");
 	const repoctl = session.held;
 	const view = heldBy(session, repoctl);
 	const next = view && waitingOnKey(view.tasks)[0];
-	if (!next) return dialogs.notify("no approval request is waiting", "info");
-	return requestBox(session, repoctl, next, dialogs, reload);
+	if (next) return requestBox(session, repoctl, next, dialogs, reload);
+	return openOldestProposal(session, guard, repoctl, dialogs, reload);
 }
 
 export async function routeTyped(session: RepoctlSession, guard: Guard, args: string, ctx: ExtensionCommandContext) {
@@ -142,7 +148,7 @@ export async function routeTyped(session: RepoctlSession, guard: Guard, args: st
 	const repoctl = session.held;
 	const reload = { isIdle: () => ctx.isIdle(), reload: () => ctx.reload() };
 	const [verb, id, ...rest] = args.split(/\s+/);
-	if (verb === "approve" && !id) return openOldest(session, ctx.ui, reload);
+	if (verb === "approve" && !id) return openOldest(session, guard, ctx.ui, reload);
 	const pending =
 		verb === "approve" && rest.length === 0
 			? heldBy(session, repoctl)?.tasks.find((task) => task.id === id && task.request)
