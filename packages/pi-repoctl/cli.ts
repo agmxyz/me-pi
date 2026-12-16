@@ -712,6 +712,7 @@ export interface InspectCheckout {
 	ignoredEntries?: string[];
 	ignoredError?: string;
 	attached: boolean;
+	gone?: boolean;
 	commitsAhead?: number | null;
 }
 
@@ -776,6 +777,7 @@ function inspectCheckout(runner: Runner, repo: string, task: Task, attached: boo
 	};
 	if (typeof looked === "string") {
 		facts.unreadable = looked;
+		facts.gone = task.autoCleanup === "started" && !lstatSync(path, { throwIfNoEntry: false });
 		return facts;
 	}
 	facts.branch = looked.at.branch;
@@ -837,14 +839,16 @@ function autoCleanPreview(
 	if (!expected || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
 		return "keeps the worktree: the expected branch tip cannot be read";
 	if (task.checkout === repo) return "keeps the worktree: the task checkout is the main checkout";
-	if (!facts || !facts.readable)
+	const gone = facts?.gone === true;
+	if ((!facts || !facts.readable) && !gone)
 		return `keeps the worktree: the worktree cannot be read${facts?.unreadable ? `: ${facts.unreadable}` : ""}`;
-	if (facts.wrongBranch) return `keeps the worktree: the worktree is on branch ${facts.branch}, not on ${task.branch}`;
-	if ((facts.dirtyCount ?? 0) > 0)
-		return `keeps the worktree: the worktree is dirty with ${facts.dirtyCount} ${facts.dirtyCount === 1 ? "entry" : "entries"}`;
-	if (facts.attached && facts.ignoredError)
+	if (!gone && facts?.wrongBranch)
+		return `keeps the worktree: the worktree is on branch ${facts.branch}, not on ${task.branch}`;
+	if (!gone && (facts?.dirtyCount ?? 0) > 0)
+		return `keeps the worktree: the worktree is dirty with ${facts!.dirtyCount} ${facts!.dirtyCount === 1 ? "entry" : "entries"}`;
+	if (!gone && facts?.attached && facts.ignoredError)
 		return `keeps the worktree: its ignored files could not be listed: ${facts.ignoredError}`;
-	if (facts.attached && (facts.ignoredEntries?.length ?? 0) > 0)
+	if (!gone && facts?.attached && (facts.ignoredEntries?.length ?? 0) > 0)
 		return `keeps the worktree: it holds ${facts.ignoredEntries!.length} ignored ${facts.ignoredEntries!.length === 1 ? "entry" : "entries"}`;
 	let linked: string[][];
 	try {
@@ -854,8 +858,7 @@ function autoCleanPreview(
 		throw error;
 	}
 	const registered = linked.find((entry) => entry[0] === `worktree ${task.checkout}`);
-	const missing = task.autoCleanup === "started" && !lstatSync(task.checkout, { throwIfNoEntry: false });
-	if (!missing && !registered?.includes(`branch refs/heads/${task.branch}`))
+	if (!gone && !registered?.includes(`branch refs/heads/${task.branch}`))
 		return "keeps the worktree: the worktree is not registered on its branch";
 	let tip: string | undefined;
 	try {
@@ -869,8 +872,8 @@ function autoCleanPreview(
 			? "keeps the worktree: the dropped branch tip differs from its base"
 			: "keeps the worktree: the local branch tip differs from the merged PR head";
 	if (tip !== undefined && tip !== expected) return mismatch;
-	if (tip === undefined && !missing) return "keeps the worktree: the local branch tip cannot be read";
-	if (facts.commit !== expected) return mismatch;
+	if (tip === undefined && !gone) return "keeps the worktree: the local branch tip cannot be read";
+	if (!gone && facts?.commit !== expected) return mismatch;
 	if (targetState === "MERGED")
 		return `removes the worktree and local branch once the forge confirms the merged PR at ${expected.slice(0, 7)}`;
 	const ref = `refs/heads/${task.branch}`;
@@ -892,7 +895,7 @@ function autoCleanPreview(
 	});
 	if (shared.code !== 0 || shared.stderr.trim() || !retained)
 		return "keeps the worktree and local branch: the dropped branch base is not known to be reachable from another ref";
-	return "removes the worktree and local branch";
+	return gone ? "removes the local branch; the worktree is already gone" : "removes the worktree and local branch";
 }
 
 function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): string {
@@ -937,7 +940,7 @@ function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): strin
 				drop: common && IDLE.includes(task.state),
 				lift: common && task.state === "FAILED" && task.failures >= FAILURE_CAP,
 				cleanup: common && CLEANUP_STATES.includes(task.state) && task.worktree === "made",
-				answer: common && (task.state === "ASKED(repoctl)" || task.state === "ASKED(user)"),
+				answer: common && task.state === "ASKED(user)",
 			},
 			stamp: JSON.stringify({ task, checkout }),
 		};

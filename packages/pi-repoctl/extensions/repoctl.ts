@@ -72,7 +72,7 @@ export function createRepoctl({
 
 		pi.registerCommand(KEY, {
 			description:
-				"Make this session the repoctl of this repo; setup [--check] checks .pi/repoctl.json and prints a starter; as the repoctl: trust, approve, drop, lift, cleanup, gc, answer",
+				"Make this session the repoctl of this repo; setup [--check] checks .pi/repoctl.json and prints a starter; as the repoctl: trust, approve, drop, lift, cleanup, gc, answer (task omitted opens a picker)",
 			getArgumentCompletions: (prefix) => argumentCompletions(session, prefix),
 			handler: async (args, ctx) => {
 				const setup = setupVerb(args.trim());

@@ -316,19 +316,15 @@ export const asciiOnly = (text: string) =>
 const FACT_LINES = 16;
 const FACT_WIDTH = 200;
 
-const clippedLine = (text: string, width = FACT_WIDTH) => {
+export function boundedAscii(text: string, width = FACT_WIDTH): string {
 	const escaped = asciiOnly(text.replace(/[\r\n\t]+/g, " "));
 	return escaped.length <= width ? escaped : `${escaped.slice(0, width - 3)}...`;
-};
-
-export function boundedAscii(text: string, width = FACT_WIDTH): string {
-	return clippedLine(text, width);
 }
 
 function factsTitle(title: string, facts: string[]): string {
-	const lines = facts.slice(0, FACT_LINES).map((line) => clippedLine(line));
-	if (facts.length > FACT_LINES) lines.push(clippedLine(`... and ${facts.length - FACT_LINES} more lines`));
-	return asciiOnly([clippedLine(title), ...lines].join("\n"));
+	const lines = facts.slice(0, FACT_LINES).map((line) => boundedAscii(line));
+	if (facts.length > FACT_LINES) lines.push(boundedAscii(`... and ${facts.length - FACT_LINES} more lines`));
+	return asciiOnly([boundedAscii(title), ...lines].join("\n"));
 }
 
 export type ConfirmationChoice = "yes" | "no" | undefined;
@@ -339,9 +335,10 @@ export async function confirmationBox(
 	facts: string[],
 	yes: string,
 ): Promise<ConfirmationChoice> {
-	const picked = await dialogs.select(factsTitle(title, facts), ["No", clippedLine(yes)]);
+	const picked = await dialogs.select(factsTitle(title, facts), ["No", boundedAscii(yes)]);
 	if (picked === undefined) return undefined;
-	return picked === "No" ? "no" : "yes";
+	if (picked === "No") return "no";
+	return /^Yes\b/i.test(picked) ? "yes" : undefined;
 }
 
 export async function answerInputBox(

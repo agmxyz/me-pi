@@ -6,7 +6,7 @@ import { type ReloadHook, reloadOnDrift, routePickers, runUserArgv } from "./rep
 import { type ApprovalChoice, approvalOverlay, waitingOnKey } from "./repoctl-ui.ts";
 
 const USAGE =
-	"usage: /repoctl, /repoctl setup [--check], or as the repoctl: /repoctl trust [task] | approve <task> | drop <task> | lift <task> | cleanup <task> [task ...] | gc | answer <task> <words>";
+	"usage: /repoctl, /repoctl setup [--check], or as the repoctl: /repoctl trust [task] | approve [task] | drop [task] | lift [task] | cleanup [task ...] | gc | answer [task] [words]";
 
 async function typed(args: string, dialogs: ExtensionUIContext): Promise<string[] | string> {
 	const [verb, task, ...rest] = args.split(/\s+/);
@@ -148,11 +148,9 @@ export async function routeTyped(session: RepoctlSession, guard: Guard, args: st
 			? heldBy(session, repoctl)?.tasks.find((task) => task.id === id && task.request)
 			: undefined;
 	if (pending) return requestBox(session, repoctl, pending, ctx.ui, reload);
-	if (
-		(verb === "drop" || verb === "lift" || verb === "cleanup" || verb === "answer") &&
-		(verb === "answer" ? !id || rest.length === 0 : !id)
-	)
-		return routePickers(session, guard, verb, id, ctx);
+	if ((verb === "drop" || verb === "lift" || verb === "cleanup" || verb === "answer") && id === undefined)
+		return routePickers(session, guard, verb, undefined, ctx);
+	if (verb === "answer" && rest.length === 0) return routePickers(session, guard, "answer", id, ctx);
 	if (session.dialogOpen) return ctx.ui.notify("another repoctl dialog is open", "warning");
 	session.dialogOpen = true;
 	let argv: string[] | string;

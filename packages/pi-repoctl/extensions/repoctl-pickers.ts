@@ -13,25 +13,29 @@ const ANSWER_GUARD_REFUSED =
 const VERBS = ["setup", "trust", "approve", "drop", "lift", "cleanup", "gc", "answer"];
 const TASK_VERBS = ["trust", "approve", "drop", "lift", "cleanup", "answer"];
 
-const NO_TASK: Record<"drop" | "cleanup" | "lift" | "answer", string> = {
-	drop: "no task can be dropped",
-	cleanup: "no task has a worktree to remove",
-	lift: "no task can have its retry cap lifted",
-	answer: "no task is waiting for an answer",
-};
+type PickVerb = "drop" | "cleanup" | "lift" | "answer";
 
-const NOTHING: Record<"drop" | "cleanup" | "lift" | "answer", string> = {
-	drop: "/repoctl drop: nothing was dropped",
-	cleanup: "/repoctl cleanup: nothing was removed",
-	lift: "/repoctl lift: nothing was lifted",
-	answer: "/repoctl answer: nothing was answered",
-};
-
-const PICK_TITLE: Record<"drop" | "cleanup" | "lift" | "answer", string> = {
-	drop: "Drop which task?",
-	cleanup: "Clean up which task's worktree?",
-	lift: "Lift the retry cap of which task?",
-	answer: "Answer which task?",
+const VERB_TEXT: Record<PickVerb, { none: string; nothing: string; pick: string }> = {
+	drop: {
+		none: "no task can be dropped",
+		nothing: "/repoctl drop: nothing was dropped",
+		pick: "Drop which task?",
+	},
+	cleanup: {
+		none: "no task has a worktree to remove",
+		nothing: "/repoctl cleanup: nothing was removed",
+		pick: "Clean up which task's worktree?",
+	},
+	lift: {
+		none: "no task can have its retry cap lifted",
+		nothing: "/repoctl lift: nothing was lifted",
+		pick: "Lift the retry cap of which task?",
+	},
+	answer: {
+		none: "no task is waiting for an answer",
+		nothing: "/repoctl answer: nothing was answered",
+		pick: "Answer which task?",
+	},
 };
 
 export interface ReloadHook {
@@ -85,8 +89,6 @@ export function runUserArgv(
 	pi.sendMessage({ customType: KEY, content, display: true }, argv[0] === "approve" ? ANSWERED : undefined);
 }
 
-type PickVerb = "drop" | "cleanup" | "lift" | "answer";
-
 function readInspect(
 	session: RepoctlSession,
 	repoctl: Held,
@@ -123,26 +125,21 @@ async function refuseDrift(
 	return true;
 }
 
+const DROP_RANK: Record<string, number> = {
+	FAILED: 0,
+	"ASKED(user)": 1,
+	"ASKED(repoctl)": 2,
+	GATED: 3,
+	REPORTED: 4,
+	QUEUED: 5,
+};
+
 function pickerRank(verb: PickVerb, task: InspectTask): number {
-	if (verb === "drop")
-		return task.stateCode === "FAILED"
-			? 0
-			: task.stateCode === "ASKED(user)"
-				? 1
-				: task.stateCode === "ASKED(repoctl)"
-					? 2
-					: task.stateCode === "GATED"
-						? 3
-						: task.stateCode === "REPORTED"
-							? 4
-							: task.stateCode === "QUEUED"
-								? 5
-								: 6;
+	if (verb === "drop") return DROP_RANK[task.stateCode] ?? 6;
 	if (verb === "answer") return task.stateCode === "ASKED(user)" ? 0 : 1;
 	if (verb === "cleanup") return task.stateCode === "FAILED" || task.stateCode === "ASKED(user)" ? 0 : 1;
 	return 0;
 }
-
 function sortTasks(verb: PickVerb, tasks: InspectTask[]): InspectTask[] {
 	return [...tasks].sort(
 		(left, right) =>
@@ -166,6 +163,7 @@ function worktreeLines(task: InspectTask): string[] {
 	const checkout = task.checkout;
 	if (!checkout) return ["Worktree: none"];
 	if (task.worktree === "removed") return [`Worktree: ${checkout.path} (removed by cleanup)`];
+	if (checkout.gone) return [`Worktree: ${checkout.path} (gone after partial automatic cleanup)`];
 	if (!checkout.readable) return [`Worktree: ${checkout.path} (cannot be read: ${checkout.unreadable ?? "unknown"})`];
 	if (checkout.kind === "plain")
 		return [
@@ -222,6 +220,38 @@ function batchFacts(verb: PickVerb, tasks: InspectTask[]): string[] {
 	}
 	return lines;
 }
+type RecheckText = { lease: string; drift: string; stale: (id: string) => string };
+
+async function recheckTargets(
+	session: RepoctlSession,
+	repoctl: Held,
+	dialogs: Pick<ExtensionCommandContext["ui"], "notify">,
+	reload: ReloadHook,
+	verb: PickVerb,
+	baseline: Map<string, string>,
+	text: RecheckText,
+): Promise<{ refused: boolean; tasks?: Map<string, InspectTask> }> {
+	if (leaseLost(session, repoctl)) {
+		dialogs.notify(text.lease, "error");
+		return { refused: true };
+	}
+	if (await refuseDrift(session, dialogs, reload, verb, text.drift)) return { refused: true };
+	const fresh = readInspect(session, repoctl);
+	if (!fresh.ok) {
+		dialogs.notify(`/repoctl ${verb}: ${fresh.out}`, "error");
+		return { refused: true };
+	}
+	const tasks = new Map(fresh.view.tasks.map((task) => [task.id, task]));
+	for (const [id, stamp] of baseline) {
+		const now = tasks.get(id);
+		if (!now || JSON.stringify(now) !== stamp) {
+			dialogs.notify(text.stale(id), "error");
+			return { refused: true };
+		}
+	}
+	return { refused: false, tasks };
+}
+
 export async function routePickers(
 	session: RepoctlSession,
 	guard: Guard,
@@ -256,7 +286,7 @@ export async function routePickers(
 			targets = [found];
 		} else {
 			const eligible = initial.view.tasks.filter((task) => task.eligible[verb]);
-			if (eligible.length === 0) return dialogs.notify(`/repoctl ${verb}: ${NO_TASK[verb]}`, "info");
+			if (eligible.length === 0) return dialogs.notify(`/repoctl ${verb}: ${VERB_TEXT[verb].none}`, "info");
 			if (eligible.length === 1) targets = eligible;
 			else {
 				const finished =
@@ -280,7 +310,7 @@ export async function routePickers(
 				}
 				for (const task of rest) entries.push({ label: pickerLabel(verb, task), ids: [task.id], batch: false });
 				const picked = await dialogs.select(
-					PICK_TITLE[verb],
+					VERB_TEXT[verb].pick,
 					entries.map((entry) => entry.label),
 				);
 				if (picked === undefined) return;
@@ -289,27 +319,16 @@ export async function routePickers(
 					entries.find((entry) => !entry.batch && entry.ids[0] === picked) ??
 					entries.find((entry) => !entry.batch && picked.startsWith(`${entry.ids[0]}: `));
 				if (!chosen) return;
-				if (leaseLost(session, repoctl))
-					return dialogs.notify(
-						`/repoctl ${verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
-						"error",
-					);
-				if (await refuseDrift(session, dialogs, reload, verb, `the ${verb} box is refused and nothing was changed`))
-					return;
-				const fresh = readInspect(session, repoctl);
-				if (!fresh.ok) return dialogs.notify(`/repoctl ${verb}: ${fresh.out}`, "error");
-				const freshById = new Map(fresh.view.tasks.map((task) => [task.id, task]));
 				const initialById = new Map(initial.view.tasks.map((task) => [task.id, task]));
-				for (const id of chosen.ids) {
-					const before = initialById.get(id);
-					const now = freshById.get(id);
-					if (!before || !now || JSON.stringify(now) !== JSON.stringify(before))
-						return dialogs.notify(
-							`/repoctl ${verb}: refused: task ${id} changed while the picker was open; nothing was done`,
-							"error",
-						);
-				}
-				targets = chosen.ids.map((id) => freshById.get(id)!);
+				const baseline = new Map(chosen.ids.map((id) => [id, JSON.stringify(initialById.get(id))] as const));
+				const checked = await recheckTargets(session, repoctl, dialogs, reload, verb, baseline, {
+					lease: `/repoctl ${verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
+					drift: `the ${verb} box is refused and nothing was changed`,
+					stale: (id) =>
+						`/repoctl ${verb}: refused: task ${id} changed while the picker was open; nothing was done`,
+				});
+				if (checked.refused) return;
+				targets = chosen.ids.map((id) => checked.tasks!.get(id)!);
 				batch = chosen.batch;
 			}
 		}
@@ -325,21 +344,13 @@ export async function routePickers(
 			const trimmed = words.trim();
 			if (!trimmed)
 				return dialogs.notify("/repoctl answer: no answer was given, and nothing was answered", "warning");
-			if (leaseLost(session, repoctl))
-				return dialogs.notify(
-					"/repoctl answer: refused: this session no longer holds the repoctl lease; nothing was answered",
-					"error",
-				);
-			if (await refuseDrift(session, dialogs, reload, verb, "the answer box is refused and nothing was answered"))
-				return;
-			const fresh = readInspect(session, repoctl);
-			if (!fresh.ok) return dialogs.notify(`/repoctl answer: ${fresh.out}`, "error");
-			const now = fresh.view.tasks.find((task) => task.id === target.id);
-			if (!now || JSON.stringify(now) !== stamp)
-				return dialogs.notify(
-					`/repoctl answer: refused: task ${target.id} changed while the answer box was open; nothing was answered`,
-					"error",
-				);
+			const checked = await recheckTargets(session, repoctl, dialogs, reload, verb, new Map([[target.id, stamp]]), {
+				lease: "/repoctl answer: refused: this session no longer holds the repoctl lease; nothing was answered",
+				drift: "the answer box is refused and nothing was answered",
+				stale: (id) =>
+					`/repoctl answer: refused: task ${id} changed while the answer box was open; nothing was answered`,
+			});
+			if (checked.refused) return;
 			runUserArgv(session, guard, repoctl, ["answer", target.id, `--words=${trimmed}`], dialogs);
 			return;
 		}
@@ -350,25 +361,13 @@ export async function routePickers(
 		const yes = batch ? `Yes, cleanup ${ids.length} finished worktrees` : yesLabel(verb, ids[0]);
 		const choice = await confirmationBox(dialogs, title, facts, yes);
 		if (choice === undefined) return;
-		if (choice === "no") return dialogs.notify(NOTHING[verb], "info");
-		if (leaseLost(session, repoctl))
-			return dialogs.notify(
-				`/repoctl ${verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
-				"error",
-			);
-		if (await refuseDrift(session, dialogs, reload, verb, `the ${verb} box is refused and nothing was changed`))
-			return;
-		const fresh = readInspect(session, repoctl);
-		if (!fresh.ok) return dialogs.notify(`/repoctl ${verb}: ${fresh.out}`, "error");
-		const freshById = new Map(fresh.view.tasks.map((task) => [task.id, task]));
-		for (const id of ids) {
-			const now = freshById.get(id);
-			if (!now || JSON.stringify(now) !== stamps.get(id))
-				return dialogs.notify(
-					`/repoctl ${verb}: refused: task ${id} changed while the box was open; nothing was done`,
-					"error",
-				);
-		}
+		if (choice === "no") return dialogs.notify(VERB_TEXT[verb].nothing, "info");
+		const checked = await recheckTargets(session, repoctl, dialogs, reload, verb, stamps, {
+			lease: `/repoctl ${verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
+			drift: `the ${verb} box is refused and nothing was changed`,
+			stale: (id) => `/repoctl ${verb}: refused: task ${id} changed while the box was open; nothing was done`,
+		});
+		if (checked.refused) return;
 		runUserArgv(session, guard, repoctl, verb === "cleanup" ? ["cleanup", ...ids] : [verb, ids[0]], dialogs);
 	} finally {
 		session.dialogOpen = false;

@@ -5063,8 +5063,14 @@ test("/repoctl answer picks eligible tasks, asks for words in an input, handles 
 	assert.equal(a.dialogs.length, 2);
 	assert.equal(a.dialogs[0]!.kind, "select");
 	assert.equal(a.dialogs[0]!.title, "Answer which task?");
-	assert.ok(
-		a.dialogs[0]!.message!.indexOf("ask1: ASKED(user)") < a.dialogs[0]!.message!.indexOf("ask2: ASKED(repoctl)"),
+	assert.match(a.dialogs[0]!.message!, /ask1: ASKED\(user\)/);
+	assert.doesNotMatch(a.dialogs[0]!.message!, /ask2/);
+	const beforeRefusal = a.dialogs.length;
+	await a.repoctl("answer ask2");
+	assert.equal(a.dialogs.length, beforeRefusal);
+	assert.match(
+		a.notes.at(-1)!.text,
+		/^\/repoctl answer: refused: task ask2 is ASKED\(repoctl\): answer is not allowed$/,
 	);
 	assert.equal(a.dialogs[1]!.kind, "input");
 	assert.match(a.dialogs[1]!.title, /^Answer task ask1 in your own words/);
@@ -5392,5 +5398,39 @@ test("/repoctl completes verbs and verb-filtered eligible task ids, setup option
 		assert.deepEqual(await a.completions("drop "), []);
 	});
 	writeFileSync(join(r.state, "events.jsonl"), log);
+	await a.shutdown();
+});
+
+test("confirmation preview finishes a partial automatic cleanup when the worktree is already gone", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const checkout = r.worktree;
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: "t", landing: "branch" },
+		{
+			type: "launch",
+			task: "t",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "t", run: 1 },
+		failedOnce("t"),
+		{ type: "drop", task: "t" },
+		{ type: "auto-cleanup-started", task: "t" },
+	);
+	rmSync(checkout, { recursive: true, force: true });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	a.selects = [ENTER];
+	await a.repoctl("cleanup");
+	const title = a.dialogs.at(-1)!.title;
+	assert.match(title, /^Cleanup task t\?/);
+	assert.match(title, /gone after partial automatic cleanup/);
+	assert.match(title, /removes the local branch; the worktree is already gone/);
 	await a.shutdown();
 });
