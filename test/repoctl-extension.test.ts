@@ -5420,6 +5420,9 @@ test("a proposal keeps the activity widget visible with you: decide even when al
 	assert.equal(a.widget(), undefined);
 	await a.repoctlTool(["propose", "cleanup", "t"]);
 	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
+	await a.repoctl("approve");
+	assert.equal(a.notes.at(-1)!.text, "no approval request is waiting");
+	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
 	await tick(t);
 	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
 	const events = r.events().length;
@@ -5656,7 +5659,7 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	};
 	await b.shortcut("ctrl+alt+a");
 	assert.equal(b.reloads(), 0);
-	assert.match(b.notes.at(-1)!.text, /changed on disk.*the drop box is refused and nothing was done/);
+	assert.match(b.notes.at(-1)!.text, /changed on disk.*the drop box is refused and nothing was changed/);
 	assert.equal(drift.events().filter((event) => event.type === "drop").length, 0);
 	assert.equal(
 		b.asUser.some((argv) => argv.includes("drop")),

@@ -85,7 +85,7 @@ export function createRepoctl({
 		pi.registerShortcut(APPROVE_KEY, {
 			description: "Open the oldest repoctl approval request or proposal",
 			handler: async (ctx) => {
-				await openOldest(session, guard, ctx.ui);
+				await openOldest(session, guard, ctx.ui, undefined, true);
 				refreshActivity();
 			},
 		});

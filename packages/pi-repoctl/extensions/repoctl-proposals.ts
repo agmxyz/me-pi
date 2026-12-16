@@ -1,6 +1,5 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { InspectTask } from "../cli.ts";
-import { driftNote } from "./repoctl-drift.ts";
 import type { Guard } from "./repoctl-guard.ts";
 import {
 	addProposal,
@@ -12,18 +11,14 @@ import {
 	type RepoctlSession,
 } from "./repoctl-lease.ts";
 import {
-	ANSWER_GUARD_REFUSED,
-	confirmationTitle,
-	factsFor,
+	ensureAnswerGuard,
 	leaseLost,
+	openTaskBox,
 	type ReloadHook,
 	readInspect,
-	recheckTargets,
-	reloadOnDrift,
-	runUserArgv,
-	yesLabel,
+	refuseDrift,
 } from "./repoctl-pickers.ts";
-import { APPROVE_KEY, answerInputBox, confirmationBox } from "./repoctl-ui.ts";
+import { APPROVE_KEY } from "./repoctl-ui.ts";
 
 const PROPOSE_VERBS: readonly ProposalVerb[] = ["drop", "cleanup", "lift", "answer"];
 
@@ -92,31 +87,6 @@ export function propose(session: RepoctlSession, repoctl: Held, args: string[]):
 	};
 }
 
-async function proposalDrift(
-	session: RepoctlSession,
-	dialogs: ExtensionUIContext,
-	reload: ReloadHook | undefined,
-	verb: ProposalVerb,
-	refused: string,
-): Promise<boolean> {
-	const changed = session.drifted();
-	if (changed.length === 0) return false;
-	if (!reload) {
-		dialogs.notify(
-			`${driftNote(changed)}: ${refused}; type /reload, then open it again (or /repoctl approve, which auto-reloads when idle)`,
-			"error",
-		);
-		return true;
-	}
-	await reloadOnDrift(
-		session,
-		{ ...reload, notify: (text, type) => dialogs.notify(text, type) },
-		`${driftNote(changed)}: ${refused}`,
-		{ idle: `open the ${verb} box again`, busy: `open the ${verb} box again` },
-	);
-	return true;
-}
-
 export async function openOldestProposal(
 	session: RepoctlSession,
 	guard: Guard,
@@ -150,83 +120,48 @@ export async function openOldestProposal(
 		dropProposal(repoctl, next.verb, next.task);
 		return dialogs.notify("no approval request is waiting", "info");
 	}
-	if (await proposalDrift(session, dialogs, reload, next.verb, `the ${next.verb} box is refused and nothing was done`))
+	if (
+		await refuseDrift(session, dialogs, reload, next.verb, `the ${next.verb} box is refused and nothing was done`, {
+			idle: `open the ${next.verb} box again`,
+			busy: `open the ${next.verb} box again`,
+		})
+	)
 		return;
 	session.dialogOpen = true;
 	try {
-		if (next.verb === "answer" && repoctl.unrecorded?.enabled) {
-			guard.record(repoctl, repoctl.unrecorded, "again");
-			if (repoctl.unrecorded?.enabled) return dialogs.notify(ANSWER_GUARD_REFUSED, "error");
-		}
-		const stamp = JSON.stringify(live);
-		if (next.verb === "answer") {
-			const words = await answerInputBox(
-				dialogs,
-				`Answer task ${live.id} in your own words`,
-				factsFor("answer", live),
-			);
-			if (session.held !== repoctl || words === undefined) return;
-			const trimmed = words.trim();
-			if (!trimmed)
-				return dialogs.notify("/repoctl answer: no answer was given, and nothing was answered", "warning");
-			const checked = await recheckTargets(
-				session,
-				repoctl,
-				dialogs,
-				reload,
-				"answer",
-				new Map([[live.id, stamp]]),
-				{
-					lease: "/repoctl answer: refused: this session no longer holds the repoctl lease; nothing was answered",
-					drift: "the answer box is refused and nothing was answered",
-					stale: (id) =>
-						`/repoctl answer: refused: task ${id} changed while the answer box was open; nothing was answered`,
-				},
-			);
-			if (checked.refused) return;
-			dropProposal(repoctl, "answer", live.id);
-			runUserArgv(session, guard, repoctl, ["answer", live.id, `--words=${trimmed}`], dialogs);
-			return;
-		}
-		const choice = await confirmationBox(
-			dialogs,
-			confirmationTitle(next.verb, live.id),
-			factsFor(next.verb, live),
-			yesLabel(next.verb, live.id),
-		);
-		if (session.held !== repoctl || choice === undefined) return;
-		if (leaseLost(session, repoctl))
-			return dialogs.notify(
-				`/repoctl ${next.verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
-				"error",
-			);
-		if (choice === "no") {
-			if (
-				await proposalDrift(
-					session,
-					dialogs,
-					reload,
-					next.verb,
-					`the ${next.verb} box is refused and nothing was done`,
+		if (next.verb === "answer" && !ensureAnswerGuard(guard, repoctl, dialogs)) return;
+		await openTaskBox(session, guard, repoctl, next.verb, [live], false, dialogs, reload, {
+			followUp: next.verb !== "answer",
+			beforeExecute: () => {
+				dropProposal(repoctl, next.verb, live.id);
+			},
+			onDecline: async () => {
+				if (leaseLost(session, repoctl)) {
+					dialogs.notify(
+						`/repoctl ${next.verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
+						"error",
+					);
+					return "abort";
+				}
+				if (
+					await refuseDrift(
+						session,
+						dialogs,
+						reload,
+						next.verb,
+						`the ${next.verb} box is refused and nothing was done`,
+					)
 				)
-			)
-				return;
-			dropProposal(repoctl, next.verb, live.id);
-			pi.sendMessage({
-				customType: KEY,
-				content: `The user declined the proposal to ${next.verb} task ${live.id}: nothing was done`,
-				display: true,
-			});
-			return;
-		}
-		const checked = await recheckTargets(session, repoctl, dialogs, reload, next.verb, new Map([[live.id, stamp]]), {
-			lease: `/repoctl ${next.verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
-			drift: `the ${next.verb} box is refused and nothing was done`,
-			stale: (id) => `/repoctl ${next.verb}: refused: task ${id} changed while the box was open; nothing was done`,
+					return "abort";
+				dropProposal(repoctl, next.verb, live.id);
+				pi.sendMessage({
+					customType: KEY,
+					content: `The user declined the proposal to ${next.verb} task ${live.id}: nothing was done`,
+					display: true,
+				});
+				return "done";
+			},
 		});
-		if (checked.refused) return;
-		dropProposal(repoctl, next.verb, live.id);
-		runUserArgv(session, guard, repoctl, [next.verb, live.id], dialogs, { followUp: true });
 	} finally {
 		session.dialogOpen = false;
 	}

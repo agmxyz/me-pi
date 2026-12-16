@@ -134,13 +134,15 @@ export async function openOldest(
 	guard: Guard,
 	dialogs: ExtensionUIContext,
 	reload?: ReloadHook,
+	withProposals = false,
 ) {
 	if (!session.held) return dialogs.notify("this session is not the repoctl", "warning");
 	const repoctl = session.held;
 	const view = heldBy(session, repoctl);
 	const next = view && waitingOnKey(view.tasks)[0];
 	if (next) return requestBox(session, repoctl, next, dialogs, reload);
-	return openOldestProposal(session, guard, repoctl, dialogs, reload);
+	if (withProposals) return openOldestProposal(session, guard, repoctl, dialogs, reload);
+	return dialogs.notify("no approval request is waiting", "info");
 }
 
 export async function routeTyped(session: RepoctlSession, guard: Guard, args: string, ctx: ExtensionCommandContext) {
