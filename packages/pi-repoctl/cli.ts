@@ -626,7 +626,8 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 function gc(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Repoctl): string {
 	if (argv.length > 0) throw new Refusal(`gc takes nothing; usage: cli.ts ${CALLER} gc`);
 	userOnly(caller, "pruning run streams", "the user types `/repoctl gc`");
-	return gcStreams(stateDir(runner, cwd), runner, by);
+	const at = places(runner, cwd);
+	return gcStreams(at.dir, runner, by, at.kind === "git" ? at.repo : undefined);
 }
 
 function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Repoctl): string {

@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { type Forge, remoteForge } from "./forge.ts";
-import { commit as commitStore, parseConfig, refuseDirectoryPattern, writePrivate } from "./store.ts";
+import { commit as commitStore, label, parseConfig, refuseDirectoryPattern, writePrivate } from "./store.ts";
 import {
 	type Checkout,
 	CONFIG_FILE,
+	FINISHED,
 	isPlainTask,
 	LIVE,
 	type Looked,
@@ -454,6 +455,32 @@ export const originPin = (url: string | undefined) =>
 export const originMoved = (task: Task, runner: Runner, repo: string) =>
 	task.gated?.originPin !== originPin(originUrl(runner, repo));
 
+export function fastForwardMainHold(
+	runner: Runner,
+	repo: string,
+	tasks: Map<string, Task>,
+	base: string,
+): string | undefined {
+	const found = look(runner, repo);
+	if (typeof found === "string") return `the main checkout cannot be read: ${found}`;
+	if (found.at.branch !== base) return `it is on branch ${found.at.branch}, not ${base}`;
+	if (found.at.tree !== "") {
+		const listed = found.changes.slice(0, 5).join(", ");
+		const more = found.changes.length > 5 ? `, and ${found.changes.length - 5} more` : "";
+		return `it has uncommitted or untracked entries (${listed}${more})`;
+	}
+	const active = [...tasks.values()].find(
+		(task) => task.checkout === repo && (LIVE.includes(task.state) || WRITING.includes(task.state)),
+	);
+	if (active) return `a live run of task ${active.id} (${label(active)}) occupies the main checkout`;
+	const unaccepted = [...tasks.values()].find(
+		(task) => task.landing === "none" && task.checkout === repo && task.run > 0 && !FINISHED.includes(task.state),
+	);
+	if (unaccepted)
+		return `task ${unaccepted.id} (landing none, ${label(unaccepted)}) occupies the main checkout and awaits accept`;
+	return undefined;
+}
+
 export function fastForwardMain(
 	dir: string,
 	runner: Runner,
@@ -461,8 +488,8 @@ export function fastForwardMain(
 	by: Repoctl,
 	base: string,
 	tip: string,
-): void {
-	if (!/^[a-f0-9]{40}$/.test(tip)) return;
+): string | undefined {
+	if (!/^[a-f0-9]{40}$/.test(tip)) return `its merge commit ${tip} is not a commit hash fast-forward can reach`;
 	const fetched = runner.exec(
 		"git",
 		[
@@ -475,20 +502,32 @@ export function fastForwardMain(
 		],
 		{ cwd: repo, timeout: 30_000 },
 	);
-	if (fetched.code !== 0) return;
+	if (fetched.code !== 0)
+		return `fetching ${REMOTE}/${base} failed: ${fetched.stderr.trim() || `exit ${fetched.code}`}`;
+	let held: string | undefined;
 	commitEvent(dir, runner, by, (tasks) => {
-		const found = look(runner, repo);
-		if (
-			typeof found !== "string" &&
-			found.at.branch === base &&
-			found.at.tree === "" &&
-			![...tasks.values()].some(
-				(task) => task.checkout === repo && (LIVE.includes(task.state) || WRITING.includes(task.state)),
-			)
-		)
-			runner.exec("git", ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", tip], { cwd: repo });
+		held = fastForwardMainHold(runner, repo, tasks, base);
+		if (held !== undefined) return undefined;
+		const out = runner.exec("git", ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", tip], {
+			cwd: repo,
+		});
+		if (out.code !== 0) held = `git merge --ff-only did not reach ${tip}: ${out.stderr.trim() || `exit ${out.code}`}`;
 		return undefined;
 	});
+	return held;
+}
+
+export function pruneOrigin(runner: Runner, repo: string): { refs: string[] } | { failed: string } {
+	const out = runner.exec("git", ["remote", "prune", REMOTE], { cwd: repo, timeout: 30_000 });
+	if (out.code !== 0)
+		return { failed: out.stderr.trim().split("\n")[0] || `git remote prune ${REMOTE} exited ${out.code}` };
+	const pruned = `${out.stdout}\n${out.stderr}`.split("\n").flatMap((line) => {
+		const current = /^\s*\*\s+\[pruned\]\s+(\S+)\s*$/.exec(line)?.[1];
+		const legacy = /^Pruning\s+(\S+)\s*$/.exec(line)?.[1];
+		const ref = current ?? legacy;
+		return ref?.startsWith(`${REMOTE}/`) ? [ref] : [];
+	});
+	return { refs: [...new Set(pruned)] };
 }
 
 export function behindCount(runner: Runner, repo: string, base: string, tip: string): number | undefined {

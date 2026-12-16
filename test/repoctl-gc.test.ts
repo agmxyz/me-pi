@@ -125,7 +125,7 @@ test("gc deletes run streams only of finished tasks and reports what it reclaime
 	const before = f.log();
 	assert.deepEqual(f.runAsUser("gc"), {
 		code: 0,
-		out: "gc: removed 4 stream.jsonl files, reclaiming 166 bytes, from 3 finished tasks",
+		out: "gc: removed 4 stream.jsonl files, reclaiming 166 bytes, from 3 finished tasks, pruned no stale origin refs",
 	});
 	for (const path of [...f.streams.acc, ...f.streams.drp, ...f.streams.mrg])
 		assert.equal(existsSync(path), false, path);
@@ -137,9 +137,52 @@ test("gc deletes run streams only of finished tasks and reports what it reclaime
 	assert.equal(f.log(), before, "gc records no event");
 	assert.deepEqual(f.runAsUser("gc"), {
 		code: 0,
-		out: "gc: removed 0 stream.jsonl files, reclaiming 0 bytes, from 3 finished tasks",
+		out: "gc: removed 0 stream.jsonl files, reclaiming 0 bytes, from 3 finished tasks, pruned no stale origin refs",
 	});
 });
+
+test("gc prunes stale origin refs and reports them with the reclaimed streams", { timeout: 10_000 }, () => {
+	const r = remoteRepo();
+	r.gitIn(r.repo, "update-ref", "refs/remotes/origin/stale", r.gitIn(r.repo, "rev-parse", "HEAD"));
+	assert.deepEqual(userCommand(r, "gc"), {
+		code: 0,
+		out: "gc: removed 0 stream.jsonl files, reclaiming 0 bytes, from 0 finished tasks, pruned 1 stale origin ref: origin/stale",
+	});
+	assert.notEqual(
+		r.runner.exec("git", ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/stale"], { cwd: r.repo }).code,
+		0,
+	);
+});
+
+for (const failure of ["offline", "prune error"] as const) {
+	test(`gc does not fail when pruning is ${failure}`, { timeout: 10_000 }, () => {
+		const r = remoteRepo();
+		const stale = r.gitIn(r.repo, "rev-parse", "HEAD");
+		r.gitIn(r.repo, "update-ref", "refs/remotes/origin/stale", stale);
+		if (failure === "offline") {
+			r.gitIn(r.repo, "remote", "set-url", "origin", join(r.dir, "missing-origin.git"));
+		} else {
+			const exec = r.runner.exec;
+			r.runner.exec = (cmd, args, opts) =>
+				cmd === "git" && args[0] === "remote" && args[1] === "prune"
+					? { code: 1, stdout: "", stderr: "prune failed" }
+					: exec(cmd, args, opts);
+		}
+		const gc = userCommand(r, "gc");
+		assert.equal(gc.code, 0, gc.out);
+		assert.match(
+			gc.out,
+			/^gc: removed 0 stream\.jsonl files, reclaiming 0 bytes, from 0 finished tasks, could not prune stale origin refs: /,
+		);
+		if (failure === "prune error") assert.match(gc.out, /prune failed$/);
+		assert.equal(
+			r.runner
+				.exec("git", ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/stale"], { cwd: r.repo })
+				.stdout.trim(),
+			stale,
+		);
+	});
+}
 
 test("gc is the user's: the repoctl and its tool are refused and nothing is deleted", { timeout: 10_000 }, () => {
 	const f = finishedAndActive();
@@ -227,7 +270,7 @@ test(
 		symlinkSync(outside("outside-runs"), mrgRuns);
 		assert.deepEqual(f.runAsUser("gc"), {
 			code: 0,
-			out: "gc: removed 2 stream.jsonl files, reclaiming 150 bytes, from 3 finished tasks",
+			out: "gc: removed 2 stream.jsonl files, reclaiming 150 bytes, from 3 finished tasks, pruned no stale origin refs",
 		});
 		for (const name of ["outside-run", "outside-runs"])
 			for (const path of ["stream.jsonl", "1/stream.jsonl"])

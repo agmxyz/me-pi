@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { main } from "../packages/pi-repoctl/cli.ts";
@@ -21,6 +21,7 @@ import {
 	reportedForGate,
 	requestMerge,
 	resolveMerge,
+	SETTLED,
 	sourced,
 	userCommand,
 } from "./repoctl-test-helpers.ts";
@@ -115,7 +116,7 @@ for (const command of ["round", "drop"] as const) {
 	});
 }
 
-for (const checkout of ["clean and idle", "dirty", "on another branch", "running a task"] as const) {
+for (const checkout of ["clean and idle", "dirty", "tracked changes", "on another branch", "running a task"] as const) {
 	test(`after a confirmed merge the main checkout is handled when ${checkout}`, { timeout: 5000 }, () => {
 		const r = readyToMerge("main");
 		if (checkout === "on another branch") r.gitIn(r.repo, "switch", "-c", "other");
@@ -125,6 +126,11 @@ for (const checkout of ["clean and idle", "dirty", "on another branch", "running
 			assert.equal(launched.code, 0, launched.out);
 		}
 		if (checkout === "dirty") writeFileSync(join(r.repo, "untracked"), "keep this");
+		if (checkout === "tracked changes") {
+			writeFileSync(join(r.repo, "tracked"), "original\n");
+			r.gitIn(r.repo, "add", "tracked");
+			writeFileSync(join(r.repo, "tracked"), "changed\n");
+		}
 		const before = r.gitIn(r.repo, "rev-parse", "HEAD");
 		const refs = () => r.gitIn(r.repo, "for-each-ref", "--format=%(refname) %(objectname)");
 		const otherRefs = () =>
@@ -149,15 +155,127 @@ for (const checkout of ["clean and idle", "dirty", "on another branch", "running
 			assert.equal(r.gitIn(r.repo, "rev-list", "--count", "refs/remotes/origin/main..HEAD"), "0");
 		assert.equal(r.gitIn(r.repo, "branch", "--show-current"), branch);
 		assert.equal(r.gitIn(r.repo, "status", "--porcelain"), tree);
-		if (checkout !== "clean and idle") assert.match(r.run("status").out, /main checkout: main is 1 commit behind/);
-		if (checkout !== "clean and idle")
+		if (checkout !== "clean and idle") {
+			const status = r.run("status").out;
+			assert.match(status, /main checkout: main is 1 commit behind; fast-forward held: /);
+			if (checkout === "dirty") assert.match(status, /fast-forward held: .*untracked/);
+			if (checkout === "tracked changes") assert.match(status, /fast-forward held: .*tracked/);
+			if (checkout === "on another branch") assert.match(status, /fast-forward held: .*branch other/);
+			if (checkout === "running a task") assert.match(status, /fast-forward held: .*task busy/);
 			assert.match(
 				r.run("status", "--short").out,
 				/^needs the repoctl:\n {2}t: MERGED, run 1, PR #42: recorded merged \| next: status t$/m,
 			);
+		}
 		if (checkout === "clean and idle") assert.match(r.run("status", "--short").out, /^nothing to act on; /);
 	});
 }
+
+test(
+	"status retries fast-forward after an untracked blocker is removed and says why it was held",
+	{ timeout: 5000 },
+	(t) => {
+		const r = readyToMerge("main");
+		writeFileSync(join(r.repo, "blocker"), "keep");
+		r.forge.mergePullRequest = () => {
+			r.pr.state = "MERGED";
+			r.pr.mergeCommit = r.advance("main", "merged by fake forge");
+		};
+		assert.equal(requestMerge(r).code, 0);
+		assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+		assert.equal(r.run("merge", "t").code, 0);
+		assert.notEqual(r.gitIn(r.repo, "rev-parse", "HEAD"), r.pr.mergeCommit);
+		const blocked = r.run("status");
+		t.diagnostic(blocked.out);
+		assert.match(blocked.out, /main checkout: main is 1 commit behind; fast-forward held: .*untracked .*blocker/);
+		rmSync(join(r.repo, "blocker"));
+		const after = r.run("status");
+		assert.equal(after.code, 0, after.out);
+		assert.equal(r.gitIn(r.repo, "rev-parse", "HEAD"), r.pr.mergeCommit);
+		assert.doesNotMatch(after.out, /main checkout: main/);
+	},
+);
+
+function reportedNoneInMain(r: ReturnType<typeof remoteRepo>, id: string) {
+	assert.equal(r.run("add", id, "--landing", "none", "--brief", r.brief).code, 0);
+	const launched = r.run("launch", id, "--model", "m");
+	assert.equal(launched.code, 0, launched.out);
+	const run = join(r.state, "tasks", id, "runs", "1");
+	const found = { branch: "main", commit: r.gitIn(r.repo, "rev-parse", "HEAD"), tree: "" };
+	appendFileSync(
+		join(r.state, "events.jsonl"),
+		`${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", task: id, type: "run-started", run: 1, wrapper: { pid: 1, start: "x" }, pi: { pid: 2, start: "y" } })}\n`,
+	);
+	writeFileSync(join(run, "stream.jsonl"), SETTLED.map((event) => JSON.stringify(event)).join("\n"));
+	writeFileSync(join(run, "stderr.log"), "");
+	writeFileSync(join(run, "checkout.json"), JSON.stringify(found));
+	writeFileSync(join(run, "report.md"), "DONE\nhello\n");
+	writeFileSync(join(run, "exit"), "0\n");
+	assert.equal(r.run("reconcile").code, 0);
+}
+
+test("automatic fast-forward does not advance main while a none task awaits accept there", { timeout: 5000 }, (t) => {
+	const r = readyToMerge("main");
+	reportedNoneInMain(r, "work");
+	assert.match(r.run("status").out, /^work: REPORTED \(landing none, run 1\)$/m);
+	const before = r.gitIn(r.repo, "rev-parse", "HEAD");
+	r.forge.mergePullRequest = () => {
+		r.pr.state = "MERGED";
+		r.pr.mergeCommit = r.advance("main", "merged by fake forge");
+	};
+	assert.equal(requestMerge(r).code, 0);
+	assert.equal(resolveMerge(r, r.events().at(-1).id).code, 0);
+	assert.equal(r.run("merge", "t").code, 0);
+	assert.equal(r.gitIn(r.repo, "rev-parse", "HEAD"), before);
+	const held = r.run("status");
+	t.diagnostic(held.out);
+	assert.match(
+		held.out,
+		/main checkout: main is 1 commit behind; fast-forward held: .*task work \(landing none, REPORTED\) occupies the main checkout and awaits accept/,
+	);
+	assert.equal(r.gitIn(r.repo, "rev-parse", "HEAD"), before);
+	assert.equal(r.run("accept", "work").code, 0);
+	const after = r.run("status");
+	assert.equal(after.code, 0, after.out);
+	assert.equal(r.gitIn(r.repo, "rev-parse", "HEAD"), r.pr.mergeCommit);
+	assert.doesNotMatch(after.out, /main checkout: main/);
+});
+
+for (const failure of ["offline", "prune error"] as const) {
+	test(`completed MERGED cleanup finishes when pruning fails (${failure})`, { timeout: 5000 }, (t) => {
+		let pruned = 0;
+		const r = mergedForCleanup((r) => {
+			const exec = r.runner.exec;
+			r.runner.exec = (cmd, args, opts) => {
+				if (cmd === "git" && args[0] === "remote" && args[1] === "prune") {
+					pruned++;
+					return failure === "offline"
+						? { code: 128, stdout: "", stderr: "fatal: Could not read from remote repository." }
+						: { code: 1, stdout: "", stderr: "prune failed" };
+				}
+				return exec(cmd, args, opts);
+			};
+		});
+		if (failure !== "offline") assert.ok(pruned > 0);
+		assert.equal(existsSync(r.checkout), false);
+		const status = r.run("status", "--all");
+		assert.equal(status.code, 0, status.out);
+		t.diagnostic(status.out);
+		assert.match(status.out, /automatic cleanup: worktree and local branch removed/);
+	});
+}
+
+test("completed MERGED automatic cleanup prunes stale origin refs", { timeout: 5000 }, () => {
+	const r = mergedForCleanup((r) => {
+		r.gitIn(r.repo, "update-ref", "refs/remotes/origin/stale", r.head);
+	});
+	assert.equal(
+		r.runner.exec("git", ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/stale"], { cwd: r.repo }).code !==
+			0,
+		true,
+	);
+	assert.equal(existsSync(r.checkout), false);
+});
 
 test("an unresolved merge intent cannot be displaced by a second merge box", { timeout: 5000 }, () => {
 	const r = readyToMerge("main");
