@@ -79,10 +79,22 @@ Install per worktree when installs are fast or the tool writes into the dependen
 ```
 
 ```json
+{ "setup": "poetry install --no-root" }
+```
+
+```json
+{ "setup": "pnpm install --frozen-lockfile" }
+```
+
+```json
+{ "setup": "cargo fetch --locked" }
+```
+
+```json
 { "setup": "test -d node_modules || npm ci" }
 ```
 
-Or share the main checkout's dependencies read-only through a symlink:
+Or share the main checkout's npm dependencies read-only through a symlink when the main checkout has `node_modules`:
 
 ```json
 {
@@ -91,7 +103,8 @@ Or share the main checkout's dependencies read-only through a symlink:
 }
 ```
 
-- Ignore the link with a pattern without a trailing slash (`node_modules`, not `node_modules/`): a slash pattern matches only directories, so the link shows as untracked and setup fails.
+- `/repoctl setup` detects Node (`package-lock.json`, `pnpm-lock.yaml`, `package.json`), Python (`uv.lock`, `poetry.lock`), and Rust (`Cargo.toml`) manifests at the repo root and proposes these recipes: private installs for `pnpm`, `uv`, `poetry`, and `cargo`, `test -d node_modules || npm ci` for npm without an existing `node_modules`, and the read-only symlink with its read-only `notes` rule for npm when `node_modules` exists. `cargo fetch --locked` fills Cargo's shared cache without writing build output into the worktree.
+- Ignore the link with a pattern without a trailing slash (`node_modules`, not `node_modules/`): a slash pattern matches only directories, so the link shows as untracked and setup fails. `/repoctl setup` warns when a trailing-slash `.gitignore` rule conflicts with a proposed symlink recipe.
 - An install through the link writes into the main checkout's dependencies, and `npm ci` empties them; use the link only where the `notes` rule holds.
 
 ### Git hooks

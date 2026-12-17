@@ -1,4 +1,5 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { ForgeUnavailable, type MergeMethod, readBranchRules, tryForge } from "./forge.ts";
 import { committedConfig, forgeOf, places } from "./git.ts";
 import { CONFIG_KEYS, type ConfigKey, needsTrust, pickMergeMethod, replay } from "./store.ts";
@@ -22,6 +23,10 @@ export interface SetupFacts {
 	allowed: MergeMethod[] | undefined;
 	unchecked: string[];
 	envFiles: string[];
+	manifests: string[];
+	dependencySetup: string[];
+	dependencyNotes: string[];
+	gitignoreWarnings: string[];
 }
 
 function readConfig(runner: Runner, at: ReturnType<typeof places>): SetupFacts["config"] {
@@ -37,14 +42,74 @@ function readConfig(runner: Runner, at: ReturnType<typeof places>): SetupFacts["
 
 const isEnvFile = (name: string) => name === ".env" || name.startsWith(".env.");
 
+const NPM_LINK_SETUP = 'test -L node_modules || ln -s "$REPOCTL_MAIN_CHECKOUT/node_modules" node_modules';
+const NPM_LINK_NOTE =
+	"Treat a linked node_modules as read-only: never run npm ci or npm install in this worktree. Report BLOCKED with any missing dependency.";
+
+function detectDependencies(repo: string, entries: string[]) {
+	const has = (name: string) => entries.includes(name);
+	const ordered = (names: string[]) => names.filter(has);
+	const manifests = [
+		...ordered(["package-lock.json", "pnpm-lock.yaml", "package.json"]),
+		...ordered(["uv.lock", "poetry.lock"]),
+		...ordered(["Cargo.toml"]),
+	];
+	const setup: string[] = [];
+	const notes: string[] = [];
+	const symlinkTargets: string[] = [];
+	if (has("pnpm-lock.yaml")) setup.push("pnpm install --frozen-lockfile");
+	else if (has("package-lock.json") || has("package.json")) {
+		if (statSync(join(repo, "node_modules"), { throwIfNoEntry: false })?.isDirectory()) {
+			setup.push(NPM_LINK_SETUP);
+			notes.push(NPM_LINK_NOTE);
+			symlinkTargets.push("node_modules");
+		} else setup.push("test -d node_modules || npm ci");
+	}
+	if (has("uv.lock")) setup.push("uv sync --frozen");
+	if (has("poetry.lock")) setup.push("poetry install --no-root");
+	if (has("Cargo.toml")) setup.push("cargo fetch --locked");
+	return { manifests, setup, notes, symlinkTargets };
+}
+
+function trailingSlashRule(gitignore: string, target: string): string | undefined {
+	for (const raw of gitignore.split(/\r?\n/)) {
+		const line = raw.trim();
+		if (!line || line.startsWith("#") || line.startsWith("!")) continue;
+		const unglobbed = line.startsWith("**/") ? line.slice(3) : line;
+		const unrooted = unglobbed.startsWith("/") ? unglobbed.slice(1) : unglobbed;
+		if (unrooted === `${target}/`) return line;
+	}
+	return undefined;
+}
+
+function gitignoreWarnings(repo: string, entries: string[], targets: string[]): string[] {
+	if (targets.length === 0 || !entries.includes(".gitignore")) return [];
+	const gitignore = readFileSync(join(repo, ".gitignore"), "utf8");
+	const warnings: string[] = [];
+	for (const target of targets) {
+		const rule = trailingSlashRule(gitignore, target);
+		if (!rule) continue;
+		warnings.push(
+			`.gitignore pattern ${rule} ignores directories but not symlinks, so the proposed ${target} link is left untracked and setup fails on a dirty worktree; use ${rule.slice(0, -1)} without the trailing slash`,
+		);
+	}
+	return warnings;
+}
+
 const failed = (what: string, result: unknown) =>
 	`${what} could not be read${result instanceof ForgeUnavailable ? `: ${result.message}` : ""}`;
 
 export function inspectSetup(runner: Runner, cwd: string): SetupFacts {
 	const at = places(runner, cwd);
+	const entries = readdirSync(at.repo);
+	const detected = detectDependencies(at.repo, entries);
 	const base = {
 		config: readConfig(runner, at),
-		envFiles: readdirSync(at.repo).filter(isEnvFile).sort(),
+		envFiles: entries.filter(isEnvFile).sort(),
+		manifests: detected.manifests,
+		dependencySetup: detected.setup,
+		dependencyNotes: detected.notes,
+		gitignoreWarnings: gitignoreWarnings(at.repo, entries, detected.symlinkTargets),
 	};
 	const forge = at.kind === "git" ? forgeOf(runner, at.repo) : undefined;
 	const commands = forge && tryForge(() => forge.deliveryCommands(at.repo, REMOTE, "HEAD", "HEAD"));
@@ -114,6 +179,20 @@ function configRow({ config: found }: SetupFacts): { line: string; level: Level 
 	};
 }
 
+const ENV_SETUP = {
+	setup: 'test -f .env || cp "$REPOCTL_MAIN_CHECKOUT/.env" .env',
+	notes: ["Never read, print, or edit .env* files."],
+};
+
+function recipes(facts: Pick<SetupFacts, "envFiles" | "dependencySetup" | "dependencyNotes">): {
+	setup: string | undefined;
+	notes: string[];
+} {
+	const setup = [...(facts.envFiles.includes(".env") ? [ENV_SETUP.setup] : []), ...facts.dependencySetup];
+	const notes = [...(facts.envFiles.includes(".env") ? ENV_SETUP.notes : []), ...facts.dependencyNotes];
+	return { setup: setup.length ? setup.join(" && ") : undefined, notes };
+}
+
 export function setupReport(facts: SetupFacts): { text: string; level: Level } {
 	const where = facts.unchecked.length ? "in the project settings" : `on ${facts.defaultBranch}`;
 	const allowedLine = facts.allowed
@@ -122,28 +201,33 @@ export function setupReport(facts: SetupFacts): { text: string; level: Level } {
 				level: (facts.allowed.length ? "info" : "error") as Level,
 			}
 		: { line: "merge methods the forge allows: unknown", level: "warning" as Level };
-	const rows = [
+	const rows: { line: string; level: Level }[] = [
 		configRow(facts),
-		{ line: `forge: ${facts.forge}`, level: "info" as Level },
-		{ line: `default branch: ${facts.defaultBranch}`, level: "info" as Level },
+		{ line: `forge: ${facts.forge}`, level: "info" },
+		{ line: `default branch: ${facts.defaultBranch}`, level: "info" },
 		allowedLine,
 		...facts.unchecked.map((line) => ({ line: `not checked: ${line}`, level: "warning" as Level })),
 		methodsLine(facts),
 		{
 			line: `.env* files (names only, never opened): ${facts.envFiles.join(", ") || "none"}`,
-			level: "info" as Level,
+			level: "info",
 		},
 	];
+	if (facts.manifests.length > 0) {
+		rows.push({ line: `dependency manifests at the repo root: ${facts.manifests.join(", ")}`, level: "info" });
+		const proposed = recipes(facts);
+		if (proposed.setup) rows.push({ line: `proposed setup: ${proposed.setup}`, level: "info" });
+		if (proposed.notes.length > 0) rows.push({ line: `proposed notes: ${proposed.notes.join(" ")}`, level: "info" });
+	}
+	for (const warning of facts.gitignoreWarnings) rows.push({ line: `warning: ${warning}`, level: "warning" });
 	return { text: rows.map(({ line }) => line).join("\n"), level: worst(rows.map(({ level }) => level)) };
 }
 
-const ENV_SETUP = {
-	setup: 'test -f .env || cp "$REPOCTL_MAIN_CHECKOUT/.env" .env',
-	notes: ["Never read, print, or edit .env* files."],
-};
-
-export function starterConfig(facts: Pick<SetupFacts, "envFiles">): string {
-	const starter = facts.envFiles.includes(".env") ? ENV_SETUP : {};
+export function starterConfig(facts: Pick<SetupFacts, "envFiles" | "dependencySetup" | "dependencyNotes">): string {
+	const { setup, notes } = recipes(facts);
+	const starter: { setup?: string; notes?: string[] } = {};
+	if (setup) starter.setup = setup;
+	if (notes.length > 0) starter.notes = notes;
 	return `${JSON.stringify(starter, null, 2)}\n`;
 }
 
