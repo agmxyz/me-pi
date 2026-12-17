@@ -12,6 +12,10 @@ Repoctl chooses the landing from the task:
 | `branch` | Local-only work or a repo without a forge | Commits on a task branch in its own worktree; accepted on report, never pushed. |
 | `none` | Knowledge work (research, review, diagnosis, plan) or a plain non-Git directory | A report; the checkout or plain directory must stay unchanged since launch. |
 
+## Run model overrides
+
+`launch <task> --model <provider/id>` sets the task's executor model. `round <task> [--message <file>] [--model <provider/id>]` and `answer <task> ... [--model <provider/id>]` take the same optional `--model` flag to override the next run's model: the override is validated as a non-empty one-line model reference, recorded in the event log, and used on the task's existing worktree and branch. Omitting `--model` on `round` or `answer` preserves the task's last run model, and an override is kept for later runs until another changes it. `status` shows each task's active model, and for a `FAILED(provider)` task the suggested next step is `round <task> --model <provider/id>` so changing models stays an explicit choice. The repoctl's sourced `answer` keeps its own `model` provenance separate from this run-model override.
+
 ## Lease, `/reload`, and code drift
 
 Run `/repoctl` in an interactive Pi session inside the target Git repository or plain directory to claim the repo lease.

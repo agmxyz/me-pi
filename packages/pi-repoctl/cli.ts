@@ -57,6 +57,7 @@ import {
 	isSha256,
 	label,
 	leaseLabel,
+	modelRef,
 	needsCommit,
 	needsTrust,
 	ordered,
@@ -344,7 +345,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 			task: id,
 			run: task.run + 1,
 			session,
-			model: values.model,
+			model: modelRef(values.model),
 			launcher,
 			workspace: at.kind,
 		};
@@ -364,7 +365,11 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 }
 
 function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Repoctl): string {
-	const { task: id, given } = parse(argv, {}, "round <task> [--message <file>]", ["message"]);
+	const { task: id, given } = parse(argv, {}, "round <task> [--message <file>] [--model <provider/id>]", [
+		"message",
+		"model",
+	]);
+	const runModel = given.model === undefined ? undefined : modelRef(given.model);
 	const at = places(runner, cwd);
 	request(at.dir, runner, by, id, "round");
 	let message: string | undefined;
@@ -379,7 +384,14 @@ function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 			throw new Refusal(
 				`task ${id} is ${task.state}: a round on it needs --message <file> saying what the run is to do`,
 			);
-		return { type: "round", task: id, session, launcher, ...(message === undefined ? {} : { message }) };
+		return {
+			type: "round",
+			task: id,
+			session,
+			launcher,
+			...(message === undefined ? {} : { message }),
+			...(runModel === undefined ? {} : { runModel }),
+		};
 	});
 }
 
@@ -420,12 +432,13 @@ function trust(argv: string[], runner: Runner, cwd: string, caller: Caller, by: 
 	return `${CONFIG_FILE} at ${config.ref} (sha256 ${sha256}) is trusted: its setup runs and its autoMerge applies until the file changes, and it replaces any version trusted before`;
 }
 
-const ANSWER_USAGE = `answer <task> --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`;
+const ANSWER_USAGE = `answer <task> [--model <provider/id>] --question <the question> --answer <the answer> --source <${SOURCE_KINDS.join("|")}> --ref <where> | --words <the user's answer>`;
 
 function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Repoctl): string {
 	const usage = ANSWER_USAGE;
-	const { task: id, given } = parse(argv, {}, usage, ["question", "answer", "source", "ref", "words"]);
+	const { task: id, given } = parse(argv, {}, usage, ["question", "answer", "source", "ref", "words", "model"]);
 	const { words } = given;
+	const runModel = given.model === undefined ? undefined : modelRef(given.model);
 	const at = places(runner, cwd);
 	request(at.dir, runner, by, id, "answer");
 	const repoctlParts = [given.question, given.answer, given.source, given.ref];
@@ -449,6 +462,7 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 			words: text,
 			found,
 			launcher,
+			...(runModel === undefined ? {} : { runModel }),
 		}));
 	}
 	const question = given.question?.trim();
@@ -470,7 +484,18 @@ function answer(argv: string[], runner: Runner, cwd: string, caller: Caller, by:
 			throw new Refusal(
 				`the repoctl has answered task ${id} ${count} ${count === 1 ? "time" : "times"}, its cap (${ANSWER_CAP}): escalate the question to the user`,
 			);
-		return { type: "answer", task: id, session, by: "repoctl", words: text, question, source, model, launcher };
+		return {
+			type: "answer",
+			task: id,
+			session,
+			by: "repoctl",
+			words: text,
+			question,
+			source,
+			model,
+			launcher,
+			...(runModel === undefined ? {} : { runModel }),
+		};
 	});
 }
 
@@ -972,7 +997,7 @@ const SYNTAX: Record<string, string> = {
 	reconcile: "reconcile",
 	launch: "launch <task> --model <provider/id>",
 	cancel: "cancel <task>",
-	round: "round <task> [--message <file>]",
+	round: "round <task> [--message <file>] [--model <provider/id>]",
 	answer: ANSWER_USAGE,
 	escalate: "escalate <task>",
 	accept: "accept <task>",
