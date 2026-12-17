@@ -190,7 +190,8 @@ function recipes(facts: Pick<SetupFacts, "envFiles" | "dependencySetup" | "depen
 } {
 	const setup = [...(facts.envFiles.includes(".env") ? [ENV_SETUP.setup] : []), ...facts.dependencySetup];
 	const notes = [...(facts.envFiles.includes(".env") ? ENV_SETUP.notes : []), ...facts.dependencyNotes];
-	return { setup: setup.length ? setup.join(" && ") : undefined, notes };
+	const grouped = setup.map((command) => (setup.length > 1 && command.includes("||") ? `(${command})` : command));
+	return { setup: grouped.length ? grouped.join(" && ") : undefined, notes };
 }
 
 export function setupReport(facts: SetupFacts): { text: string; level: Level } {
