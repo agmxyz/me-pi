@@ -246,13 +246,13 @@ export function contract(
 		"",
 		'- `DONE`: the brief\'s "done when" check holds. Give the evidence for it, what you changed, and what you did not verify.',
 		"- `BLOCKED`: you need an answer the brief does not give, or guard blocked a command the work needs. Give the question, or the command and guard's reason, and what you finished.",
-		"",
 		...(task.landing === "pr"
 			? [
 					"- `RED`: CI did not start within five minutes or remained red after the fix cap. Report your CI attempts and what is still red.",
-					"",
 				]
 			: []),
+		"- Add a `## Executor feedback` section to your report covering: nuances or ambiguities you hit and any risk you see; the most expensive or time-consuming actions you took, each with a rough cost; and concrete suggestions to improve the brief, ticket, skill or repo instructions.",
+		"",
 		...(round ? thisRun(round) : []),
 		"## Brief",
 		"",

@@ -47,6 +47,7 @@ import {
 	ran,
 	ranAs,
 	readyToMerge,
+	remoteRepo,
 	reported,
 	reportedForGate,
 	requestMerge,
@@ -2254,6 +2255,39 @@ test("the contract carries the brief, what the landing requires, the report path
 	await f.runWrapper();
 	assert.equal(f.call().argv.at(-1), contract);
 	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1, model m)");
+});
+
+test("every landing's generated contract asks for an executor feedback section in the report", () => {
+	const asks = [
+		"`## Executor feedback`",
+		"nuances or ambiguities you hit and any risk you see",
+		"most expensive or time-consuming actions",
+		"rough cost",
+		"concrete suggestions to improve the brief, ticket, skill or repo instructions",
+	];
+	const check = (contract: string, landing: string) => {
+		for (const ask of asks) assert.ok(contract.includes(ask), `${landing} contract lacks ${ask}`);
+		const report = contract.slice(contract.indexOf("## Report"), contract.indexOf("## Brief"));
+		assert.ok(
+			report.includes("`## Executor feedback`"),
+			`${landing} feedback prompt belongs in the report instructions`,
+		);
+		assert.doesNotMatch(contract, /open a new file|extend the brief format/i);
+	};
+	const f = fixture();
+	f.add("t");
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	check(readFileSync(join(f.state, "tasks/t/contract.md"), "utf8"), "none");
+
+	const b = fixture();
+	assert.equal(b.run("add", "t", "--landing", "branch", "--brief", b.brief).code, 0);
+	assert.equal(b.run("launch", "t", "--model", "m").code, 0);
+	check(readFileSync(join(b.state, "tasks/t/contract.md"), "utf8"), "branch");
+
+	const r = remoteRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	check(readFileSync(join(r.state, "tasks/t/contract.md"), "utf8"), "pr");
 });
 
 test("an approval recorded for a task appears in its contract, and an approval for another task does not", () => {
