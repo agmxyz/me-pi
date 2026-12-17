@@ -19,18 +19,49 @@ const isGreenAction = (action: unknown) =>
 		.replace(/[\s_-]+/g, " ")
 		.trim() === GREEN_ACTION;
 
-const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
+export const GIT_VALUE_OPTIONS = new Set([
+	"-C",
+	"-c",
+	"--git-dir",
+	"--work-tree",
+	"--namespace",
+	"--config-env",
+	"--exec-path",
+]);
+
 const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
 
-const WRAPPERS = new Set(["sudo", "env", "command", "exec", "time", "nohup", "nice", "xargs"]);
+const WRAPPERS = new Set([
+	"sudo",
+	"env",
+	"command",
+	"exec",
+	"time",
+	"nohup",
+	"nice",
+	"xargs",
+	"doas",
+	"setsid",
+	"timeout",
+	"stdbuf",
+]);
 
-function shellCommands(command: string): string[][] {
+const WRAPPER_VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
+	sudo: new Set(["-u", "-g", "-C", "-p", "-r", "-t", "-U", "-h"]),
+	env: new Set(["-u", "-S", "-C", "--unset", "--chdir"]),
+	nice: new Set(["-n", "--adjustment"]),
+	timeout: new Set(["-s", "--signal", "-k", "--kill-after"]),
+	xargs: new Set(["-I", "-n", "-P", "-d", "-L", "-s", "-a", "-E", "-R", "-J"]),
+	stdbuf: new Set(["-i", "-o", "-e"]),
+};
+
+function parseShellCommands(command: string, opaque: boolean, substitutions: string[] = []): string[][] {
 	const commands: string[][] = [[]];
 	let word: string | undefined;
 	let quote: string | undefined;
 	let escaped = false;
 	let comment = false;
-	const outer: { quote: string | undefined; closer: string; depth: number }[] = [];
+	const outer: { quote: string | undefined; closer: string; depth: number; start?: number }[] = [];
 	const end = () => {
 		if (word !== undefined) commands.at(-1)!.push(word);
 		word = undefined;
@@ -52,24 +83,27 @@ function shellCommands(command: string): string[][] {
 			escaped = false;
 		} else if (char === "\\" && quote !== "'") escaped = true;
 		else if (
-			(char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
-			(char === ")" && quote === undefined && outer.at(-1)?.closer === ")" && outer.at(-1)!.depth === 0)
+			!opaque &&
+			((char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
+				(char === ")" && quote === undefined && outer.at(-1)?.closer === ")" && outer.at(-1)!.depth === 0))
 		) {
-			quote = outer.pop()!.quote;
+			const frame = outer.pop()!;
+			if (frame.start !== undefined) substitutions.push(chars.slice(frame.start, i).join(""));
+			quote = frame.quote;
 			split();
-		} else if (quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
+		} else if (!opaque && quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
 			if (char === "$") i++;
-			outer.push({ quote, closer: char === "$" ? ")" : "`", depth: 0 });
+			outer.push({ quote, closer: char === "$" ? ")" : "`", depth: 0, start: i + 1 });
 			quote = undefined;
 			split();
 		} else if (quote) {
 			if (char === quote) quote = undefined;
-			else word += char;
+			else word = (word ?? "") + char;
 		} else if (char === '"' || char === "'") {
 			quote = char;
 			word ??= "";
 		} else if (char === "#" && word === undefined) comment = true;
-		else if (/[;&|\n()]/.test(char)) {
+		else if ((opaque ? /[;&|\n]/ : /[;&|\n()]/).test(char)) {
 			const frame = outer.at(-1);
 			if (frame?.closer === ")") frame.depth += char === "(" ? 1 : char === ")" ? -1 : 0;
 			split();
@@ -77,35 +111,113 @@ function shellCommands(command: string): string[][] {
 		else word = (word ?? "") + char;
 	}
 	end();
-	return commands.map((words) =>
+	return commands;
+}
+
+export function shellCommands(command: string, opaque = false): string[][] {
+	return parseShellCommands(command, opaque).map((words) =>
 		words.filter((w, i) => !/^\d*[<>]/.test(w) && !/^\d*[<>]+$/.test(words[i - 1] ?? "")),
 	);
 }
 
-function pushTargets(command: string, current: string | undefined): string[] {
-	return shellCommands(command).flatMap((words) => {
-		let at = 0;
-		while (
-			at < words.length &&
-			(/^[A-Za-z_]\w*=/.test(words[at]) ||
-				WRAPPERS.has(words[at]) ||
-				(at > 0 && WRAPPERS.has(words[at - 1]) && words[at].startsWith("-")))
-		)
+export function shellSubstitutions(command: string): string[] {
+	const substitutions: string[] = [];
+	parseShellCommands(command, false, substitutions);
+	return substitutions;
+}
+
+export function shellRedirectTargets(command: string): string[] {
+	const targets: string[] = [];
+	for (const words of parseShellCommands(command, false)) {
+		for (let i = 0; i < words.length; i++) {
+			const match = /^\d*(?:<<-|<<<|<<|>>|<>|>\||<|>)(.*)$/.exec(words[i]!);
+			if (!match) continue;
+			const rest = match[1]!;
+			if (rest) {
+				targets.push(rest);
+				continue;
+			}
+			const next = words[i + 1];
+			if (next !== undefined) {
+				targets.push(next);
+				i++;
+			}
+		}
+	}
+	return targets;
+}
+
+export function stripCommandPrefixes(words: string[], stopBefore?: string): string[] {
+	let at = 0;
+	while (at < words.length) {
+		const word = words[at];
+		if (/^[A-Za-z_]\w*=/.test(word)) {
 			at++;
-		if (words[at] !== "git" && !words[at]?.endsWith("/git")) return [];
-		for (at++; words[at]?.startsWith("-"); at++) if (GIT_VALUE_OPTIONS.has(words[at])) at++;
-		if (words[at] !== "push") return [];
-		const rest = words.slice(at + 1);
-		const positional = rest.filter((word, i) => !word.startsWith("-") && !PUSH_VALUE_OPTIONS.has(rest[i - 1]));
-		const refspecs = rest.some((word) => word === "--repo" || word.startsWith("--repo="))
-			? positional
-			: positional.slice(1);
-		if (!refspecs.length) return current ? [current] : [];
-		return refspecs.map((refspec) => {
+			continue;
+		}
+		const name = word.slice(word.lastIndexOf("/") + 1);
+		if (name === stopBefore || !WRAPPERS.has(name)) break;
+		at++;
+		const values = WRAPPER_VALUE_OPTIONS[name];
+		while (at < words.length) {
+			const option = words[at];
+			if (option === "--") {
+				at++;
+				break;
+			}
+			if (!option.startsWith("-") || option === "-") break;
+			at++;
+			if (values?.has(option)) at++;
+		}
+		if (name === "timeout" && at < words.length && !words[at].startsWith("-")) at++;
+		if (name === "env") while (at < words.length && /^[A-Za-z_]\w*=/.test(words[at])) at++;
+	}
+	return words.slice(at);
+}
+
+export function gitSubcommand(words: string[]): { sub: string; args: string[] } | undefined {
+	if (!(words[0] === "git" || words[0]?.endsWith("/git"))) return undefined;
+	let i = 1;
+	while (i < words.length) {
+		const word = words[i];
+		if (word === "--") {
+			i++;
+			break;
+		}
+		if (!word.startsWith("-")) break;
+		i++;
+		if (GIT_VALUE_OPTIONS.has(word)) i++;
+	}
+	const sub = words[i];
+	return sub ? { sub, args: words.slice(i + 1) } : undefined;
+}
+
+export interface PushCommand {
+	all: boolean;
+	targets: string[];
+}
+
+export function pushCommandTargets(words: string[], current: string | undefined): PushCommand | undefined {
+	const git = gitSubcommand(stripCommandPrefixes(words));
+	if (!git || git.sub !== "push") return undefined;
+	const rest = git.args;
+	const all = rest.some((word) => word === "--all" || word === "--mirror" || word === "--branches");
+	const positional = rest.filter((word, i) => !word.startsWith("-") && !PUSH_VALUE_OPTIONS.has(rest[i - 1]));
+	const refspecs = rest.some((word) => word === "--repo" || word.startsWith("--repo="))
+		? positional
+		: positional.slice(1);
+	if (!refspecs.length) return { all, targets: current ? [current] : [] };
+	return {
+		all,
+		targets: refspecs.map((refspec) => {
 			const target = (refspec.split(":").pop() ?? "").replace(/^\+/, "").replace(/^refs\/heads\//, "");
 			return target === "HEAD" ? (current ?? "") : target;
-		});
-	});
+		}),
+	};
+}
+
+function pushTargets(command: string, current: string | undefined): string[] {
+	return shellCommands(command).flatMap((words) => pushCommandTargets(words, current)?.targets ?? []);
 }
 
 function pushWarnings(forge: Forge, repo: string, command: string, current: string | undefined): string[] {
