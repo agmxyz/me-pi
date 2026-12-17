@@ -48,15 +48,21 @@ After I confirm, create the backup, clear the collisions, run `./install.sh`, an
 
 Generic `/repoctl` usage lives in [`@agmxyz/pi-repoctl`](../packages/pi-repoctl/README.md), user-only commands in [Operations reference](../packages/pi-repoctl/docs/reference.md), safety boundaries in [Architecture and safety](../packages/pi-repoctl/docs/architecture.md), and `.pi/repoctl.json` keys and per-repo recipes (`.env` files, dependencies, Git hooks, per-task resources) in [Configuration and setup recipes](../packages/pi-repoctl/docs/configuration.md#setup-recipes).
 
-This repo commits no `.pi/repoctl.json`. A `.pi/repoctl.json` that shares the main checkout's dependencies without installing in each worktree would read as follows; commit it only on a branch Repoctl reads, and trust it with `/repoctl trust`:
+This repo commits [`.pi/repoctl.json`](../.pi/repoctl.json), which sets the read-only `node_modules` symlink `setup`, a `fastCheck` for open-PR follow-up rounds, and three standing `notes` (treat the linked `node_modules` as read-only and never run `npm ci` or `npm install` through it; never run `npx biome`; update package manifest `files`, `REPOCTL_PARTS`, and forge-ownership boundaries when adding source files). It sets no `check` key: [`AGENTS.md`](../AGENTS.md) remains the source of truth for each task's check. Run `/repoctl trust` in the main checkout after this lands before its `setup` executes:
 
 ```json
-{"setup":"test -L node_modules || ln -s \"$REPOCTL_MAIN_CHECKOUT/node_modules\" node_modules",
-"check":"npm run check --prefix extensions",
-"notes":["Treat a linked `node_modules` as read-only: writes reach the main checkout. Report BLOCKED with any missing dependency.","Reviewers: `claude-code/claude-opus-5-5` at medium only; list \"no cross-family reviewer\" under Not verified.","Run tests with `node --test --test-timeout=60000`; stop a run that hangs past it and count the failures already printed.","If only the widget elapsed-time assertion differs by one second, rerun the check once and report both results."]}
+{
+  "setup": "test -L node_modules || ln -s \"$REPOCTL_MAIN_CHECKOUT/node_modules\" node_modules",
+  "fastCheck": "npm run lint && npm run comments && npm run typecheck && git --no-pager diff --check HEAD",
+  "notes": [
+    "Treat the linked `node_modules` as read-only: never run `npm ci` or `npm install` through it; report BLOCKED with any missing dependency.",
+    "Never run `npx biome`: use `./node_modules/.bin/biome` or `npm run ...`.",
+    "When adding new source files, update package manifest `files`, `test/repoctl-package.test.ts` `REPOCTL_PARTS`, and forge-ownership boundaries."
+  ]
+}
 ```
 
-`setup` must be safe to run twice. This command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
+`setup` must be safe to run twice. The committed symlink command assumes `node_modules` is absent or already the intended link; it must not be used where that name is a real directory. Never run `npm ci` or `npm install` in a worktree while its `node_modules` is the link: `npm ci` through the link empties the main checkout's `node_modules` and then replaces the link with a real directory, and `npm install` replaces the link with a real directory.
 
 ### Scheduled provider retry wakes (`launchd` / `cron`)
 
