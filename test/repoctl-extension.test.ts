@@ -16,7 +16,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
@@ -36,6 +36,7 @@ const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
 	"../packages/pi-repoctl/extensions/repoctl-ui.ts"
 );
 const { main, systemRunner, whereOf } = await import("../packages/pi-repoctl/cli.ts");
+const { ForgeUnavailable } = await import("../packages/pi-repoctl/forge.ts");
 const { CONFIG_KEYS } = await import("../packages/pi-repoctl/store.ts");
 const { watchDrift } = await import("../packages/pi-repoctl/extensions/repoctl-drift.ts");
 const { default: registerGuard } = await import("../extensions/guard.ts");
@@ -5396,6 +5397,54 @@ test("propose run validates its command, refuses flags and blocked commands acro
 	await a.shutdown();
 });
 
+test("propose run refuses shell keywords, pipe-to-shell, opaque command words, and quote-concatenated state references with zero events", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	const statePath = relative(r.repo, r.state);
+	for (const command of [
+		"if true; then gh pr merge 1; fi",
+		"if false; then true; else git worktree remove /tmp/wt; fi",
+		"while false; do gh pr merge 1; done",
+		"for x in a; do git push origin main; done",
+		"{ git push origin main; }",
+		"! gh pr merge 1",
+		"time -p gh pr merge 1",
+		"coproc gh pr merge 1",
+		"printf 'git push origin main' | sh",
+		"printf 'gh pr merge 1' | bash",
+		"echo 'git worktree remove /tmp/wt' | zsh",
+		"cat script.sh | sh",
+		"sh",
+		"sh script.sh",
+		"eval",
+		"source ./script.sh",
+		". ./script.sh",
+		"x=gh; $x pr merge 1",
+		`\${CMD} pr merge 1`,
+		'"$CMD" pr merge 1',
+		"'`gh`' pr merge 1",
+		"`echo gh` pr merge 1",
+		"$(echo gh) pr merge 1",
+		"FOO=bar $(echo gh) pr merge 1",
+		'"$(echo gh)" pr merge 1',
+		"(printf gh) pr merge 1",
+		"\\(gh pr merge 1\\)",
+		`cd ${statePath}; cat "events.jso""nl"`,
+		'cat "events.jso""nl"',
+		'cat "../repo.worktrees/.rep""octl/tasks"',
+		`cd "${statePath.slice(0, -1)}""l"`,
+	])
+		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(r.events().length, before);
+	for (const command of ["git merge --ff-only origin/main", "gh pr close --delete-branch", "git branch -D foo"])
+		await a.repoctlTool(["propose", "run", "--command", command]);
+	assert.equal(r.events().length, before);
+	await a.shutdown();
+});
+
 test("propose run refuses direct pushes to PR-only and forge default branches but allows another branch", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -5416,6 +5465,23 @@ test("propose run refuses direct pushes to PR-only and forge default branches bu
 	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
 	assert.equal(r.events().length, before);
 	await a.shutdown();
+
+	const unreadable = repository();
+	const failingForge = {
+		name: "FailingForge",
+		deliveryCommands: () => ({ open: "gh pr create" }),
+		defaultBranch: () => "trunk",
+		branchRules: () => {
+			throw new ForgeUnavailable("gh api failed");
+		},
+	};
+	const failingRunner = { ...systemRunner, forge: failingForge } as typeof systemRunner;
+	const b = session("b", unreadable.repo, { runner: failingRunner });
+	await b.repoctl();
+	const unreadableBefore = unreadable.events().length;
+	await assert.rejects(b.repoctlTool(["propose", "run", "--command", "git push origin feature"]), /^Error: refused:/);
+	assert.equal(unreadable.events().length, unreadableBefore);
+	await b.shutdown();
 });
 
 test("propose run overlay pages a multiline command, locks Run and ignores Enter, previews guard off and unavailable, and notes none tasks", async (t) => {

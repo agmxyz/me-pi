@@ -116,6 +116,48 @@ export function propose(session: RepoctlSession, repoctl: Held, args: string[]):
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 
+const SHELL_INTERPRETERS = new Set([...SHELLS, "eval", "source", "."]);
+
+const SHELL_RESERVED = new Set([
+	"if",
+	"then",
+	"elif",
+	"else",
+	"fi",
+	"for",
+	"while",
+	"until",
+	"do",
+	"done",
+	"case",
+	"esac",
+	"{",
+	"}",
+	"!",
+	"coproc",
+]);
+
+function stripReserved(words: string[]): string[] {
+	let at = 0;
+	while (at < words.length && SHELL_RESERVED.has(words[at]!)) at++;
+	return words.slice(at);
+}
+
+function commandWords(words: string[]): string[] {
+	let current = words;
+	for (;;) {
+		const next = stripCommandPrefixes(stripReserved(current));
+		if (next.length === current.length) return next;
+		current = next;
+	}
+}
+
+function uninspectableShell(words: string[]): string | undefined {
+	const name = basename(words[0] ?? "");
+	if (!SHELL_INTERPRETERS.has(name)) return undefined;
+	return `running ${name} without an inspectable script is refused`;
+}
+
 function nestedScript(words: string[]): string | undefined {
 	const name = basename(words[0] ?? "");
 	if (SHELLS.has(name)) {
@@ -183,8 +225,9 @@ function protectedPush(repoctl: Held, targets: string[]): string | undefined {
 	if (!forge) return undefined;
 	for (const branch of targets) {
 		const rules = readBranchRules(forge, repo, branch);
-		if (!(rules instanceof ForgeUnavailable) && rules?.prOnly)
-			return `a direct git push to PR-only branch ${branch} is refused`;
+		if (rules instanceof ForgeUnavailable)
+			return `a direct git push to branch ${branch} is refused because its forge branch rules could not be read${rules.message ? ` (${rules.message})` : ""}`;
+		if (rules?.prOnly) return `a direct git push to PR-only branch ${branch} is refused`;
 	}
 	return undefined;
 }
@@ -202,7 +245,6 @@ function pushReason(repoctl: Held, words: string[]): string | undefined {
 }
 
 function stateReference(repoctl: Held, text: string): string | undefined {
-	if (text.toLowerCase().includes("events.jsonl")) return "it references events.jsonl";
 	const stateDir = resolve(repoctl.places.stateDir);
 	let real: string | undefined;
 	try {
@@ -210,22 +252,36 @@ function stateReference(repoctl: Held, text: string): string | undefined {
 	} catch {
 		real = undefined;
 	}
-	if (/(?:^|[^A-Za-z0-9_])(?:REPOCTL_STATE_DIR|XDG_STATE_HOME)(?:[^A-Za-z0-9_]|$)/.test(text))
-		return "it references the repoctl state directory";
-	if (text.includes(stateDir) || text.includes(repoctl.places.stateDir) || (real && text.includes(real)))
-		return "it references the repoctl state directory";
-	if (/(?:^|[/\s"'=])\.repoctl(?:$|[/\s"'])/.test(text)) return "it references the repoctl state directory";
+	const names = [stateDir, repoctl.places.stateDir, ...(real ? [real] : [])];
+	const textual = (value: string): string | undefined => {
+		if (value.toLowerCase().includes("events.jsonl")) return "it references events.jsonl";
+		if (/(?:^|[^A-Za-z0-9_])(?:REPOCTL_STATE_DIR|XDG_STATE_HOME)(?:[^A-Za-z0-9_]|$)/.test(value))
+			return "it references the repoctl state directory";
+		if (names.some((name) => value.includes(name))) return "it references the repoctl state directory";
+		if (/(?:^|[/\s"'=])\.repoctl(?:$|[/\s"'])/.test(value)) return "it references the repoctl state directory";
+		return undefined;
+	};
+	const rawReason = textual(text);
+	if (rawReason) return rawReason;
+	const inside = (path: string) =>
+		path === stateDir ||
+		path.startsWith(`${stateDir}${sep}`) ||
+		(real !== undefined && (path === real || path.startsWith(`${real}${sep}`)));
 	for (const raw of shellCommands(text).flat()) {
+		const decoded = textual(raw);
+		if (decoded) return decoded;
 		const word = raw.replace(/^[A-Za-z_]\w*=/, "");
 		for (const part of word.split("=")) {
 			const candidate = part.replace(/^[<>]+/, "");
 			if (!candidate || candidate.startsWith("-")) continue;
 			const path = resolve(repoctl.places.repo, candidate);
-			if (
-				path === stateDir ||
-				path.startsWith(`${stateDir}${sep}`) ||
-				(real && (path === real || path.startsWith(`${real}${sep}`)))
-			)
+			let actual: string | undefined;
+			try {
+				actual = realpathSync(path);
+			} catch {
+				actual = undefined;
+			}
+			if (inside(path) || (actual !== undefined && inside(actual)))
 				return "it references the repoctl state directory";
 		}
 	}
@@ -279,17 +335,32 @@ function worktreeRemoveReason(words: string[]): string | undefined {
 	return firstPositional(git.args) === "remove" ? "git worktree remove is refused" : undefined;
 }
 
+function opaqueCommandReason(text: string): string | undefined {
+	for (const rawWords of shellCommands(text, true)) {
+		if (rawWords.length === 0) continue;
+		const words = commandWords(rawWords);
+		if (words.length === 0) continue;
+		if (/^[$`(]/.test(words[0]!))
+			return "a command word that is a variable expansion or substitution cannot be checked and is refused";
+	}
+	return undefined;
+}
+
 function scanShell(repoctl: Held, text: string, depth: number): string | undefined {
 	if (depth > 8) return "the command nests shells too deeply to check safely";
+	const opaque = opaqueCommandReason(text);
+	if (opaque) return opaque;
 	for (const rawWords of shellCommands(text)) {
 		if (rawWords.length === 0) continue;
-		const split = envSplitScript(rawWords);
+		const reserved = stripReserved(rawWords);
+		if (reserved.length === 0) continue;
+		const split = envSplitScript(reserved);
 		if (split !== undefined) {
 			const reason = scanShell(repoctl, split, depth + 1);
 			if (reason) return reason;
 			continue;
 		}
-		const words = stripCommandPrefixes(rawWords);
+		const words = commandWords(reserved);
 		if (words.length === 0) continue;
 		const nested = nestedScript(words);
 		if (nested !== undefined) {
@@ -301,6 +372,8 @@ function scanShell(repoctl: Held, text: string, depth: number): string | undefin
 			if (inner) return inner;
 			continue;
 		}
+		const shell = uninspectableShell(words);
+		if (shell) return shell;
 		const reason =
 			repoctlCliCommandReason(words) ??
 			forgeMergeCommandReason(words) ??

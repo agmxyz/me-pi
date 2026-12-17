@@ -55,7 +55,7 @@ const WRAPPER_VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
 	stdbuf: new Set(["-i", "-o", "-e"]),
 };
 
-export function shellCommands(command: string): string[][] {
+export function shellCommands(command: string, opaque = false): string[][] {
 	const commands: string[][] = [[]];
 	let word: string | undefined;
 	let quote: string | undefined;
@@ -83,12 +83,13 @@ export function shellCommands(command: string): string[][] {
 			escaped = false;
 		} else if (char === "\\" && quote !== "'") escaped = true;
 		else if (
-			(char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
-			(char === ")" && quote === undefined && outer.at(-1)?.closer === ")" && outer.at(-1)!.depth === 0)
+			!opaque &&
+			((char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
+				(char === ")" && quote === undefined && outer.at(-1)?.closer === ")" && outer.at(-1)!.depth === 0))
 		) {
 			quote = outer.pop()!.quote;
 			split();
-		} else if (quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
+		} else if (!opaque && quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
 			if (char === "$") i++;
 			outer.push({ quote, closer: char === "$" ? ")" : "`", depth: 0 });
 			quote = undefined;
@@ -100,7 +101,7 @@ export function shellCommands(command: string): string[][] {
 			quote = char;
 			word ??= "";
 		} else if (char === "#" && word === undefined) comment = true;
-		else if (/[;&|\n()]/.test(char)) {
+		else if ((opaque ? /[;&|\n]/ : /[;&|\n()]/).test(char)) {
 			const frame = outer.at(-1);
 			if (frame?.closer === ")") frame.depth += char === "(" ? 1 : char === ")" ? -1 : 0;
 			split();
