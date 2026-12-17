@@ -11,6 +11,7 @@ Commit `.pi/repoctl.json` to the repository to describe it to Repoctl. Every key
   "base": "main",
   "setup": "test -f .env || cp \"$REPOCTL_MAIN_CHECKOUT/.env\" .env",
   "check": "npm run check",
+  "fastCheck": "npm run typecheck",
   "notes": ["Follow docs/coding-standards.md."],
   "protect": ["migrations/**"],
   "autoMerge": false,
@@ -20,7 +21,8 @@ Commit `.pi/repoctl.json` to the repository to describe it to Repoctl. Every key
 
 - `base`: the default base of a `pr` task when `add` has no `--base`; without it, the remote's default branch.
 - `setup`: shell command run in each new worktree with `REPOCTL_MAIN_CHECKOUT`, `REPOCTL_TASK` (the task ID), and `REPOCTL_WORKTREE` (the worktree path) set. Runs with Repoctl's environment outside `guard` and must be idempotent. Needs [Trust](#trust).
-- `check`: the repo's check. Each contract names it as the check the executor runs alone and quotes.
+- `check`: the repo's check. Each contract names it as the check the executor runs alone and quotes, except an eligible follow-up round that uses `fastCheck`.
+- `fastCheck`: a faster check command for follow-up rounds (`run > 1`) of an open `pr` task whose remote has a forge adapter. On those rounds the contract names it as the check the executor runs alone and quotes; exact-head green CI verified by `gate` is still required. `run === 1`, `branch` and `none` landings, no-adapter remotes, and configs without it keep `check` as the required local check. Needs no trust of its own.
 - `notes`: list of one-line rules appended to every executor contract. Applies with `guard` off too and grants no approval. A status mapping here opts into repoctl-only external tracker status sync ([`docs/tracker-sync.md`](tracker-sync.md)).
 - `protect`: list of glob patterns (`*` within a path segment, `**` across segments, `?` one character), matched against repo-relative paths with no leading `/`. A pattern starting with `/` or `./` or ending with `/` is refused, and so is a bare name that is a directory of the base's tree unless `<name>/**` is listed too: write `migrations/**` (keep `migrations` beside it only when it also names a base). A base whose name matches is a protected base, and a PR that changes a path matching one (old or new name) needs your approval, whatever its base. `.pi/repoctl.json` is always protected.
 - `autoMerge`: `true` or `false`. `true` lets `merge` take a gated green PR into a protected base without your approval, as merge when green does; it needs [Trust](#trust), and a `protect` path or a hold still blocks it.
@@ -34,7 +36,7 @@ The caps are fixed: at most 4 tasks run at once (fewer with `maxParallel`), 3 re
 
 Committing `.pi/repoctl.json` is not consent to run its shell command or to merge on its word, as a clone's file is whatever its authors wrote. While the file sets `setup` or `"autoMerge": true`, `launch`, `round` and `answer` refuse until you type `/repoctl trust` (or `/repoctl trust <task>` for a `pr` task, whose config is read from its base) and choose "Yes" for that file's sha256, which records a `config-trusted` event in `events.jsonl`.
 
-Any change to the file changes its hash and needs trusting again. Only the most recently trusted hash counts: trusting a new version revokes the old one, so a file brought back to an older version (an executor can move `HEAD` in the main checkout) needs trusting again, and a default branch and a spec base with different `setup` ask again on each switch. A file that sets neither `setup` nor `"autoMerge": true` needs no trust.
+Any change to the file changes its hash and needs trusting again. Only the most recently trusted hash counts: trusting a new version revokes the old one, so a file brought back to an older version (an executor can move `HEAD` in the main checkout) needs trusting again, and a default branch and a spec base with different `setup` ask again on each switch. A file that sets neither `setup` nor `"autoMerge": true` needs no trust, with or without `fastCheck`.
 
 Strings may hold no control or format characters (bidi overrides, zero-width characters), and the trust box escapes every non-ASCII character, so what you read is what runs. `status` shows an untrusted file at `HEAD` and at the last fetched base of each active `pr` task. The event log is the trust store: a process that can write `events.jsonl` can forge trust, as it can an approval.
 
@@ -152,6 +154,8 @@ Derive per-task names and ports from `REPOCTL_TASK`. Task IDs may start with a d
   ```json
   { "check": "make check", "notes": ["Run tests with `pytest -x`; never skip or weaken a test to pass."] }
   ```
+
+- Add `fastCheck` beside `check` to give open-PR follow-up rounds a faster local command while exact-head green CI verified by `gate` still verifies the full suite.
 
 - Choose the branch a task starts from and merges into with `add <task> --base <branch>`; without it, a `pr` task uses `base`, or else the remote's default branch.
 - Keep standing rules that are not one-liners for every executor (decisions, preferences, why a task was split) as files in Repoctl's notes area (the `/repoctl` activation message names its path as the one exempt from the `edit` and `write` block), and have the repoctl copy what applies into each brief.

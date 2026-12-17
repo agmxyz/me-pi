@@ -32,6 +32,7 @@ import {
 	BRIEF,
 	behindGated,
 	branchReported,
+	completePrRun,
 	ended,
 	fixture,
 	git,
@@ -43,6 +44,7 @@ import {
 	mergeableAfter,
 	mergeSha,
 	PROVIDER_ERROR,
+	prContract,
 	ROOT,
 	ran,
 	ranAs,
@@ -150,7 +152,14 @@ test("accepting or dropping a task clears its pending request", async () => {
 test("config without setup does not run setup and needs no trust", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "no-setup", "--landing", "branch", "--brief", f.brief).code, 0);
-	f.commitConfig({ notes: ["n"], check: "make check", maxParallel: 2, protect: ["migrations/**"], autoMerge: false });
+	f.commitConfig({
+		notes: ["n"],
+		check: "make check",
+		fastCheck: "make fast",
+		maxParallel: 2,
+		protect: ["migrations/**"],
+		autoMerge: false,
+	});
 	const exec = f.runner.exec;
 	f.runner.exec = (cmd, args, options) => {
 		assert.notEqual(cmd, "sh");
@@ -183,6 +192,11 @@ test("the committed .pi/repoctl.json is validated strictly: unknown keys, old sp
 		{ check: false },
 		".pi/repoctl.json: check must be a non-empty string on one line, without control or format characters such as bidi overrides",
 	);
+	for (const value of [42, "", "  ", "a\nb"])
+		refused(
+			{ fastCheck: value },
+			".pi/repoctl.json: fastCheck must be a non-empty string on one line, without control or format characters such as bidi overrides",
+		);
 	refused(
 		{ base: [] },
 		".pi/repoctl.json: base must be a non-empty string on one line, without control or format characters such as bidi overrides",
@@ -196,7 +210,7 @@ test("the committed .pi/repoctl.json is validated strictly: unknown keys, old sp
 			{ notes: [`a${hidden}b`] },
 			/notes must be an array of non-empty strings without control, format or line-separator characters/,
 		);
-		for (const key of ["base", "check"])
+		for (const key of ["base", "check", "fastCheck"])
 			refused(
 				{ [key]: `x${hidden}y` },
 				new RegExp(`${key} must be a non-empty string on one line, without control or format characters`),
@@ -213,7 +227,7 @@ test("the committed .pi/repoctl.json is validated strictly: unknown keys, old sp
 	refused({ somethingElse: 1 }, ".pi/repoctl.json: unknown key somethingElse");
 	refused("[]", ".pi/repoctl.json must be a JSON object");
 	refused("{", /^refused: \.pi\/repoctl\.json: invalid JSON: /);
-	f.commitConfig({ base: "spec", check: "make check", maxParallel: 1, autoMerge: false });
+	f.commitConfig({ base: "spec", check: "make check", fastCheck: "make fast", maxParallel: 1, autoMerge: false });
 	assert.match(f.run("status").out, /^base: spec\ncheck: make check\nmaxParallel: 1\n/);
 	f.commitConfig({ setup: "make up" });
 	assert.match(
@@ -365,6 +379,72 @@ test("check is injected into the contract as the repo check the executor quotes"
 		),
 		defaultRules,
 	);
+});
+
+test("fastCheck replaces the full check rule only on forge-adapter pr follow-up rounds", async () => {
+	const full = (command: string) =>
+		`- The repo's check is the command ${JSON.stringify(command)}, from its .pi/repoctl.json. Run it alone, with no pipe, and quote in your report its exit code and its result line.`;
+	const fast = (command: string) =>
+		`- This is a follow-up round on an open pull request: the fast check is the command ${JSON.stringify(command)}, from its .pi/repoctl.json. Run it alone, with no pipe, and quote in your report its exit code and its result line. Exact-head green CI, verified by \`gate\`, is still required.`;
+	const prRules = (r: ReturnType<typeof remoteRepo>) => {
+		const contract = prContract(r);
+		return contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
+	};
+	const prRepo = (config: object) => {
+		const r = remoteRepo();
+		mkdirSync(join(r.repo, ".pi"), { recursive: true });
+		writeFileSync(join(r.repo, ".pi", "repoctl.json"), JSON.stringify(config));
+		r.gitIn(r.repo, "add", ".pi/repoctl.json");
+		r.gitIn(r.repo, "commit", "-q", "-m", "config");
+		r.gitIn(r.repo, "push", "-q", "origin", "main");
+		return r;
+	};
+	const round = (r: ReturnType<typeof remoteRepo> | ReturnType<typeof fixture>) => {
+		const message = join(r.state, "round.md");
+		writeFileSync(message, "Tighten it.\n");
+		const result = r.run("round", "t", "--message", message);
+		assert.equal(result.code, 0, result.out);
+	};
+	const config = { check: "full check", fastCheck: "fast check" };
+
+	const branch = fixture();
+	assert.equal(branch.run("add", "t", "--landing", "branch", "--brief", branch.brief).code, 0);
+	branch.commitConfig(config);
+	assert.equal(branch.run("launch", "t", "--model", "m").code, 0);
+	assert.ok(rulesOf(branch, "t").includes(full("full check")));
+	branch.script({});
+	await branch.runWrapper();
+	round(branch);
+	assert.ok(rulesOf(branch, "t").includes(full("full check")));
+	assert.ok(!rulesOf(branch, "t").includes("fast check"));
+
+	const first = prRepo(config);
+	assert.equal(first.run("add", "t", "--landing", "pr", "--brief", first.brief).code, 0);
+	assert.equal(first.run("launch", "t", "--model", "m").code, 0);
+	assert.ok(prRules(first).includes(full("full check")));
+	assert.ok(!prRules(first).includes("fast check"));
+	completePrRun(first, 1, "DONE");
+	round(first);
+	assert.ok(prRules(first).includes(fast("fast check")));
+	assert.ok(!prRules(first).includes(full("full check")));
+
+	const noAdapter = prRepo(config);
+	assert.ok(noAdapter.runner.forge);
+	noAdapter.runner.forge.deliveryCommands = () => null;
+	assert.equal(noAdapter.run("add", "t", "--landing", "pr", "--brief", noAdapter.brief).code, 0);
+	assert.equal(noAdapter.run("launch", "t", "--model", "m").code, 0);
+	completePrRun(noAdapter, 1, "DONE");
+	round(noAdapter);
+	assert.ok(prRules(noAdapter).includes(full("full check")));
+	assert.ok(!prRules(noAdapter).includes("fast check"));
+
+	const unset = prRepo({ check: "full check" });
+	assert.equal(unset.run("add", "t", "--landing", "pr", "--brief", unset.brief).code, 0);
+	assert.equal(unset.run("launch", "t", "--model", "m").code, 0);
+	completePrRun(unset, 1, "DONE");
+	round(unset);
+	assert.ok(prRules(unset).includes(full("full check")));
+	assert.ok(!prRules(unset).includes("fast check"));
 });
 
 test("setup runs in the new worktree with the main checkout before the wrapper", () => {
@@ -552,14 +632,19 @@ test("invalid notes are refused before any reservation", () => {
 		assert.match(
 			result.out,
 			typeof notes !== "string" && notes[0] === "x".repeat(20_000)
-				? /\.pi\/repoctl\.json: check and notes render to \d+ characters, and a contract carries at most 20000/
+				? /\.pi\/repoctl\.json: check, fastCheck and notes render to \d+ characters, and a contract carries at most 20000/
 				: /\.pi\/repoctl\.json: notes must be an array of non-empty strings/,
 		);
 	}
 	f.commitConfig({ check: "x".repeat(19_990), notes: ["y".repeat(100)] });
 	assert.match(
 		f.run("launch", "t", "--model", "m").out,
-		/\.pi\/repoctl\.json: check and notes render to \d+ characters, and a contract carries at most 20000/,
+		/\.pi\/repoctl\.json: check, fastCheck and notes render to \d+ characters, and a contract carries at most 20000/,
+	);
+	f.commitConfig({ fastCheck: "x".repeat(19_990), notes: ["y".repeat(100)] });
+	assert.match(
+		f.run("launch", "t", "--model", "m").out,
+		/\.pi\/repoctl\.json: check, fastCheck and notes render to \d+ characters, and a contract carries at most 20000/,
 	);
 	assert.equal(f.log(), before);
 	assert.deepEqual(f.wrappers, []);
