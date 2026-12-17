@@ -23,7 +23,7 @@ const usage = [
 	),
 ].map((m) => m[1]);
 const flagsOf = (line: string) => [...line.matchAll(/(?<![\w-])--[a-z-]+/g)].map((m) => m[0]);
-const externalCommands = new Set(["gh", "git"]);
+const externalCommands = new Set(["gh", "git", "cargo"]);
 const invocations = (text: string) =>
 	[...text.matchAll(/`([a-z][\w-]*) ((?:<|--|[\w-]+ --)[^`]*)`/g)]
 		.map((m) => ({ name: m[1], line: `${m[1]} ${m[2]}` }))

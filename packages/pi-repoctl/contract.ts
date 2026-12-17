@@ -177,13 +177,14 @@ export function contract(
 	scratch: string,
 	prepared: boolean,
 	delivery: string[] | undefined,
-	config: Pick<RepoctlConfig, "check" | "notes">,
+	config: Pick<RepoctlConfig, "check" | "fastCheck" | "notes">,
 	round?: Round,
 	merging?: Approval,
 ): string {
 	const { landing } = task;
 	if (landing === LEGACY_LANDING) throw new Error(legacyLanding(task));
 	const repoctls = landing === "pr" && !task.noAdapter;
+	const fastCheck = repoctls && task.run > 1 ? config.fastCheck : undefined;
 	const line = (a: Approval) =>
 		`- action ${quoted(a.action)} on target ${quoted(a.target)}; the user's words: ${quoted(a.words)}${task.noAdapter && isMerge(a) && a !== merging ? "; it approves no merge in this run" : ""}`;
 	const approvals = task.approvals.filter((a) => !repoctls || !isMerge(a)).map(line);
@@ -230,9 +231,11 @@ export function contract(
 							]
 						: []),
 					`- When you changed files, run one independent read-only review of the change before you report: one reviewer, with no multi-round rebuttal unless the brief explicitly requests it. The repoctl handles any corrective-delta re-review. In your report, name the commit your review covered and list each commit after it with what it changed, or say that none came after it.`,
-					config.check === undefined
-						? "- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line."
-						: `- The repo's check is the command ${quoted(config.check)}, from its ${CONFIG_FILE}. Run it alone, with no pipe, and quote in your report its exit code and its result line.`,
+					fastCheck !== undefined
+						? `- This is a follow-up round on an open pull request: the fast check is the command ${quoted(fastCheck)}, from its ${CONFIG_FILE}. Run it alone, with no pipe, and quote in your report its exit code and its result line. Exact-head green CI, verified by \`gate\`, is still required.`
+						: config.check === undefined
+							? "- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line."
+							: `- The repo's check is the command ${quoted(config.check)}, from its ${CONFIG_FILE}. Run it alone, with no pipe, and quote in your report its exit code and its result line.`,
 					untouchedFailureRule(task.base!),
 				]),
 		"- Run every command that can block (tests, installs, servers, network calls) with a timeout, and never wait on a command without a bound.",

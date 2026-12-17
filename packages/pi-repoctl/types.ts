@@ -409,6 +409,7 @@ export interface RepoctlConfig {
 	base?: string;
 	setup?: string;
 	check?: string;
+	fastCheck?: string;
 	notes: string[];
 	protect: string[];
 	autoMerge: boolean;
