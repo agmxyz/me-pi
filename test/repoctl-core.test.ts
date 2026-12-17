@@ -407,6 +407,15 @@ test("fastCheck replaces the full check rule only on forge-adapter pr follow-up 
 	};
 	const config = { check: "full check", fastCheck: "fast check" };
 
+	const none = fixture();
+	none.add("t");
+	none.commitConfig(config);
+	assert.equal(none.run("launch", "t", "--model", "m").code, 0);
+	none.script({});
+	await none.runWrapper();
+	round(none);
+	assert.ok(!rulesOf(none, "t").includes("fast check"));
+
 	const branch = fixture();
 	assert.equal(branch.run("add", "t", "--landing", "branch", "--brief", branch.brief).code, 0);
 	branch.commitConfig(config);
