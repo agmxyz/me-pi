@@ -4793,19 +4793,24 @@ test("/repoctl setup proposes private npm and pnpm installs, and warns only when
 
 test("/repoctl setup proposes private installs for Python and Rust manifests and writes nothing", async () => {
 	const fixtures = [
-		{ files: [["uv.lock", "\n"]], recipe: "uv sync --frozen" },
-		{ files: [["poetry.lock", "\n"]], recipe: "poetry install --no-root" },
+		{ files: [["uv.lock", "\n"]], recipe: "uv sync --frozen", commit: false },
+		{ files: [["poetry.lock", "\n"]], recipe: "poetry install --no-root", commit: false },
 		{
 			files: [
 				["Cargo.toml", "\n"],
 				["Cargo.lock", "version = 4\n"],
 			],
 			recipe: "cargo fetch --locked",
+			commit: true,
 		},
 	];
-	for (const { files, recipe } of fixtures) {
+	for (const { files, recipe, commit } of fixtures) {
 		const r = setupRepo({ env: false });
 		for (const [name, content] of files) writeFileSync(join(r.repo, name), content);
+		if (commit) {
+			git(r.repo, "add", ...files.map(([name]) => name));
+			git(r.repo, "commit", "-q", "-m", "manifest");
+		}
 		const a = session("a", r.repo, { runner: r.runner });
 		await a.repoctl("setup --check");
 		assert.equal(
@@ -4826,25 +4831,37 @@ test("/repoctl setup proposes private installs for Python and Rust manifests and
 test("/repoctl setup proposes no cargo recipe when Cargo.toml has no committed Cargo.lock and explains why", async () => {
 	const r = setupRepo({ env: false });
 	writeFileSync(join(r.repo, "Cargo.toml"), "\n");
+	git(r.repo, "add", "Cargo.toml");
+	git(r.repo, "commit", "-q", "-m", "cargo");
 	const a = session("a", r.repo, { runner: r.runner });
-	await a.repoctl("setup --check");
-	const report = latest(a);
-	assert.equal(
-		report.split("\n").some((line) => line.startsWith("warning: ")),
-		false,
-		report,
-	);
-	assert.ok(
-		report.split("\n").some((line) => line.includes("no cargo setup recipe") && line.includes("Cargo.lock")),
-		report,
-	);
-	assert.equal(a.notes.at(-1)!.type, "info");
-	assert.equal(existsSync(join(r.repo, ".pi")), false);
-	assert.equal(existsSync(r.state), false);
-	await a.repoctl("setup");
-	assert.deepEqual(fencedJson(latest(a)), {});
-	assert.equal(existsSync(join(r.repo, ".pi")), false);
-	assert.equal(existsSync(r.state), false);
+	const check = async () => {
+		await a.repoctl("setup --check");
+		const report = latest(a);
+		assert.equal(
+			report.split("\n").some((line) => line.startsWith("warning: ")),
+			false,
+			report,
+		);
+		assert.equal(
+			report.split("\n").some((line) => line.startsWith("proposed setup: ")),
+			false,
+			report,
+		);
+		assert.ok(
+			report.split("\n").some((line) => line.startsWith("dependency notice: ") && line.includes("Cargo.lock")),
+			report,
+		);
+		assert.equal(a.notes.at(-1)!.type, "info");
+		assert.equal(existsSync(join(r.repo, ".pi")), false);
+		assert.equal(existsSync(r.state), false);
+		await a.repoctl("setup");
+		assert.deepEqual(fencedJson(latest(a)), {});
+		assert.equal(existsSync(join(r.repo, ".pi")), false);
+		assert.equal(existsSync(r.state), false);
+	};
+	await check();
+	writeFileSync(join(r.repo, "Cargo.lock"), "version = 4\n");
+	await check();
 });
 
 test("/repoctl trust shows the committed file with No first, records config-trusted only on Yes, and the repoctl tool cannot trust", async (t) => {

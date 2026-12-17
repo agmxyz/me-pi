@@ -47,7 +47,7 @@ const NPM_LINK_SETUP = 'test -L node_modules || ln -s "$REPOCTL_MAIN_CHECKOUT/no
 const NPM_LINK_NOTE =
 	"Treat a linked node_modules as read-only: never run npm ci or npm install in this worktree. Report BLOCKED with any missing dependency.";
 
-function detectDependencies(repo: string, entries: string[]) {
+function detectDependencies(repo: string, entries: string[], cargoLockCommitted: boolean) {
 	const has = (name: string) => entries.includes(name);
 	const ordered = (names: string[]) => names.filter(has);
 	const manifests = [
@@ -70,10 +70,10 @@ function detectDependencies(repo: string, entries: string[]) {
 	if (has("uv.lock")) setup.push("uv sync --frozen");
 	if (has("poetry.lock")) setup.push("poetry install --no-root");
 	if (has("Cargo.toml")) {
-		if (has("Cargo.lock")) setup.push("cargo fetch --locked");
+		if (cargoLockCommitted) setup.push("cargo fetch --locked");
 		else
 			notices.push(
-				"Cargo.toml has no committed Cargo.lock, so no cargo setup recipe is proposed: cargo fetch would write Cargo.lock into the worktree and setup would fail on a dirty tree; commit Cargo.lock to get cargo fetch --locked",
+				"Cargo.lock is not committed at HEAD, so no cargo setup recipe is proposed: cargo fetch without a committed Cargo.lock would write Cargo.lock into the fresh worktree, dirtying it unless ignored; commit Cargo.lock to get cargo fetch --locked",
 			);
 	}
 	return { manifests, setup, notes, symlinkTargets, notices };
@@ -110,7 +110,12 @@ const failed = (what: string, result: unknown) =>
 export function inspectSetup(runner: Runner, cwd: string): SetupFacts {
 	const at = places(runner, cwd);
 	const entries = readdirSync(at.repo);
-	const detected = detectDependencies(at.repo, entries);
+	const cargoLockCommitted = entries.includes("Cargo.toml")
+		? at.kind === "plain"
+			? entries.includes("Cargo.lock")
+			: runner.exec("git", ["cat-file", "-e", "HEAD:Cargo.lock"], { cwd: at.repo }).code === 0
+		: false;
+	const detected = detectDependencies(at.repo, entries, cargoLockCommitted);
 	const base = {
 		config: readConfig(runner, at),
 		envFiles: entries.filter(isEnvFile).sort(),
