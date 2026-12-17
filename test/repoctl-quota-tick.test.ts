@@ -22,9 +22,50 @@ const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const REPOCTL_CLI = join(REPO_ROOT, "packages/pi-repoctl/repoctl-cli.mjs");
 const TICK_SCRIPT = join(REPO_ROOT, "scripts/repoctl-quota-tick.ts");
 
+function launchedPids(stateDir: string): number[] {
+	const eventsPath = join(stateDir, "events.jsonl");
+	if (!existsSync(eventsPath)) return [];
+	const events = readFileSync(eventsPath, "utf8")
+		.split("\n")
+		.slice(0, -1)
+		.filter((line) => line.trim())
+		.map((line) => JSON.parse(line));
+	const wrappers = new Set<number>();
+	for (const event of events) {
+		if (event.type === "wrapper-started" && typeof event.wrapper?.pid === "number") wrappers.add(event.wrapper.pid);
+	}
+	const pids = new Set<number>(wrappers);
+	for (const event of events) {
+		if (
+			event.type === "run-started" &&
+			typeof event.wrapper?.pid === "number" &&
+			wrappers.has(event.wrapper.pid) &&
+			typeof event.pi?.pid === "number"
+		)
+			pids.add(event.pi.pid);
+	}
+	return [...pids];
+}
+
+function pidLive(pid: number): boolean {
+	const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+	if (result.error) throw result.error;
+	if (result.status !== 0) return false;
+	const stat = result.stdout.trim();
+	return stat !== "" && !stat.startsWith("Z");
+}
+
+async function waitForRunsToExit(stateDir: string): Promise<void> {
+	const pids = launchedPids(stateDir);
+	const deadline = Date.now() + 30_000;
+	while (pids.some(pidLive)) {
+		if (Date.now() >= deadline) throw new Error(`run processes still live: ${pids.filter(pidLive).join(", ")}`);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+}
+
 function makeWorkspace(t: test.TestContext, kind: "git" | "plain") {
 	const root = mkdtempSync(join(TEST_HOME, `quota-tick-${kind}-`));
-	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const workspaceDir = join(root, "workspace");
 	const binDir = join(root, "bin");
 	mkdirSync(workspaceDir, { recursive: true });
@@ -58,6 +99,10 @@ function makeWorkspace(t: test.TestContext, kind: "git" | "plain") {
 		assert.equal(spawnSync("git", ["commit", "-q", "-m", "init"], { cwd: workspace, env }).status, 0);
 	}
 	const stateDir = kind === "git" ? join(`${workspace}.worktrees`, ".repoctl") : plainPlaces(workspace).dir;
+	t.after(async () => {
+		await waitForRunsToExit(stateDir);
+		rmSync(root, { recursive: true });
+	});
 	const runRepoctl = (...args: string[]) =>
 		spawnSync(process.execPath, [REPOCTL_CLI, ...args], { cwd: workspace, env, encoding: "utf8" });
 	return { root, workspace, stateDir, env, runRepoctl };
