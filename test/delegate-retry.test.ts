@@ -21,8 +21,15 @@ test("permanent model-access and catalog errors have their own non-retryable cla
 		"Model access is disabled for claude-opus-5-5 in this workspace",
 		'403 {"type":"error","error":{"type":"permission_error","message":"Model access is disabled for claude-opus-5-5 in this workspace"}}',
 		"model not found: unavailable",
+		"model not found in Pi's catalog",
 		"invalid model: provider/removed-model",
 		"unknown model: no provider/id or model id match in Pi's catalog",
+		"unusable model ref: provider/removed-model",
+		"model unavailable: provider/removed-model",
+		"model provider/removed-model is unavailable",
+		"model ref is invalid: provider/removed-model",
+		"model provider/removed-model is not in the catalog",
+		"not authorized to access model provider/removed-model",
 	])
 		assert.equal(classifyProviderError(message), "model-access", message);
 });
@@ -34,6 +41,11 @@ test("provider errors are classified as infra, account, or model/task", () => {
 		"fetch failed: ECONNRESET",
 		"503 Service Unavailable",
 		"429 rate_limit_error: too many requests",
+		"unable to connect to model provider anthropic: ECONNRESET",
+		"cannot reach model endpoint",
+		"model claude-opus-5-5 is temporarily not available",
+		"503 model claude-opus-5-5 is temporarily not available",
+		"model access request timed out",
 	])
 		assert.equal(classifyProviderError(message), "infra", message);
 	for (const message of [
@@ -46,6 +58,7 @@ test("provider errors are classified as infra, account, or model/task", () => {
 	for (const message of [
 		"invalid request: tool schema rejected",
 		"400 invalid_request_error: max_tokens: 550 > 512",
+		"400 invalid_request_error: invalid model parameter max_tokens",
 		"",
 		undefined,
 	])
