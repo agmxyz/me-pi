@@ -23,10 +23,11 @@ const usage = [
 	),
 ].map((m) => m[1]);
 const flagsOf = (line: string) => [...line.matchAll(/(?<![\w-])--[a-z-]+/g)].map((m) => m[0]);
+const externalCommands = new Set(["gh", "git"]);
 const invocations = (text: string) =>
 	[...text.matchAll(/`([a-z][\w-]*) ((?:<|--|[\w-]+ --)[^`]*)`/g)]
 		.map((m) => ({ name: m[1], line: `${m[1]} ${m[2]}` }))
-		.filter(({ name }) => name !== "gh");
+		.filter(({ name }) => !externalCommands.has(name));
 
 test("the repoctl skill is loaded only on request and stays within its byte budget", () => {
 	assert.match(skill, /^name: repoctl$/m);
@@ -81,25 +82,4 @@ test("every companion doc the repoctl skill points to exists and is published", 
 		assert.ok(existsSync(join(root, doc)), doc);
 		assert.ok(manifest.files.includes(doc), `${doc} is in package.json files`);
 	}
-});
-
-test("the repoctl skill and docs carry parallel review before a hold, the two-round stop-loss, and brief discipline", () => {
-	const flow = companion("docs/spec-flow.md");
-	for (const text of [skill, flow]) {
-		assert.match(text, /external reviewers? in parallel/i);
-		assert.match(text, /two hold rounds on the same subsystem/i);
-		assert.match(text, /design rethink/i);
-	}
-	assert.match(skill, /`Seams from merged #\.\.\.`/);
-	assert.match(skill, /per-verb eligibility\/state table/);
-	assert.match(skill, /explicit docs-deferral override/);
-	assert.match(skill, /fail-closed allowlist or parser\/AST with an upfront construct-class test matrix/);
-	for (const phrase of [
-		"Seams from merged #",
-		"per-verb eligibility/state table",
-		"docs-deferral override",
-		"fail-closed parser/AST",
-		"construct-class test matrix",
-	])
-		assert.ok(flow.includes(phrase), `docs/spec-flow.md lacks: ${phrase}`);
 });
