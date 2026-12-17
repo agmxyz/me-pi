@@ -191,20 +191,27 @@ function nestedScript(words: string[]): string | undefined {
 }
 
 function envSplitScript(words: string[]): string | undefined {
-	let at = 0;
-	while (at < words.length && /^[A-Za-z_]\w*=/.test(words[at]!)) at++;
-	const word = words[at];
-	if (!word || basename(word) !== "env") return undefined;
-	for (let i = at + 1; i < words.length; i++) {
-		const option = words[i]!;
-		if (option === "-S" || option === "--split-string") return words[i + 1];
-		if (option.startsWith("-S") && option.length > 2) return option.slice(2);
-		if (option.startsWith("--split-string=")) return option.slice("--split-string=".length);
-		if (option === "--") return undefined;
-		if (!option.startsWith("-")) return undefined;
-		if (option === "-u" || option === "-C" || option === "--unset" || option === "--chdir") i++;
+	let current = words;
+	for (;;) {
+		const reserved = stripReserved(current);
+		const rest = stripCommandPrefixes(reserved, "env");
+		const word = rest[0];
+		if (!word) return undefined;
+		if (basename(word) === "env") {
+			for (let i = 1; i < rest.length; i++) {
+				const option = rest[i]!;
+				if (option === "-S" || option === "--split-string") return rest[i + 1];
+				if (option.startsWith("-S") && option.length > 2) return option.slice(2);
+				if (option.startsWith("--split-string=")) return option.slice("--split-string=".length);
+				if (option === "--") return undefined;
+				if (!option.startsWith("-")) return undefined;
+				if (option === "-u" || option === "-C" || option === "--unset" || option === "--chdir") i++;
+			}
+			return undefined;
+		}
+		if (rest.length === reserved.length) return undefined;
+		current = rest;
 	}
-	return undefined;
 }
 
 const runnerOf = (repoctl: Held) => repoctl.runner ?? systemRunner;
@@ -375,6 +382,14 @@ function opaqueCommandReason(text: string, depth = 0): string | undefined {
 	return undefined;
 }
 
+function scanScript(repoctl: Held, script: string, depth: number): string | undefined {
+	const state = stateReference(repoctl, script);
+	if (state) return state;
+	const cli = repoctlCliReason(script);
+	if (cli) return cli;
+	return scanShell(repoctl, script, depth + 1);
+}
+
 function scanShell(repoctl: Held, text: string, depth: number): string | undefined {
 	if (depth > 8) return "the command nests shells too deeply to check safely";
 	const opaque = opaqueCommandReason(text);
@@ -385,7 +400,7 @@ function scanShell(repoctl: Held, text: string, depth: number): string | undefin
 		if (reserved.length === 0) continue;
 		const split = envSplitScript(reserved);
 		if (split !== undefined) {
-			const reason = scanShell(repoctl, split, depth + 1);
+			const reason = scanScript(repoctl, split, depth);
 			if (reason) return reason;
 			continue;
 		}
@@ -395,12 +410,8 @@ function scanShell(repoctl: Held, text: string, depth: number): string | undefin
 		if (opaqueWord) return opaqueWord;
 		const nested = nestedScript(words);
 		if (nested !== undefined) {
-			const state = stateReference(repoctl, nested);
-			if (state) return state;
-			const cli = repoctlCliReason(nested);
-			if (cli) return cli;
-			const inner = scanShell(repoctl, nested, depth + 1);
-			if (inner) return inner;
+			const reason = scanScript(repoctl, nested, depth);
+			if (reason) return reason;
 			continue;
 		}
 		const shell = uninspectableShell(words);

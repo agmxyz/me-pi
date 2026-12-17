@@ -147,7 +147,7 @@ export function shellRedirectTargets(command: string): string[] {
 	return targets;
 }
 
-export function stripCommandPrefixes(words: string[]): string[] {
+export function stripCommandPrefixes(words: string[], stopBefore?: string): string[] {
 	let at = 0;
 	while (at < words.length) {
 		const word = words[at];
@@ -156,7 +156,7 @@ export function stripCommandPrefixes(words: string[]): string[] {
 			continue;
 		}
 		const name = word.slice(word.lastIndexOf("/") + 1);
-		if (!WRAPPERS.has(name)) break;
+		if (name === stopBefore || !WRAPPERS.has(name)) break;
 		at++;
 		const values = WRAPPER_VALUE_OPTIONS[name];
 		while (at < words.length) {

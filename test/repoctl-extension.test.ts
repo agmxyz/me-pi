@@ -5461,6 +5461,31 @@ test("propose run refuses shell keywords, pipe-to-shell, opaque command words, a
 	await a.shutdown();
 });
 
+test("propose run refuses wrapper-prefixed env -S scripts and state paths inside env -S with zero events", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	for (const command of [
+		"command env -S 'gh pr merge 1'",
+		"time env -S 'git push origin main'",
+		`env -S 'cat "events.jso""nl"'`,
+		`command env -S 'cat "events.jso""nl"'`,
+	])
+		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(r.events().length, before);
+	for (const command of [
+		"env FOO=1 git status",
+		"command git status",
+		"time git status",
+		"command env -S 'git status'",
+	])
+		await a.repoctlTool(["propose", "run", "--command", command]);
+	assert.equal(r.events().length, before);
+	await a.shutdown();
+});
+
 test("propose run refuses direct pushes to PR-only and forge default branches but allows another branch", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
