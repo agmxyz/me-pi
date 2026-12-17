@@ -26,6 +26,7 @@ export interface SetupFacts {
 	manifests: string[];
 	dependencySetup: string[];
 	dependencyNotes: string[];
+	dependencyNotices: string[];
 	gitignoreWarnings: string[];
 }
 
@@ -56,6 +57,7 @@ function detectDependencies(repo: string, entries: string[]) {
 	];
 	const setup: string[] = [];
 	const notes: string[] = [];
+	const notices: string[] = [];
 	const symlinkTargets: string[] = [];
 	if (has("pnpm-lock.yaml")) setup.push("pnpm install --frozen-lockfile");
 	else if (has("package-lock.json") || has("package.json")) {
@@ -67,8 +69,14 @@ function detectDependencies(repo: string, entries: string[]) {
 	}
 	if (has("uv.lock")) setup.push("uv sync --frozen");
 	if (has("poetry.lock")) setup.push("poetry install --no-root");
-	if (has("Cargo.toml")) setup.push("cargo fetch --locked");
-	return { manifests, setup, notes, symlinkTargets };
+	if (has("Cargo.toml")) {
+		if (has("Cargo.lock")) setup.push("cargo fetch --locked");
+		else
+			notices.push(
+				"Cargo.toml has no committed Cargo.lock, so no cargo setup recipe is proposed: cargo fetch would write Cargo.lock into the worktree and setup would fail on a dirty tree; commit Cargo.lock to get cargo fetch --locked",
+			);
+	}
+	return { manifests, setup, notes, symlinkTargets, notices };
 }
 
 function trailingSlashRule(gitignore: string, target: string): string | undefined {
@@ -109,6 +117,7 @@ export function inspectSetup(runner: Runner, cwd: string): SetupFacts {
 		manifests: detected.manifests,
 		dependencySetup: detected.setup,
 		dependencyNotes: detected.notes,
+		dependencyNotices: detected.notices,
 		gitignoreWarnings: gitignoreWarnings(at.repo, entries, detected.symlinkTargets),
 	};
 	const forge = at.kind === "git" ? forgeOf(runner, at.repo) : undefined;
@@ -219,6 +228,7 @@ export function setupReport(facts: SetupFacts): { text: string; level: Level } {
 		const proposed = recipes(facts);
 		if (proposed.setup) rows.push({ line: `proposed setup: ${proposed.setup}`, level: "info" });
 		if (proposed.notes.length > 0) rows.push({ line: `proposed notes: ${proposed.notes.join(" ")}`, level: "info" });
+		for (const notice of facts.dependencyNotices) rows.push({ line: `dependency notice: ${notice}`, level: "info" });
 	}
 	for (const warning of facts.gitignoreWarnings) rows.push({ line: `warning: ${warning}`, level: "warning" });
 	return { text: rows.map(({ line }) => line).join("\n"), level: worst(rows.map(({ level }) => level)) };
