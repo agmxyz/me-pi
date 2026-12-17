@@ -917,7 +917,7 @@ test("when a run ends the repoctl receives one short status wake", async (t) => 
 	assert.doesNotMatch(content, /\bt\b|launch|FAILED|run 1/);
 	assert.match(
 		(await a.repoctlTool(["status", "--full"])).content[0].text,
-		/^t: FAILED\(launch\) \(landing none, run 1\)/,
+		/^t: FAILED\(launch\) \(landing none, run 1, model m\)/,
 	);
 
 	await tick(t, 5);
@@ -2769,7 +2769,7 @@ test("/repoctl cleanup, typed by the user, refuses untracked files and keeps the
 	const a = session("a", r.repo);
 	await a.repoctl();
 	const as = ["--session", "a", "--generation", "1"];
-	assert.match(script(r.repo, ...as, "status").out, /^t: FAILED\(launch\) \(landing branch, run 1\)/);
+	assert.match(script(r.repo, ...as, "status").out, /^t: FAILED\(launch\) \(landing branch, run 1, model m\)/);
 	const types = () => r.events().map((e) => e.type);
 	const before = types();
 
@@ -2809,7 +2809,7 @@ test("/repoctl cleanup, typed by the user, refuses untracked files and keeps the
 	assert.deepEqual(types().slice(before.length), ["cleanup"]);
 	assert.match(
 		script(r.repo, ...as, "status").out,
-		/^t: ASKED\(user\) \(landing branch, run 1\)\n {2}worktree .* was removed by the user's cleanup, and branch wt was kept/,
+		/^t: ASKED\(user\) \(landing branch, run 1, model m\)\n {2}worktree .* was removed by the user's cleanup, and branch wt was kept/,
 	);
 	await a.shutdown();
 });

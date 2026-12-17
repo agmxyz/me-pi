@@ -211,6 +211,12 @@ export function reviewLine(text: string | undefined): string {
 	return text.trim();
 }
 
+export function modelRef(value: unknown, what = "--model"): string {
+	if (typeof value !== "string" || !value.trim() || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value))
+		throw new Refusal(`${what} must be one non-empty model ref on one line, without control or format characters`);
+	return value.trim();
+}
+
 export const gatedOn = (task: Task, pin: MergePin) =>
 	task.state === "GATED" && task.gated?.pr === pin.pr && task.gated.head === pin.head && task.pr?.base === pin.base;
 
@@ -335,13 +341,15 @@ function fold(task: Task, e: LifecycleEvent): void {
 					);
 				Object.assign(task, {
 					workspace,
-					model: e.model,
+					model: modelRef(e.model, `the launch of task ${task.id}`),
 					checkout: e.checkout,
 					branch: as.branch,
 					base: as.commit,
 					launchTree: as.tree,
 				});
 			}
+			if (e.type !== "launch" && e.runModel !== undefined)
+				task.model = modelRef(e.runModel, `the ${e.type} of task ${task.id}`);
 			if (e.type === "round" && e.message !== undefined) {
 				if (task.asking)
 					throw new Refusal(

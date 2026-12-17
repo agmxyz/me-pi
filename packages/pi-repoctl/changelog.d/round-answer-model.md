@@ -1,0 +1,1 @@
+- `round` and `answer` accept optional `--model <provider/id>` to override the next run's model on the task's existing worktree and branch while keeping sourced-answer provenance intact, and omitting it preserves the last run model; `status` shows each task's active model and suggests `round <task> --model <provider/id>` for `FAILED(provider)` tasks.

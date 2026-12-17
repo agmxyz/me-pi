@@ -9,6 +9,8 @@ The model cannot approve its own work, drop a task, lift a retry cap, clean up a
 
 ![pi-repoctl task state machine](https://raw.githubusercontent.com/agmxyz/me-pi/main/packages/pi-repoctl/docs/state-machine.jpg)
 
+`round` and `answer` accept an optional `--model <provider/id>` to override the task's next run model on its existing worktree and branch; omitting it keeps the last run model. `status` shows each task's active model and, for a `FAILED(provider)` task, suggests `round <task> --model <provider/id>`.
+
 `gate` checks Git and the forge directly (`gh` or `glab`): clean worktree, `HEAD == PR head`, mergeable state, CI green on that exact commit, and required closing lines. `merge` pins to the gated commit and serializes writes per base branch. Everything is logged to an append-only `events.jsonl` under a SQLite lock, with hard caps (at most 4 live runs, 3 CI fix rounds, 3 repoctl answers before asking you, 2 consecutive failures before `/repoctl lift`) and a 15-minute stall clock that snapshots the hung process before killing it.
 
 ## Install
