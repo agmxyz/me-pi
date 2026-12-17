@@ -224,7 +224,14 @@ export type LifecycleEvent = { at: string; task: string } & (
 			launcher: Identity;
 			guard?: GuardSetting;
 	  }
-	| { type: "round"; session: string; launcher: Identity; message?: string; guard?: GuardSetting }
+	| {
+			type: "round";
+			session: string;
+			launcher: Identity;
+			message?: string;
+			runModel?: string;
+			guard?: GuardSetting;
+	  }
 	| {
 			type: "answer";
 			session: string;
@@ -234,6 +241,7 @@ export type LifecycleEvent = { at: string; task: string } & (
 			question?: string;
 			source?: AnswerSource;
 			model?: string;
+			runModel?: string;
 			found?: Checkout;
 			guard?: GuardSetting;
 	  }
@@ -401,6 +409,7 @@ export interface RepoctlConfig {
 	base?: string;
 	setup?: string;
 	check?: string;
+	fastCheck?: string;
 	notes: string[];
 	protect: string[];
 	autoMerge: boolean;

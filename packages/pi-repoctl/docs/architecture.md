@@ -4,7 +4,7 @@ Module layout, seams, guard bridge, and safety boundaries of `@agmxyz/pi-repoctl
 
 ## Packaging and runtime
 
-`@agmxyz/pi-repoctl` has zero runtime dependencies, zero imports outside the package root, and no build step (`repoctl-cli.mjs` strips TypeScript natively on Node ≥22.19). Repoctl loads `SKILL.md` dynamically on `/repoctl` activation and does not expose it in Pi's `/skill:` list (`pi.skills: []`); it reads `docs/spec-flow.md`, `docs/edge-cases.md`, and `docs/tracker-sync.md` only when `SKILL.md` points it there.
+`@agmxyz/pi-repoctl` has zero runtime dependencies, zero imports outside the package root, and no build step (`repoctl-cli.mjs` strips TypeScript natively on Node ≥22.19). Repoctl loads `SKILL.md` dynamically on `/repoctl` activation and does not expose it in Pi's `/skill:` list (`pi.skills: []`); it reads its companion docs (`docs/reference.md`, `docs/configuration.md`, `docs/spec-flow.md`, `docs/edge-cases.md`, and `docs/tracker-sync.md`) only when `SKILL.md` points it there.
 
 ## Module layers
 

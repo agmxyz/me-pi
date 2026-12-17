@@ -32,6 +32,7 @@ import {
 	BRIEF,
 	behindGated,
 	branchReported,
+	completePrRun,
 	ended,
 	fixture,
 	git,
@@ -43,10 +44,12 @@ import {
 	mergeableAfter,
 	mergeSha,
 	PROVIDER_ERROR,
+	prContract,
 	ROOT,
 	ran,
 	ranAs,
 	readyToMerge,
+	remoteRepo,
 	reported,
 	reportedForGate,
 	requestMerge,
@@ -149,7 +152,14 @@ test("accepting or dropping a task clears its pending request", async () => {
 test("config without setup does not run setup and needs no trust", () => {
 	const f = fixture();
 	assert.equal(f.run("add", "no-setup", "--landing", "branch", "--brief", f.brief).code, 0);
-	f.commitConfig({ notes: ["n"], check: "make check", maxParallel: 2, protect: ["migrations/**"], autoMerge: false });
+	f.commitConfig({
+		notes: ["n"],
+		check: "make check",
+		fastCheck: "make fast",
+		maxParallel: 2,
+		protect: ["migrations/**"],
+		autoMerge: false,
+	});
 	const exec = f.runner.exec;
 	f.runner.exec = (cmd, args, options) => {
 		assert.notEqual(cmd, "sh");
@@ -182,6 +192,11 @@ test("the committed .pi/repoctl.json is validated strictly: unknown keys, old sp
 		{ check: false },
 		".pi/repoctl.json: check must be a non-empty string on one line, without control or format characters such as bidi overrides",
 	);
+	for (const value of [42, "", "  ", "a\nb"])
+		refused(
+			{ fastCheck: value },
+			".pi/repoctl.json: fastCheck must be a non-empty string on one line, without control or format characters such as bidi overrides",
+		);
 	refused(
 		{ base: [] },
 		".pi/repoctl.json: base must be a non-empty string on one line, without control or format characters such as bidi overrides",
@@ -195,7 +210,7 @@ test("the committed .pi/repoctl.json is validated strictly: unknown keys, old sp
 			{ notes: [`a${hidden}b`] },
 			/notes must be an array of non-empty strings without control, format or line-separator characters/,
 		);
-		for (const key of ["base", "check"])
+		for (const key of ["base", "check", "fastCheck"])
 			refused(
 				{ [key]: `x${hidden}y` },
 				new RegExp(`${key} must be a non-empty string on one line, without control or format characters`),
@@ -212,7 +227,7 @@ test("the committed .pi/repoctl.json is validated strictly: unknown keys, old sp
 	refused({ somethingElse: 1 }, ".pi/repoctl.json: unknown key somethingElse");
 	refused("[]", ".pi/repoctl.json must be a JSON object");
 	refused("{", /^refused: \.pi\/repoctl\.json: invalid JSON: /);
-	f.commitConfig({ base: "spec", check: "make check", maxParallel: 1, autoMerge: false });
+	f.commitConfig({ base: "spec", check: "make check", fastCheck: "make fast", maxParallel: 1, autoMerge: false });
 	assert.match(f.run("status").out, /^base: spec\ncheck: make check\nmaxParallel: 1\n/);
 	f.commitConfig({ setup: "make up" });
 	assert.match(
@@ -364,6 +379,81 @@ test("check is injected into the contract as the repo check the executor quotes"
 		),
 		defaultRules,
 	);
+});
+
+test("fastCheck replaces the full check rule only on forge-adapter pr follow-up rounds", async () => {
+	const full = (command: string) =>
+		`- The repo's check is the command ${JSON.stringify(command)}, from its .pi/repoctl.json. Run it alone, with no pipe, and quote in your report its exit code and its result line.`;
+	const fast = (command: string) =>
+		`- This is a follow-up round on an open pull request: the fast check is the command ${JSON.stringify(command)}, from its .pi/repoctl.json. Run it alone, with no pipe, and quote in your report its exit code and its result line. Exact-head green CI, verified by \`gate\`, is still required.`;
+	const prRules = (r: ReturnType<typeof remoteRepo>) => {
+		const contract = prContract(r);
+		return contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
+	};
+	const prRepo = (config: object) => {
+		const r = remoteRepo();
+		mkdirSync(join(r.repo, ".pi"), { recursive: true });
+		writeFileSync(join(r.repo, ".pi", "repoctl.json"), JSON.stringify(config));
+		r.gitIn(r.repo, "add", ".pi/repoctl.json");
+		r.gitIn(r.repo, "commit", "-q", "-m", "config");
+		r.gitIn(r.repo, "push", "-q", "origin", "main");
+		return r;
+	};
+	const round = (r: ReturnType<typeof remoteRepo> | ReturnType<typeof fixture>) => {
+		const message = join(r.state, "round.md");
+		writeFileSync(message, "Tighten it.\n");
+		const result = r.run("round", "t", "--message", message);
+		assert.equal(result.code, 0, result.out);
+	};
+	const config = { check: "full check", fastCheck: "fast check" };
+
+	const none = fixture();
+	none.add("t");
+	none.commitConfig(config);
+	assert.equal(none.run("launch", "t", "--model", "m").code, 0);
+	none.script({});
+	await none.runWrapper();
+	round(none);
+	assert.ok(!rulesOf(none, "t").includes("fast check"));
+
+	const branch = fixture();
+	assert.equal(branch.run("add", "t", "--landing", "branch", "--brief", branch.brief).code, 0);
+	branch.commitConfig(config);
+	assert.equal(branch.run("launch", "t", "--model", "m").code, 0);
+	assert.ok(rulesOf(branch, "t").includes(full("full check")));
+	branch.script({});
+	await branch.runWrapper();
+	round(branch);
+	assert.ok(rulesOf(branch, "t").includes(full("full check")));
+	assert.ok(!rulesOf(branch, "t").includes("fast check"));
+
+	const first = prRepo(config);
+	assert.equal(first.run("add", "t", "--landing", "pr", "--brief", first.brief).code, 0);
+	assert.equal(first.run("launch", "t", "--model", "m").code, 0);
+	assert.ok(prRules(first).includes(full("full check")));
+	assert.ok(!prRules(first).includes("fast check"));
+	completePrRun(first, 1, "DONE");
+	round(first);
+	assert.ok(prRules(first).includes(fast("fast check")));
+	assert.ok(!prRules(first).includes(full("full check")));
+
+	const noAdapter = prRepo(config);
+	assert.ok(noAdapter.runner.forge);
+	noAdapter.runner.forge.deliveryCommands = () => null;
+	assert.equal(noAdapter.run("add", "t", "--landing", "pr", "--brief", noAdapter.brief).code, 0);
+	assert.equal(noAdapter.run("launch", "t", "--model", "m").code, 0);
+	completePrRun(noAdapter, 1, "DONE");
+	round(noAdapter);
+	assert.ok(prRules(noAdapter).includes(full("full check")));
+	assert.ok(!prRules(noAdapter).includes("fast check"));
+
+	const unset = prRepo({ check: "full check" });
+	assert.equal(unset.run("add", "t", "--landing", "pr", "--brief", unset.brief).code, 0);
+	assert.equal(unset.run("launch", "t", "--model", "m").code, 0);
+	completePrRun(unset, 1, "DONE");
+	round(unset);
+	assert.ok(prRules(unset).includes(full("full check")));
+	assert.ok(!prRules(unset).includes("fast check"));
 });
 
 test("setup runs in the new worktree with the main checkout before the wrapper", () => {
@@ -551,14 +641,19 @@ test("invalid notes are refused before any reservation", () => {
 		assert.match(
 			result.out,
 			typeof notes !== "string" && notes[0] === "x".repeat(20_000)
-				? /\.pi\/repoctl\.json: check and notes render to \d+ characters, and a contract carries at most 20000/
+				? /\.pi\/repoctl\.json: check, fastCheck and notes render to \d+ characters, and a contract carries at most 20000/
 				: /\.pi\/repoctl\.json: notes must be an array of non-empty strings/,
 		);
 	}
 	f.commitConfig({ check: "x".repeat(19_990), notes: ["y".repeat(100)] });
 	assert.match(
 		f.run("launch", "t", "--model", "m").out,
-		/\.pi\/repoctl\.json: check and notes render to \d+ characters, and a contract carries at most 20000/,
+		/\.pi\/repoctl\.json: check, fastCheck and notes render to \d+ characters, and a contract carries at most 20000/,
+	);
+	f.commitConfig({ fastCheck: "x".repeat(19_990), notes: ["y".repeat(100)] });
+	assert.match(
+		f.run("launch", "t", "--model", "m").out,
+		/\.pi\/repoctl\.json: check, fastCheck and notes render to \d+ characters, and a contract carries at most 20000/,
 	);
 	assert.equal(f.log(), before);
 	assert.deepEqual(f.wrappers, []);
@@ -974,7 +1069,7 @@ test("launch on a `none` task runs pi unattended in the checkout with the model 
 		out: "task hello: LAUNCHING run 1 (wrapper pid 4242)",
 	});
 	assert.deepEqual(f.wrappers, [{ dir: f.state, task: "hello", run: 1, checkout: f.repo }]);
-	assert.equal(f.run("status").out, "hello: LAUNCHING (landing none, run 1)");
+	assert.equal(f.run("status").out, "hello: LAUNCHING (landing none, run 1, model provider/model-x)");
 
 	await f.runWrapper();
 	const call = f.call();
@@ -993,7 +1088,7 @@ test("launch on a `none` task runs pi unattended in the checkout with the model 
 		contract,
 	]);
 	assert.match(contract, /Goal: say hello\./);
-	assert.deepEqual(f.run("status"), { code: 0, out: "hello: REPORTED (landing none, run 1)" });
+	assert.deepEqual(f.run("status"), { code: 0, out: "hello: REPORTED (landing none, run 1, model provider/model-x)" });
 
 	const runDir = join(f.state, "tasks/hello/runs/1");
 	assert.equal(readFileSync(join(runDir, "exit"), "utf8"), "0\n");
@@ -1075,8 +1170,8 @@ test("status rebuilds state from the event log alone", () => {
 		code: 0,
 		out: [
 			"a: QUEUED (landing none)",
-			"b: LAUNCHING (landing none, run 1)",
-			"c: FAILED(launch) (landing none, run 1)",
+			"b: LAUNCHING (landing none, run 1, model m)",
+			"c: FAILED(launch) (landing none, run 1, model m)",
 			"  no pi",
 		].join("\n"),
 	});
@@ -1302,9 +1397,9 @@ test("a legacy log with in-place tasks replays cleanly, shows them, and lets the
 		code: 0,
 		out: [
 			"queued: QUEUED (landing in-place)",
-			"done: ACCEPTED (landing in-place, run 1, commit c1)",
-			"asked: ASKED(repoctl) (landing in-place, run 1)",
-			"reported: REPORTED (landing in-place, run 1)",
+			"done: ACCEPTED (landing in-place, run 1, model m, commit c1)",
+			"asked: ASKED(repoctl) (landing in-place, run 1, model m)",
+			"reported: REPORTED (landing in-place, run 1, model m)",
 		].join("\n"),
 	});
 	assert.deepEqual(f.run("status", "--short").out.split("\n"), [
@@ -1341,14 +1436,14 @@ test("replaying the same run evidence twice changes nothing", async () => {
 	f.run("launch", "twice", "--model", "m");
 	await f.runWrapper();
 	const after = f.log();
-	assert.equal(f.run("status").out, "twice: REPORTED (landing none, run 1)");
+	assert.equal(f.run("status").out, "twice: REPORTED (landing none, run 1, model m)");
 
 	assert.deepEqual(f.run("reconcile"), { code: 0, out: "nothing to reconcile" });
 	assert.equal(f.log(), after);
 
 	const [, , runStarted, runEnded] = f.events();
 	f.seed(runStarted, runEnded, runEnded);
-	assert.deepEqual(f.run("status"), { code: 0, out: "twice: REPORTED (landing none, run 1)" });
+	assert.deepEqual(f.run("status"), { code: 0, out: "twice: REPORTED (landing none, run 1, model m)" });
 	assert.deepEqual(f.run("reconcile"), { code: 0, out: "nothing to reconcile" });
 });
 
@@ -1364,7 +1459,7 @@ test("exit evidence without its run-ended event is turned into that event once",
 	writeFileSync(join(runDir, "exit"), "0\n");
 
 	assert.deepEqual(f.run("reconcile"), { code: 0, out: "task t: run 1 ended" });
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1)");
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1, model m)");
 	const after = f.log();
 	assert.deepEqual(f.run("reconcile"), { code: 0, out: "nothing to reconcile" });
 	assert.equal(f.log(), after);
@@ -1420,7 +1515,7 @@ test("exit evidence that is cut, a signalled pi and a stream with a broken line 
 		writeFileSync(join(runDir, "exit"), exit);
 		assert.deepEqual(f.run("reconcile"), { code: 0, out: "task t: run 1 ended" });
 		const shown = f.run("status").out.split("\n");
-		assert.equal(shown[0], "t: FAILED(crash) (landing none, run 1)");
+		assert.equal(shown[0], "t: FAILED(crash) (landing none, run 1, model m)");
 		assert.match(f.events().at(-1).detail, detail);
 		assert.equal(shown.slice(1).join("\n"), `  ${f.events().at(-1).detail}`, "status shows the detail recorded");
 	}
@@ -1436,7 +1531,10 @@ test("exit evidence whose stream or error output is gone ends the run as crash i
 		writeFileSync(join(runDir, "report.md"), "DONE\n");
 		writeFileSync(join(runDir, "exit"), "0\n");
 		assert.deepEqual(f.run("reconcile"), { code: 0, out: "task t: run 1 ended" });
-		assert.equal(f.run("status").out, `t: FAILED(crash) (landing none, run 1)\n  the run's ${gone} is missing`);
+		assert.equal(
+			f.run("status").out,
+			`t: FAILED(crash) (landing none, run 1, model m)\n  the run's ${gone} is missing`,
+		);
 	}
 });
 
@@ -1449,7 +1547,7 @@ test("a provider error in the stream fails the run as provider, though pi exits 
 	assert.equal(readFileSync(join(f.state, "tasks/t/runs/1/exit"), "utf8"), "0\n");
 	assert.deepEqual(f.run("status"), {
 		code: 0,
-		out: "t: FAILED(provider) (landing none, run 1)\n  the last reply stopped with error: 400 invalid request",
+		out: "t: FAILED(provider) (landing none, run 1, model m)\n  the last reply stopped with error: 400 invalid request",
 	});
 	const ended = f.events().at(-1);
 	assert.deepEqual(
@@ -1484,7 +1582,7 @@ test("a provider error in the stream fails the run as provider, though pi exits 
 		g.script({ stream });
 		g.run("launch", "t", "--model", "m");
 		await g.runWrapper();
-		assert.equal(g.run("status").out, `t: FAILED(provider) (landing none, run 1)\n  ${detail}`);
+		assert.equal(g.run("status").out, `t: FAILED(provider) (landing none, run 1, model m)\n  ${detail}`);
 	}
 });
 
@@ -1501,7 +1599,7 @@ test("pi killed by a signal fails the run as crash, whatever its stream and repo
 		assert.equal(readFileSync(join(f.state, "tasks/t/runs/1/exit"), "utf8"), `${status}\n`);
 		assert.deepEqual(f.run("status"), {
 			code: 0,
-			out: `t: FAILED(crash) (landing none, run 1)\n  pi was ended by signal ${status - 128}`,
+			out: `t: FAILED(crash) (landing none, run 1, model m)\n  pi was ended by signal ${status - 128}`,
 		});
 		const ended = f.events().at(-1);
 		assert.deepEqual([ended.exit, ended.outcome, ended.reason], [status, "failed", "crash"]);
@@ -1524,7 +1622,7 @@ test("a non-zero exit with an empty stream fails the run as crash and keeps the 
 	assert.deepEqual([ended.type, ended.exit, ended.outcome, ended.reason], ["run-ended", 1, "failed", "crash"]);
 	assert.match(ended.detail, /^pi exited with status 1 before it wrote any event: .*SyntaxError/s);
 	const status = f.run("status").out.split("\n");
-	assert.equal(status[0], "t: FAILED(crash) (landing none, run 1)");
+	assert.equal(status[0], "t: FAILED(crash) (landing none, run 1, model m)");
 	assert.match(status[1], /^ {2}pi exited with status 1 before it wrote any event: /);
 	assert.equal(
 		status.slice(1).every((line) => line.startsWith("  ")),
@@ -1560,7 +1658,7 @@ test("a completed run with no report of its own fails as no_report, even when an
 	const missing = join(f.state, "tasks/t/runs/2/report.md");
 	assert.deepEqual(f.run("status"), {
 		code: 0,
-		out: `t: FAILED(no_report) (landing none, run 2)\n  the run left no report file of its own at ${missing}`,
+		out: `t: FAILED(no_report) (landing none, run 2, model m)\n  the run left no report file of its own at ${missing}`,
 	});
 	assert.equal(readFileSync(join(f.state, "tasks/t/runs/1/report.md"), "utf8"), "DONE\nrun 1 did it\n");
 
@@ -1570,7 +1668,7 @@ test("a completed run with no report of its own fails as no_report, even when an
 	linked.run("reconcile");
 	assert.equal(
 		linked.run("status").out,
-		`t: FAILED(no_report) (landing none, run 2)\n  the run left no report file of its own at ${link}`,
+		`t: FAILED(no_report) (landing none, run 2, model m)\n  the run left no report file of its own at ${link}`,
 	);
 });
 
@@ -1580,7 +1678,7 @@ test("a second run that writes no report fails as no_report beside the first run
 	f.script({});
 	f.run("launch", "t", "--model", "m");
 	await f.runWrapper();
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1)");
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1, model m)");
 
 	f.seed({ type: "round", task: "t", session: "t-1", launcher: LAUNCHER });
 	mkdirSync(join(f.state, "tasks/t/runs/2"));
@@ -1590,7 +1688,7 @@ test("a second run that writes no report fails as no_report beside the first run
 	assert.equal(existsSync(join(f.state, "tasks/t/runs/2/report.md")), false);
 	assert.equal(
 		f.run("status").out,
-		`t: FAILED(no_report) (landing none, run 2)\n  the run left no report file of its own at ${join(f.state, "tasks/t/runs/2/report.md")}`,
+		`t: FAILED(no_report) (landing none, run 2, model m)\n  the run left no report file of its own at ${join(f.state, "tasks/t/runs/2/report.md")}`,
 	);
 
 	f.seed({ type: "round", task: "t", session: "t-1", launcher: LAUNCHER });
@@ -1602,7 +1700,7 @@ test("a second run that writes no report fails as no_report beside the first run
 	assert.equal(existsSync(join(f.fake, "call.json")), false, "pi was not started");
 	assert.equal(
 		f.run("status").out,
-		`t: FAILED(launch) (landing none, run 3)\n  ${stale} exists before the run started`,
+		`t: FAILED(launch) (landing none, run 3, model m)\n  ${stale} exists before the run started`,
 	);
 
 	f.seed({ type: "cap-lifted", task: "t" }, { type: "round", task: "t", session: "t-1", launcher: LAUNCHER });
@@ -1610,7 +1708,7 @@ test("a second run that writes no report fails as no_report beside the first run
 	writeFileSync(join(f.state, "tasks/t/runs/4/exit"), "0\n");
 	await assert.rejects(wrap([f.state, "t", "4"], f.runner), /exit exists before the run started/);
 	assert.equal(existsSync(join(f.fake, "call.json")), false, "pi was not started");
-	assert.match(f.run("status").out, /^t: FAILED\(launch\) \(landing none, run 4\)\n/);
+	assert.match(f.run("status").out, /^t: FAILED\(launch\) \(landing none, run 4, model m\)\n/);
 });
 
 test("a report whose first line is neither DONE nor BLOCKED is a failure, not a success", async () => {
@@ -1634,7 +1732,7 @@ test("a report whose first line is neither DONE nor BLOCKED is a failure, not a 
 		const first = report.split("\n", 1)[0];
 		assert.equal(
 			f.run("status").out,
-			`t: FAILED(no_report) (landing none, run 1)\n  the report's first line is neither DONE nor BLOCKED: ${JSON.stringify(first)}`,
+			`t: FAILED(no_report) (landing none, run 1, model m)\n  the report's first line is neither DONE nor BLOCKED: ${JSON.stringify(first)}`,
 			JSON.stringify(report),
 		);
 		const ended = f.events().at(-1);
@@ -1650,16 +1748,16 @@ test("a failure's detail leaves status when the task leaves FAILED, and a legacy
 		{ type: "task-added", task: "t", landing: "none" },
 		...[start, started, failed].map((e) => ({ task: "t", ...e })),
 	);
-	const shown = "t: FAILED(provider) (landing none, run 1)\n  the last reply stopped with error: x";
+	const shown = "t: FAILED(provider) (landing none, run 1, model m)\n  the last reply stopped with error: x";
 	assert.equal(f.run("status").out, shown);
 	f.seed({ task: "t", ...attached });
 	assert.equal(f.run("status").out, shown);
 	f.seed({ type: "detach", task: "t" });
 	assert.equal(f.run("status").out, shown);
 	f.seed({ type: "round", task: "t", session: "t-1", launcher: LAUNCHER });
-	assert.equal(f.run("status").out, "t: LAUNCHING (landing none, run 2)");
+	assert.equal(f.run("status").out, "t: LAUNCHING (landing none, run 2, model m)");
 	f.seed({ task: "t", ...started, run: 2 }, { type: "cancel", task: "t" }, { type: "stopped", task: "t", found: AS });
-	assert.equal(f.run("status").out, "t: FAILED(cancelled) (landing none, run 2)");
+	assert.equal(f.run("status").out, "t: FAILED(cancelled) (landing none, run 2, model m)");
 });
 
 test("a launch step that fails after the reservation leaves the task FAILED(launch)", async () => {
@@ -1674,7 +1772,7 @@ test("a launch step that fails after the reservation leaves the task FAILED(laun
 	});
 	assert.equal(
 		failing.run("status").out,
-		"t: FAILED(launch) (landing none, run 1)\n  could not start the run wrapper",
+		"t: FAILED(launch) (landing none, run 1, model m)\n  could not start the run wrapper",
 	);
 
 	const f = fixture();
@@ -1687,7 +1785,7 @@ test("a launch step that fails after the reservation leaves the task FAILED(laun
 	} finally {
 		process.env.PATH = path;
 	}
-	assert.match(f.run("status").out, /^t: FAILED\(launch\) \(landing none, run 1\)\n {2}spawn pi ENOENT$/);
+	assert.match(f.run("status").out, /^t: FAILED\(launch\) \(landing none, run 1, model m\)\n {2}spawn pi ENOENT$/);
 	f.script({});
 	await assert.rejects(wrap([f.state, "t", "1"], f.runner), /task t is not launching run 1; nothing started/);
 	assert.equal(existsSync(join(f.fake, "call.json")), false);
@@ -1716,7 +1814,7 @@ test("a launch killed after each of its steps leaves a task status resolves, and
 	assert.deepEqual(types(reserved), ["task-added", "launch"]);
 	assert.equal(
 		reserved.run("status").out,
-		`t: FAILED(launch) (landing none, run 1)\n  the launch (pid ${process.pid}) is gone and recorded no wrapper`,
+		`t: FAILED(launch) (landing none, run 1, model m)\n  the launch (pid ${process.pid}) is gone and recorded no wrapper`,
 	);
 	assert.deepEqual(types(reserved), ["task-added", "launch", "launch-failed"]);
 
@@ -1734,22 +1832,25 @@ test("a launch killed after each of its steps leaves a task status resolves, and
 	first.script({});
 	await wrap([first.wrapper.dir, "t", "1"], first.runner);
 	assert.deepEqual(types(first), ["task-added", "launch", "wrapper-started", "run-started", "run-ended"]);
-	assert.equal(first.run("status").out, "t: REPORTED (landing none, run 1)");
+	assert.equal(first.run("status").out, "t: REPORTED (landing none, run 1, model m)");
 
 	const recorded = await killedAfter(3);
-	assert.deepEqual(recorded.run("status"), { code: 0, out: "t: LAUNCHING (landing none, run 1)" });
+	assert.deepEqual(recorded.run("status"), { code: 0, out: "t: LAUNCHING (landing none, run 1, model m)" });
 	assert.deepEqual(recorded.run("reconcile"), { code: 0, out: "nothing to reconcile" });
 	recorded.procs.delete(4242);
 	assert.equal(
 		recorded.run("status").out,
-		"t: FAILED(launch) (landing none, run 1)\n  the run's wrapper (pid 4242) is gone and never confirmed that pi started",
+		"t: FAILED(launch) (landing none, run 1, model m)\n  the run's wrapper (pid 4242) is gone and never confirmed that pi started",
 	);
 
 	const unconfirmed = await killedAfter(3);
 	unconfirmed.procs.delete(4242);
 	unconfirmed.procs.set(777, { pgid: 4242, start: START });
 	const named = `run 1 is unexplained: its wrapper (pid 4242) is gone and process 777 of the run is still running; ${BLOCKED}`;
-	assert.deepEqual(unconfirmed.run("status"), { code: 0, out: `t: LAUNCHING (landing none, run 1)\n  ${named}` });
+	assert.deepEqual(unconfirmed.run("status"), {
+		code: 0,
+		out: `t: LAUNCHING (landing none, run 1, model m)\n  ${named}`,
+	});
 	assert.deepEqual(unconfirmed.run("reconcile"), { code: 0, out: `task t: ${named}` });
 	assert.deepEqual(types(unconfirmed), ["task-added", "launch", "wrapper-started"]);
 	unconfirmed.procs.delete(777);
@@ -1759,18 +1860,18 @@ test("a launch killed after each of its steps leaves a task status resolves, and
 	const running = await killedAfter(5);
 	running.procs.set(process.pid, { pgid: process.pid, start: START });
 	assert.deepEqual(types(running).at(-1), "run-started");
-	assert.deepEqual(running.run("status"), { code: 0, out: "t: RUNNING (landing none, run 1)" });
+	assert.deepEqual(running.run("status"), { code: 0, out: "t: RUNNING (landing none, run 1, model m)" });
 });
 
 test("a run whose wrapper is gone while pi runs stays blocked until pi is gone, and is then lost", () => {
 	const f = fixture();
 	f.seed({ type: "task-added", task: "t", landing: "none" }, { task: "t", ...start }, { task: "t", ...started });
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: RUNNING (landing none, run 1)" });
+	assert.deepEqual(f.run("status"), { code: 0, out: "t: RUNNING (landing none, run 1, model m)" });
 
 	f.procs.delete(1);
 	const named = `run 1 is unexplained: its wrapper (pid 1) is gone and process 2 of the run is still running; ${BLOCKED}`;
 	const before = f.log();
-	assert.deepEqual(f.run("status"), { code: 0, out: `t: RUNNING (landing none, run 1)\n  ${named}` });
+	assert.deepEqual(f.run("status"), { code: 0, out: `t: RUNNING (landing none, run 1, model m)\n  ${named}` });
 	assert.deepEqual(f.run("reconcile"), { code: 0, out: `task t: ${named}` });
 	assert.deepEqual(f.run("cancel", "t"), {
 		code: 1,
@@ -1796,7 +1897,7 @@ test("a run whose wrapper is gone while pi runs stays blocked until pi is gone, 
 	assert.deepEqual(f.run("reconcile"), { code: 0, out: "task t: run 1 lost" });
 	assert.deepEqual(f.run("status"), {
 		code: 0,
-		out: "t: FAILED(lost) (landing none, run 1)\n  the run's wrapper and pi are gone, and the run left no exit evidence",
+		out: "t: FAILED(lost) (landing none, run 1, model m)\n  the run's wrapper and pi are gone, and the run left no exit evidence",
 	});
 	assert.deepEqual(f.events().at(-1), {
 		at: f.events().at(-1).at,
@@ -1821,10 +1922,10 @@ test("a wrapper that vanishes with no evidence gives FAILED(lost) at the next st
 	f.procs.delete(2);
 	assert.equal(
 		f.run("status").out,
-		`t: RUNNING (landing none, run 1)\n  run 1 is unexplained: its wrapper (pid 1) is gone and its process group still has a process; ${BLOCKED}`,
+		`t: RUNNING (landing none, run 1, model m)\n  run 1 is unexplained: its wrapper (pid 1) is gone and its process group still has a process; ${BLOCKED}`,
 	);
 	f.procs.delete(1);
-	assert.match(f.run("status").out, /^t: FAILED\(lost\) \(landing none, run 1\)\n/);
+	assert.match(f.run("status").out, /^t: FAILED\(lost\) \(landing none, run 1, model m\)\n/);
 	assert.equal(f.events().filter((e) => e.type === "run-ended").length, 1);
 });
 
@@ -1837,13 +1938,13 @@ test("a wrapper killed after it published the exit evidence leaves a run status 
 	writeFileSync(join(runDir, "stderr.log"), "");
 	writeFileSync(join(runDir, "report.md"), "DONE\n");
 	writeFileSync(join(runDir, "exit.tmp"), "0\n");
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: RUNNING (landing none, run 1)" });
+	assert.deepEqual(f.run("status"), { code: 0, out: "t: RUNNING (landing none, run 1, model m)" });
 	writeFileSync(join(runDir, "checkout.json"), JSON.stringify(AS));
 	writeFileSync(join(runDir, "exit"), "0\n");
 	f.procs.delete(1);
 	f.procs.delete(2);
 	f.checkouts.set("/repo", { branch: "main", commit: "c9" });
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: REPORTED (landing none, run 1)" });
+	assert.deepEqual(f.run("status"), { code: 0, out: "t: REPORTED (landing none, run 1, model m)" });
 	assert.deepEqual(f.events().at(-1).found, AS);
 	const after = f.log();
 	f.run("status");
@@ -1865,12 +1966,12 @@ test("a recorded process id now used by another process is not treated as the ru
 	half.procs.set(50, { pgid: 1, start: "another time" });
 	assert.equal(
 		half.run("status").out,
-		`t: RUNNING (landing none, run 1)\n  run 1 is unexplained: its wrapper (pid 1) is gone and process 2 of the run is still running; ${BLOCKED}`,
+		`t: RUNNING (landing none, run 1, model m)\n  run 1 is unexplained: its wrapper (pid 1) is gone and process 2 of the run is still running; ${BLOCKED}`,
 	);
 
 	const launching = fixture();
 	launching.seed({ type: "task-added", task: "t", landing: "none" }, { task: "t", ...start });
-	assert.equal(launching.run("status").out, "t: LAUNCHING (landing none, run 1)");
+	assert.equal(launching.run("status").out, "t: LAUNCHING (landing none, run 1, model m)");
 	launching.procs.set(3, { pgid: 3, start: "another time" });
 	assert.match(launching.run("status").out, /^t: FAILED\(launch\) /);
 });
@@ -1885,7 +1986,7 @@ test("a run whose processes cannot be told apart from others is unexplained, nev
 	const before = f.log();
 	assert.equal(
 		f.run("status").out,
-		`t: RUNNING (landing none, run 1)\n  run 1 is unexplained: process 1 may be its wrapper: the start time of its wrapper was not recorded; ${BLOCKED}`,
+		`t: RUNNING (landing none, run 1, model m)\n  run 1 is unexplained: process 1 may be its wrapper: the start time of its wrapper was not recorded; ${BLOCKED}`,
 	);
 	assert.equal(f.log(), before, "an unexplained run records nothing");
 	f.procs.delete(1);
@@ -1900,7 +2001,7 @@ test("a run whose processes cannot be told apart from others is unexplained, nev
 		cmd === "ps" ? { code: 127, stdout: "", stderr: "spawnSync ps ENOENT" } : exec(cmd, args, options);
 	assert.equal(
 		blind.run("status").out,
-		`t: RUNNING (landing none, run 1)\n  run 1 is unexplained: the process table could not be read; ${BLOCKED}`,
+		`t: RUNNING (landing none, run 1, model m)\n  run 1 is unexplained: the process table could not be read; ${BLOCKED}`,
 	);
 	assert.equal(blind.events().length, 3);
 });
@@ -1959,7 +2060,7 @@ test("a wrapper killed while appending run-ended leaves a log the next status re
 	f.procs.delete(1);
 	f.procs.delete(2);
 
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: REPORTED (landing none, run 1)" });
+	assert.deepEqual(f.run("status"), { code: 0, out: "t: REPORTED (landing none, run 1, model m)" });
 	assert.equal(f.log().startsWith(whole), true, "every whole event is kept");
 	assert.deepEqual(
 		f.events().map((e) => e.type),
@@ -2001,12 +2102,12 @@ test("a wrapper refuses a run whose lock another process holds, and a killed hol
 	try {
 		await assert.rejects(wrap([f.state, "t", "1"], f.runner), /run\.lock is held by another process/);
 		assert.equal(existsSync(join(f.fake, "call.json")), false, "pi was not started");
-		assert.equal(f.run("status").out, "t: LAUNCHING (landing none, run 1)");
+		assert.equal(f.run("status").out, "t: LAUNCHING (landing none, run 1, model m)");
 	} finally {
 		await kill();
 	}
 	await wrap([f.state, "t", "1"], f.runner);
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1)");
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1, model m)");
 });
 
 test("a second wrapper for a run this process already holds is refused and does not free the first one's lock", async () => {
@@ -2039,7 +2140,7 @@ test("a second wrapper for a run this process already holds is refused and does 
 		writeFileSync(join(f.fake, "go"), "");
 		await first;
 	}
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1)");
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1, model m)");
 });
 
 test("a process killed while holding the repo lock does not stop the next command", async () => {
@@ -2062,7 +2163,7 @@ test("the script run as a process launches a detached wrapper in its own process
 	const wrapper = Number(/wrapper pid (\d+)/.exec(launched.out)?.[1]);
 
 	const status = await g.reported("real");
-	assert.deepEqual(status, { code: 0, out: "real: REPORTED (landing none, run 1)" });
+	assert.deepEqual(status, { code: 0, out: "real: REPORTED (landing none, run 1, model provider/model-x)" });
 
 	const call = JSON.parse(readFileSync(join(g.fake, "call.json"), "utf8"));
 	assert.equal(call.ppid, wrapper);
@@ -2123,7 +2224,7 @@ test("processes appending at once all succeed, in order, with no lost or interle
 			/^refused: task t0 is (LAUNCHING|RUNNING|REPORTED): launch is not allowed; allowed commands: /,
 		);
 	const status = await g.reported("t0");
-	assert.match(status.out, /^t0: REPORTED \(landing none, run 1\)$/m);
+	assert.match(status.out, /^t0: REPORTED \(landing none, run 1, model m\)$/m);
 });
 
 test("the wrapper killed while pi runs: status names the run as unexplained until pi is gone, then FAILED(lost)", async () => {
@@ -2141,12 +2242,12 @@ test("the wrapper killed while pi runs: status names the run as unexplained unti
 			() => g.repoctl("status"),
 			(status) => status.out.startsWith("t: RUNNING") && existsSync(join(g.fake, "call.json")),
 		);
-		assert.deepEqual(status, { code: 0, out: "t: RUNNING (landing none, run 1)" });
+		assert.deepEqual(status, { code: 0, out: "t: RUNNING (landing none, run 1, model m)" });
 		const pi = JSON.parse(readFileSync(join(g.state, "events.jsonl"), "utf8").trim().split("\n").at(-1)!).pi.pid;
 
 		process.kill(wrapper, "SIGKILL");
 		const gone = new RegExp(
-			`^t: RUNNING \\(landing none, run 1\\)\\n {2}run 1 is unexplained: its wrapper \\(pid ${wrapper}\\) is gone and .*process ${pi}\\b.* still running; `,
+			`^t: RUNNING \\(landing none, run 1, model m\\)\\n {2}run 1 is unexplained: its wrapper \\(pid ${wrapper}\\) is gone and .*process ${pi}\\b.* still running; `,
 		);
 		status = await waitUntil(
 			"status to name run 1 as unexplained",
@@ -2166,7 +2267,7 @@ test("the wrapper killed while pi runs: status names the run as unexplained unti
 	);
 	assert.deepEqual(status, {
 		code: 0,
-		out: "t: FAILED(lost) (landing none, run 1)\n  the run's wrapper and pi are gone, and the run left no exit evidence",
+		out: "t: FAILED(lost) (landing none, run 1, model m)\n  the run's wrapper and pi are gone, and the run left no exit evidence",
 	});
 	assert.equal(existsSync(join(g.state, "tasks/t/runs/1/exit")), false);
 });
@@ -2247,7 +2348,40 @@ test("the contract carries the brief, what the landing requires, the report path
 
 	await f.runWrapper();
 	assert.equal(f.call().argv.at(-1), contract);
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1)");
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1, model m)");
+});
+
+test("every landing's generated contract asks for an executor feedback section in the report", () => {
+	const asks = [
+		"`## Executor feedback`",
+		"nuances or ambiguities you hit and any risk you see",
+		"most expensive or time-consuming actions",
+		"rough cost",
+		"concrete suggestions to improve the brief, ticket, skill or repo instructions",
+	];
+	const check = (contract: string, landing: string) => {
+		for (const ask of asks) assert.ok(contract.includes(ask), `${landing} contract lacks ${ask}`);
+		const report = contract.slice(contract.indexOf("## Report"), contract.indexOf("## Brief"));
+		assert.ok(
+			report.includes("`## Executor feedback`"),
+			`${landing} feedback prompt belongs in the report instructions`,
+		);
+		assert.doesNotMatch(contract, /open a new file|extend the brief format/i);
+	};
+	const f = fixture();
+	f.add("t");
+	assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+	check(readFileSync(join(f.state, "tasks/t/contract.md"), "utf8"), "none");
+
+	const b = fixture();
+	assert.equal(b.run("add", "t", "--landing", "branch", "--brief", b.brief).code, 0);
+	assert.equal(b.run("launch", "t", "--model", "m").code, 0);
+	check(readFileSync(join(b.state, "tasks/t/contract.md"), "utf8"), "branch");
+
+	const r = remoteRepo();
+	assert.equal(r.run("add", "t", "--landing", "pr", "--brief", r.brief).code, 0);
+	assert.equal(r.run("launch", "t", "--model", "m").code, 0);
+	check(readFileSync(join(r.state, "tasks/t/contract.md"), "utf8"), "pr");
 });
 
 test("an approval recorded for a task appears in its contract, and an approval for another task does not", () => {
@@ -2389,7 +2523,7 @@ test("the repoctl's answer starts the next run, which continues the session with
 		`\n\`\`\`\n${BRIEF}\`\`\`\n`,
 	])
 		assert.equal(call.prompt.includes(text), true, `the contract lacks: ${text}\n${call.prompt}`);
-	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 2)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 2, model provider/model-x)");
 	assert.equal(readFileSync(join(f.state, "tasks/t/runs/1/report.md"), "utf8"), "BLOCKED\nwhich greeting?\n");
 	assert.equal(readFileSync(report, "utf8"), "DONE\nhello\n");
 });
@@ -2399,9 +2533,9 @@ test("after an escalation only the user's answer leaves ASKED(user), and the use
 	f.script({ report: "BLOCKED\nand which language?\n" });
 	assert.equal(f.run("answer", "t", ...sourced("say hello")).code, 0);
 	await f.runWrapper();
-	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(repoctl) (landing none, run 2)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(repoctl) (landing none, run 2, model provider/model-x)");
 	assert.deepEqual(f.run("escalate", "t"), { code: 0, out: "task t: ASKED(user)" });
-	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(user) (landing none, run 2)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(user) (landing none, run 2, model provider/model-x)");
 
 	const asked = f.log();
 	assert.deepEqual(f.run("answer", "t", ...sourced("Scope: nothing.")), {
@@ -2446,7 +2580,7 @@ test("after an escalation only the user's answer leaves ASKED(user), and the use
 	assert.equal(call.prompt.includes("The user's answer to your question is the text inside the fence below."), true);
 	assert.equal(call.prompt.includes("\n```\nin French\n```\n"), true);
 	assert.equal(call.prompt.includes(`\`${join(f.state, "tasks/t/runs/3/report.md")}\``), true);
-	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 3)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 3, model provider/model-x)");
 	assert.equal(JSON.parse(f.raw("state").out).tasks[0].answers.length, 1);
 	assert.equal(JSON.parse(f.raw("state").out).tasks[0].answers[0].run, 1);
 	const onlyUser = await ran("BLOCKED\nwhich greeting?\n");
@@ -2487,7 +2621,7 @@ test("an answer recorded in the log without whose it is, and a repoctl's answer 
 		{ type: "escalate", task: "t" },
 		{ task: "t", ...user },
 	);
-	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING (landing none, run 4)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING (landing none, run 4, model m)");
 });
 
 test("a round after REPORTED needs a message, reuses the session, and its run reports to its own path", async () => {
@@ -2530,7 +2664,7 @@ test("a round after REPORTED needs a message, reuses the session, and its run re
 	])
 		assert.equal(call.prompt.includes(text), true, `the contract lacks: ${text}\n${call.prompt}`);
 	assert.equal(call.prompt.includes("DONE\nhello"), false);
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 2)");
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 2, model provider/model-x)");
 	assert.equal(readFileSync(join(f.state, "tasks/t/runs/1/report.md"), "utf8"), "DONE\nhello\n");
 	assert.equal(readFileSync(join(f.state, "tasks/t/runs/2/report.md"), "utf8"), "DONE\nfixed\n");
 });
@@ -2553,7 +2687,7 @@ test("a round after FAILED(provider) or FAILED(no_report) reuses the session, an
 		assert.equal(call.session, "t-1", reason);
 		assert.equal(call.prompt.includes("This run continues your session for this task"), true);
 		assert.equal(call.prompt.includes(`\`${join(f.state, "tasks/t/runs/2/report.md")}\``), true);
-		assert.equal(f.run("status").out, "t: REPORTED (landing none, run 2)");
+		assert.equal(f.run("status").out, "t: REPORTED (landing none, run 2, model provider/model-x)");
 	}
 });
 
@@ -2572,7 +2706,10 @@ test("a round after FAILED with reason crash, lost or cancelled starts a new ses
 			f.procs.delete(1);
 			f.procs.delete(2);
 		} else f.seed(round, running, { type: "cancel", task: "t" }, { type: "stopped", task: "t", found: AS });
-		assert.match(f.run("status").out, new RegExp(`^t: FAILED\\(${reason}\\) \\(landing none, run 2\\)`));
+		assert.match(
+			f.run("status").out,
+			new RegExp(`^t: FAILED\\(${reason}\\) \\(landing none, run 2, model provider/model-x\\)`),
+		);
 		return f;
 	};
 	for (const reason of ["crash", "lost", "cancelled"] as const) {
@@ -2594,7 +2731,7 @@ test("a round after FAILED with reason crash, lost or cancelled starts a new ses
 		])
 			assert.equal(call.prompt.includes(text), true, `${reason}: the contract lacks: ${text}\n${call.prompt}`);
 		assert.equal(call.prompt.includes("This run continues your session"), false);
-		assert.equal(f.run("status").out, "t: REPORTED (landing none, run 3)");
+		assert.equal(f.run("status").out, "t: REPORTED (landing none, run 3, model provider/model-x)");
 		const message = join(f.repo, "..", "message.md");
 		writeFileSync(message, "once more\n");
 		f.script({});
@@ -2645,7 +2782,7 @@ test("a round after a launch that never started pi starts a new session too", ()
 	mkdirSync(join(f.state, "tasks/t"), { recursive: true });
 	writeFileSync(join(f.state, "tasks/t/brief.md"), BRIEF);
 	assert.equal(f.run("round", "t").code, 0);
-	assert.equal(f.run("status").out, "t: LAUNCHING (landing none, run 2)");
+	assert.equal(f.run("status").out, "t: LAUNCHING (landing none, run 2, model m)");
 	const contract = readFileSync(join(f.state, "tasks/t/contract.md"), "utf8");
 	assert.equal(contract.includes("ended as FAILED(launch) and its session cannot be continued"), true);
 	assert.equal(contract.includes("No earlier run left a report."), true);
@@ -2657,7 +2794,7 @@ test("after two FAILED runs in a row a further round is refused until the cap is
 	f.script({ report: null });
 	assert.equal(f.run("round", "t").code, 0, "one failure allows a retry");
 	await f.runWrapper();
-	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 2\)/);
+	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 2, model provider\/model-x\)/);
 
 	const before = f.log();
 	const refused = {
@@ -2686,14 +2823,14 @@ test("after two FAILED runs in a row a further round is refused until the cap is
 		code: 1,
 		out: "refused: task t has FAILED 0 runs in a row, and the cap is 2: there is nothing to lift, and a round may start",
 	});
-	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 2\)/);
+	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 2, model provider\/model-x\)/);
 	f.script({ report: null });
 	assert.equal(f.run("round", "t").code, 0);
 	await f.runWrapper();
 	f.script({ report: null });
 	assert.equal(f.run("round", "t").code, 0);
 	await f.runWrapper();
-	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 4\)/);
+	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 4, model provider\/model-x\)/);
 	assert.deepEqual(f.run("round", "t"), refused);
 });
 
@@ -2740,15 +2877,15 @@ test("ASKED and review rounds do not count toward the cap", async () => {
 	f.script({ report: "BLOCKED\nwhich greeting?\n" });
 	assert.equal(f.run("round", "t").code, 0);
 	await f.runWrapper();
-	assert.equal(f.run("status").out, "t: ASKED(repoctl) (landing none, run 2)");
+	assert.equal(f.run("status").out, "t: ASKED(repoctl) (landing none, run 2, model provider/model-x)");
 	f.script({ report: null });
 	assert.equal(f.run("answer", "t", ...sourced("Goal: say hello.")).code, 0);
 	await f.runWrapper();
-	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 3\)/);
+	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 3, model provider\/model-x\)/);
 	f.script({});
 	assert.equal(f.run("round", "t").code, 0, "one failure since the question");
 	await f.runWrapper();
-	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 4)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 4, model provider/model-x)");
 
 	const message = join(f.repo, "..", "message.md");
 	writeFileSync(message, "the review found one more thing\n");
@@ -2756,7 +2893,10 @@ test("ASKED and review rounds do not count toward the cap", async () => {
 		f.script({});
 		assert.equal(f.run("round", "t", "--message", message).code, 0, `run ${run}`);
 		await f.runWrapper();
-		assert.equal(f.run("status").out.split("\n")[0], `t: REPORTED (landing none, run ${run})`);
+		assert.equal(
+			f.run("status").out.split("\n")[0],
+			`t: REPORTED (landing none, run ${run}, model provider/model-x)`,
+		);
 	}
 	f.script({ report: null });
 	f.run("round", "t", "--message", message);
@@ -2777,7 +2917,10 @@ test("a round whose start fails after the reservation is FAILED(launch), and one
 		throw new Error("could not start the run wrapper");
 	};
 	assert.deepEqual(f.run("round", "t"), { code: 2, out: "error: could not start the run wrapper" });
-	assert.equal(f.run("status").out, "t: FAILED(launch) (landing none, run 2)\n  could not start the run wrapper");
+	assert.equal(
+		f.run("status").out,
+		"t: FAILED(launch) (landing none, run 2, model provider/model-x)\n  could not start the run wrapper",
+	);
 	f.runner.startWrapper = realStart;
 	assert.match(f.run("round", "t").out, /^refused: task t has FAILED 2 runs in a row/);
 
@@ -2806,7 +2949,7 @@ test("a retry of the run that got an answer brings that answer again and takes n
 	f.script({ report: null });
 	assert.equal(f.run("answer", "t", ...sourced("Goal: say hello.")).code, 0);
 	await f.runWrapper();
-	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 2\)/);
+	assert.match(f.run("status").out, /^t: FAILED\(no_report\) \(landing none, run 2, model provider\/model-x\)/);
 
 	const message = join(f.repo, "..", "message.md");
 	writeFileSync(message, "the answer is: say goodbye\n");
@@ -2825,7 +2968,7 @@ test("a retry of the run that got an answer brings that answer again and takes n
 	assert.equal(call.session, "t-1");
 	assert.equal(call.prompt.includes("The repoctl's answer to your question is the text"), true);
 	assert.equal(call.prompt.includes("\n```\nGoal: say hello.\n```\n"), true);
-	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 3)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 3, model provider/model-x)");
 	f.script({});
 	assert.equal(f.run("round", "t", "--message", message).code, 0);
 	await f.runWrapper();
@@ -2844,7 +2987,7 @@ test("an answer's run that is cancelled: the retry starts a new session, brings 
 	assert.equal(f.runAsUser("answer", "t", "--words", "say goodbye").code, 0);
 	f.wrappers.shift();
 	f.seed({ task: "t", ...started, run: 2 }, { type: "cancel", task: "t" }, { type: "stopped", task: "t", found: AS });
-	assert.equal(f.run("status").out, "t: FAILED(cancelled) (landing none, run 2)");
+	assert.equal(f.run("status").out, "t: FAILED(cancelled) (landing none, run 2, model provider/model-x)");
 
 	f.script({ report: "BLOCKED\nand which language?\n" });
 	assert.equal(f.run("round", "t").code, 0);
@@ -2866,7 +3009,7 @@ test("an answer's run that is cancelled: the retry starts a new session, brings 
 		"\n```\nsay goodbye\n```\n",
 	])
 		assert.equal(call.prompt.includes(text), true, `the contract lacks: ${text}\n${call.prompt}`);
-	assert.equal(f.run("status").out, "t: ASKED(repoctl) (landing none, run 3)");
+	assert.equal(f.run("status").out, "t: ASKED(repoctl) (landing none, run 3, model provider/model-x)");
 	f.script({ report: null, signal: "SIGKILL" });
 	assert.equal(f.run("answer", "t", ...sourced("Scope: nothing.")).code, 0);
 	await f.runWrapper();
@@ -2924,7 +3067,7 @@ test("the script run as a process refuses an answer in the user's words before a
 				(status) => status.out.startsWith(`real: ${state}`),
 			)
 		).out;
-	assert.equal(await until("ASKED(repoctl)"), "real: ASKED(repoctl) (landing none, run 1)");
+	assert.equal(await until("ASKED(repoctl)"), "real: ASKED(repoctl) (landing none, run 1, model provider/model-x)");
 	const log = () => readFileSync(join(g.state, "events.jsonl"), "utf8");
 	const before = log();
 	for (const state of ["ASKED(repoctl)", "ASKED(user)"]) {
@@ -2941,7 +3084,7 @@ test("the script run as a process refuses an answer in the user's words before a
 	}
 	const line = await g.repoctl("answer", "real", ...sourced("Goal: say hello."));
 	assert.deepEqual(line, { code: 1, out: "refused: task real is ASKED(user): only the user's answer leaves it" });
-	assert.equal(await until("ASKED(user)"), "real: ASKED(user) (landing none, run 1)");
+	assert.equal(await until("ASKED(user)"), "real: ASKED(user) (landing none, run 1, model provider/model-x)");
 	assert.equal(existsSync(join(g.state, "tasks/real/runs/2")), false);
 });
 
@@ -2967,7 +3110,7 @@ test("cancel signals the run's whole process group with SIGTERM and the task is 
 			.map((e) => e.type),
 		["cancel", "stopped"],
 	);
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: FAILED(cancelled) (landing none, run 1)" });
+	assert.deepEqual(f.run("status"), { code: 0, out: "t: FAILED(cancelled) (landing none, run 1, model m)" });
 });
 
 test("a process that ignores SIGTERM is sent SIGKILL, and the task stays STOPPING while any process of the group is left", () => {
@@ -2992,7 +3135,7 @@ test("a run that outlives both signals leaves the task STOPPING, which status ex
 		code: 2,
 		out: `error: task t is still STOPPING after SIGTERM and SIGKILL: ${left}`,
 	});
-	assert.deepEqual(f.run("status"), { code: 0, out: `t: STOPPING (landing none, run 1)\n  ${left}` });
+	assert.deepEqual(f.run("status"), { code: 0, out: `t: STOPPING (landing none, run 1, model m)\n  ${left}` });
 	assert.deepEqual(f.run("reconcile"), { code: 0, out: `task t: ${left}` });
 	for (const command of ["round", "drop", "launch"])
 		assert.match(f.run(command, "t", ...(command === "launch" ? ["--model", "m"] : [])).out, /is not allowed/);
@@ -3020,11 +3163,11 @@ test("a run that outlives both signals leaves the task STOPPING, which status ex
 test("a STOPPING task whose processes are gone becomes FAILED(cancelled) at the next status, with no signal sent", () => {
 	const f = running();
 	f.seed({ type: "cancel", task: "t" });
-	assert.equal(f.run("status").out.split("\n")[0], "t: STOPPING (landing none, run 1)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: STOPPING (landing none, run 1, model m)");
 	f.procs.delete(1);
 	f.procs.delete(2);
 	assert.deepEqual(f.run("reconcile"), { code: 0, out: "task t: run 1 stopped" });
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: FAILED(cancelled) (landing none, run 1)" });
+	assert.deepEqual(f.run("status"), { code: 0, out: "t: FAILED(cancelled) (landing none, run 1, model m)" });
 	assert.deepEqual(f.signals, []);
 });
 
@@ -3108,7 +3251,7 @@ test("a command the coordinator started in a process group of its own is signall
 	g.procs.delete(1);
 	g.procs.delete(2);
 	g.procs.set(900, { pgid: 900, start: "much later" });
-	assert.deepEqual(g.run("status"), { code: 0, out: "t: FAILED(cancelled) (landing none, run 1)" });
+	assert.deepEqual(g.run("status"), { code: 0, out: "t: FAILED(cancelled) (landing none, run 1, model m)" });
 });
 
 test("cancel refuses a run that has ended or whose processes cannot be told, signals nothing, and a cancel naming no process is refused at replay", () => {
@@ -3127,7 +3270,7 @@ test("cancel refuses a run that has ended or whose processes cannot be told, sig
 		cmd === "ps" ? { code: 1, stdout: "", stderr: "no ps" } : exec(cmd, args, options);
 	assert.deepEqual(unreadable.run("status"), {
 		code: 0,
-		out: "t: STOPPING (landing none, run 1)\n  run 1 is stopping: whether a process of it is left cannot be told",
+		out: "t: STOPPING (landing none, run 1, model m)\n  run 1 is stopping: whether a process of it is left cannot be told",
 	});
 	assert.deepEqual(unreadable.run("cancel", "t"), {
 		code: 1,
@@ -3177,7 +3320,7 @@ test("the script run as a process cancels a run: the wrapper, pi, and the childr
 			() => g.repoctl("status"),
 			(status) => status.out.startsWith("t: RUNNING"),
 		);
-		assert.deepEqual(status, { code: 0, out: "t: RUNNING (landing none, run 1)" });
+		assert.deepEqual(status, { code: 0, out: "t: RUNNING (landing none, run 1, model m)" });
 
 		assert.deepEqual(await g.repoctl("cancel", "t"), { code: 0, out: "task t: FAILED(cancelled)" });
 		assert.deepEqual(
@@ -3185,7 +3328,10 @@ test("the script run as a process cancels a run: the wrapper, pi, and the childr
 			[],
 			"no process of the run is left",
 		);
-		assert.deepEqual(await g.repoctl("status"), { code: 0, out: "t: FAILED(cancelled) (landing none, run 1)" });
+		assert.deepEqual(await g.repoctl("status"), {
+			code: 0,
+			out: "t: FAILED(cancelled) (landing none, run 1, model m)",
+		});
 		const events = readFileSync(join(g.state, "events.jsonl"), "utf8")
 			.trim()
 			.split("\n")
@@ -3235,33 +3381,37 @@ test("a run past its deadline shows OVERDUE, 90 minutes after it was reserved un
 	f.wait(9);
 	assert.deepEqual(f.run("status"), {
 		code: 0,
-		out: "t: RUNNING (landing none, run 1)\nquick: LAUNCHING (landing none, run 1)",
+		out: "t: RUNNING (landing none, run 1, model m)\nquick: LAUNCHING (landing none, run 1, model m)",
 	});
 	f.wait(2);
 	const quick =
-		"quick: LAUNCHING, OVERDUE (landing none, run 1)\n  run 1 is past its deadline of 10 minutes; nothing was stopped";
-	assert.deepEqual(f.run("status"), { code: 0, out: `t: RUNNING (landing none, run 1)\n${quick}` });
+		"quick: LAUNCHING, OVERDUE (landing none, run 1, model m)\n  run 1 is past its deadline of 10 minutes; nothing was stopped";
+	assert.deepEqual(f.run("status"), { code: 0, out: `t: RUNNING (landing none, run 1, model m)\n${quick}` });
 	f.wait(78);
-	assert.equal(f.run("status").out.split("\n")[0], "t: RUNNING (landing none, run 1)", "89 minutes is not overdue");
+	assert.equal(
+		f.run("status").out.split("\n")[0],
+		"t: RUNNING (landing none, run 1, model m)",
+		"89 minutes is not overdue",
+	);
 	f.wait(2);
 	const before = f.log();
 	assert.deepEqual(f.run("status"), {
 		code: 0,
-		out: `t: RUNNING, OVERDUE (landing none, run 1)\n  run 1 is past its deadline of 90 minutes; nothing was stopped\n${quick}`,
+		out: `t: RUNNING, OVERDUE (landing none, run 1, model m)\n  run 1 is past its deadline of 90 minutes; nothing was stopped\n${quick}`,
 	});
 	assert.equal(f.log(), before, "an overdue run records nothing");
 	assert.deepEqual(f.signals, [], "nothing is stopped");
 	assert.equal(f.procs.has(4242) && f.procs.has(2), true);
 
 	f.seed({ type: "cancel", task: "t" });
-	assert.equal(f.run("status").out.split("\n")[0], "t: STOPPING (landing none, run 1)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: STOPPING (landing none, run 1, model m)");
 	f.seed({ type: "stopped", task: "t", found: AS });
 	f.procs.delete(2);
-	assert.equal(f.run("status").out.split("\n")[0], "t: FAILED(cancelled) (landing none, run 1)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: FAILED(cancelled) (landing none, run 1, model m)");
 	assert.equal(f.run("round", "t").code, 0);
-	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING (landing none, run 2)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING (landing none, run 2, model m)");
 	f.wait(91);
-	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING, OVERDUE (landing none, run 2)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING, OVERDUE (landing none, run 2, model m)");
 });
 
 test("add takes no --deadline, and a recorded deadline that is not a whole number of minutes above 0 is refused at replay", () => {
@@ -3310,12 +3460,12 @@ test("a live run whose stream holds only keepalives past its stall time is STALL
 		11,
 	);
 	f.wait(14);
-	assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1)", "14 minutes is not stalled");
+	assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1, model m)", "14 minutes is not stalled");
 	f.wait(2);
 	const before = f.log();
 	assert.deepEqual(f.run("status"), {
 		code: 0,
-		out: 't: RUNNING, STALLED (landing none, run 1)\n  STALLED: no progress for 15 min; last tool: bash "npm test"',
+		out: 't: RUNNING, STALLED (landing none, run 1, model m)\n  STALLED: no progress for 15 min; last tool: bash "npm test"',
 	});
 	assert.equal(
 		JSON.parse(f.raw("state").out).tasks[0].stalled,
@@ -3328,7 +3478,7 @@ test("a live run whose stream holds only keepalives past its stall time is STALL
 	assert.equal(f.log(), before, "a stalled run records nothing");
 	assert.deepEqual(f.signals, [], "nothing is stopped");
 	f.wait(80);
-	assert.equal(f.run("status").out.split("\n")[0], "t: RUNNING, OVERDUE, STALLED (landing none, run 1)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: RUNNING, OVERDUE, STALLED (landing none, run 1, model m)");
 });
 
 test("a stream with only keepalive lines and no timestamps counts from the launch, and no stream yet is not judged", () => {
@@ -3336,7 +3486,7 @@ test("a stream with only keepalive lines and no timestamps counts from the launc
 	writeFileSync(f.brief, BRIEF);
 	liveRun(f, "t");
 	f.wait(20);
-	assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1)");
+	assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1, model m)");
 	streamAt(f, "t", [{ type: "entry_appended", entry: { type: "usage", kind: "cache_warm" } }], 19);
 	assert.match(f.run("status").out, /STALLED: no progress for 20 min; last tool: none$/);
 });
@@ -3358,7 +3508,7 @@ test("a stream with recent progress is not STALLED: new message content, a tool 
 	f.wait(30);
 	for (const [why, last] of cases) {
 		streamAt(f, "t", [hung, update("one"), keepalive(2), last], 28);
-		assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1)", why);
+		assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1, model m)", why);
 	}
 	streamAt(f, "t", [hung, update("one"), keepalive(2), update("one")], 28);
 	assert.match(
@@ -3424,7 +3574,7 @@ test("--stall sets the stall time per task, and one that is not a whole number o
 	assert.equal(f.events().find((e: { type: string }) => e.type === "task-added").stall, 5);
 	streamAt(f, "t", [hung], 0);
 	f.wait(4);
-	assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1)");
+	assert.equal(f.run("status").out, "t: RUNNING (landing none, run 1, model m)");
 	f.wait(2);
 	assert.match(f.run("status").out, /^t: RUNNING, STALLED/);
 	const g = fixture();
@@ -3481,7 +3631,10 @@ test("cancel writes a snapshot before the kill and records stalled distinct from
 	const stopped = f.events().at(-1);
 	assert.equal(stopped.type, "stopped");
 	assert.equal(stopped.cause, "stalled");
-	assert.match(f.run("status").out, /^t: FAILED\(stalled\) \(landing none, run 1\)\n {2}snapshot at .*snapshot\.md$/);
+	assert.match(
+		f.run("status").out,
+		/^t: FAILED\(stalled\) \(landing none, run 1, model m\)\n {2}snapshot at .*snapshot\.md$/,
+	);
 	assert.match(
 		f.run("status", "--short").out,
 		/^needs the repoctl:\n {2}t: FAILED\(stalled\), run 1 \| next: round t$/,
@@ -3664,7 +3817,10 @@ test("accept for `none` on a clean tree records the accepted commit", async () =
 	assert.deepEqual(f.events().at(-1).found, AS, "the run's end records the checkout as the run left it");
 	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c0" });
 	assert.deepEqual(f.events().at(-1), { at: f.events().at(-1).at, type: "accept", task: "t", found: AS });
-	assert.deepEqual(f.run("status", "--all"), { code: 0, out: "t: ACCEPTED (landing none, run 1, commit c0)" });
+	assert.deepEqual(f.run("status", "--all"), {
+		code: 0,
+		out: "t: ACCEPTED (landing none, run 1, model m, commit c0)",
+	});
 	for (const line of f.gits) assert.match(line, READS);
 });
 
@@ -3707,7 +3863,7 @@ test("accept for a Git `none` task refuses a checkout changed since launch and l
 	assert.match(refused.out, /\n {2}\.M src\/a\.ts\n {2}\.D src\/gone\.ts\n {2}\?\? new\.txt$/);
 	assert.doesNotMatch(refused.out, /plain directory/);
 	assert.equal(f.log(), before);
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1)");
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1, model m)");
 	for (const line of f.gits) assert.match(line, READS);
 });
 
@@ -3727,14 +3883,14 @@ test("accept for a Git `none` task refuses a commit made since launch", async ()
 	);
 	assert.doesNotMatch(refused.out, /plain directory/);
 	assert.equal(f.log(), before);
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1)");
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1, model m)");
 	for (const line of f.gits) assert.match(line, READS);
 });
 
 test("a branch switched during a run moves the task to ASKED(user) with what was found, whatever the run reported", async () => {
 	const f = await reportedAs("none", { branch: "other", commit: "c1" });
 	const found = `run 1 ended as REPORTED with checkout ${f.repo} on branch other, not on main, the branch recorded for the task; nothing was reset or restored`;
-	assert.deepEqual(f.run("status"), { code: 0, out: `t: ASKED(user) (landing none, run 1)\n  ${found}` });
+	assert.deepEqual(f.run("status"), { code: 0, out: `t: ASKED(user) (landing none, run 1, model m)\n  ${found}` });
 	for (const command of ["accept", "round", "escalate"])
 		assert.equal(
 			f.run(command, "t").out,
@@ -3771,13 +3927,13 @@ test("a branch switched during a run moves the task to ASKED(user) with what was
 	await f.runWrapper();
 	assert.match(
 		f.run("status").out,
-		/^t: ASKED\(user\) \(landing none, run 2\)\n {2}run 2 ended as REPORTED with checkout/,
+		/^t: ASKED\(user\) \(landing none, run 2, model m\)\n {2}run 2 ended as REPORTED with checkout/,
 	);
 	f.script({});
 	assert.equal(f.runAsUser("answer", "t", "--words", "go back to main, please").code, 0);
 	f.checkout({ branch: "main", commit: "c1" });
 	await f.runWrapper();
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 3)");
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 3, model m)");
 	const refused = f.run("accept", "t");
 	assert.equal(refused.code, 1);
 	assert.match(
@@ -3786,7 +3942,7 @@ test("a branch switched during a run moves the task to ASKED(user) with what was
 			`accepting task t needs the checkout to be unchanged since launch, but checkout ${f.repo} has changed since launch \\(by the run or by the user\\): it is at commit c1, not c0, the commit it was launched at; nothing was touched`,
 		),
 	);
-	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 3)");
+	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 3, model m)");
 	for (const line of f.gits) assert.match(line, READS);
 });
 
@@ -3798,7 +3954,7 @@ test("a run that failed or was cancelled with the branch switched is the user's 
 	const status = f.run("status").out;
 	assert.match(
 		status,
-		/^t: ASKED\(user\) \(landing none, run 1\)\n {2}run 1 ended as FAILED\(crash\) \(pi was ended by signal 9/,
+		/^t: ASKED\(user\) \(landing none, run 1, model m\)\n {2}run 1 ended as FAILED\(crash\) \(pi was ended by signal 9/,
 	);
 	assert.match(
 		status,
@@ -3839,7 +3995,7 @@ test("a branch switched after a run moves the task to ASKED(user) at accept and 
 		const event = f.events().at(-1);
 		assert.deepEqual([event.type, event.detail], ["checkout-changed", found]);
 		assert.deepEqual(event.found, { branch: "other", commit: "c1", tree: "" });
-		assert.deepEqual(f.run("status"), { code: 0, out: `t: ASKED(user) (landing none, run 1)\n  ${found}` });
+		assert.deepEqual(f.run("status"), { code: 0, out: `t: ASKED(user) (landing none, run 1, model m)\n  ${found}` });
 		assert.deepEqual(f.wrappers, []);
 		for (const line of f.gits) assert.match(line, READS);
 	}
@@ -3888,7 +4044,7 @@ test("changes the run left that were removed since, and a checkout that is gone,
 	gone.checkout({ gone: true });
 	const found = `checkout ${gone.repo} cannot be read: git finds no working tree there: fatal: not a git repository; nothing was reset or restored`;
 	assert.equal(gone.run("accept", "t").out, `refused: task t is now ASKED(user), and was not accepted: ${found}`);
-	assert.equal(gone.run("status").out, `t: ASKED(user) (landing none, run 1)\n  ${found}`);
+	assert.equal(gone.run("status").out, `t: ASKED(user) (landing none, run 1, model m)\n  ${found}`);
 	const before = gone.log();
 	assert.equal(gone.runAsUser("answer", "t", "--words", "go on").code, 1);
 	assert.equal(gone.log(), before);
@@ -4034,7 +4190,7 @@ test("the end of a run that left no exit evidence is recorded with the checkout 
 	const status = never.run("status").out;
 	assert.match(
 		status,
-		/^t: ASKED\(user\) \(landing none, run 1\)\n {2}run 1 ended as FAILED\(launch\) \(the launch \(pid 3\) is gone/,
+		/^t: ASKED\(user\) \(landing none, run 1, model m\)\n {2}run 1 ended as FAILED\(launch\) \(the launch \(pid 3\) is gone/,
 	);
 	assert.deepEqual(never.events().at(-1).found, { ...at, branch: "other" });
 
@@ -4099,9 +4255,9 @@ test("a launch, an accept, a user's answer and a checkout finding recorded witho
 		{ type: "task-added", task: "t", landing: "none" },
 		...[...reported, changed].map((e) => ({ task: "t", ...e })),
 	);
-	assert.equal(f.run("status").out, "t: ASKED(user) (landing none, run 1)\n  found");
+	assert.equal(f.run("status").out, "t: ASKED(user) (landing none, run 1, model m)\n  found");
 	f.seed({ task: "t", ...answer });
-	assert.equal(f.run("status").out, "t: LAUNCHING (landing none, run 2)");
+	assert.equal(f.run("status").out, "t: LAUNCHING (landing none, run 2, model m)");
 });
 
 const COMMIT = "git -c user.name=t -c user.email=t@example.invalid commit -q";
@@ -4127,7 +4283,7 @@ test("in a real repository: a clean run's commit is refused at accept, and a bra
 			`accepting task one needs the checkout to be unchanged since launch, but checkout ${g.repo} has changed since launch \\(by the run or by the user\\): it is at commit ${head}, not ${base}, the commit it was launched at; nothing was touched`,
 		),
 	);
-	assert.match((await g.repoctl("status")).out, /^one: REPORTED \(landing none, run 1\)/);
+	assert.match((await g.repoctl("status")).out, /^one: REPORTED \(landing none, run 1, model m\)/);
 
 	const more = `echo more > more.txt && git add more.txt && ${COMMIT} -m more`;
 	writeFileSync(join(g.fake, "script.json"), JSON.stringify({ stream: SETTLED, report: "DONE\n", exit: 0, sh: more }));
@@ -4142,7 +4298,7 @@ test("in a real repository: a clean run's commit is refused at accept, and a bra
 			`is on branch elsewhere, not on ${branch}, the branch recorded for the task; nothing was reset or restored$`,
 		),
 	);
-	assert.match((await g.repoctl("status")).out, /^two: ASKED\(user\) \(landing none, run 1\)\n/);
+	assert.match((await g.repoctl("status")).out, /^two: ASKED\(user\) \(landing none, run 1, model m\)\n/);
 	assert.equal(git(g, "branch", "--show-current"), "elsewhere");
 });
 
@@ -4361,7 +4517,7 @@ test("a takeover of a holder that is alive is the user's to confirm, takes the n
 	assert.equal(f.log(), tasks);
 
 	await f.runWrapper();
-	assert.equal(b("status").out, "t: REPORTED (landing none, run 1)\nq: QUEUED (landing none)");
+	assert.equal(b("status").out, "t: REPORTED (landing none, run 1, model m)\nq: QUEUED (landing none)");
 	assert.equal(b("accept", "t").code, 0);
 	assert.equal(b("launch", "q", "--model", "m").code, 0);
 
@@ -4599,7 +4755,7 @@ test("with guard off by default, a coordinator's destructive command runs; with 
 	assert.equal(f.call().unattended, "1");
 	assert.equal(existsSync(f.victim), false, "guard was off by default: the command ran");
 	assert.equal(f.report(1), "DONE\nit ran\n");
-	assert.deepEqual(f.run("status"), { code: 0, out: "t: REPORTED (landing none, run 1)" });
+	assert.deepEqual(f.run("status"), { code: 0, out: "t: REPORTED (landing none, run 1, model m)" });
 
 	mkdirSync(f.victim);
 	writeFileSync(join(f.victim, "kept"), "work\n");
@@ -4612,13 +4768,13 @@ test("with guard off by default, a coordinator's destructive command runs; with 
 		out: "task t: LAUNCHING run 2, guarded (wrapper pid 4242)",
 	});
 	assert.equal(f.reserved()[1].guard, "on");
-	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING (landing none, run 2, guarded)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: LAUNCHING (landing none, run 2, guarded, model m)");
 	await f.runWrapper();
 	assert.equal(f.call().guard, "on", "pi was started with ME_PI_GUARD=on");
 	assert.equal(f.call().unattended, "1", "and unattended still");
 	assert.equal(existsSync(join(f.victim, "kept")), true, "guard blocked the command: nothing was removed");
 	assert.equal(f.report(2), `BLOCKED\n${DESTROY}\n${GUARD_DENIAL}\n`);
-	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(repoctl) (landing none, run 2, guarded)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: ASKED(repoctl) (landing none, run 2, guarded, model m)");
 
 	assert.equal(f.guard("off").code, 0);
 	f.script({ bash: DESTROY });
@@ -4631,7 +4787,7 @@ test("with guard off by default, a coordinator's destructive command runs; with 
 	assert.equal(f.call().guard, undefined);
 	assert.equal(existsSync(f.victim), false, "the same command ran");
 	assert.equal(f.report(3), "DONE\nit ran\n");
-	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 3)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 3, model m)");
 
 	mkdirSync(f.victim);
 	writeFileSync(join(f.victim, "kept"), "work\n");
@@ -4664,7 +4820,11 @@ test("a live run keeps the guard state it started with when the repoctl's sessio
 	const guarded = on.runWrapper();
 	await started(on);
 	assert.equal(on.guard("off").code, 0);
-	assert.equal(on.run("status").out, "t: RUNNING (landing none, run 1, guarded)", "the live run stays badged guarded");
+	assert.equal(
+		on.run("status").out,
+		"t: RUNNING (landing none, run 1, guarded, model m)",
+		"the live run stays badged guarded",
+	);
 	go(on);
 	await guarded;
 	assert.equal(existsSync(join(on.victim, "kept")), true, "the run was still guarded");
@@ -4673,8 +4833,8 @@ test("a live run keeps the guard state it started with when the repoctl's sessio
 	on.script({});
 	assert.match(on.run("launch", "later", "--model", "m").out, /^task later: LAUNCHING run 1 \(/);
 	assert.deepEqual(on.run("status").out.split("\n"), [
-		"t: ASKED(repoctl) (landing none, run 1, guarded)",
-		"later: LAUNCHING (landing none, run 1)",
+		"t: ASKED(repoctl) (landing none, run 1, guarded, model m)",
+		"later: LAUNCHING (landing none, run 1, model m)",
 	]);
 
 	const off = guardFixture();
@@ -4683,7 +4843,7 @@ test("a live run keeps the guard state it started with when the repoctl's sessio
 	const unguarded = off.runWrapper();
 	await started(off);
 	assert.equal(off.guard("on").code, 0);
-	assert.equal(off.run("status").out, "t: RUNNING (landing none, run 1)");
+	assert.equal(off.run("status").out, "t: RUNNING (landing none, run 1, model m)");
 	go(off);
 	await unguarded;
 	assert.equal(existsSync(off.victim), false, "the run was still unguarded");
@@ -4708,7 +4868,7 @@ test("a guarded run that is taken over, cancelled, lost or never started keeps i
 	await taken.runWrapper();
 	assert.equal(taken.call().guard, "on");
 	assert.equal(existsSync(join(taken.victim, "kept")), true);
-	assert.equal(b("status").out.split("\n")[0], "t: ASKED(repoctl) (landing none, run 1, guarded)");
+	assert.equal(b("status").out.split("\n")[0], "t: ASKED(repoctl) (landing none, run 1, guarded, model m)");
 	taken.script({ bash: DESTROY });
 	assert.deepEqual(b("answer", "t", ...sourced("Do the work.")), {
 		code: 0,
@@ -4723,7 +4883,7 @@ test("a guarded run that is taken over, cancelled, lost or never started keeps i
 		if (pid === -1) for (const p of [1, 2]) stopped.procs.delete(p);
 	});
 	assert.deepEqual(stopped.run("cancel", "t"), { code: 0, out: "task t: FAILED(cancelled)" });
-	assert.equal(stopped.run("status").out, "t: FAILED(cancelled) (landing none, run 1, guarded)");
+	assert.equal(stopped.run("status").out, "t: FAILED(cancelled) (landing none, run 1, guarded, model m)");
 	assert.equal(stopped.guard("off").code, 0);
 	assert.deepEqual(stopped.run("round", "t"), { code: 0, out: "task t: LAUNCHING run 2 (wrapper pid 4242)" });
 	assert.equal("guard" in stopped.reserved()[1], false);
@@ -4732,13 +4892,13 @@ test("a guarded run that is taken over, cancelled, lost or never started keeps i
 	const lost = guarded(started);
 	lost.procs.delete(1);
 	lost.procs.delete(2);
-	assert.match(lost.run("status").out, /^t: FAILED\(lost\) \(landing none, run 1, guarded\)\n/);
+	assert.match(lost.run("status").out, /^t: FAILED\(lost\) \(landing none, run 1, guarded, model m\)\n/);
 	assert.match(lost.run("round", "t").out, /^task t: LAUNCHING run 2, guarded /);
 	assert.equal(lost.reserved()[1].guard, "on");
 
 	const unstarted = guarded();
 	unstarted.procs.delete(3);
-	assert.match(unstarted.run("status").out, /^t: FAILED\(launch\) \(landing none, run 1, guarded\)\n/);
+	assert.match(unstarted.run("status").out, /^t: FAILED\(launch\) \(landing none, run 1, guarded, model m\)\n/);
 	assert.equal(unstarted.guard("off").code, 0);
 	assert.match(unstarted.run("round", "t").out, /^task t: LAUNCHING run 2 \(/);
 });
@@ -4858,21 +5018,21 @@ test("a run recorded as guarded under a lease that does not say so, and a guard 
 	f.seed(claimed, on, added, { ...start, task: "t", guard: "on" });
 	assert.deepEqual(f.raw("--session", "s", "--generation", "1", "status"), {
 		code: 0,
-		out: "t: LAUNCHING (landing none, run 1, guarded)",
+		out: "t: LAUNCHING (landing none, run 1, guarded, model m)",
 	});
 
 	const legacyOff = fixture();
 	legacyOff.seed(claimed, off, added, { ...start, task: "t", guard: "off" });
 	assert.deepEqual(legacyOff.raw("--session", "s", "--generation", "1", "status"), {
 		code: 0,
-		out: "t: LAUNCHING (landing none, run 1)",
+		out: "t: LAUNCHING (landing none, run 1, model m)",
 	});
 
 	const legacyOmitted = fixture();
 	legacyOmitted.seed(claimed, off, on, added, { ...start, task: "t" });
 	assert.deepEqual(legacyOmitted.raw("--session", "s", "--generation", "1", "status"), {
 		code: 0,
-		out: "t: LAUNCHING (landing none, run 1)",
+		out: "t: LAUNCHING (landing none, run 1, model m)",
 	});
 });
 
@@ -4989,7 +5149,7 @@ test("approvals are checked again when the round launches: one withdrawn while t
 	};
 	assert.equal(
 		f.run("status").out,
-		't: REPORTED (landing none, run 1)\n  approved: action "git branch -D" on target "branch old-spike"',
+		't: REPORTED (landing none, run 1, model m)\n  approved: action "git branch -D" on target "branch old-spike"',
 	);
 	launching = true;
 	assert.equal(f.run("round", "t", "--message", message).code, 0);
@@ -5126,13 +5286,13 @@ test("launch for `branch` creates the worktree and the branch, and runs the coor
 	assert.equal(contract.includes(`- Write only in your checkout, \`${worktree}\`, your report`), true);
 	assert.equal(
 		f.run("status").out,
-		`t: LAUNCHING (landing branch, run 1)\n  worktree ${worktree}, on branch t made from c7`,
+		`t: LAUNCHING (landing branch, run 1, model m)\n  worktree ${worktree}, on branch t made from c7`,
 	);
 
 	f.checkouts.set(worktree, { branch: "t", commit: "c8" });
 	await f.runWrapper();
 	assert.equal(f.call().cwd, worktree, "pi runs in the worktree");
-	assert.match(f.run("status").out, /^t: REPORTED \(landing branch, run 1\)\n/);
+	assert.match(f.run("status").out, /^t: REPORTED \(landing branch, run 1, model m\)\n/);
 	assert.deepEqual(f.events().at(-1).found, { branch: "t", commit: "c8", tree: "" });
 	neverForced(f);
 });
@@ -5171,7 +5331,10 @@ test("a `branch` launch whose worktree git does not make is FAILED(launch), and 
 	const failed = f.run("launch", "t", "--model", "m");
 	assert.equal(failed.code, 2);
 	assert.match(failed.out, /git made no worktree .* on branch t: fatal: no space left$/);
-	assert.match(f.run("status").out, /^t: FAILED\(launch\) \(landing branch, run 1\)\n {2}git made no worktree/);
+	assert.match(
+		f.run("status").out,
+		/^t: FAILED\(launch\) \(landing branch, run 1, model m\)\n {2}git made no worktree/,
+	);
 	assert.deepEqual(f.wrappers, []);
 	assert.equal(existsSync(join(f.state, "tasks/t/contract.md")), false, "no contract was written");
 	f.failing.add = undefined;
@@ -5267,7 +5430,7 @@ test("accept for `branch` needs a clean worktree and the branch ahead of its bas
 	f.checkout({ branch: "elsewhere", commit: "c5", changes: ["? notes.txt"] });
 	assert.deepEqual(f.run("accept", "t"), { code: 0, out: "task t: ACCEPTED at commit c1" });
 	assert.deepEqual(f.events().at(-1).found, { branch: "t", commit: "c1", tree: "" });
-	assert.match(f.run("status").out, /^t: ACCEPTED \(landing branch, run 1, commit c1\)\n {2}worktree /);
+	assert.match(f.run("status").out, /^t: ACCEPTED \(landing branch, run 1, model m, commit c1\)\n {2}worktree /);
 	neverForced(f);
 
 	const r = await branchReported();
@@ -5294,7 +5457,7 @@ test("a worktree removed under a task moves it to ASKED(user), at accept and bef
 		assert.equal(result.out.endsWith(found), true, result.out);
 		assert.equal(
 			f.run("status").out,
-			`t: ASKED(user) (landing branch, run 1)\n  worktree ${worktree}, on branch t made from c0\n  ${found}`,
+			`t: ASKED(user) (landing branch, run 1, model m)\n  worktree ${worktree}, on branch t made from c0\n  ${found}`,
 		);
 		assert.equal(f.events().at(-1).type, "checkout-changed");
 		assert.equal(f.gits.filter((line) => line.startsWith("git worktree")).length, adds);
@@ -5339,7 +5502,7 @@ test("cleanup is the user's: it removes a clean worktree without force, keeps th
 	assert.deepEqual(event, { type: "cleanup", task: "t" });
 	assert.equal(
 		f.run("status").out,
-		`t: ASKED(user) (landing branch, run 1)\n  worktree ${worktree} was removed by the user's cleanup, and branch t was kept: the task has no checkout to run in`,
+		`t: ASKED(user) (landing branch, run 1, model m)\n  worktree ${worktree} was removed by the user's cleanup, and branch t was kept: the task has no checkout to run in`,
 	);
 	assert.match(
 		f.runAsUser("cleanup", "t").out,
@@ -5358,7 +5521,7 @@ test("cleanup is the user's: it removes a clean worktree without force, keeps th
 	assert.equal(done.run("status").out, "no unfinished tasks; --all lists 1 finished");
 	assert.match(
 		done.run("status", "--all").out,
-		/^t: ACCEPTED \(landing branch, run 1, commit c1\)\n {2}landed: unknown, /,
+		/^t: ACCEPTED \(landing branch, run 1, model m, commit c1\)\n {2}landed: unknown, /,
 	);
 	assert.equal(done.branches.has("t"), true);
 	neverForced(done);
@@ -5366,7 +5529,7 @@ test("cleanup is the user's: it removes a clean worktree without force, keeps th
 	const dropped = await branchReported();
 	assert.equal(dropped.runAsUser("drop", "t").code, 0);
 	assert.equal(dropped.runAsUser("cleanup", "t").code, 0);
-	assert.equal(dropped.run("status", "--all").out, "t: DROPPED (landing branch, run 1)");
+	assert.equal(dropped.run("status", "--all").out, "t: DROPPED (landing branch, run 1, model m)");
 });
 
 test("cleanup refuses with untracked, ignored or changed files present, on another branch, and when the worktree cannot be read; nothing is removed", async () => {
@@ -5609,7 +5772,7 @@ test("in a real repository: a `branch` task runs in its own worktree on its own 
 	writeFileSync(join(g.fake, "script.json"), JSON.stringify({ stream: SETTLED, report: "DONE\n", exit: 0 }));
 	const launched = await g.repoctl("launch", "t", "--model", "m");
 	assert.equal(launched.code, 0, launched.out);
-	assert.match((await g.reported("t")).out, /^t: REPORTED \(landing branch, run 1\)\n/);
+	assert.match((await g.reported("t")).out, /^t: REPORTED \(landing branch, run 1, model m\)\n/);
 	assert.equal(JSON.parse(readFileSync(join(g.fake, "call.json"), "utf8")).cwd, worktree);
 	assert.equal(git(g, "-C", worktree, "branch", "--show-current"), "t");
 	assert.equal(git(g, "rev-parse", "t"), base);
@@ -5626,7 +5789,7 @@ test("in a real repository: a `branch` task runs in its own worktree on its own 
 	await waitUntil(
 		"run 2 of task t to be REPORTED",
 		() => g.repoctl("status"),
-		(status) => status.out.startsWith("t: REPORTED (landing branch, run 2)"),
+		(status) => status.out.startsWith("t: REPORTED (landing branch, run 2, model m)"),
 	);
 	const head = git(g, "rev-parse", "t");
 	assert.notEqual(head, base);
@@ -5734,7 +5897,7 @@ test("a worktree the user puts back after a cleanup is shown to them, takes thei
 	assert.match(f.runAsUser("cleanup", "t").out, /^refused: task t is LAUNCHING: cleanup is not allowed/);
 	await f.runWrapper();
 	f.procs.delete(process.pid);
-	assert.match(f.run("status").out, /^t: REPORTED \(landing branch, run 2\)\n {2}worktree /);
+	assert.match(f.run("status").out, /^t: REPORTED \(landing branch, run 2, model m\)\n {2}worktree /);
 	assert.equal(f.run("accept", "t").code, 0);
 	assert.equal(f.runAsUser("cleanup", "t").code, 0);
 	assert.equal(existsSync(worktree), false);
@@ -5806,7 +5969,7 @@ test("an old log with legacy attach, detach, decision and withdrawal events repl
 	);
 	assert.deepEqual(f.run("status"), {
 		code: 0,
-		out: "t: ASKED(user) (landing none, run 2)\n  the user left it on branch x",
+		out: "t: ASKED(user) (landing none, run 2, model m)\n  the user left it on branch x",
 	});
 	const picked = f.events().find((e) => e.type === "answer");
 	assert.equal(picked.picked, "repoctl-suggestion");
@@ -5880,9 +6043,9 @@ test("status: by default accepted and dropped tasks with no worktree are hidden,
 	assert.deepEqual(
 		all.out.split("\n").filter((line) => !line.startsWith("  ")),
 		[
-			"done: ACCEPTED (landing in-place, run 1, commit c1)",
+			"done: ACCEPTED (landing in-place, run 1, model m, commit c1)",
 			"gone: DROPPED (landing none)",
-			"swept: ACCEPTED (landing branch, run 1, commit c1)",
+			"swept: ACCEPTED (landing branch, run 1, model m, commit c1)",
 			"open: QUEUED (landing none)",
 		],
 	);
@@ -5913,10 +6076,10 @@ test("status: tasks waiting on the user come first, then the rest in the order t
 	assert.deepEqual(
 		(await g.repoctl("status")).out.split("\n").filter((line) => !line.startsWith("  ")),
 		[
-			"asked: ASKED(user) (landing none, run 1)",
-			"capped: FAILED(provider) (landing none, run 2)",
+			"asked: ASKED(user) (landing none, run 1, model m)",
+			"capped: FAILED(provider) (landing none, run 2, model m)",
 			"queued: QUEUED (landing none)",
-			"done: REPORTED (landing none, run 1)",
+			"done: REPORTED (landing none, run 1, model m)",
 		],
 	);
 });
@@ -6080,18 +6243,18 @@ test("status: the approvals of a dropped or accepted task are not printed by def
 	shown(g, ...ranAs("dropped", "branch", approval, { type: "drop" }), ...ranAs("open", "none", approval));
 	const approved = '  approved: action "git clean" on target "the tmp directory"';
 	assert.deepEqual((await g.repoctl("status")).out.split("\n"), [
-		"dropped: DROPPED (landing branch, run 1)",
+		"dropped: DROPPED (landing branch, run 1, model m)",
 		"  worktree /repo, on branch dropped made from c0",
 		"  automatic cleanup: kept: expected branch tip cannot be read",
-		"open: REPORTED (landing none, run 1)",
+		"open: REPORTED (landing none, run 1, model m)",
 		approved,
 	]);
 	assert.deepEqual((await g.repoctl("status", "--all")).out.split("\n"), [
-		"dropped: DROPPED (landing branch, run 1)",
+		"dropped: DROPPED (landing branch, run 1, model m)",
 		"  worktree /repo, on branch dropped made from c0",
 		"  automatic cleanup: kept: expected branch tip cannot be read",
 		approved,
-		"open: REPORTED (landing none, run 1)",
+		"open: REPORTED (landing none, run 1, model m)",
 		approved,
 	]);
 });
@@ -6108,7 +6271,7 @@ test("in a real repository: an accepted `branch` task is landed once its patch i
 	await g.reported("t");
 	const head = git(g, "rev-parse", "t");
 	assert.deepEqual(await g.repoctl("accept", "t"), { code: 0, out: `task t: ACCEPTED at commit ${head}` });
-	const accepted = `t: ACCEPTED (landing branch, run 1, commit ${head})`;
+	const accepted = `t: ACCEPTED (landing branch, run 1, model m, commit ${head})`;
 	const made = `  worktree ${worktree}, on branch t made from ${git(g, "rev-parse", "HEAD")}`;
 
 	assert.deepEqual((await g.repoctl("status")).out.split("\n"), [accepted, made, `  not landed on branch ${branch}`]);
@@ -6156,10 +6319,10 @@ test("in a real repository: landed is unknown when git no longer has the accepte
 	shown(g, ...branchTask("lost", lost), ...branchTask("kept", real));
 	const events = readFileSync(join(g.state, "events.jsonl"), "utf8");
 	const all = (await g.repoctl("status", "--all")).out.split("\n");
-	assert.equal(all[0], `lost: ACCEPTED (landing branch, run 1, commit ${lost})`);
+	assert.equal(all[0], `lost: ACCEPTED (landing branch, run 1, model m, commit ${lost})`);
 	assert.match(all[1], /^ {2}landed: unknown, git cannot tell: /);
 	assert.deepEqual(all.slice(2), [
-		`kept: ACCEPTED (landing branch, run 1, commit ${real})`,
+		`kept: ACCEPTED (landing branch, run 1, model m, commit ${real})`,
 		`  not landed on branch ${main}`,
 	]);
 	git(g, "checkout", "-q", "--detach");
@@ -6168,4 +6331,117 @@ test("in a real repository: landed is unknown when git no longer has the accepte
 		`  landed: unknown, the main checkout ${realpathSync(g.repo)} is on no branch git can name`,
 	);
 	assert.equal(readFileSync(join(g.state, "events.jsonl"), "utf8"), events, "status recorded nothing");
+});
+
+test("round --model switches the model on the same worktree and branch after FAILED(provider), and omitting it preserves the last model", async () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "branch", "--brief", f.brief).code, 0);
+	f.script({ stream: PROVIDER_ERROR });
+	assert.equal(f.run("launch", "t", "--model", "provider/model-a").code, 0);
+	await f.runWrapper();
+	assert.match(f.run("status").out, /^t: FAILED\(provider\) \(landing branch, run 1, model provider\/model-a\)\n/);
+	assert.match(f.run("status", "--short").out, /next: round t --model <provider\/id>$/m);
+	const worktree = f.worktree("t");
+	const branch = f.branches.get("t");
+	const worktrees = f.events().filter((e) => e.type === "worktree-created").length;
+	assert.equal(existsSync(worktree), true);
+	assert.equal(branch === undefined, false);
+
+	f.script({});
+	assert.equal(f.run("round", "t", "--model", "provider/model-b").code, 0);
+	const switched = f.events().find((e) => e.type === "round");
+	assert.deepEqual([switched.runModel, "model" in switched], ["provider/model-b", false]);
+	assert.equal(f.wrappers[0].checkout, worktree);
+	await f.runWrapper();
+	const first = lastCall(f);
+	assert.deepEqual([first.session, first.model], ["t-1", "provider/model-b"]);
+	assert.equal(f.branches.get("t"), branch);
+	assert.equal(f.events().filter((e) => e.type === "worktree-created").length, worktrees);
+	assert.match(f.run("status").out, /^t: REPORTED \(landing branch, run 2, model provider\/model-b\)\n/);
+
+	const message = join(f.repo, "..", "message.md");
+	writeFileSync(message, "continue with the same model\n");
+	f.script({});
+	assert.equal(f.run("round", "t", "--message", message).code, 0);
+	const kept = f
+		.events()
+		.filter((e) => e.type === "round")
+		.at(-1);
+	assert.equal("runModel" in kept, false);
+	await f.runWrapper();
+	assert.equal(lastCall(f).model, "provider/model-b");
+	assert.match(f.run("status").out, /^t: REPORTED \(landing branch, run 3, model provider\/model-b\)\n/);
+});
+
+test("answer --model overrides the next run model without changing sourced-answer provenance, and omitting it preserves the last model", async (t) => {
+	const before = { provider: process.env.PI_PROVIDER, model: process.env.PI_MODEL };
+	const set = (values: Record<string, string | undefined>) => {
+		for (const [name, value] of Object.entries(values))
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+	};
+	t.after(() => set({ PI_PROVIDER: before.provider, PI_MODEL: before.model }));
+	set({ PI_PROVIDER: "prov", PI_MODEL: "repoctl-m" });
+	const f = await ran("BLOCKED\nwhich greeting?\n");
+	f.script({ report: "BLOCKED\nand which language?\n" });
+	assert.equal(f.run("answer", "t", ...sourced("say hello"), "--model", "provider/model-b").code, 0);
+	const answer = f.events().find((e) => e.type === "answer");
+	assert.deepEqual([answer.model, answer.runModel], ["prov/repoctl-m", "provider/model-b"]);
+	await f.runWrapper();
+	assert.deepEqual([lastCall(f).session, lastCall(f).model], ["t-1", "provider/model-b"]);
+	const status = f.run("status").out;
+	assert.match(status, /^t: ASKED\(repoctl\) \(landing none, run 2, model provider\/model-b\)/);
+	assert.match(status, /repoctl answer 1 of 3 \(run 1, model "prov\/repoctl-m", source brief "Goal: say hello\."\)/);
+
+	f.script({});
+	assert.equal(f.run("answer", "t", ...sourced("in French")).code, 0);
+	const second = f
+		.events()
+		.filter((e) => e.type === "answer")
+		.at(-1);
+	assert.deepEqual([second.model, "runModel" in second], ["prov/repoctl-m", false]);
+	await f.runWrapper();
+	assert.equal(lastCall(f).model, "provider/model-b");
+	assert.match(f.run("status").out, /^t: REPORTED \(landing none, run 3, model provider\/model-b\)/);
+});
+
+test("the user's answer --model overrides the next run model without recording answer provenance", async () => {
+	const f = await ran("BLOCKED\nwhich greeting?\n");
+	assert.equal(f.run("escalate", "t").code, 0);
+	f.script({});
+	assert.equal(f.runAsUser("answer", "t", "--words", "in French", "--model", "provider/model-b").code, 0);
+	const answer = f.events().find((e) => e.type === "answer");
+	assert.deepEqual([answer.by, answer.words, answer.runModel], ["user", "in French", "provider/model-b"]);
+	for (const part of ["question", "source", "model"]) assert.equal(part in answer, false, part);
+	await f.runWrapper();
+	assert.equal(lastCall(f).model, "provider/model-b");
+	assert.match(f.run("status").out, /^t: REPORTED \(landing none, run 2, model provider\/model-b\)/);
+});
+
+test("round and answer --model refuse empty, multi-line and control-character refs and record nothing", async () => {
+	const reported = await ran("DONE\nhello\n");
+	const before = reported.log();
+	for (const bad of ["", " ", "a\nb", "a\0b", "a\u2028b"]) {
+		const refused = reported.run("round", "t", "--model", bad);
+		assert.equal(refused.code, 1, JSON.stringify(bad));
+		assert.match(refused.out, /^refused: --model must be one non-empty model ref/);
+	}
+	assert.equal(reported.log(), before);
+	assert.deepEqual(reported.wrappers, []);
+	assert.match(reported.run("status").out, /^t: REPORTED \(landing none, run 1, model provider\/model-x\)/);
+
+	const asked = await ran("BLOCKED\nwhich greeting?\n");
+	const askedBefore = asked.log();
+	for (const bad of ["", " ", "a\nb", "a\0b"]) {
+		for (const refused of [
+			asked.run("answer", "t", ...sourced("say hello"), "--model", bad),
+			asked.runAsUser("answer", "t", "--words", "in French", "--model", bad),
+		]) {
+			assert.equal(refused.code, 1, JSON.stringify(bad));
+			assert.match(refused.out, /^refused: --model must be one non-empty model ref/);
+		}
+	}
+	assert.equal(asked.log(), askedBefore);
+	assert.deepEqual(asked.wrappers, []);
+	assert.match(asked.run("status").out, /^t: ASKED\(repoctl\) \(landing none, run 1, model provider\/model-x\)/);
 });
