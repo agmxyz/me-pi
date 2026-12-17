@@ -1,0 +1,1 @@
+- Classify permanent model-access and model-catalog worker failures (such as workspace `403` permission errors, missing models, and unusable model refs) as `model-access` with `BLOCKER: retrying cannot help`, failing fast without retrying or switching models.

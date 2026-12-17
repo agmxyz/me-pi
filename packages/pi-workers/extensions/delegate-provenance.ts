@@ -118,7 +118,11 @@ export function isProviderRetryFact(value: unknown): value is ProviderRetryFact 
 	);
 }
 
-export type FailureClass = "infra" | "account" | "model/task";
+export type FailureClass = "infra" | "account" | "model-access" | "model/task";
+
+export function retryCannotHelp(failureClass: FailureClass | undefined): boolean {
+	return failureClass === "account" || failureClass === "model-access";
+}
 
 export function failureClassLine(r: { failureClass?: FailureClass; infraRetries?: string[] }): string {
 	const retries = r.infraRetries?.length ?? 0;
@@ -126,6 +130,8 @@ export function failureClassLine(r: { failureClass?: FailureClass; infraRetries?
 	if (r.failureClass === "infra") return `\nFailure class: infra (provider or network, not the task)${retried}.`;
 	if (r.failureClass === "account")
 		return `\nFailure class: account (quota, key, or billing limit)${retried}; BLOCKER: retrying cannot help.`;
+	if (r.failureClass === "model-access")
+		return `\nFailure class: model-access (model access or catalog: workspace permission, model not found, or unusable model ref)${retried}; BLOCKER: retrying cannot help.`;
 	return retries ? `\nFailure class: model/task${retried} after infra failures.` : "";
 }
 

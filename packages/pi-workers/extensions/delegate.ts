@@ -27,6 +27,7 @@ import {
 	configPath,
 	configuredModels,
 	loadModelSet,
+	ModelRefError,
 	type ModelSet,
 	type ResolvedRun,
 	type RunSpec,
@@ -37,7 +38,7 @@ import {
 } from "./delegate-config.ts";
 import { isWorkerProcess } from "./delegate-env.ts";
 import { startWorkerProcess } from "./delegate-process.ts";
-import { failureClassLine } from "./delegate-provenance.ts";
+import { failureClassLine, retryCannotHelp } from "./delegate-provenance.ts";
 import {
 	type ActivityWidgetRow,
 	activityWidget,
@@ -557,7 +558,7 @@ function coordinatorStatus(pi: ExtensionAPI): (cost: number) => void {
 		providerError = undefined;
 		if (!error || event.aborted || !path) return;
 		const kind = classifyProviderError(error);
-		report(`STOPPED: ${kind}: ${error}${kind === "account" ? " (BLOCKER: needs the user)" : ""}`, "error");
+		report(`STOPPED: ${kind}: ${error}${retryCannotHelp(kind) ? " (BLOCKER: needs the user)" : ""}`, "error");
 	});
 	return addSpend;
 }
@@ -856,7 +857,8 @@ export default function (pi: ExtensionAPI) {
 							registry: ctx?.modelRegistry,
 						});
 			} catch (err: any) {
-				return fail(err.message);
+				const classLine = err instanceof ModelRefError ? failureClassLine({ failureClass: "model-access" }) : "";
+				return fail(`${err.message}${classLine}`);
 			}
 			const models = resolved.map((r) => r.model ?? "session model");
 			const busy = [...active.values()].reduce(
