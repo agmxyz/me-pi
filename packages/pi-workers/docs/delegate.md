@@ -59,7 +59,7 @@ Optional model pools live at `~/.pi/agent/delegate.json` (set `ME_PI_DELEGATE_CO
 Edit the file yourself, then `/reload`. `/delegate models` prints a config to paste into that path, with the session model first in each pool and the other logged-in models listed as candidates; `/delegate status` shows what each pool ref resolves to, whether it is usable, and missing tools.
 
 - **Pools.** `scout` serves scouts; `worker` serves `general`. The first entry is the role's default model. Later entries are not a failover sequence: they only set the thinking level for a run that names that model. The coordinator is not told the pool, so a later entry runs only when you ask for it by name, for example "review this with Sonnet".
-- **Model refs.** A ref is `provider/id` or, as with Pi's `--model`, a bare model id when exactly one logged-in provider offers it (for example `z-ai/glm-5.3-flash` resolves to `openrouter/z-ai/glm-5.3-flash`). An ambiguous ref fails the call; a ref Pi's catalog does not match is passed to Pi unchanged.
+- **Model refs.** A ref is `provider/id` or, as with Pi's `--model`, a bare model id when exactly one logged-in provider offers it (for example `z-ai/glm-5.3-flash` resolves to `openrouter/z-ai/glm-5.3-flash`). An ambiguous ref fails the call; a ref Pi's catalog does not match is passed to Pi unchanged. An unusable one-off ref (unknown, ambiguous, or without a usable login) fails before any worker starts with `BLOCKER: retrying cannot help`, and never falls back to a pool entry or another provider.
 - **Thinking.** Each entry needs a `thinking` value from `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. An optional pool-level `thinking` applies to models without an entry of their own; without it the session level is used.
 - **`readOnlySkills`** (optional, top level) lists the skills workers see in their prompt and can load with `Skill`, for example `["code-review", "research"]`. Without it they see all discovered skills. A listed name that Pi did not discover is ignored.
 - **`costCapUsd`** (optional, top level) is the hard cap on Pi's estimated cost per worker run: a positive number of USD (`"costCapUsd": 2`), or `false` for no cost cap (`"costCapUsd": false`). The default is $5. Any other value (`0`, a negative number, a string, `true`, `null`) fails every call with an error naming `costCapUsd`. With a subscription (for example `claude-code` or `openai-codex`), Pi's cost is an estimate at API list prices, not a charge, so a subscription-only setup can use `false` and rely on the time limits, which do not change.
@@ -81,7 +81,7 @@ For a long task, ask Pi to use `background: true`. It returns a `bg<n>` job ID; 
 
 These variables are read from the environment Pi starts in:
 
-- `ME_PI_STATUS_LOG=<path>`, for a supervisor that watches a file: when a coordinator turn ends on a provider error after Pi's own retries, the extension appends one `<ISO time> STOPPED: <infra|account|model/task>: <error>` line (account limits add `(BLOCKER: needs the user)`). A coordinator that stalls without an error, or a session killed outright, leaves no line.
+- `ME_PI_STATUS_LOG=<path>`, for a supervisor that watches a file: when a coordinator turn ends on a provider error after Pi's own retries, the extension appends one `<ISO time> STOPPED: <infra|account|model-access|model/task>: <error>` line (account and model-access failures add `(BLOCKER: needs the user)`). A coordinator that stalls without an error, or a session killed outright, leaves no line.
 - `ME_PI_SPEND_BUDGET_USD=<n>` adds `WARNING:` and then `BUDGET:` lines to that log, and UI warnings, once the session's estimated spend (coordinator turns plus workers) passes 80% and 100% of the budget. Pi's cost is an estimate and the extension cannot see a provider's account limit, so set the budget below it.
 - `ME_PI_UNATTENDED=1` and `ME_PI_GUARD=off` configure the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension when loaded. Workers inherit `ME_PI_UNATTENDED` (not `ME_PI_STATUS_LOG` or `ME_PI_SPEND_BUDGET_USD`), and a worker always starts with `guard` on.
 
@@ -100,9 +100,9 @@ This is not a sandbox: Pi extensions and the coordinator's Bash run with Pi's op
 
 The coordinator itself has no cap: whoever started it watches for one that is stuck or looping.
 
-### Infra failures
+### Failure classes and retries
 
-A failed run names its class when the provider's final error explains it: `Failure class: infra` (a provider HTTP error such as 409/429/5xx, a request timeout, or a network failure) or `Failure class: account` (a quota, key, or billing limit, which retrying cannot fix). Every other failure, including a limit, cancellation, or crash, is a model/task failure. An `infra` failure is retried on the same model, at most twice (after 15 s, then 60 s), only when the failed attempt ran nothing but reads, and within the call's original deadline and cost cap. Anything else is reported, not retried.
+A failed run names its class when the provider's final error explains it: `Failure class: infra` (a provider HTTP error such as 409/429/5xx, a request timeout, or a network failure), `Failure class: account` (a quota, key, or billing limit), or `Failure class: model-access` (a workspace `403` permission error such as disabled model access, a missing model, or an unusable catalog ref). `account` and `model-access` failures end with `BLOCKER: retrying cannot help`. Every other failure, including a limit, cancellation, or crash, is a model/task failure. An `infra` failure is retried on the same model, at most twice (after 15 s, then 60 s), only when the failed attempt ran nothing but reads, and within the call's original deadline and cost cap. Anything else is reported, not retried, and never falls back to another pool entry or provider.
 
 ### Cancellation
 

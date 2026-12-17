@@ -44,7 +44,7 @@ Roles, limits, environment variables and recovery are in the [delegation guide](
 - **Keep the main context focused.** A worker can search files or review a diff and return findings instead of filling the session with its process.
 - **One writer.** Only your session edits; workers read, research and review, so nothing writes behind your back.
 - **Limits by default.** Hard time limits (5 / 15 min for `scout` / `general`), a $5 cap on Pi's estimated cost per run (configurable, or off), and at most four workers at once.
-- **No blind retries.** An infrastructure failure (HTTP 409/429/5xx, timeout, network) is retried on the same model only after an attempt that did nothing but read. pi-workers never switches models on its own.
+- **No blind retries.** An infrastructure failure (HTTP 409/429/5xx, timeout, network) is retried on the same model only after an attempt that did nothing but read. Permanent account and model-access/catalog failures (quota or billing limits, workspace 403 permission errors, missing or unusable models) fail fast with `BLOCKER: retrying cannot help` and are never retried. pi-workers never switches models on its own.
 
 ## Where it's weaker
 

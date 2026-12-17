@@ -203,6 +203,7 @@ test("one-off models must be exact catalog IDs with usable authentication", asyn
 		const res = await run(tool, { role: "general", task: "x", runs: [{ model }] }, undefined, undefined, context);
 		assert.equal(res.isError, true, model);
 		assert.match(text(res), error);
+		assert.match(text(res), /Failure class: model-access[^\n]*BLOCKER: retrying cannot help\./);
 	}
 	const unsupported = await run(
 		tool,
@@ -213,6 +214,7 @@ test("one-off models must be exact catalog IDs with usable authentication", asyn
 	);
 	assert.equal(unsupported.isError, true);
 	assert.match(text(unsupported), /model registry lacks catalog\/auth lookup/);
+	assert.match(text(unsupported), /Failure class: model-access[^\n]*BLOCKER: retrying cannot help\./);
 	const loggedIn = await run(
 		tool,
 		{ role: "general", task: "x", runs: [{ model: UNAUTHENTICATED }] },
@@ -229,6 +231,7 @@ test("one-off models must be exact catalog IDs with usable authentication", asyn
 	);
 	assert.equal(loggedIn.isError, true);
 	assert.match(text(loggedIn), /model "unauthed\/[^"]+" is unavailable: Pi does not list it as available/);
+	assert.match(text(loggedIn), /Failure class: model-access[^\n]*BLOCKER: retrying cannot help\./);
 	assert.equal(existsSync(marker), false, "invalid or unverifiable models never spawn a worker");
 });
 
@@ -329,6 +332,7 @@ test("a configured ref that is unknown passes through; an ambiguous one fails na
 	const res = await run(ambiguous.tool, { role: "general", task: "x" }, undefined, undefined, context);
 	assert.equal(res.isError, true);
 	assert.match(text(res), /ambiguous model "shared" in .*: matches a\/shared, b\/shared; write provider\/id/);
+	assert.match(text(res), /Failure class: model-access[^\n]*BLOCKER: retrying cannot help\./);
 	assert.equal(readFileSync(marker, "utf8"), "");
 });
 

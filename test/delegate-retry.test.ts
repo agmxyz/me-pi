@@ -4,14 +4,28 @@ import { join } from "node:path";
 import test from "node:test";
 import {
 	classifyProviderError,
+	HAIKU,
 	LIMITS,
 	OPUS,
+	pool,
 	run,
+	SONNET,
 	scratch,
 	setup,
 	TEST_HOME,
 	text,
 } from "./helpers/delegate-harness.ts";
+
+test("permanent model-access and catalog errors have their own non-retryable class", () => {
+	for (const message of [
+		"Model access is disabled for claude-opus-5-5 in this workspace",
+		'403 {"type":"error","error":{"type":"permission_error","message":"Model access is disabled for claude-opus-5-5 in this workspace"}}',
+		"model not found: unavailable",
+		"invalid model: provider/removed-model",
+		"unknown model: no provider/id or model id match in Pi's catalog",
+	])
+		assert.equal(classifyProviderError(message), "model-access", message);
+});
 
 test("provider errors are classified as infra, account, or model/task", () => {
 	for (const message of [
@@ -73,6 +87,71 @@ test("an infra failure without effects is retried on the same model; effects or 
 		/^Failure class: account \(quota, key, or billing limit\); BLOCKER: retrying cannot help\.$/m,
 	);
 	assert.equal(readFileSync(process.env.FAKE_PI_COUNTER, "utf8"), "1");
+});
+
+test("workspace 403 and model-not-found failures fail fast with a blocker and never fall back", async (t) => {
+	const config = { version: 3, scout: { models: [] }, worker: pool([HAIKU, SONNET], "max") };
+	for (const message of [
+		"403 permission_error: Model access is disabled for anthropic/claude-haiku-5-5 in this workspace",
+		"model not found: unavailable",
+	]) {
+		const marker = scratch("model-access-marker");
+		const { tool } = setup(t, {
+			config,
+			env: {
+				FAKE_PI_MODE: "quota-model",
+				FAKE_PI_FAIL_MODEL: HAIKU,
+				FAKE_PI_ERROR: message,
+				FAKE_PI_MARKER: marker,
+			},
+			limits: { infraRetryDelaysMs: [1, 1] },
+		});
+		const res = await run(tool, { role: "general", task: "look" });
+		assert.equal(res.isError, true, message);
+		assert.match(text(res), /Failure class: model-access[^\n]*BLOCKER: retrying cannot help\./);
+		const [r] = res.details.round1;
+		assert.equal(r.failureClass, "model-access");
+		assert.equal(r.requested.model, HAIKU);
+		assert.equal(r.infraRetries, undefined);
+		assert.deepEqual(
+			readFileSync(marker, "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line).model),
+			[HAIKU],
+			`${message}: no retry and no fallback to ${SONNET}`,
+		);
+	}
+});
+
+test("a panel keeps each run on its requested model when one has a workspace 403", async (t) => {
+	const marker = scratch("panel-model-access-marker");
+	const { tool } = setup(t, {
+		env: {
+			FAKE_PI_MODE: "quota-model",
+			FAKE_PI_FAIL_MODEL: HAIKU,
+			FAKE_PI_ERROR:
+				"403 permission_error: Model access is disabled for anthropic/claude-haiku-5-5 in this workspace",
+			FAKE_PI_MARKER: marker,
+		},
+		limits: { infraRetryDelaysMs: [1, 1] },
+	});
+	const res = await run(tool, { role: "general", task: "panel", runs: [{ model: HAIKU }, { model: OPUS }] });
+	assert.equal(res.isError, true, text(res));
+	assert.deepEqual(
+		readFileSync(marker, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line).model)
+			.sort(),
+		[HAIKU, OPUS],
+		"each run launched once on its requested model",
+	);
+	const failed = res.details.round1.find((r: any) => r.requested.model === HAIKU);
+	const answered = res.details.round1.find((r: any) => r.requested.model === OPUS);
+	assert.equal(failed.failureClass, "model-access");
+	assert.equal(failed.infraRetries, undefined);
+	assert.equal(answered.failure, undefined);
 });
 
 test("a provider retry after the cost cap is spent records a stop and is not retried on the same model", async (t) => {

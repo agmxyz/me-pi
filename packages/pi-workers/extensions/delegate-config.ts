@@ -352,15 +352,24 @@ export function resolveModelRef(ref: string, registry: ModelRefRegistry): ModelR
 	return { status: "ambiguous", candidates: candidates.map((m) => `${m.provider}/${m.id}`) };
 }
 
+export class ModelRefError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ModelRefError";
+	}
+}
+
 export function validateOneOffModel(ref: string, registry: unknown): void {
 	if (!isModelRefRegistry(registry))
-		throw new Error(`cannot validate model ${JSON.stringify(ref)}: Pi's model registry lacks catalog/auth lookup`);
+		throw new ModelRefError(
+			`cannot validate model ${JSON.stringify(ref)}: Pi's model registry lacks catalog/auth lookup`,
+		);
 	const result = resolveModelRef(ref, registry);
-	if (result.status !== "resolved") throw new Error(unresolvedMessage(ref, result));
+	if (result.status !== "resolved") throw new ModelRefError(unresolvedMessage(ref, result));
 	if (!result.usable && result.authed)
-		throw new Error(`model ${JSON.stringify(ref)} is unavailable: Pi does not list it as available`);
+		throw new ModelRefError(`model ${JSON.stringify(ref)} is unavailable: Pi does not list it as available`);
 	if (!result.usable)
-		throw new Error(
+		throw new ModelRefError(
 			`model ${JSON.stringify(ref)} is unauthenticated: Pi lists no usable login for provider ${JSON.stringify(result.provider)}`,
 		);
 }
@@ -379,6 +388,6 @@ export function canonicalModel(ref: string, registry: unknown): string {
 	if (!isModelRefRegistry(registry)) return ref;
 	const result = resolveModelRef(ref, registry);
 	if (result.status === "unknown") return ref;
-	if (result.status !== "resolved") throw new Error(unresolvedMessage(ref, result, ` in ${configPath()}`));
+	if (result.status !== "resolved") throw new ModelRefError(unresolvedMessage(ref, result, ` in ${configPath()}`));
 	return result.model;
 }

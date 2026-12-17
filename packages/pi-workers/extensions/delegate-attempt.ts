@@ -52,6 +52,8 @@ export interface RunResult {
 	ms: number;
 }
 
+const MODEL_ACCESS =
+	/\bpermission_error\b|model access (?:is |has been )?disabled|\b(?:unknown|invalid|no such|missing|unusable|unavailable)\s+model\b|\bmodel\b[^\n]{0,80}\b(?:not found|does not exist|doesn't exist|not available|is disabled|has been disabled|disabled for|unusable|not usable|not supported|unsupported)\b|\b(?:cannot|can't|unable to|not (?:authorized|permitted|allowed) to|no access to)\b[^\n]{0,60}\bmodel\b|\bmodel\b[^\n]{0,60}\bcatalog\b/i;
 const ACCOUNT_LIMIT =
 	/usage limit|quota|insufficient[_ ](?:quota|credits|funds|balance)|billing|out of budget|available balance|key limit|(?:^|HTTP\s*|status(?:\s*code)?\s*:?\s*)40[13]\b|unauthori[sz]ed|invalid api key/i;
 const INFRA_FAILURE =
@@ -59,6 +61,7 @@ const INFRA_FAILURE =
 
 export function classifyProviderError(message: string | undefined): FailureClass {
 	if (!message) return "model/task";
+	if (MODEL_ACCESS.test(message)) return "model-access";
 	if (ACCOUNT_LIMIT.test(message)) return "account";
 	return INFRA_FAILURE.test(message) ? "infra" : "model/task";
 }
