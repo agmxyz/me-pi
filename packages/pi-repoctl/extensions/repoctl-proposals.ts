@@ -250,7 +250,7 @@ function envSplitScript(words: string[]): EnvSplitResult | undefined {
 			nextIndex = i;
 			break;
 		}
-		if (next === undefined || basename(next) !== "env") return undefined;
+		if (next === undefined) return undefined;
 		current = rest.slice(nextIndex);
 	}
 }
