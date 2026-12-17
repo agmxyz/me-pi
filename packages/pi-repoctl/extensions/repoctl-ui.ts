@@ -1,6 +1,7 @@
 import {
 	CustomEditor,
 	DynamicBorder,
+	type ExtensionUIContext,
 	type KeybindingHints,
 	type KeybindingsManager,
 	type MessageRenderer,
@@ -114,10 +115,20 @@ export function waitingOnKey(tasks: StateView["tasks"]): RepoctlTask[] {
 	return tasks.filter((task) => task.request).sort((a, b) => a.requestOrder! - b.requestOrder!);
 }
 
-function youLine(tasks: StateView["tasks"]): string | undefined {
+type ProposalLine = { verb: string; task?: string };
+
+function youLine(tasks: StateView["tasks"], proposals: readonly ProposalLine[] = []): string | undefined {
 	const [next, ...more] = waitingOnKey(tasks);
 	if (next)
 		return `you: approve ${sanitize(next.id, MAX_NAME)} (${APPROVE_KEY})${more.length ? ` +${more.length} more` : ""}`;
+	if (proposals.length > 0) {
+		const [first, ...rest] = proposals;
+		const what =
+			first!.verb === "run"
+				? "run command"
+				: `decide ${sanitize(first!.verb, 20)} ${sanitize(first!.task ?? "", MAX_NAME)}`;
+		return `you: ${what} (${APPROVE_KEY})${rest.length ? ` +${rest.length} more` : ""}`;
+	}
 	const waiting = tasks
 		.filter((task) => task.waitsOnUser)
 		.map((task) => `${sanitize(task.id, MAX_NAME)} ${waitText(task)}`);
@@ -133,6 +144,7 @@ function pipelineLines(
 	now: number,
 	dim: (text: string) => string,
 	warn: (text: string) => string,
+	proposals: readonly ProposalLine[] = [],
 ): string[] {
 	const done = tasks.filter((task) => task.finished && task.finishedThisGeneration && task.state !== "DROPPED");
 	const open = tasks.filter((task) => !task.finished).sort((a, b) => urgency(a) - urgency(b));
@@ -152,7 +164,7 @@ function pipelineLines(
 			? bases.map((base) => ({ base, rows: kept.filter((task) => task.pr?.base === base) }))
 			: [{ base: named[0], rows: kept }];
 	const merged = done.every((task) => task.state === "MERGED");
-	const you = youLine(tasks);
+	const you = youLine(tasks, proposals);
 	return [
 		...groups.flatMap(({ base, rows }) => [
 			...(base === undefined ? [] : [`repoctl · ${sanitize(base, MAX_NAME)}`]),
@@ -170,6 +182,7 @@ export function renderPipeline(
 	now: number,
 	width: number,
 	theme: Pick<Theme, "fg">,
+	proposals: readonly ProposalLine[] = [],
 ): string[] {
 	return pipelineLines(
 		tasks,
@@ -177,6 +190,7 @@ export function renderPipeline(
 		now,
 		(line) => theme.fg("dim", line),
 		(text) => theme.fg("warning", text),
+		proposals,
 	).map((line) => truncateToWidth(line, width, "…"));
 }
 
@@ -309,6 +323,45 @@ export function renderToolResult(
 	return new Text([...shown.map((line) => theme.fg(color, line)), ...hint].join("\n"), 0, 0);
 }
 
+export const asciiOnly = (text: string) =>
+	text.replace(/[^\x20-\x7e\n]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+const FACT_LINES = 16;
+const FACT_WIDTH = 200;
+
+export function boundedAscii(text: string, width = FACT_WIDTH): string {
+	const escaped = asciiOnly(text.replace(/[\r\n\t]+/g, " "));
+	return escaped.length <= width ? escaped : `${escaped.slice(0, width - 3)}...`;
+}
+
+function factsTitle(title: string, facts: string[]): string {
+	const lines = facts.slice(0, FACT_LINES).map((line) => boundedAscii(line));
+	if (facts.length > FACT_LINES) lines.push(boundedAscii(`... and ${facts.length - FACT_LINES} more lines`));
+	return asciiOnly([boundedAscii(title), ...lines].join("\n"));
+}
+
+export type ConfirmationChoice = "yes" | "no" | undefined;
+
+export async function confirmationBox(
+	dialogs: Pick<ExtensionUIContext, "select">,
+	title: string,
+	facts: string[],
+	yes: string,
+): Promise<ConfirmationChoice> {
+	const picked = await dialogs.select(factsTitle(title, facts), ["No", boundedAscii(yes)]);
+	if (picked === undefined) return undefined;
+	if (picked === "No") return "no";
+	return /^Yes\b/i.test(picked) ? "yes" : undefined;
+}
+
+export async function answerInputBox(
+	dialogs: Pick<ExtensionUIContext, "input">,
+	title: string,
+	facts: string[],
+): Promise<string | undefined> {
+	return dialogs.input(factsTitle(title, facts));
+}
+
 export type ApprovalChoice = "approve" | "deny" | "note";
 
 const display = (value: string) =>
@@ -320,7 +373,9 @@ const display = (value: string) =>
 const displayRaw = (value: string) => display(value).slice(1, -1);
 
 const wrap = (line: string, columns: number) =>
-	Array.from({ length: Math.ceil(line.length / columns) }, (_, i) => line.slice(i * columns, (i + 1) * columns));
+	line === ""
+		? [""]
+		: Array.from({ length: Math.ceil(line.length / columns) }, (_, i) => line.slice(i * columns, (i + 1) * columns));
 
 function describeApproval(
 	task: Pick<RepoctlTask, "id" | "answers">,
@@ -376,6 +431,104 @@ function describeApproval(
 			...(request.unchecked === undefined ? [] : [`Not checked: ${display(request.unchecked)}`]),
 			`Reason: ${display(request.reason)}`,
 		],
+	};
+}
+
+export type RunChoice = "run" | "decline" | undefined;
+
+export interface RunPreview {
+	cwd: string;
+	command: string;
+	guard: { unavailable: boolean; risk?: string };
+	notes: string[];
+}
+
+export function runOverlay({ cwd, command, guard, notes }: RunPreview) {
+	const commandLines = asciiOnly(command).split("\n");
+	const lines = [
+		`Working directory: ${display(cwd)}`,
+		`Command: ${commandLines[0] ?? ""}`,
+		...commandLines.slice(1),
+		"Guard preview: warnings only, not a clearance check.",
+		...(guard.unavailable
+			? ["Guard: unavailable"]
+			: guard.risk
+				? [`Warning: ${display(`guard would block this command (${guard.risk})`)}`]
+				: ["Guard: no risk found"]),
+		...notes,
+	];
+	const titleText = "repoctl: run this command?";
+	const maxRows = BOX_ROWS;
+	return {
+		options: {
+			overlay: true as const,
+			overlayOptions: {
+				anchor: "bottom-center" as const,
+				width: "100%" as const,
+				maxHeight: maxRows,
+			},
+		},
+		create: (
+			tui: Pick<TUI, "terminal" | "requestRender">,
+			theme: Pick<Theme, "fg" | "bold">,
+			keys: Pick<KeybindingsManager, "matches">,
+			done: (choice: RunChoice) => void,
+		): Component & { handleInput(data: string): void } => {
+			let offset = 0;
+			let total = 0;
+			let page = 1;
+			let previousWidth = 0;
+			let previousRows = 0;
+			let previousColumns = 0;
+			let rendered = false;
+			const rule = new DynamicBorder((text) => theme.fg("borderAccent", text));
+			const key = (name: string) => theme.fg("accent", theme.bold(`[${name}]`));
+			return {
+				render: (width) => {
+					if (width !== previousWidth || tui.terminal.rows !== previousRows) offset = 0;
+					previousWidth = width;
+					previousRows = tui.terminal.rows;
+					previousColumns = tui.terminal.columns;
+					if (width <= 0) {
+						rendered = false;
+						return [];
+					}
+					rendered = true;
+					const title = wrap(titleText, width).map((line) => theme.fg("accent", theme.bold(line)));
+					const body = lines.flatMap((line) => wrap(line, width));
+					const rows = Math.min(maxRows, tui.terminal.rows);
+					const framed = rows - title.length - FRAME_ROWS >= 1;
+					const heading = framed ? title : [];
+					const paged = framed ? body : [...title, ...body];
+					page = rows - heading.length - (framed ? FRAME_ROWS : 1);
+					total = paged.length;
+					if (page < 1) return [truncateToWidth(`${key("Esc")} Later`, width, "…")];
+					const hint =
+						offset + page < total
+							? `${key("space")} More  ${key("Esc")} Later`
+							: `${key("r")} Run  ${key("d")} Decline  ${key("Esc")} Later`;
+					const visible = paged.slice(offset, offset + page);
+					const keyRow = truncateToWidth(hint, width, "…");
+					if (!framed) return [...visible, keyRow];
+					const [border] = rule.render(width);
+					return [border, ...heading, ...visible, "", keyRow, border];
+				},
+				handleInput: (data) => {
+					if (keys.matches(data, "tui.select.cancel")) done(undefined);
+					else if (!rendered || tui.terminal.rows !== previousRows || tui.terminal.columns !== previousColumns)
+						return;
+					else if (offset + page < total) {
+						if (data === " ") {
+							offset += page;
+							rendered = false;
+							tui.requestRender();
+						}
+					} else if (data === "r") done("run");
+					else if (data === "d") done("decline");
+				},
+				invalidate() {},
+			};
+		},
 	};
 }
 

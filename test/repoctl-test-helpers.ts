@@ -207,6 +207,7 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 			}
 			if (cmd === "git" && args[0] === "merge-base")
 				return { code: ancestors.has(`${args[2]} ${args[3]}`) ? 0 : 1, stdout: "", stderr: "" };
+			if (line === "git remote prune origin") return ok();
 			if (line === "git rev-parse --path-format=absolute --git-common-dir")
 				return plain ? { code: 128, stdout: "", stderr: "fatal: not a git repository" } : ok(`${repo}/.git\n`);
 			if (line === "git rev-parse --show-toplevel") {

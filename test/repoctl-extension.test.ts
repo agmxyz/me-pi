@@ -16,7 +16,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
@@ -36,6 +36,7 @@ const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
 	"../packages/pi-repoctl/extensions/repoctl-ui.ts"
 );
 const { main, systemRunner, whereOf } = await import("../packages/pi-repoctl/cli.ts");
+const { ForgeUnavailable } = await import("../packages/pi-repoctl/forge.ts");
 const { CONFIG_KEYS } = await import("../packages/pi-repoctl/store.ts");
 const { watchDrift } = await import("../packages/pi-repoctl/extensions/repoctl-drift.ts");
 const { default: registerGuard } = await import("../extensions/guard.ts");
@@ -104,10 +105,17 @@ function session(
 		where = (cwd: string) => whereOf(runner, cwd),
 		reconcile = async (argv: string[], cwd: string): Promise<Answer> => main(argv, systemRunner, cwd),
 		drifted = (): string[] => [],
+		runTimeout = undefined as number | undefined,
 	} = {},
 ) {
 	const handlers: Record<string, ((event: any, ctx: any) => unknown)[]> = {};
-	const commands: Record<string, { handler: (args: string, ctx: any) => Promise<void> }> = {};
+	const commands: Record<
+		string,
+		{
+			handler: (args: string, ctx: any) => Promise<void>;
+			getArgumentCompletions?: (prefix: string) => unknown;
+		}
+	> = {};
 	const tools: Record<string, any> = {};
 	const shortcuts: Record<string, { handler: (ctx: any) => Promise<void> }> = {};
 	const sent: { message: any; options: any }[] = [];
@@ -139,6 +147,7 @@ function session(
 		beforeKey: () => {},
 		inputOpen: undefined as Promise<unknown> | undefined,
 		beforeSelect: (): unknown => undefined,
+		beforeInput: (): unknown => undefined,
 		model: { provider: "some-provider", id: "model-x" } as { provider: string; id: string } | undefined,
 	};
 	const asUser: string[][] = [];
@@ -176,6 +185,7 @@ function session(
 	if (guard) registerGuard(pi);
 	createRepoctl({
 		interval: INTERVAL,
+		runTimeout,
 		call: (argv, cwd, caller, at) => {
 			calls.push(argv.at(-1) === String(process.pid) ? "claim" : argv.at(-1)!);
 			if (caller === "user") asUser.push(argv);
@@ -256,6 +266,7 @@ function session(
 				}),
 			input: async (title: string, message?: string) => {
 				dialogs.push({ kind: "input", title, message });
+				self.beforeInput();
 				await self.inputOpen;
 				return self.inputs.shift();
 			},
@@ -283,6 +294,7 @@ function session(
 	};
 	return Object.assign(self, {
 		repoctl: (args = "") => commands.repoctl.handler(args, ctx),
+		completions: (prefix: string) => commands.repoctl.getArgumentCompletions?.(prefix) as any,
 		shortcut: (key: string) => shortcuts[key].handler(ctx),
 		guard: (args = "") => commands.guard.handler(args, ctx),
 		start: (reason = "startup") => fire("session_start", { reason }),
@@ -347,6 +359,11 @@ async function tick(t: { mock: { timers: { tick(ms: number): void } } }, looks =
 		t.mock.timers.tick(INTERVAL);
 		for (let j = 0; j < 10; j++) await new Promise((resolve) => setImmediate(resolve));
 	}
+}
+
+async function waitFor(check: () => boolean) {
+	for (let i = 0; i < 400 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.ok(check());
 }
 
 const script = (cwd: string, ...argv: string[]) => main(argv, systemRunner, cwd);
@@ -2465,7 +2482,7 @@ test("what only the user may do succeeds when the user types it after /repoctl, 
 	const calls = a.asUser.length;
 	await a.repoctl("approve");
 	assert.equal(a.notes.at(-1)!.text, "no approval request is waiting");
-	for (const args of ["drop q now", "answer t", "claim --takeover 1", "accept t", "status"]) {
+	for (const args of ["drop q now", "claim --takeover 1", "accept t", "status"]) {
 		await a.repoctl(args);
 		assert.match(a.notes.at(-1)!.text, /^usage: \/repoctl, \/repoctl setup \[--check\], or as the repoctl: /, args);
 	}
@@ -4224,7 +4241,6 @@ const NOT_REPOCTLS = [
 	"attach",
 	"reconcile",
 	"withdraw",
-	"propose",
 	"decline",
 	"decision",
 ];
@@ -4243,6 +4259,7 @@ const REPOCTL_CALLABLE = [
 	"base",
 	"brief",
 	"hold",
+	"propose",
 	"help",
 ];
 
@@ -4295,7 +4312,7 @@ test("the repoctl tool refuses a command that is not the repoctl's with a one-li
 			["reconcile"],
 			/^Error: refused: reconcile is the extension's own, run on each poll and by status; call \["status", "--short"\]$/,
 		],
-		...["attach", "detach", "propose", "decline", "decision", "withdraw"].map((verb): [string[], RegExp] => [
+		...["attach", "detach", "decline", "decision", "withdraw"].map((verb): [string[], RegExp] => [
 			[verb, "t"],
 			new RegExp(`^Error: refused: unknown repoctl command ${verb}; call \\["help"\\] for repoctl commands$`),
 		]),
@@ -4759,5 +4776,1476 @@ test("the trust box escapes every non-ASCII character of the file it shows", asy
 	assert.ok(shown.includes('"setup": "echo h\\u00e9llo"'), shown);
 	assert.ok(shown.includes('"caf\\u00e9 \\u2014 ok"'), shown);
 	assert.doesNotMatch(shown, /[^\x20-\x7e\n]/);
+	await a.shutdown();
+});
+
+const worktreeAt = (r: ReturnType<typeof repository>, id: string, branch: string) => {
+	const checkout = join(r.worktrees, id);
+	git(r.repo, "worktree", "add", "-q", "-b", branch, checkout);
+	return checkout;
+};
+
+const branchTask = (
+	r: ReturnType<typeof repository>,
+	id: string,
+	checkout: string,
+	branch: string,
+	landing: "branch" | "pr" = "branch",
+) => {
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		landing === "pr"
+			? { type: "task-added", task: id, landing: "pr", base: "main", head: branch, issues: [] }
+			: { type: "task-added", task: id, landing: "branch" },
+		{
+			type: "launch",
+			task: id,
+			run: 1,
+			session: `${id}-1`,
+			model: "m",
+			checkout,
+			as: { branch, commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: id, run: 1 },
+	);
+};
+
+const failedOnce = (task: string, run = 1) => ({ type: "launch-failed", task, run, detail: "x" });
+
+const seedTwoFailures = (r: ReturnType<typeof repository>, id: string) => {
+	r.seed(...r.launch(id, r.repo, "main"), failedOnce(id, 1));
+	r.seed({ type: "round", task: id, session: `${id}-2`, launcher: GONE }, failedOnce(id, 2));
+};
+
+const seedAsked = (r: ReturnType<typeof repository>, id: string, user: boolean) => {
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: id, landing: "none" },
+		{
+			type: "launch",
+			task: id,
+			run: 1,
+			session: `${id}-1`,
+			model: "m",
+			checkout: r.repo,
+			as: { branch: "main", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "run-started", task: id, run: 1, wrapper: GONE, pi: GONE },
+		{
+			type: "run-ended",
+			task: id,
+			run: 1,
+			exit: 0,
+			found: { branch: "main", commit, tree: "" },
+			outcome: "asked",
+		},
+	);
+	if (user) r.seed({ type: "escalate", task: id });
+	mkdirSync(join(r.state, "tasks", id), { recursive: true });
+	writeFileSync(join(r.state, "tasks", id, "brief.md"), `Goal: ${id}\nDone when: y\nLanding: none\nScope: z\n`);
+};
+
+test("/repoctl drop picker sorts FAILED and ASKED(user) first, confirms with No first, keeps explicit commands direct, and handles no tasks", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "bad", r.worktree, "wt");
+	r.seed(failedOnce("bad"));
+	seedAsked(r, "ask", true);
+	r.seed({ type: "task-added", task: "done", landing: "none" }, { type: "drop", task: "done" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const beforeEvents = r.events().length;
+	const beforeSent = a.sent.length;
+	const beforeNotes = a.notes.length;
+	a.selects = [ENTER, ENTER];
+	await a.repoctl("drop");
+	assert.deepEqual(
+		a.dialogs.map((dialog) => dialog.kind),
+		["select", "select"],
+	);
+	const picker = a.dialogs[0]!;
+	assert.equal(picker.title, "Drop which task?");
+	assert.ok(
+		picker.message!.indexOf("bad: FAILED(launch), landing branch") <
+			picker.message!.indexOf("ask: ASKED(user), landing none"),
+	);
+	assert.doesNotMatch(picker.message!, /done/);
+	const confirm = a.dialogs[1]!;
+	assert.match(confirm.title, /^Drop task bad\?/);
+	assert.match(confirm.title, /Task: bad is FAILED\(launch\) \(landing branch, run 1\)/);
+	assert.match(confirm.title, /Pull request: none/);
+	assert.match(confirm.title, /Worktree: /);
+	assert.match(
+		confirm.title,
+		/automatic cleanup preview \(auto-clean preview\): removes the worktree and local branch/,
+	);
+	assert.match(confirm.title, /Unfinished dependents \(--after\): none/);
+	assert.match(confirm.message!, /^No Yes, drop bad$/);
+	assert.equal(r.events().length, beforeEvents, "No changes nothing");
+	assert.equal(a.sent.length, beforeSent, "No sends no chat message");
+	assert.match(a.notes.at(-1)!.text, /nothing was dropped/);
+	assert.ok(a.notes.length > beforeNotes);
+
+	a.selects = ["ask", "Yes"];
+	await a.repoctl("drop");
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "drop", "ask"]);
+	assert.match(a.sent.at(-1)!.message.content, /^The user typed `\/repoctl drop ask`: task ask: DROPPED/);
+	assert.ok(r.events().some((event) => event.type === "drop" && event.task === "ask"));
+
+	const dialogs = a.dialogs.length;
+	await a.repoctl("drop bad");
+	assert.equal(a.dialogs.length, dialogs, "an explicit drop opens no dialog");
+	assert.ok(r.events().some((event) => event.type === "drop" && event.task === "bad"));
+	await a.shutdown();
+
+	const empty = repository();
+	const b = session("b", empty.repo);
+	await b.repoctl();
+	await b.repoctl("drop");
+	assert.deepEqual(b.dialogs, []);
+	assert.match(b.notes.at(-1)!.text, /no task can be dropped/);
+	assert.deepEqual(b.asUser, []);
+	await b.shutdown();
+});
+
+test("/repoctl drop confirmation shows dirty entries, wrong branch, attached status, base-relative unpushed commits, PR info, dependents and keeps a dirty worktree", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	writeFileSync(join(r.worktree, "ahead.txt"), "x");
+	git(r.worktree, "add", "ahead.txt");
+	git(r.worktree, "commit", "-qm", "ahead");
+	git(r.worktree, "checkout", "-q", "-b", "other");
+	writeFileSync(join(r.worktree, "dirty.txt"), "d");
+	branchTask(r, "bad", r.worktree, "wt", "pr");
+	r.seed(failedOnce("bad"), { type: "attach", task: "bad", holder: GONE, group: 42 });
+	r.seed({ type: "task-added", task: "dep", landing: "none", after: ["bad"] });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	a.selects = ["bad", ENTER];
+	await a.repoctl("drop");
+	const confirm = a.dialogs.at(-1)!;
+	assert.equal(confirm.kind, "select");
+	assert.match(confirm.title, /Pull request: #unassigned, base main, head branch wt/);
+	assert.match(confirm.title, /dirty: 1 entry \(\?\? dirty\.txt\)/);
+	assert.match(confirm.title, /wrong branch: on other, expected wt/);
+	assert.match(confirm.title, /Attached checkout: yes; Commits ahead of base \(unpushed\): 1/);
+	assert.match(confirm.title, /Commits ahead of base \(unpushed\): 1/);
+	assert.match(confirm.title, /automatic cleanup preview \(auto-clean preview\): keeps the worktree/);
+	assert.match(confirm.title, /Unfinished dependents \(--after\): dep/);
+	assert.doesNotMatch(confirm.title, /[^\x20-\x7e\n]/);
+	assert.equal(r.events().length, before);
+	await a.shutdown();
+});
+
+test("/repoctl cleanup offers batch cleanup of finished worktrees, tags unfinished tasks with the ASKED(user) warning, and confirms with facts", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const one = r.worktree;
+	const two = worktreeAt(r, "two", "two");
+	const three = worktreeAt(r, "three", "three");
+	for (const [id, checkout, branch] of [
+		["one", one, "wt"],
+		["two", two, "two"],
+		["three", three, "three"],
+	]) {
+		branchTask(r, id, checkout, branch);
+		r.seed(failedOnce(id));
+	}
+	r.seed({ type: "drop", task: "one" }, { type: "drop", task: "two" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	a.selects = ["All 2 finished worktrees", "Yes"];
+	await a.repoctl("cleanup");
+	const picker = a.dialogs[0]!;
+	assert.equal(picker.title, "Clean up which task's worktree?");
+	assert.match(picker.message!, /All 2 finished worktrees/);
+	assert.match(picker.message!, /one: DROPPED, landing branch/);
+	assert.match(picker.message!, /two: DROPPED, landing branch/);
+	assert.match(picker.message!, /three: FAILED\(launch\), landing branch.*cleanup moves it to ASKED\(user\)/);
+	assert.ok(picker.message!.indexOf("one: DROPPED") < picker.message!.indexOf("All 2 finished worktrees"));
+	const confirm = a.dialogs[1]!;
+	assert.match(confirm.title, /^Cleanup 2 finished worktrees\?/);
+	assert.match(confirm.title, /one: DROPPED/);
+	assert.match(confirm.title, /two: DROPPED/);
+	assert.match(confirm.title, / {2}Worktree: /);
+	assert.match(confirm.message!, /^No Yes, cleanup 2 finished worktrees$/);
+	assert.equal(existsSync(one), false);
+	assert.equal(existsSync(two), false);
+	assert.equal(existsSync(three), true);
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "cleanup", "one", "two"]);
+	assert.deepEqual(
+		r
+			.events()
+			.filter((event) => event.type === "cleanup")
+			.map((event) => event.task),
+		["one", "two"],
+	);
+	assert.match(a.sent.at(-1)!.message.content, /^The user typed `\/repoctl cleanup one two`:/);
+
+	a.selects = [ENTER];
+	await a.repoctl("cleanup");
+	assert.match(a.dialogs.at(-1)!.title, /^Cleanup task three\?/);
+	assert.match(a.dialogs.at(-1)!.title, /Warning: task is unfinished: cleanup moves it to ASKED\(user\)/);
+	assert.equal(existsSync(three), true);
+	a.selects = ["Yes"];
+	await a.repoctl("cleanup");
+	assert.equal(existsSync(three), false);
+	assert.equal(r.events().at(-1).type, "cleanup");
+	assert.equal(r.events().at(-1).task, "three");
+	await a.shutdown();
+
+	const direct = repository();
+	branchTask(direct, "x", direct.worktree, "wt");
+	direct.seed(failedOnce("x"));
+	const b = session("b", direct.repo);
+	await b.repoctl();
+	await b.repoctl("cleanup x");
+	assert.deepEqual(b.dialogs, []);
+	assert.equal(existsSync(direct.worktree), false);
+	assert.equal(direct.events().at(-1).type, "cleanup");
+	await b.shutdown();
+
+	const empty = repository();
+	empty.seed({ type: "task-added", task: "none", landing: "none" });
+	const c = session("c", empty.repo);
+	await c.repoctl();
+	await c.repoctl("cleanup");
+	assert.deepEqual(c.dialogs, []);
+	assert.match(c.notes.at(-1)!.text, /no task has a worktree to remove/);
+	await c.shutdown();
+});
+
+test("/repoctl lift picks only tasks at the retry cap, confirms with No first, lifts on Yes, and keeps explicit commands direct", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	seedTwoFailures(r, "a");
+	seedTwoFailures(r, "b");
+	r.seed(...r.launch("c", r.repo, "main"), failedOnce("c", 1));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	a.selects = [ENTER, ENTER];
+	await a.repoctl("lift");
+	assert.equal(a.dialogs.length, 2);
+	assert.equal(a.dialogs[0]!.title, "Lift the retry cap of which task?");
+	assert.doesNotMatch(a.dialogs[0]!.message!, /\bc:/);
+	assert.match(a.dialogs[1]!.title, /^Lift the retry cap of task a\?/);
+	assert.match(a.dialogs[1]!.title, /Task: a is FAILED\(launch\)/);
+	assert.match(a.dialogs[1]!.message!, /^No Yes, lift a$/);
+	assert.equal(r.events().length, before);
+
+	a.selects = [ENTER, "Yes"];
+	await a.repoctl("lift");
+	assert.equal(r.events().at(-1).type, "cap-lifted");
+	assert.equal(r.events().at(-1).task, "a");
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "lift", "a"]);
+
+	const dialogs = a.dialogs.length;
+	await a.repoctl("lift b");
+	assert.equal(a.dialogs.length, dialogs);
+	assert.equal(r.events().at(-1).type, "cap-lifted");
+	assert.equal(r.events().at(-1).task, "b");
+	await a.repoctl("lift");
+	assert.deepEqual(a.dialogs.length, dialogs);
+	assert.match(a.notes.at(-1)!.text, /no task can have its retry cap lifted/);
+	await a.shutdown();
+});
+
+test("/repoctl answer picks eligible tasks, asks for words in an input, handles answer <task>, and cancels cleanly on Esc", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	seedAsked(r, "ask1", true);
+	seedAsked(r, "ask2", false);
+	seedAsked(r, "ask3", true);
+	seedAsked(r, "ask4", true);
+	const runner = { ...systemRunner, startWrapper: () => process.pid };
+	const a = session("a", r.repo, { runner });
+	await a.repoctl();
+	const before = r.events().length;
+	a.selects = [ENTER];
+	a.inputs = ["  use the old flag  "];
+	await a.repoctl("answer");
+	assert.equal(a.dialogs.length, 2);
+	assert.equal(a.dialogs[0]!.kind, "select");
+	assert.equal(a.dialogs[0]!.title, "Answer which task?");
+	assert.match(a.dialogs[0]!.message!, /ask1: ASKED\(user\)/);
+	assert.doesNotMatch(a.dialogs[0]!.message!, /ask2/);
+	const beforeRefusal = a.dialogs.length;
+	await a.repoctl("answer ask2");
+	assert.equal(a.dialogs.length, beforeRefusal);
+	assert.match(
+		a.notes.at(-1)!.text,
+		/^\/repoctl answer: refused: task ask2 is ASKED\(repoctl\): answer is not allowed$/,
+	);
+	assert.equal(a.dialogs[1]!.kind, "input");
+	assert.match(a.dialogs[1]!.title, /^Answer task ask1 in your own words/);
+	assert.match(a.dialogs[1]!.title, /Task: ask1 is ASKED\(user\)/);
+	assert.deepEqual(a.asUser.at(-1), [
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"answer",
+		"ask1",
+		"--words=use the old flag",
+	]);
+	const answer1 = r
+		.events()
+		.slice(before)
+		.find((event) => event.type === "answer");
+	assert.deepEqual([answer1.task, answer1.by, answer1.words], ["ask1", "user", "use the old flag"]);
+	assert.match(a.sent.at(-1)!.message.content, /^The user typed `\/repoctl answer ask1`:/);
+	r.seed(
+		{ type: "run-started", task: "ask1", run: 2, wrapper: LIVE, pi: LIVE },
+		{
+			type: "run-ended",
+			task: "ask1",
+			run: 2,
+			exit: 0,
+			found: { branch: "main", commit: git(r.repo, "rev-parse", "HEAD").trim(), tree: "" },
+			outcome: "reported",
+		},
+	);
+
+	const dialogs = a.dialogs.length;
+	a.inputs = ["go ahead"];
+	await a.repoctl("answer ask4");
+	assert.equal(a.dialogs.length, dialogs + 1);
+	assert.equal(a.dialogs.at(-1)!.kind, "input");
+	assert.match(a.dialogs.at(-1)!.title, /^Answer task ask4 in your own words/);
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "answer", "ask4", "--words=go ahead"]);
+	assert.ok(r.events().some((event) => event.type === "answer" && event.task === "ask4"));
+
+	const events = r.events().length;
+	const sent = a.sent.length;
+	a.inputs = [undefined];
+	await a.repoctl("answer ask3");
+	assert.equal(r.events().length, events);
+	assert.equal(a.sent.length, sent);
+
+	const beforeExplicit = a.dialogs.length;
+	await a.repoctl("answer ask3  in my words");
+	assert.equal(a.dialogs.length, beforeExplicit);
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "answer", "ask3", "--words=in my words"]);
+	await a.shutdown();
+
+	const empty = repository();
+	const b = session("b", empty.repo);
+	await b.repoctl();
+	await b.repoctl("answer");
+	assert.deepEqual(b.dialogs, []);
+	assert.match(b.notes.at(-1)!.text, /no task is waiting for an answer/);
+	await b.shutdown();
+});
+
+test("optional pickers work in a plain non-Git directory", async () => {
+	const dir = join(ROOT, `plain-picker-${repos++}`);
+	mkdirSync(dir);
+	const stateRoot = join(ROOT, `plain-picker-state-${repos++}`);
+	const before = process.env.REPOCTL_STATE_DIR;
+	process.env.REPOCTL_STATE_DIR = stateRoot;
+	const a = session("a", dir);
+	try {
+		await a.repoctl();
+		const view = JSON.parse(script(dir, "state").out);
+		mkdirSync(view.stateDir, { recursive: true });
+		appendFileSync(
+			join(view.stateDir, "events.jsonl"),
+			`${[
+				{
+					at: new Date().toISOString(),
+					type: "task-added",
+					task: "p",
+					landing: "none",
+				},
+				{
+					at: new Date().toISOString(),
+					type: "launch",
+					task: "p",
+					run: 1,
+					session: "p-1",
+					model: "m",
+					checkout: dir,
+					as: { branch: "(plain)", commit: "(plain)", tree: "" },
+					launcher: GONE,
+				},
+				{
+					at: new Date().toISOString(),
+					type: "launch-failed",
+					task: "p",
+					run: 1,
+					detail: "x",
+				},
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n")}\n`,
+		);
+		a.selects = [ENTER];
+		await a.repoctl("drop");
+		assert.equal(a.dialogs.length, 1);
+		assert.match(a.dialogs[0]!.title, /^Drop task p\?/);
+		assert.match(a.dialogs[0]!.title, /Plain directory: /);
+		assert.match(a.dialogs[0]!.title, /Commits ahead of base \(unpushed\): not applicable/);
+		a.selects = ["Yes"];
+		await a.repoctl("drop");
+		assert.equal(JSON.parse(script(dir, "state").out).tasks.find((task: any) => task.id === "p").state, "DROPPED");
+		const dialogs = a.dialogs.length;
+		await a.repoctl("answer");
+		assert.equal(a.dialogs.length, dialogs);
+		assert.match(a.notes.at(-1)!.text, /no task is waiting for an answer/);
+		await a.repoctl("cleanup");
+		assert.match(a.notes.at(-1)!.text, /no task has a worktree to remove/);
+		await a.shutdown();
+	} finally {
+		if (before === undefined) delete process.env.REPOCTL_STATE_DIR;
+		else process.env.REPOCTL_STATE_DIR = before;
+	}
+});
+
+test("pickers refuse stale task changes, mid-dialog drift, lease loss, dialog overlap, and unrecorded guard on answer", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "t", r.worktree, "wt");
+	r.seed(failedOnce("t"));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	a.selects = ["Yes"];
+	a.beforeSelect = () => {
+		a.beforeSelect = () => undefined;
+		r.seed({ type: "checkout-changed", task: "t", detail: "moved" });
+	};
+	const beforeDrop = r.events().filter((event) => event.type === "drop").length;
+	await a.repoctl("drop");
+	assert.match(
+		a.notes.at(-1)!.text,
+		/^\/repoctl drop: refused: task t changed while the box was open; nothing was done$/,
+	);
+	assert.equal(r.events().filter((event) => event.type === "drop").length, beforeDrop);
+	assert.equal(
+		a.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	await a.shutdown();
+
+	const drift = repository();
+	branchTask(drift, "t", drift.worktree, "wt");
+	drift.seed(failedOnce("t"));
+	let changed: string[] = [];
+	const b = session("b", drift.repo, { drifted: () => changed });
+	await b.repoctl();
+	b.selects = ["Yes"];
+	b.beforeSelect = () => {
+		b.beforeSelect = () => undefined;
+		changed = ["extensions/repoctl-pickers.ts"];
+	};
+	const beforeDrift = drift.events().filter((event) => event.type === "drop").length;
+	await b.repoctl("drop");
+	assert.equal(b.reloads(), 1);
+	assert.match(
+		b.sent.at(-1)!.message.content,
+		/changed on disk.*extensions\/repoctl-pickers\.ts.*the drop box is refused and nothing was changed/,
+	);
+	assert.equal(drift.events().filter((event) => event.type === "drop").length, beforeDrift);
+	assert.equal(
+		b.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	await b.shutdown();
+
+	const lost = repository();
+	branchTask(lost, "t", lost.worktree, "wt");
+	lost.seed(failedOnce("t"));
+	const c = session("c", lost.repo);
+	await c.repoctl();
+	c.selects = ["Yes"];
+	c.beforeSelect = () => {
+		c.beforeSelect = () => undefined;
+		lost.seed({ type: "lease-claimed", session: "other", generation: 2, holder: LIVE, takeover: true });
+	};
+	await c.repoctl("drop");
+	assert.match(c.notes.at(-1)!.text, /refused: this session no longer holds the repoctl lease; nothing was done/);
+	assert.equal(lost.events().filter((event) => event.type === "drop").length, 0);
+	assert.equal(
+		c.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	await c.shutdown();
+
+	const overlap = repository();
+	branchTask(overlap, "t", overlap.worktree, "wt");
+	overlap.seed(failedOnce("t"));
+	const d = session("d", overlap.repo);
+	await d.repoctl();
+	script(
+		overlap.repo,
+		"--session",
+		"d",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=artifact",
+		"--reason=needed",
+	);
+	d.keys = ["\x1b", "\x1b"];
+	let opened: Promise<void> | undefined;
+	d.beforeKey = () => {
+		d.beforeKey = () => {};
+		opened = d.repoctl("drop");
+	};
+	await d.shortcut("ctrl+alt+a");
+	await opened;
+	assert.match(d.notes.at(-1)!.text, /another repoctl dialog is open/);
+	assert.deepEqual(d.dialogs, [], "no picker opened over the approval box");
+	d.selects = [ENTER];
+	let shortcut: Promise<void> | undefined;
+	d.beforeSelect = () => {
+		d.beforeSelect = () => undefined;
+		shortcut = d.shortcut("ctrl+alt+a");
+	};
+	await d.repoctl("drop");
+	await shortcut;
+	assert.ok(d.notes.some((note) => /another repoctl dialog is open/.test(note.text)));
+	assert.equal(d.boxes.length, 1, "the approval box did not open over the picker confirmation");
+	await d.shutdown();
+
+	const guardRepo = repository();
+	seedAsked(guardRepo, "ask", true);
+	const e = session("e", guardRepo.repo, { guard: true });
+	await e.repoctl();
+	e.fail = "guard";
+	await e.guard("on");
+	assert.equal(leaseOf(guardRepo.repo).guarded, undefined);
+	const tries = () => e.asUser.filter((argv) => argv.at(-2) === "guard" && argv.at(-1) === "on").length;
+	const first = tries();
+	const events = guardRepo.events().length;
+	e.inputs = ["go on"];
+	await e.repoctl("answer ask");
+	assert.equal(tries(), first + 1);
+	assert.deepEqual(e.notes.at(-1), {
+		text: "/repoctl answer: refused: the lease does not yet record that guard is on in this session, so the run this answer starts would be unguarded; nothing was recorded. Type it again once /guard on is recorded.",
+		type: "error",
+	});
+	assert.equal(guardRepo.events().length, events);
+	assert.equal(
+		e.asUser.some((argv) => argv.includes("answer")),
+		false,
+	);
+	await e.shutdown();
+});
+
+test("propose run validates its command, refuses flags and blocked commands across compound shells, and writes no events", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	const made = await a.repoctlTool(["propose", "run", "--command", "printf ok"]);
+	assert.match(made.content[0].text, /waits for the user under ctrl\+alt\+a/);
+	assert.equal(r.events().length, before);
+	assert.equal(a.notes.at(-1)!.type, "warning");
+	assert.match(a.notes.at(-1)!.text, /proposes run; press ctrl\+alt\+a/);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	const dup = await a.repoctlTool(["propose", "run", "--command=printf ok"]);
+	assert.match(dup.content[0].text, /already waiting/);
+	assert.equal(r.events().length, before);
+	for (const args of [
+		["propose", "run"],
+		["propose", "run", "--command"],
+		["propose", "run", "--command", ""],
+		["propose", "run", "--command", "   "],
+		["propose", "run", "--command", "a\0b"],
+		["propose", "run", "--command", "a".repeat(2001)],
+		["propose", "run", "--command", "echo hi", "--reason=why"],
+		["propose", "run", "--reason=why"],
+		["propose", "run", "--cwd=/tmp", "--command", "echo hi"],
+		["propose", "run", "--label=x", "--command", "echo hi"],
+		["propose", "run", "--command", "echo hi", "extra"],
+	])
+		await assert.rejects(a.repoctlTool(args), /^Error: refused:/, args.join(" "));
+	for (const command of [
+		`cat ${r.state}/events.jsonl`,
+		`true && cat ${r.state}/events.jsonl`,
+		`true; echo x >> ${r.state}/events.jsonl`,
+		`echo $(cat ${r.state}/tasks)`,
+		`echo $(cat "$REPOCTL_STATE_DIR/events.jsonl")`,
+		`cat ${r.worktrees}/.repoctl/tasks`,
+		"gh pr merge 1",
+		"true && gh pr merge 1",
+		"echo $(gh pr merge 1)",
+		"echo `glab mr merge 2`",
+		"git status; git worktree remove /tmp/wt",
+		`echo $(git worktree remove ${r.worktree})`,
+		"bash -c 'gh pr merge 1'",
+		'sh -c "git worktree remove /tmp/wt"',
+		"node packages/pi-repoctl/repoctl-cli.mjs status",
+		"./repoctl-cli.mjs state",
+		"git push origin main",
+		"git push origin HEAD:refs/heads/main",
+		"git push",
+		"git push --all",
+		"true; git push origin master",
+	])
+		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(r.events().length, before);
+	assert.deepEqual(a.dialogs, []);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await a.shutdown();
+});
+
+test("propose run refuses shell keywords, pipe-to-shell, opaque command words, and quote-concatenated state references with zero events", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	const statePath = relative(r.repo, r.state);
+	for (const command of [
+		"CMD=gh; echo $($CMD pr merge 1)",
+		"x=$($CMD pr merge 1)",
+		"x=`$CMD pr merge 1`",
+		"echo $($(echo gh) pr merge 1)",
+		"echo `$(echo gh) pr merge 1`",
+		`cat < "${statePath.slice(0, -1)}""l/events.jso""nl"`,
+		`cat <"${statePath.slice(0, -1)}""l/events.jso""nl"`,
+		`echo x >> "${statePath.slice(0, -1)}""l/events.jso""nl"`,
+		`cat <<< "${statePath.slice(0, -1)}""l/events.jso""nl"`,
+		"if true; then gh pr merge 1; fi",
+		"if false; then true; else git worktree remove /tmp/wt; fi",
+		"while false; do gh pr merge 1; done",
+		"for x in a; do git push origin main; done",
+		"{ git push origin main; }",
+		"! gh pr merge 1",
+		"time -p gh pr merge 1",
+		"coproc gh pr merge 1",
+		"printf 'git push origin main' | sh",
+		"printf 'gh pr merge 1' | bash",
+		"echo 'git worktree remove /tmp/wt' | zsh",
+		"cat script.sh | sh",
+		"sh",
+		"sh script.sh",
+		"eval",
+		"source ./script.sh",
+		". ./script.sh",
+		"x=gh; $x pr merge 1",
+		`\${CMD} pr merge 1`,
+		'"$CMD" pr merge 1',
+		"'`gh`' pr merge 1",
+		"`echo gh` pr merge 1",
+		"$(echo gh) pr merge 1",
+		"FOO=bar $(echo gh) pr merge 1",
+		'"$(echo gh)" pr merge 1',
+		"(printf gh) pr merge 1",
+		"\\(gh pr merge 1\\)",
+		`cd ${statePath}; cat "events.jso""nl"`,
+		'cat "events.jso""nl"',
+		'cat "../repo.worktrees/.rep""octl/tasks"',
+		`cd "${statePath.slice(0, -1)}""l"`,
+	])
+		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(r.events().length, before);
+	for (const command of [
+		"git merge --ff-only origin/main",
+		"gh pr close --delete-branch",
+		"git branch -D foo",
+		"echo $(git rev-parse HEAD)",
+		"echo hi > /dev/null",
+		"cat < /dev/null",
+	])
+		await a.repoctlTool(["propose", "run", "--command", command]);
+	assert.equal(r.events().length, before);
+	await a.shutdown();
+});
+
+test("propose run refuses wrapper-prefixed env -S scripts and state paths inside env -S with zero events", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	for (const command of [
+		"command env -S 'gh pr merge 1'",
+		"command env -S gh pr merge 1",
+		"command env -S 'gh' pr merge 1",
+		"time env -S 'git push origin main'",
+		"env FOO=1 env -S 'gh pr merge 1'",
+		"env FOO=1 command env -S 'gh pr merge 1'",
+		"env FOO=1 time env -S 'git push origin main'",
+		"env time env -S 'git push origin main'",
+		`env -S 'cat "events.jso""nl"'`,
+		`command env -S 'cat "events.jso""nl"'`,
+		`${"env FOO=1 ".repeat(10)}env -S 'git status'`,
+	])
+		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(r.events().length, before);
+	for (const command of [
+		"env FOO=1 git status",
+		"env FOO=1 env bar=2 git status",
+		"env FOO=1 command git status",
+		"env time git status",
+		"command git status",
+		"time git status",
+		"command env -S 'git status'",
+		"env FOO=1 command env -S 'git status'",
+	])
+		await a.repoctlTool(["propose", "run", "--command", command]);
+	assert.equal(r.events().length, before);
+	await a.shutdown();
+});
+
+test("propose run refuses direct pushes to PR-only and forge default branches but allows another branch", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const forge = {
+		name: "TestForge",
+		deliveryCommands: () => ({ open: "gh pr create" }),
+		defaultBranch: () => "trunk",
+		branchRules: (_cwd: string, branch: string) => ({ prOnly: branch === "spec-525", checks: [], upToDate: false }),
+	};
+	const runner = { ...systemRunner, forge } as typeof systemRunner;
+	const a = session("a", r.repo, { runner });
+	await a.repoctl();
+	const before = r.events().length;
+	for (const command of ["git push origin trunk", "git push origin spec-525", "git push origin +spec-525"])
+		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(r.events().length, before);
+	await a.repoctlTool(["propose", "run", "--command", "git push origin feature"]);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	assert.equal(r.events().length, before);
+	await a.shutdown();
+
+	const unreadable = repository();
+	const failingForge = {
+		name: "FailingForge",
+		deliveryCommands: () => ({ open: "gh pr create" }),
+		defaultBranch: () => "trunk",
+		branchRules: () => {
+			throw new ForgeUnavailable("gh api failed");
+		},
+	};
+	const failingRunner = { ...systemRunner, forge: failingForge } as typeof systemRunner;
+	const b = session("b", unreadable.repo, { runner: failingRunner });
+	await b.repoctl();
+	const unreadableBefore = unreadable.events().length;
+	await assert.rejects(b.repoctlTool(["propose", "run", "--command", "git push origin feature"]), /^Error: refused:/);
+	assert.equal(unreadable.events().length, unreadableBefore);
+	await b.shutdown();
+});
+
+test("propose run overlay pages a multiline command, locks Run and ignores Enter, previews guard off and unavailable, and notes none tasks", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(...r.launch("n", r.repo, "main"));
+	const a = session("a", r.repo, { guard: true });
+	await a.repoctl();
+	await a.guard("off");
+	await a.repoctlTool(["propose", "run", "--command", "echo one\ngit push --force origin feature"]);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	const sentBefore = a.sent.length;
+	a.steps = [
+		{ key: "r", width: 120, rows: 40 },
+		{ key: ENTER, width: 120, rows: 40 },
+		{ key: " ", width: 120, rows: 40 },
+		{ key: ENTER, width: 120, rows: 40 },
+		{ key: "\x1b", width: 120, rows: 40 },
+	];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.boxOptions, [
+		{ overlay: true, overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: 9 } },
+	]);
+	assert.equal(keyRow(a.frames[0]), "[space] More  [Esc] Later");
+	assert.equal(keyRow(a.frames[1]), "[space] More  [Esc] Later");
+	assert.equal(keyRow(a.frames[2]), "[space] More  [Esc] Later");
+	assert.equal(keyRow(a.frames[3]), "[r] Run  [d] Decline  [Esc] Later");
+	assert.equal(keyRow(a.frames[4]), "[r] Run  [d] Decline  [Esc] Later");
+	const shown = a.frames.flatMap(body).join("\n");
+	assert.match(shown, /Working directory: /);
+	assert.match(shown, /Command: echo one/);
+	assert.match(shown, /^git push --force origin feature$/m);
+	assert.match(shown, /Guard preview: warnings only, not a clearance check\./);
+	assert.match(shown, /Warning: .*force push/);
+	assert.match(shown, /task n \(landing none, .*\) occupies the main checkout and awaits accept/);
+	assert.equal(a.sent.length, sentBefore);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await a.shutdown();
+
+	const plain = repository();
+	const b = session("b", plain.repo);
+	await b.repoctl();
+	await b.repoctlTool(["propose", "run", "--command", "printf ok"]);
+	b.steps = [{ key: "\x1b", width: 120, rows: 40 }];
+	await b.shortcut("ctrl+alt+a");
+	assert.equal(keyRow(b.frames[0]), "[r] Run  [d] Decline  [Esc] Later");
+	const unavailable = b.frames[0].join("\n");
+	assert.match(unavailable, /Guard preview: warnings only, not a clearance check\./);
+	assert.match(unavailable, /Guard: unavailable/);
+	assert.doesNotMatch(unavailable, /Warning:/);
+	await b.shutdown();
+});
+
+test("propose run confirms asynchronously in the main checkout, bounds output, relays a follow-up, declines, and keeps on Esc", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const confirm = async (key = "r") => {
+		a.keys = [" ", key];
+		await a.shortcut("ctrl+alt+a");
+	};
+	await a.repoctlTool(["propose", "run", "--command", 'printf "%s" "$PWD"']);
+	await confirm();
+	await waitFor(() =>
+		a.sent.some(({ options }) => options?.triggerTurn === true && options?.deliverAs === "followUp"),
+	);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 0/);
+	assert.ok(a.sent.at(-1)!.message.content.includes(r.repo));
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	await a.repoctlTool(["propose", "run", "--command", "printf out; printf err >&2; exit 3"]);
+	const sent = a.sent.length;
+	await confirm();
+	await waitFor(() => a.sent.length > sent);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 3/);
+	const failed = a.sent.at(-1)!.message.content as string;
+	assert.match(failed, /out/);
+	assert.match(failed, /err/);
+	await a.repoctlTool(["propose", "run", "--command", "head -c 20000 /dev/zero | tr '\\0' a"]);
+	const capped = a.sent.length;
+	await confirm();
+	await waitFor(() => a.sent.length > capped);
+	const cappedContent = a.sent.at(-1)!.message.content as string;
+	assert.match(cappedContent, /truncated at 8 KB/);
+	assert.equal(Buffer.byteLength(cappedContent.split("Output:\n")[1]!), 8192);
+	const marker = join(r.repo, "declined.txt");
+	await a.repoctlTool(["propose", "run", "--command", `touch ${marker}`]);
+	await confirm("d");
+	assert.match(a.sent.at(-1)!.message.content, /declined the proposal to run the command/);
+	assert.equal(existsSync(marker), false);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: run command")));
+	const keptMarker = join(r.repo, "escaped.txt");
+	await a.repoctlTool(["propose", "run", "--command", `touch ${keptMarker}`]);
+	const beforeEsc = a.sent.length;
+	a.keys = ["\x1b"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.sent.length, beforeEsc);
+	assert.equal(existsSync(keptMarker), false);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await a.shutdown();
+});
+
+test("propose run times out a long command, kills it, reports exit code 124, and clears the in-flight guard", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo, { runTimeout: 80 });
+	await a.repoctl();
+	await a.repoctlTool(["propose", "run", "--command", "sleep 5; printf late"]);
+	a.keys = [" ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	await waitFor(() =>
+		a.sent.some(({ options }) => options?.triggerTurn === true && options?.deliverAs === "followUp"),
+	);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 124/);
+	assert.match(a.sent.at(-1)!.message.content, /timed out/);
+	assert.match(a.sent.at(-1)!.message.content, /Output:\n\(no output\)/);
+	await a.repoctlTool(["propose", "run", "--command", "printf after"]);
+	const sent = a.sent.length;
+	a.keys = [" ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	await waitFor(() => a.sent.length > sent);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 0/);
+	assert.match(a.sent.at(-1)!.message.content, /after/);
+	await a.shutdown();
+});
+
+test("propose run refuses a second in-flight command, drift, lease loss, and another open dialog", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const marker = join(r.repo, "second.txt");
+	await a.repoctlTool(["propose", "run", "--command", "sleep 0.2; printf first"]);
+	a.keys = [" ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	await a.repoctlTool(["propose", "run", "--command", `touch ${marker}`]);
+	a.keys = [" ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.notes.at(-1)!.text, /a proposed command is still running/);
+	assert.equal(existsSync(marker), false);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await waitFor(() =>
+		a.sent.some(({ options }) => options?.triggerTurn === true && options?.deliverAs === "followUp"),
+	);
+	assert.match(a.sent.at(-1)!.message.content, /first/);
+	a.keys = [" ", "d"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(existsSync(marker), false);
+	await a.shutdown();
+
+	const driftRepo = repository();
+	let changed: string[] = [];
+	const b = session("b", driftRepo.repo, { drifted: () => changed });
+	await b.repoctl();
+	const driftMarker = join(driftRepo.repo, "drift.txt");
+	await b.repoctlTool(["propose", "run", "--command", `touch ${driftMarker}`]);
+	changed = ["extensions/repoctl-ui.ts"];
+	await b.shortcut("ctrl+alt+a");
+	assert.deepEqual(b.dialogs, []);
+	assert.match(b.notes.at(-1)!.text, /the run box is refused and nothing was run/);
+	changed = [];
+	b.beforeKey = () => {
+		b.beforeKey = () => {};
+		changed = ["extensions/repoctl-ui.ts"];
+	};
+	b.keys = [" ", "r"];
+	await b.shortcut("ctrl+alt+a");
+	assert.match(b.notes.at(-1)!.text, /changed on disk.*the run box is refused and nothing was run/);
+	assert.equal(existsSync(driftMarker), false);
+	assert.equal(b.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await b.shutdown();
+
+	const lostRepo = repository();
+	const c = session("c", lostRepo.repo);
+	await c.repoctl();
+	const lostMarker = join(lostRepo.repo, "lost.txt");
+	await c.repoctlTool(["propose", "run", "--command", `touch ${lostMarker}`]);
+	c.beforeKey = () => {
+		c.beforeKey = () => {};
+		lostRepo.seed({ type: "lease-claimed", session: "other", generation: 2, holder: LIVE, takeover: true });
+	};
+	c.keys = [" ", "r"];
+	await c.shortcut("ctrl+alt+a");
+	assert.match(c.notes.at(-1)!.text, /refused: this session no longer holds the repoctl lease; nothing was run/);
+	assert.equal(existsSync(lostMarker), false);
+	await c.shutdown();
+
+	const overlapRepo = repository();
+	branchTask(overlapRepo, "t", overlapRepo.worktree, "wt");
+	overlapRepo.seed(failedOnce("t"));
+	const d = session("d", overlapRepo.repo);
+	await d.repoctl();
+	await d.repoctlTool(["propose", "run", "--command", "printf overlap"]);
+	d.selects = [undefined];
+	let shortcut: Promise<void> | undefined;
+	d.beforeSelect = () => {
+		d.beforeSelect = () => undefined;
+		shortcut = d.shortcut("ctrl+alt+a");
+	};
+	await d.repoctl("drop");
+	await shortcut;
+	assert.match(d.notes.at(-1)!.text, /another repoctl dialog is open/);
+	assert.equal(d.dialogs.length, 1);
+	assert.equal(d.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await d.shutdown();
+});
+
+test("propose validates live eligibility, refuses flags and ineligible tasks, writes no events, deduplicates, and toasts without opening a box", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "bad", r.worktree, "wt");
+	r.seed(failedOnce("bad"));
+	seedTwoFailures(r, "cap");
+	seedAsked(r, "ask", true);
+	seedAsked(r, "wait", false);
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	const direct = script(r.repo, "--session", "a", "--generation", "1", "propose", "drop", "q");
+	assert.equal(direct.code, 1);
+	assert.equal(r.events().length, before);
+	assert.equal(a.widget(), undefined);
+	const notes = a.notes.length;
+	const made = await a.repoctlTool(["propose", "drop", "q"]);
+	assert.match(made.content[0].text, /waits for the user under ctrl\+alt\+a/);
+	assert.equal(r.events().length, before);
+	assert.equal(a.scripts.length, 0);
+	assert.equal(a.dialogs.length, 0);
+	assert.equal(a.boxes.length, 0);
+	assert.equal(a.notes.length, notes + 1);
+	assert.equal(a.notes.at(-1)!.type, "warning");
+	assert.match(a.notes.at(-1)!.text, /task q proposes drop; press ctrl\+alt\+a/);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	const dup = await a.repoctlTool(["propose", "drop", "q"]);
+	assert.match(dup.content[0].text, /already waiting/);
+	assert.equal(a.notes.length, notes + 1);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	for (const args of [
+		["propose"],
+		["propose", "drop"],
+		["propose", "run", "q"],
+		["propose", "drop", "q", "--reason=why"],
+		["propose", "answer", "ask", "--suggestion=hi"],
+		["propose", "drop", "q", "extra"],
+		["propose", "drop", "--flag"],
+		["propose", "drop", "missing"],
+		["propose", "answer", "wait"],
+		["propose", "lift", "q"],
+	])
+		await assert.rejects(a.repoctlTool(args), /^Error: refused:/, args.join(" "));
+	assert.equal(r.events().length, before);
+	assert.equal(a.dialogs.length, 0);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	assert.match((await a.repoctlTool(["propose", "--help"])).content[0].text, /^usage: propose /);
+	await a.repoctlTool(["propose", "drop", "bad"]);
+	await a.repoctlTool(["propose", "cleanup", "bad"]);
+	await a.repoctlTool(["propose", "lift", "cap"]);
+	await a.repoctlTool(["propose", "answer", "ask"]);
+	assert.equal(r.events().length, before);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a) +4 more");
+	await a.shutdown();
+});
+
+test("tool-queued proposals cap at eight and keep the oldest first", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	for (let i = 0; i < 9; i++) r.seed({ type: "task-added", task: `t${i}`, landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	const results = [];
+	for (let i = 0; i < 9; i++) results.push(await a.repoctlTool(["propose", "drop", `t${i}`]));
+	assert.match(results[8]!.content[0].text, /was not proposed because 8 proposals/);
+	assert.equal(r.events().length, before);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t0 (ctrl+alt+a) +7 more");
+	assert.equal(a.notes.filter((note) => note.type === "warning" && /proposes drop/.test(note.text)).length, 8);
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.dialogs.at(-1)!.title, /^Drop task t0\?/);
+	await a.shutdown();
+});
+
+test("a proposal keeps the activity widget visible with you: decide even when all tasks are finished", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "t", r.worktree, "wt");
+	writeFileSync(join(r.worktree, "ahead.txt"), "x");
+	git(r.worktree, "add", "ahead.txt");
+	git(r.worktree, "commit", "-qm", "ahead");
+	r.seed(failedOnce("t"));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctl("drop t");
+	assert.equal(a.widget(), undefined);
+	await a.repoctlTool(["propose", "cleanup", "t"]);
+	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
+	await a.repoctl("approve");
+	assert.equal(a.notes.at(-1)!.text, "no approval request is waiting");
+	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
+	await tick(t);
+	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
+	const events = r.events().length;
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(r.events().length, events);
+	assert.equal(a.widget()!.at(-1), "you: decide cleanup t (ctrl+alt+a)");
+	a.selects = ["No"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(r.events().length, events);
+	assert.equal(a.widget(), undefined);
+	await a.shutdown();
+});
+
+test("ctrl+alt+a serves approval requests before proposals and opens the oldest proposal after", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed({ type: "task-added", task: "t", landing: "none" }, { type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	script(
+		r.repo,
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"request",
+		"t",
+		"--action=publish",
+		"--target=artifact",
+		"--reason=needed",
+	);
+	await a.repoctlTool(["propose", "drop", "q"]);
+	assert.equal(a.widget()!.at(-1), "you: approve t (ctrl+alt+a)");
+	a.keys = ["\x1b"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.boxes.length, 1);
+	assert.match(a.boxes[0].join(""), /repoctl: t wants approval/);
+	assert.ok(
+		a.dialogs.every((dialog) => dialog.kind !== "select"),
+		"the proposal box did not open ahead of the approval",
+	);
+	assert.equal(a.widget()!.at(-1), "you: approve t (ctrl+alt+a)");
+	a.keys = ["a"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.boxes.length, 2);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.dialogs.at(-1)!.title, /^Drop task q\?/);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	a.selects = ["No"];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.sent.at(-1)!.message.content, /declined the proposal to drop task q/);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
+	await a.shutdown();
+});
+
+test("proposal Esc retains, No clears and advances, and Yes runs as user and clears with a follow-up turn", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "bad", r.worktree, "wt");
+	r.seed(failedOnce("bad"));
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "drop", "bad"]);
+	await a.repoctlTool(["propose", "drop", "q"]);
+	const before = r.events().length;
+	const sent = a.sent.length;
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(r.events().length, before);
+	assert.equal(a.sent.length, sent);
+	assert.equal(a.widget()!.at(-1), "you: decide drop bad (ctrl+alt+a) +1 more");
+	a.selects = ["No"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(r.events().length, before);
+	assert.match(a.sent.at(-1)!.message.content, /declined the proposal to drop task bad/);
+	assert.equal(
+		a.asUser.some((argv) => argv.includes("bad")),
+		false,
+	);
+	assert.equal(a.widget()!.at(-1), "you: decide drop q (ctrl+alt+a)");
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "drop", "q"]);
+	assert.match(a.sent.at(-1)!.message.content, /^The user typed `\/repoctl drop q`: task q: DROPPED/);
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	assert.ok(r.events().some((event) => event.type === "drop" && event.task === "q"));
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
+	await a.shutdown();
+});
+
+test("proposal confirmations run cleanup and lift as user with follow-up turns, and typed matching commands prune proposals", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "cx", r.worktree, "wt");
+	r.seed(failedOnce("cx"));
+	seedTwoFailures(r, "cap");
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "cleanup", "cx"]);
+	await a.repoctlTool(["propose", "lift", "cap"]);
+	await a.repoctlTool(["propose", "drop", "q"]);
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(existsSync(r.worktree), false);
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "cleanup", "cx"]);
+	assert.equal(r.events().at(-1).type, "cleanup");
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.asUser.at(-1), ["--session", "a", "--generation", "1", "lift", "cap"]);
+	assert.equal(r.events().at(-1).type, "cap-lifted");
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	const events = r.events().length;
+	await a.repoctl("drop q");
+	assert.equal(r.events().length, events + 1);
+	assert.equal(a.sent.at(-1)!.options, undefined);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
+	await a.shutdown();
+});
+
+test("answer proposals use the answer input, retain on Esc, execute as user with words, and clear on submit", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	seedAsked(r, "ask", true);
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "answer", "ask"]);
+	const events = r.events().length;
+	const sent = a.sent.length;
+	a.inputs = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.dialogs.at(-1)!.kind, "input");
+	assert.match(a.dialogs.at(-1)!.title, /^Answer task ask in your own words/);
+	assert.equal(r.events().length, events);
+	assert.equal(a.sent.length, sent);
+	assert.equal(a.widget()!.at(-1), "you: decide answer ask (ctrl+alt+a)");
+	a.inputs = ["  use the old flag  "];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual(a.asUser.at(-1), [
+		"--session",
+		"a",
+		"--generation",
+		"1",
+		"answer",
+		"ask",
+		"--words=use the old flag",
+	]);
+	const answer = r
+		.events()
+		.slice(events)
+		.find((event) => event.type === "answer");
+	assert.deepEqual([answer.task, answer.by, answer.words], ["ask", "user", "use the old flag"]);
+	assert.equal(a.sent.at(-1)!.options, undefined);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
+	await a.shutdown();
+});
+
+test("polling and ctrl+alt+a prune obsolete proposals", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	r.seed(
+		{ type: "task-added", task: "t1", landing: "none" },
+		{ type: "task-added", task: "t2", landing: "none" },
+		{ type: "task-added", task: "t3", landing: "none" },
+	);
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "drop", "t1"]);
+	await a.repoctlTool(["propose", "drop", "t2"]);
+	await a.repoctlTool(["propose", "drop", "t3"]);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t1 (ctrl+alt+a) +2 more");
+	r.seed({ type: "drop", task: "t1" });
+	await tick(t);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t2 (ctrl+alt+a) +1 more");
+	r.seed({ type: "drop", task: "t2" });
+	a.selects = [undefined];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.dialogs.at(-1)!.title, /^Drop task t3\?/);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t3 (ctrl+alt+a)");
+	await a.shutdown();
+});
+
+test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, and unrecorded guard on answer", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "t", r.worktree, "wt");
+	r.seed(failedOnce("t"));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "drop", "t"]);
+	a.selects = ["Yes"];
+	a.beforeSelect = () => {
+		a.beforeSelect = () => undefined;
+		r.seed({ type: "checkout-changed", task: "t", detail: "moved" });
+	};
+	await a.shortcut("ctrl+alt+a");
+	assert.match(
+		a.notes.at(-1)!.text,
+		/^\/repoctl drop: refused: task t changed while the box was open; nothing was done$/,
+	);
+	assert.equal(r.events().filter((event) => event.type === "drop").length, 0);
+	assert.equal(
+		a.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t (ctrl+alt+a)");
+	await a.shutdown();
+
+	const drift = repository();
+	branchTask(drift, "t", drift.worktree, "wt");
+	drift.seed(failedOnce("t"));
+	let changed: string[] = [];
+	const b = session("b", drift.repo, { drifted: () => changed });
+	await b.repoctl();
+	await b.repoctlTool(["propose", "drop", "t"]);
+	changed = ["extensions/repoctl-ui.ts"];
+	await b.shortcut("ctrl+alt+a");
+	assert.deepEqual(b.dialogs, []);
+	assert.match(
+		b.notes.at(-1)!.text,
+		/changed on disk.*extensions\/repoctl-ui\.ts.*the drop box is refused and nothing was done; type \/reload/,
+	);
+	assert.equal(b.reloads(), 0);
+	changed = [];
+	b.selects = ["Yes"];
+	b.beforeSelect = () => {
+		b.beforeSelect = () => undefined;
+		changed = ["extensions/repoctl-ui.ts"];
+	};
+	await b.shortcut("ctrl+alt+a");
+	assert.equal(b.reloads(), 0);
+	assert.match(b.notes.at(-1)!.text, /changed on disk.*the drop box is refused and nothing was changed/);
+	assert.equal(drift.events().filter((event) => event.type === "drop").length, 0);
+	assert.equal(
+		b.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	await b.shutdown();
+
+	const lost = repository();
+	branchTask(lost, "t", lost.worktree, "wt");
+	lost.seed(failedOnce("t"));
+	const c = session("c", lost.repo);
+	await c.repoctl();
+	await c.repoctlTool(["propose", "drop", "t"]);
+	c.selects = ["Yes"];
+	c.beforeSelect = () => {
+		c.beforeSelect = () => undefined;
+		lost.seed({ type: "lease-claimed", session: "other", generation: 2, holder: LIVE, takeover: true });
+	};
+	await c.shortcut("ctrl+alt+a");
+	assert.match(c.notes.at(-1)!.text, /refused: this session no longer holds the repoctl lease; nothing was done/);
+	assert.equal(lost.events().filter((event) => event.type === "drop").length, 0);
+	assert.equal(
+		c.asUser.some((argv) => argv.includes("drop")),
+		false,
+	);
+	await c.shutdown();
+
+	const overlap = repository();
+	branchTask(overlap, "t", overlap.worktree, "wt");
+	overlap.seed(failedOnce("t"));
+	overlap.seed({ type: "task-added", task: "q", landing: "none" });
+	const d = session("d", overlap.repo);
+	await d.repoctl();
+	await d.repoctlTool(["propose", "drop", "t"]);
+	d.selects = [undefined];
+	let shortcut: Promise<void> | undefined;
+	d.beforeSelect = () => {
+		d.beforeSelect = () => undefined;
+		shortcut = d.shortcut("ctrl+alt+a");
+	};
+	await d.repoctl("drop");
+	await shortcut;
+	assert.match(d.notes.at(-1)!.text, /another repoctl dialog is open/);
+	assert.equal(d.dialogs.length, 1, "no proposal box opened over the picker");
+	assert.equal(d.widget()!.at(-1), "you: decide drop t (ctrl+alt+a)");
+	await d.shutdown();
+
+	const guarded = repository();
+	seedAsked(guarded, "ask", true);
+	const e = session("e", guarded.repo, { guard: true });
+	await e.repoctl();
+	e.fail = "guard";
+	await e.guard("on");
+	assert.equal(leaseOf(guarded.repo).guarded, undefined);
+	const tries = () => e.asUser.filter((argv) => argv.at(-2) === "guard" && argv.at(-1) === "on").length;
+	const first = tries();
+	await e.repoctlTool(["propose", "answer", "ask"]);
+	e.inputs = ["go on"];
+	await e.shortcut("ctrl+alt+a");
+	assert.equal(tries(), first + 1);
+	assert.deepEqual(e.notes.at(-1), {
+		text: "/repoctl answer: refused: the lease does not yet record that guard is on in this session, so the run this answer starts would be unguarded; nothing was recorded. Type it again once /guard on is recorded.",
+		type: "error",
+	});
+	assert.deepEqual(e.dialogs, []);
+	assert.equal(guarded.events().filter((event) => event.type === "answer").length, 0);
+	assert.equal(
+		e.asUser.some((argv) => argv.includes("answer")),
+		false,
+	);
+	assert.equal(e.widget()!.at(-1), "you: decide answer ask (ctrl+alt+a)");
+	await e.shutdown();
+});
+
+test("confirmation boxes bound and escape live facts", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const checkout = join(r.worktrees, "w\u00e9");
+	git(r.repo, "worktree", "add", "-q", "-b", "br\u00e9", checkout);
+	branchTask(r, "t", checkout, "br\u00e9");
+	for (let i = 0; i < 30; i++) writeFileSync(join(checkout, `file-${i}.txt`), "x");
+	r.seed(failedOnce("t"));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	a.selects = [ENTER];
+	await a.repoctl("drop");
+	const title = a.dialogs.at(-1)!.title;
+	assert.match(title, /w\\u00e9/);
+	assert.match(title, /Branch: on br\\u00e9/);
+	assert.doesNotMatch(title, /[^\x20-\x7e\n]/);
+	assert.match(title, /dirty: 30 entries \(\?\? file-0\.txt, \?\? file-1\.txt, \?\? file-10\.txt/);
+	assert.ok(title.split("\n").every((line) => line.length <= 200));
+	assert.ok(title.split("\n").length <= 14);
+	await a.shutdown();
+});
+
+test("/repoctl completes verbs and verb-filtered eligible task ids, setup options without a lease, and stays quiet on unreadable state", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const two = worktreeAt(r, "two", "two");
+	branchTask(r, "one", r.worktree, "wt");
+	r.seed(failedOnce("one"));
+	branchTask(r, "two", two, "two");
+	r.seed(failedOnce("two"));
+	r.seed({ type: "drop", task: "two" });
+	seedTwoFailures(r, "cap");
+	seedAsked(r, "ask", true);
+	const a = session("a", r.repo);
+	assert.deepEqual(await a.completions(""), [{ value: "setup", label: "setup" }]);
+	assert.deepEqual(await a.completions("setup "), [{ value: "setup --check", label: "setup --check" }]);
+	assert.deepEqual(await a.completions("drop "), []);
+	await a.repoctl();
+	assert.ok((await a.completions("")).some((item: any) => item.value === "drop"));
+	assert.deepEqual(await a.completions("d"), [{ value: "drop", label: "drop" }]);
+	assert.deepEqual(await a.completions("setup "), [{ value: "setup --check", label: "setup --check" }]);
+	assert.deepEqual(
+		(await a.completions("drop ")).map((item: any) => item.value),
+		["drop cap", "drop one", "drop ask"],
+	);
+	assert.deepEqual(
+		(await a.completions("lift ")).map((item: any) => item.value),
+		["lift cap"],
+	);
+	assert.deepEqual(
+		(await a.completions("cleanup ")).map((item: any) => item.value),
+		["cleanup two", "cleanup one"],
+	);
+	assert.deepEqual(
+		(await a.completions("cleanup two ")).map((item: any) => item.value),
+		["cleanup two one"],
+	);
+	assert.deepEqual(
+		(await a.completions("answer ")).map((item: any) => item.value),
+		["answer ask"],
+	);
+	assert.deepEqual(await a.completions("gc "), []);
+	const log = readFileSync(join(r.state, "events.jsonl"), "utf8");
+	writeFileSync(join(r.state, "events.jsonl"), `${log}{"type":"nonsense"}\n`);
+	await assert.doesNotReject(async () => {
+		assert.deepEqual(await a.completions("drop "), []);
+	});
+	writeFileSync(join(r.state, "events.jsonl"), log);
+	await a.shutdown();
+});
+
+test("confirmation preview finishes a partial automatic cleanup when the worktree is already gone", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const checkout = r.worktree;
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	r.seed(
+		{ type: "task-added", task: "t", landing: "branch" },
+		{
+			type: "launch",
+			task: "t",
+			run: 1,
+			session: "t-1",
+			model: "m",
+			checkout,
+			as: { branch: "wt", commit, tree: "" },
+			launcher: GONE,
+		},
+		{ type: "worktree-created", task: "t", run: 1 },
+		failedOnce("t"),
+		{ type: "drop", task: "t" },
+		{ type: "auto-cleanup-started", task: "t" },
+	);
+	rmSync(checkout, { recursive: true, force: true });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	a.selects = [ENTER];
+	await a.repoctl("cleanup");
+	const title = a.dialogs.at(-1)!.title;
+	assert.match(title, /^Cleanup task t\?/);
+	assert.match(title, /gone after partial automatic cleanup/);
+	assert.match(title, /removes the local branch; the worktree is already gone/);
 	await a.shutdown();
 });

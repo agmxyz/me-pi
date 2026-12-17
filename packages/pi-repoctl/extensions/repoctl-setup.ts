@@ -11,6 +11,7 @@ import {
 } from "../setup.ts";
 import { CONFIG_FILE, Refusal, type Runner } from "../types.ts";
 import { asRepoctl, KEY, type RepoctlSession } from "./repoctl-lease.ts";
+import { asciiOnly } from "./repoctl-ui.ts";
 
 const SETUP_USAGE = "usage: /repoctl setup, or /repoctl setup --check";
 
@@ -61,9 +62,6 @@ export function routeSetup(session: RepoctlSession, runner: Runner, typed: strin
 	const level = report(session, ctx.mode, `/repoctl ${args}`, facts, !check);
 	ctx.ui.notify(`/repoctl ${args}: ${level === "info" ? "ok" : level}`, level);
 }
-
-const asciiOnly = (text: string) =>
-	text.replace(/[^\x20-\x7e\n]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 export async function routeTrust(session: RepoctlSession, runner: Runner, typed: string, ctx: ExtensionCommandContext) {
 	const [, task, ...rest] = typed.split(/\s+/);

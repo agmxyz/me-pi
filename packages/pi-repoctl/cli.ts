@@ -16,6 +16,8 @@ import {
 	branchName,
 	changed,
 	checkoutChanged,
+	cleanupTip,
+	cleanupWorktrees,
 	commitEvent,
 	configRef,
 	fetchCut,
@@ -71,8 +73,12 @@ import {
 	type Caller,
 	type CiRead,
 	CONFIG_FILE,
+	FAILURE_CAP,
+	FINISHED,
+	IDLE,
 	isPlainTask,
 	LANDINGS,
+	type Landing,
 	type Lease,
 	type Looked,
 	ownWorktree,
@@ -84,7 +90,9 @@ import {
 	type Result,
 	type Runner,
 	SOURCE_KINDS,
+	type State,
 	type StateView,
+	type Task,
 	UNBORN,
 	UNFENCED,
 } from "./types.ts";
@@ -626,7 +634,8 @@ function cleanup(argv: string[], runner: Runner, cwd: string, caller: Caller, by
 function gc(argv: string[], runner: Runner, cwd: string, caller: Caller, by: Repoctl): string {
 	if (argv.length > 0) throw new Refusal(`gc takes nothing; usage: cli.ts ${CALLER} gc`);
 	userOnly(caller, "pruning run streams", "the user types `/repoctl gc`");
-	return gcStreams(stateDir(runner, cwd), runner, by);
+	const at = places(runner, cwd);
+	return gcStreams(at.dir, runner, by, at.kind === "git" ? at.repo : undefined);
 }
 
 function gate(argv: string[], runner: Runner, cwd: string, _caller: Caller, by: Repoctl): string {
@@ -686,6 +695,257 @@ function status(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 function state(argv: string[], runner: Runner, cwd: string, at?: Where): string {
 	if (argv.length > 0) throw new Refusal("state takes nothing; usage: cli.ts state");
 	return JSON.stringify(stateView(runner, cwd, at));
+}
+
+export interface InspectCheckout {
+	path: string;
+	kind: "git" | "plain";
+	readable: boolean;
+	unreadable?: string;
+	branch?: string;
+	commit?: string;
+	expectedBranch?: string;
+	wrongBranch?: boolean;
+	clean?: boolean;
+	dirtyCount?: number;
+	dirtyEntries?: string[];
+	ignoredEntries?: string[];
+	ignoredError?: string;
+	attached: boolean;
+	gone?: boolean;
+	commitsAhead?: number | null;
+}
+
+export interface InspectTask {
+	id: string;
+	state: string;
+	stateCode: State;
+	landing: Landing;
+	run: number;
+	ended: number;
+	failures: number;
+	finished: boolean;
+	waitsOnUser: boolean;
+	pr?: { base: string; head: string; number?: number };
+	branch?: string;
+	base?: string;
+	worktree?: "made" | "removed";
+	checkout?: InspectCheckout;
+	autoCleanPreview: string;
+	dropAutoCleanPreview: string;
+	dependents: string[];
+	eligible: { drop: boolean; lift: boolean; cleanup: boolean; answer: boolean };
+	stamp: string;
+}
+
+export interface InspectView {
+	tasks: InspectTask[];
+}
+
+const CLEANUP_STATES: State[] = [
+	"ASKED(repoctl)",
+	"ASKED(user)",
+	"REPORTED",
+	"GATED",
+	"FAILED",
+	"ACCEPTED",
+	"DROPPED",
+	"MERGED",
+];
+
+const INSPECT_IGNORED = [
+	"--no-optional-locks",
+	"status",
+	"--porcelain=v2",
+	"--ignored=traditional",
+	"--untracked-files=normal",
+	"-z",
+];
+
+const INSPECT_LISTED = 10;
+
+function inspectCheckout(runner: Runner, repo: string, task: Task, attached: boolean): InspectCheckout | undefined {
+	const path = task.checkout;
+	if (!path) return undefined;
+	const plain = isPlainTask(task);
+	const looked = look(runner, path);
+	const facts: InspectCheckout = {
+		path,
+		kind: plain ? "plain" : "git",
+		readable: typeof looked !== "string",
+		attached,
+	};
+	if (typeof looked === "string") {
+		facts.unreadable = looked;
+		facts.gone = task.autoCleanup === "started" && !lstatSync(path, { throwIfNoEntry: false });
+		return facts;
+	}
+	facts.branch = looked.at.branch;
+	facts.commit = looked.at.commit;
+	if (plain) {
+		facts.clean = looked.at.tree === task.launchTree;
+		facts.dirtyCount = facts.clean ? 0 : 1;
+		facts.dirtyEntries = facts.clean ? [] : ["plain directory contents changed since launch"];
+		facts.commitsAhead = null;
+		return facts;
+	}
+	facts.expectedBranch = task.branch;
+	facts.wrongBranch = task.branch !== undefined && looked.at.branch !== task.branch;
+	facts.clean = looked.changes.length === 0;
+	facts.dirtyCount = looked.changes.length;
+	facts.dirtyEntries = looked.changes.slice(0, INSPECT_LISTED);
+	if (looked.changes.length > INSPECT_LISTED)
+		facts.dirtyEntries.push(`... and ${looked.changes.length - INSPECT_LISTED} more`);
+	if (attached) {
+		const ignored = runner.exec("git", INSPECT_IGNORED, { cwd: path });
+		if (ignored.code !== 0) facts.ignoredError = ignored.stderr.trim() || `exit ${ignored.code}`;
+		else {
+			const entries = ignored.stdout
+				.split("\0")
+				.flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : []));
+			facts.ignoredEntries = entries.slice(0, INSPECT_LISTED);
+			if (entries.length > INSPECT_LISTED)
+				facts.ignoredEntries.push(`... and ${entries.length - INSPECT_LISTED} more`);
+		}
+	}
+	if (task.branch && task.base) {
+		const count = runner.exec("git", ["rev-list", "--count", `${task.base}..refs/heads/${task.branch}`, "--"], {
+			cwd: repo,
+		});
+		if (count.code === 0 && /^\d+$/.test(count.stdout.trim())) facts.commitsAhead = Number(count.stdout.trim());
+	}
+	return facts;
+}
+
+function autoCleanPreview(
+	runner: Runner,
+	repo: string,
+	task: Task,
+	facts: InspectCheckout | undefined,
+	targetState: State,
+): string {
+	if (!ownWorktree(task.landing) || task.worktree !== "made" || !task.checkout || !task.branch)
+		return task.worktree === "removed" || task.autoCleanup === "done"
+			? "already removed the worktree and local branch"
+			: "no worktree is kept for automatic cleanup";
+	if (task.autoCleanup === "done") return "already removed the worktree and local branch";
+	if (targetState !== "MERGED" && targetState !== "DROPPED")
+		return `no automatic cleanup while the task is ${label(task)}`;
+	if (task.noAdapter) return `keeps the worktree: remote ${REMOTE} has no forge adapter`;
+	if (targetState === "MERGED" && task.handMerge)
+		return "keeps the worktree: a merge recorded by hand is left to the user's cleanup";
+	if (targetState === "MERGED" && !task.pr) return "keeps the worktree: the merged PR cannot be read";
+	const expected = targetState === "MERGED" ? task.gated?.head : task.base;
+	if (!expected || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
+		return "keeps the worktree: the expected branch tip cannot be read";
+	if (task.checkout === repo) return "keeps the worktree: the task checkout is the main checkout";
+	const gone = facts?.gone === true;
+	if ((!facts || !facts.readable) && !gone)
+		return `keeps the worktree: the worktree cannot be read${facts?.unreadable ? `: ${facts.unreadable}` : ""}`;
+	if (!gone && facts?.wrongBranch)
+		return `keeps the worktree: the worktree is on branch ${facts.branch}, not on ${task.branch}`;
+	if (!gone && (facts?.dirtyCount ?? 0) > 0)
+		return `keeps the worktree: the worktree is dirty with ${facts!.dirtyCount} ${facts!.dirtyCount === 1 ? "entry" : "entries"}`;
+	if (!gone && facts?.attached && facts.ignoredError)
+		return `keeps the worktree: its ignored files could not be listed: ${facts.ignoredError}`;
+	if (!gone && facts?.attached && (facts.ignoredEntries?.length ?? 0) > 0)
+		return `keeps the worktree: it holds ${facts.ignoredEntries!.length} ignored ${facts.ignoredEntries!.length === 1 ? "entry" : "entries"}`;
+	let linked: string[][];
+	try {
+		linked = cleanupWorktrees(runner, repo);
+	} catch (error) {
+		if (error instanceof Refusal) return `keeps the worktree: ${error.message}`;
+		throw error;
+	}
+	const registered = linked.find((entry) => entry[0] === `worktree ${task.checkout}`);
+	if (!gone && !registered?.includes(`branch refs/heads/${task.branch}`))
+		return "keeps the worktree: the worktree is not registered on its branch";
+	let tip: string | undefined;
+	try {
+		tip = cleanupTip(runner, repo, `refs/heads/${task.branch}`);
+	} catch (error) {
+		if (error instanceof Refusal) return `keeps the worktree: ${error.message}`;
+		throw error;
+	}
+	const mismatch =
+		targetState === "DROPPED"
+			? "keeps the worktree: the dropped branch tip differs from its base"
+			: "keeps the worktree: the local branch tip differs from the merged PR head";
+	if (tip !== undefined && tip !== expected) return mismatch;
+	if (tip === undefined && !gone) return "keeps the worktree: the local branch tip cannot be read";
+	if (!gone && facts?.commit !== expected) return mismatch;
+	if (targetState === "MERGED")
+		return `removes the worktree and local branch once the forge confirms the merged PR at ${expected.slice(0, 7)}`;
+	const ref = `refs/heads/${task.branch}`;
+	const shared = runner.exec(
+		"git",
+		[
+			"for-each-ref",
+			"--format=%(refname)%00%(symref)",
+			`--contains=${expected}`,
+			"refs/heads",
+			"refs/tags",
+			"refs/remotes",
+		],
+		{ cwd: repo },
+	);
+	const retained = shared.stdout.split("\n").some((entry) => {
+		const [name, symref] = entry.split("\0");
+		return name && name !== ref && symref === "";
+	});
+	if (shared.code !== 0 || shared.stderr.trim() || !retained)
+		return "keeps the worktree and local branch: the dropped branch base is not known to be reachable from another ref";
+	return gone ? "removes the local branch; the worktree is already gone" : "removes the worktree and local branch";
+}
+
+function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): string {
+	if (argv.length > 0) throw new Refusal("inspect takes nothing; usage: cli.ts inspect");
+	const where = at ?? places(runner, cwd);
+	const log = replay(where.dir);
+	const all = [...log.tasks.values()];
+	const tasks: InspectTask[] = all.map((task) => {
+		const checkout = inspectCheckout(runner, where.repo, task, log.attachedCheckouts.has(task.checkout ?? ""));
+		const common = !task.mergeIntent && !task.updateIntent;
+		const dependents = all
+			.filter(
+				(other) => other.id !== task.id && !FINISHED.includes(other.state) && (other.after ?? []).includes(task.id),
+			)
+			.map((other) => other.id)
+			.sort();
+		return {
+			id: task.id,
+			state: label(task),
+			stateCode: task.state,
+			landing: task.landing,
+			run: task.run,
+			ended: task.endedRun,
+			failures: task.failures,
+			finished: FINISHED.includes(task.state),
+			waitsOnUser: task.state === "ASKED(user)" || (task.state === "FAILED" && task.failures >= 2),
+			...(task.pr && {
+				pr: {
+					base: task.pr.base,
+					head: task.pr.head,
+					...(task.prNumber !== undefined && { number: task.prNumber }),
+				},
+			}),
+			...(task.branch !== undefined && { branch: task.branch }),
+			...(task.base !== undefined && { base: task.base }),
+			...(task.worktree !== undefined && { worktree: task.worktree }),
+			...(checkout && { checkout }),
+			autoCleanPreview: autoCleanPreview(runner, where.repo, task, checkout, task.state),
+			dropAutoCleanPreview: autoCleanPreview(runner, where.repo, task, checkout, "DROPPED"),
+			dependents,
+			eligible: {
+				drop: common && IDLE.includes(task.state),
+				lift: common && task.state === "FAILED" && task.failures >= FAILURE_CAP,
+				cleanup: common && CLEANUP_STATES.includes(task.state) && task.worktree === "made",
+				answer: common && task.state === "ASKED(user)",
+			},
+			stamp: JSON.stringify({ task, checkout }),
+		};
+	});
+	return JSON.stringify({ tasks } satisfies InspectView);
 }
 
 function ciRead(argv: string[], runner: Runner, cwd: string): string {
@@ -895,6 +1155,7 @@ export function main(
 		}
 		if (command === "setup") throw new Refusal(SETUP_ONLY_TYPED);
 		if (command === "state") return { code: 0, out: state(rest, runner, cwd, at) };
+		if (command === "inspect") return { code: 0, out: inspect(rest, runner, cwd, at) };
 		if (command === "ci") return { code: 0, out: ciRead(rest, runner, cwd) };
 		const handler = command && Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
 		if (!handler)

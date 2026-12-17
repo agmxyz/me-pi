@@ -118,6 +118,8 @@ export async function activate(
 		ciReading: false,
 		ciDone: new Map(),
 		ciWoken: new Set(),
+		proposals: [],
+		runner,
 		isIdle: () => ctx.isIdle(),
 		model: () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
 	};

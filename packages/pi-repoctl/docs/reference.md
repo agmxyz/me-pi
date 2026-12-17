@@ -22,16 +22,32 @@ Run `/repoctl` in an interactive Pi session inside the target Git repository or 
 
 ## User-only commands
 
-Drop, lift, cleanup, gc, trust, setup, and an answer in your words are only typed by you: the `repoctl` tool refuses them, and the repoctl asks you, with its recommendation, when one is due.
+Drop, lift, cleanup, gc, trust, setup, and an answer in your words are only yours to decide: the `repoctl` tool refuses them directly and can only queue ephemeral `propose` boxes for you, while your typed `/repoctl` commands run at once. The repoctl asks you, with its recommendation, when one is due.
 
-- `/repoctl approve` or `ctrl+alt+a`: opens the oldest waiting approval request, one at a time. `/repoctl approve <task>` opens that task's request or records one approval for its next run.
+- `/repoctl approve`: opens the oldest waiting approval request, one at a time. `/repoctl approve <task>` opens that task's request or records one approval for its next run. `ctrl+alt+a` serves waiting approval requests first, then the oldest ephemeral proposal.
+- `/repoctl drop`, `/repoctl cleanup`, `/repoctl lift`, and `/repoctl answer` with `<task>` omitted open a picker of eligible tasks, likeliest first; one eligible task skips the list, zero notifies, and `/repoctl cleanup` offers `All N finished worktrees` when several finished tasks keep worktrees. `/repoctl answer <task>` without words opens the answer input. Every confirmation is a `"No"`-first select showing code-fetched task state, landing, pull-request, worktree clean/dirty/wrong-branch, attached-checkout, unpushed-commit, auto-clean preview and unfinished dependent facts. Explicit typed forms bypass the dialogs.
+- `/repoctl` Tab completion suggests verbs and verb-filtered eligible task IDs, deduplicating multiple `cleanup` arguments; without a lease it completes only `setup` options.
+- `/repoctl drop <task>`, `/repoctl cleanup <task>`, `/repoctl lift <task>`, `/repoctl answer <task> <words>`: the user's own typed forms stay available; the repoctl can queue the same decisions as ephemeral proposals with the read-only `propose` tool command below.
 - `/repoctl answer <task> <words>`: answers a task in `ASKED(user)`.
 - `/repoctl drop <task>`: stops a task permanently; linked issues stay open.
 - `/repoctl lift <task>`: resets the retry cap after two consecutive failures.
 - `/repoctl cleanup <task> [task ...]`: removes each named worktree and keeps its branch.
-- `/repoctl gc`: deletes `runs/*/stream.jsonl` of every finished (`MERGED`, `ACCEPTED`, or `DROPPED`) task and prints how many files and bytes it reclaimed. Active and queued tasks are untouched, and `report.md`, `contract.md`, `stderr.log`, and `events.jsonl` are kept. Automatic cleanup of a merged or dropped task's worktree deletes that task's run streams the same way.
+- `/repoctl gc`: deletes `runs/*/stream.jsonl` of every finished (`MERGED`, `ACCEPTED`, or `DROPPED`) task, prints how many files and bytes it reclaimed, and runs a best-effort `git remote prune origin` reporting any pruned refs. Active and queued tasks are untouched, and `report.md`, `contract.md`, `stderr.log`, and `events.jsonl` are kept. Automatic cleanup of a merged or dropped task's worktree deletes that task's run streams the same way, and a completed `MERGED` cleanup also prunes stale `origin/*` refs. Offline or prune errors do not fail `gc` or cleanup.
 - `/repoctl trust` (or `/repoctl trust <task>` for a `pr` task, whose config is read from its base): opens a box showing the committed `.pi/repoctl.json` and its sha256, with "No" first, and records `config-trusted` for that hash only on "Yes". See [`docs/configuration.md#trust`](configuration.md#trust).
 - `/guard on` or `/guard off` (with `guard` loaded): sets guard for future executor runs. Live runs keep their initial state.
+
+## Automatic housekeeping
+
+`status` retries fast-forwarding the main checkout to a `MERGED` task's base when the checkout is on that base, clean and idle, and explains any hold (wrong branch, uncommitted or untracked entries, a live run, or an unfinished `none`-landing task awaiting `accept`); it never advances over that `none` task.
+
+## Ephemeral proposals (`propose`)
+
+The `repoctl` tool's read-only `propose` command writes nothing to `events.jsonl`, Git, or the forge. It queues in-memory proposals behind waiting approval requests, deduplicates them, caps them at 8, toasts without opening, and keeps the activity widget visible with `you: decide <verb> <task> (ctrl+alt+a)` or `you: run command (ctrl+alt+a)` even when all tasks are finished. Polling and matching typed `/repoctl` commands prune obsolete task proposals.
+
+- `propose drop|cleanup|lift|answer <task>` validates live eligibility and reuses the `"No"`-first confirmation or answer-input box; the user's confirmation executes the user-only verb as `user`, and `answer` still requires recorded guard on.
+- `propose run --command <cmd>` accepts only `--command <cmd>` (no `--reason`, `--label`, `--cwd` or extra flags), requires a non-empty command with no NUL bytes and at most 2,000 characters, and hard-refuses any command referencing the repoctl state directory or `events.jsonl`, `gh pr merge` or `glab mr merge`, `git worktree remove`, direct repoctl CLI invocation, or a direct `git push` to a default or PR-only branch, even inside `&&`, `;`, pipes, command substitutions or shell `-c` strings.
+- On `ctrl+alt+a` (or `/repoctl approve` for approval requests), the oldest proposal opens in a bottom paged overlay. A `propose run` box shows the working directory (always the repo's main checkout or plain directory), every line of the verbatim ASCII-escaped command, an unconditional advisory `guard` risk preview queried over the event bus even while `/guard off` (or `unavailable` without guard), and a note for any unfinished `none`-landing task occupying the main checkout. `[r] Run` and `[d] Decline` unlock only after the user pages to the final line; stray `Enter` is ignored, resizing resets review, `Esc` keeps the proposal queued, and drift, lease loss and `dialogOpen` overlap are refused.
+- `[r] Run` removes the proposal after re-checking lease, drift and a single in-flight command guard, runs the command asynchronously in the main checkout with a 60-second timeout and an 8 KB combined stdout/stderr cap, and sends the exit code and bounded output back as a follow-up turn. `[d] Decline` clears it and notifies the repoctl; `Esc` leaves it waiting.
 
 ## Setup inspection (`/repoctl setup`)
 

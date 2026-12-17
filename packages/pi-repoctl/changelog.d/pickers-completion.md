@@ -1,0 +1,1 @@
+- `/repoctl drop`, `/repoctl cleanup`, `/repoctl lift`, and `/repoctl answer` now accept an omitted task through a live-facts picker and a "No"-first confirmation select, `/repoctl answer <task>` opens the answer input directly, and `/repoctl` Tab completion suggests verbs and verb-filtered eligible task IDs.

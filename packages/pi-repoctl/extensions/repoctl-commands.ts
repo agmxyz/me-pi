@@ -2,12 +2,12 @@ import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-work
 import { driftNote } from "./repoctl-drift.ts";
 import type { Guard } from "./repoctl-guard.ts";
 import { ANSWERED, asRepoctl, type Held, heldBy, KEY, type RepoctlSession, type ViewTask } from "./repoctl-lease.ts";
+import { type ReloadHook, reloadOnDrift, routePickers, runUserArgv } from "./repoctl-pickers.ts";
+import { openOldestProposal } from "./repoctl-proposals.ts";
 import { type ApprovalChoice, approvalOverlay, waitingOnKey } from "./repoctl-ui.ts";
 
-const FAILED = "the script failed, and may or may not have recorded it; read `status` before typing it again";
-
 const USAGE =
-	"usage: /repoctl, /repoctl setup [--check], or as the repoctl: /repoctl trust [task] | approve <task> | drop <task> | lift <task> | cleanup <task> [task ...] | gc | answer <task> <words>";
+	"usage: /repoctl, /repoctl setup [--check], or as the repoctl: /repoctl trust [task] | approve [task] | drop [task] | lift [task] | cleanup [task ...] | gc | answer [task] [words]";
 
 async function typed(args: string, dialogs: ExtensionUIContext): Promise<string[] | string> {
 	const [verb, task, ...rest] = args.split(/\s+/);
@@ -34,31 +34,6 @@ async function typed(args: string, dialogs: ExtensionUIContext): Promise<string[
 		return ["approve", task, ...parts];
 	}
 	return USAGE;
-}
-
-interface ReloadHook {
-	isIdle(): boolean;
-	reload(): Promise<void>;
-}
-
-interface DriftRefusal extends ReloadHook {
-	notify(text: string, type: "error"): void;
-}
-
-async function reloadOnDrift(
-	session: RepoctlSession,
-	hook: DriftRefusal,
-	refused: string,
-	retry: { idle: string; busy: string },
-) {
-	if (!hook.isIdle()) {
-		hook.notify(`${refused}; type /reload once the response finishes, then ${retry.busy}`, "error");
-		return true;
-	}
-	const content = `${refused}; Pi is asked to reload pi-repoctl, and once it has, ${retry.idle}.`;
-	session.pi.sendMessage({ customType: KEY, content, display: true });
-	await hook.reload();
-	return true;
 }
 
 export async function stoppedOnDrift(session: RepoctlSession, args: string, ctx: ExtensionCommandContext) {
@@ -154,27 +129,36 @@ export async function requestBox(
 	}
 }
 
-export async function openOldest(session: RepoctlSession, dialogs: ExtensionUIContext, reload?: ReloadHook) {
+export async function openOldest(
+	session: RepoctlSession,
+	guard: Guard,
+	dialogs: ExtensionUIContext,
+	reload?: ReloadHook,
+	withProposals = false,
+) {
 	if (!session.held) return dialogs.notify("this session is not the repoctl", "warning");
 	const repoctl = session.held;
 	const view = heldBy(session, repoctl);
 	const next = view && waitingOnKey(view.tasks)[0];
-	if (!next) return dialogs.notify("no approval request is waiting", "info");
-	return requestBox(session, repoctl, next, dialogs, reload);
+	if (next) return requestBox(session, repoctl, next, dialogs, reload);
+	if (withProposals) return openOldestProposal(session, guard, repoctl, dialogs, reload);
+	return dialogs.notify("no approval request is waiting", "info");
 }
 
 export async function routeTyped(session: RepoctlSession, guard: Guard, args: string, ctx: ExtensionCommandContext) {
-	const { pi, call } = session;
 	if (!session.held) return ctx.ui.notify(`this session is not the repoctl: type /repoctl first; ${USAGE}`, "warning");
 	const repoctl = session.held;
 	const reload = { isIdle: () => ctx.isIdle(), reload: () => ctx.reload() };
 	const [verb, id, ...rest] = args.split(/\s+/);
-	if (verb === "approve" && !id) return openOldest(session, ctx.ui, reload);
+	if (verb === "approve" && !id) return openOldest(session, guard, ctx.ui, reload);
 	const pending =
 		verb === "approve" && rest.length === 0
 			? heldBy(session, repoctl)?.tasks.find((task) => task.id === id && task.request)
 			: undefined;
 	if (pending) return requestBox(session, repoctl, pending, ctx.ui, reload);
+	if ((verb === "drop" || verb === "lift" || verb === "cleanup" || verb === "answer") && id === undefined)
+		return routePickers(session, guard, verb, undefined, ctx);
+	if (verb === "answer" && rest.length === 0) return routePickers(session, guard, "answer", id, ctx);
 	if (session.dialogOpen) return ctx.ui.notify("another repoctl dialog is open", "warning");
 	session.dialogOpen = true;
 	let argv: string[] | string;
@@ -184,24 +168,5 @@ export async function routeTyped(session: RepoctlSession, guard: Guard, args: st
 		session.dialogOpen = false;
 	}
 	if (typeof argv === "string") return ctx.ui.notify(argv, "warning");
-	if (repoctl.unrecorded) guard.record(repoctl, repoctl.unrecorded, "again");
-	if (repoctl.unrecorded?.enabled && argv[0] === "answer")
-		return ctx.ui.notify(
-			"/repoctl answer: refused: the lease does not yet record that guard is on in this session, so the run this answer starts would be unguarded; nothing was recorded. Type it again once /guard on is recorded.",
-			"error",
-		);
-	const done = call([...asRepoctl(repoctl), ...argv], repoctl.places.repo, "user");
-	if (argv[0] === "cleanup" && argv.length > 2 && done.code !== 0) {
-		const content = `The user typed \`/repoctl cleanup ${argv.slice(1).join(" ")}\`: ${done.out}`;
-		pi.sendMessage({ customType: KEY, content, display: true });
-		return ctx.ui.notify(
-			`/repoctl cleanup: ${done.code === 1 ? "refused for a task; the message above says which" : FAILED}`,
-			"error",
-		);
-	}
-	if (done.code === 1) return ctx.ui.notify(`/repoctl ${argv[0]}: ${done.out}`, "error");
-	if (done.code !== 0) return ctx.ui.notify(`/repoctl ${argv[0]}: ${FAILED}: ${done.out}`, "error");
-	const typedLine = ["/repoctl", ...(argv[0] === "cleanup" || argv[0] === "gc" ? argv : argv.slice(0, 2))].join(" ");
-	const content = `The user typed \`${typedLine}\`: ${done.out}`;
-	pi.sendMessage({ customType: KEY, content, display: true }, argv[0] === "approve" ? ANSWERED : undefined);
+	runUserArgv(session, guard, repoctl, argv, ctx.ui);
 }

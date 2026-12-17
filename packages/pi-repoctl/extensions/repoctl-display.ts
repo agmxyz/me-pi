@@ -84,7 +84,8 @@ export function createDisplay(session: RepoctlSession): Display {
 	};
 
 	const showActivity = (view: StateView) => {
-		if (view.tasks.every((task) => task.finished)) return hideActivity();
+		if (view.tasks.every((task) => task.finished) && (session.held?.proposals.length ?? 0) === 0)
+			return hideActivity();
 		const live = view.tasks.filter((task) => task.live);
 		for (const id of activity.keys()) if (!live.some((task) => task.id === id)) activity.delete(id);
 		for (const task of live) {
@@ -110,7 +111,7 @@ export function createDisplay(session: RepoctlSession): Display {
 				return {
 					invalidate() {},
 					render(width: number) {
-						return renderPipeline(tasks, activity, Date.now(), width, theme);
+						return renderPipeline(tasks, activity, Date.now(), width, theme, session.held?.proposals ?? []);
 					},
 				};
 			},
