@@ -32,7 +32,7 @@ A `merge <task>` that needs the user (a protected base, a `protect` path, a hold
 - **Outcome unknown.** Read `status` before retrying; retry only when it says the PR is still open at the gated commit.
 - **Merged or closed by hand.** If the user merged a PR by hand, read `status` to see where it merged; if they closed it without merging, ask whether to drop the task or reopen the PR.
 
-After a merge the script removes the task's worktree and local branch itself when nothing can be lost, and fast-forwards the main checkout only when it is on the base, clean and idle; `status` says what it kept and why, and how far the local base is behind. Leave other worktrees to the user's `/repoctl cleanup`, which keeps the branch; never remove a worktree or branch yourself.
+After a merge the script removes the task's worktree and local branch itself when nothing can be lost, and fast-forwards the main checkout only when it is on the base, clean and idle; `status` retries that fast-forward on later calls once the checkout clears, leaves it untouched while a live run or an unfinished `none`-landing task awaiting `accept` occupies it, and says what it kept and why (wrong branch, uncommitted or untracked entries) and how far the local base is behind. `/repoctl gc` and completed `MERGED` automatic cleanup run a best-effort `git remote prune origin` and ignore offline or prune errors. Leave other worktrees to the user's `/repoctl cleanup`, which keeps the branch; never remove a worktree or branch yourself.
 
 ## Proposal boxes and `propose run`
 
