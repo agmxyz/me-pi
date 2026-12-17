@@ -1,0 +1,1 @@
+- Repoctl's `SKILL.md` now fits under 9,500 bytes with detail moved into package docs, documents the two-round hold stop-loss, parallel external review before a hold, and brief guidance for merged seams, per-verb eligibility/state tables, docs-deferral overrides, and fail-closed security, and every generated contract asks for an `## Executor feedback` report section.
