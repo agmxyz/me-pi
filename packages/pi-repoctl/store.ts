@@ -211,6 +211,12 @@ export function reviewLine(text: string | undefined): string {
 	return text.trim();
 }
 
+export function modelRef(value: unknown, what = "--model"): string {
+	if (typeof value !== "string" || !value.trim() || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value))
+		throw new Refusal(`${what} must be one non-empty model ref on one line, without control or format characters`);
+	return value.trim();
+}
+
 export const gatedOn = (task: Task, pin: MergePin) =>
 	task.state === "GATED" && task.gated?.pr === pin.pr && task.gated.head === pin.head && task.pr?.base === pin.base;
 
@@ -335,13 +341,15 @@ function fold(task: Task, e: LifecycleEvent): void {
 					);
 				Object.assign(task, {
 					workspace,
-					model: e.model,
+					model: modelRef(e.model, `the launch of task ${task.id}`),
 					checkout: e.checkout,
 					branch: as.branch,
 					base: as.commit,
 					launchTree: as.tree,
 				});
 			}
+			if (e.type !== "launch" && e.runModel !== undefined)
+				task.model = modelRef(e.runModel, `the ${e.type} of task ${task.id}`);
 			if (e.type === "round" && e.message !== undefined) {
 				if (task.asking)
 					throw new Refusal(
@@ -1065,7 +1073,16 @@ export const notesLines = (notes: string[]) =>
 				...notes.map((note) => `- ${note}`),
 			];
 
-export const CONFIG_KEYS = ["base", "setup", "check", "notes", "protect", "autoMerge", "maxParallel"] as const;
+export const CONFIG_KEYS = [
+	"base",
+	"setup",
+	"check",
+	"fastCheck",
+	"notes",
+	"protect",
+	"autoMerge",
+	"maxParallel",
+] as const;
 
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
@@ -1109,8 +1126,8 @@ export function parseConfig(text: string): RepoctlConfig {
 	const entries = value as Record<string, unknown>;
 	for (const key of Object.keys(entries))
 		if (!(CONFIG_KEYS as readonly string[]).includes(key)) throw new Refusal(`${CONFIG_FILE}: unknown key ${key}`);
-	const { base, setup, check, autoMerge, maxParallel } = entries;
-	for (const [key, said] of Object.entries({ base, setup, check }))
+	const { base, setup, check, fastCheck, autoMerge, maxParallel } = entries;
+	for (const [key, said] of Object.entries({ base, setup, check, fastCheck }))
 		if (said !== undefined && !oneLine(said))
 			throw new Refusal(
 				`${CONFIG_FILE}: ${key} must be a non-empty string on one line, without control or format characters such as bidi overrides`,
@@ -1123,15 +1140,20 @@ export function parseConfig(text: string): RepoctlConfig {
 	)
 		throw new Refusal(`${CONFIG_FILE}: maxParallel must be a whole number from 1 to ${LIVE_CAP}`);
 	const notes = lines(entries.notes, "notes");
-	const rendered = notesLines(notes).join("\n").length + ((check as string | undefined)?.length ?? 0);
+	const commands = Math.max(
+		(check as string | undefined)?.length ?? 0,
+		(fastCheck as string | undefined)?.length ?? 0,
+	);
+	const rendered = notesLines(notes).join("\n").length + commands;
 	if (rendered > CARRIED)
 		throw new Refusal(
-			`${CONFIG_FILE}: check and notes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
+			`${CONFIG_FILE}: check, fastCheck and notes render to ${rendered} characters, and a contract carries at most ${CARRIED}`,
 		);
 	return {
 		...(base !== undefined && { base: base as string }),
 		...(setup !== undefined && { setup: setup as string }),
 		...(check !== undefined && { check: check as string }),
+		...(fastCheck !== undefined && { fastCheck: fastCheck as string }),
 		notes,
 		protect: protectPatterns(lines(entries.protect, "protect")),
 		autoMerge: autoMerge === true,

@@ -155,7 +155,11 @@ function nextStep(
 			? step("waiting", `launch ${id} after ${holding.map((other) => other.id).join(", ")}`)
 			: step("needs the repoctl", `launch ${id} --model <provider/id>`);
 	if (state === "ASKED(repoctl)") return step("needs the repoctl", `answer or escalate ${id}`);
-	if (state === "FAILED") return step("needs the repoctl", `round ${id}`);
+	if (state === "FAILED")
+		return step(
+			"needs the repoctl",
+			task.reason === "provider" ? `round ${id} --model <provider/id>` : `round ${id}`,
+		);
 	if (state === "GATED") return step("needs the repoctl", refusals.has(id) ? `request ${id} --merge` : `merge ${id}`);
 	if (state === "REPORTED")
 		return task.pr && !task.noAdapter
@@ -352,7 +356,7 @@ export function renderStatus(runner: Runner, cwd: string, forge: Forge, by: Repo
 			.filter(({ task }) => taskId === undefined || task.id === taskId)
 			.sort((a, b) => Number(waitsOnUser(b.task)) - Number(waitsOnUser(a.task)))
 			.flatMap(({ task, line, cleanupLine, worktreeGone }) => [
-				`${task.id}: ${stateLabel(task, now, stalls)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${!isPlainTask(task) && (task.accepted || (task.state === "GATED" && task.gated)) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
+				`${task.id}: ${stateLabel(task, now, stalls)} (landing ${task.landing}${task.run ? `, run ${task.run}${task.guarded ? ", guarded" : ""}` : ""}${task.model === undefined ? "" : `, model ${task.model}`}${!isPlainTask(task) && (task.accepted || (task.state === "GATED" && task.gated)) ? `, commit ${task.accepted ?? task.gated!.head}` : ""})`,
 				...(task.pr ? [`  ${prLine(task.pr)}`, `  ${line}`] : []),
 				...(mergesNext(task) ? [`  ${methodLine(methodOf, task)}`] : []),
 				...(refusals.has(task.id) ? [`  merge refused: ${refusals.get(task.id)}`] : []),

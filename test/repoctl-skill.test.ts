@@ -23,15 +23,17 @@ const usage = [
 	),
 ].map((m) => m[1]);
 const flagsOf = (line: string) => [...line.matchAll(/(?<![\w-])--[a-z-]+/g)].map((m) => m[0]);
+const externalCommands = new Set(["gh", "git", "cargo"]);
 const invocations = (text: string) =>
 	[...text.matchAll(/`([a-z][\w-]*) ((?:<|--|[\w-]+ --)[^`]*)`/g)]
 		.map((m) => ({ name: m[1], line: `${m[1]} ${m[2]}` }))
-		.filter(({ name }) => name !== "gh");
+		.filter(({ name }) => !externalCommands.has(name));
 
 test("the repoctl skill is loaded only on request and stays within its byte budget", () => {
 	assert.match(skill, /^name: repoctl$/m);
 	assert.match(skill, /^disable-model-invocation: true$/m);
 	assert.ok(Buffer.byteLength(skill) <= 11_000, `${Buffer.byteLength(skill)} bytes`);
+	assert.ok(Buffer.byteLength(skill) <= 9_500, `${Buffer.byteLength(skill)} bytes; needs headroom for future rules`);
 });
 
 test("the repoctl skill leaks no internal detail of the script", () => {
@@ -69,7 +71,13 @@ test("every command the repoctl skill and its companion docs name is one the scr
 });
 
 test("every companion doc the repoctl skill points to exists and is published", () => {
-	assert.deepEqual([...new Set(docs)].sort(), ["docs/edge-cases.md", "docs/spec-flow.md", "docs/tracker-sync.md"]);
+	assert.deepEqual([...new Set(docs)].sort(), [
+		"docs/configuration.md",
+		"docs/edge-cases.md",
+		"docs/reference.md",
+		"docs/spec-flow.md",
+		"docs/tracker-sync.md",
+	]);
 	for (const doc of docs) {
 		assert.ok(existsSync(join(root, doc)), doc);
 		assert.ok(manifest.files.includes(doc), `${doc} is in package.json files`);

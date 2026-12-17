@@ -1,0 +1,1 @@
+- `.pi/repoctl.json` accepts optional `fastCheck`; open-PR follow-up rounds (`run > 1`) on a forge adapter run and quote `fastCheck` while still requiring exact-head green CI verified by `gate`, and every other round keeps the full `check`.

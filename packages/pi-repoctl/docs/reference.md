@@ -12,6 +12,10 @@ Repoctl chooses the landing from the task:
 | `branch` | Local-only work or a repo without a forge | Commits on a task branch in its own worktree; accepted on report, never pushed. |
 | `none` | Knowledge work (research, review, diagnosis, plan) or a plain non-Git directory | A report; the checkout or plain directory must stay unchanged since launch. |
 
+## Run model overrides
+
+`launch <task> --model <provider/id>` sets the task's executor model. `round <task> [--message <file>] [--model <provider/id>]` and `answer <task> ... [--model <provider/id>]` take the same optional `--model` flag to override the next run's model: the override is validated as a non-empty one-line model reference, recorded in the event log, and used on the task's existing worktree and branch. Omitting `--model` on `round` or `answer` preserves the task's last run model, and an override is kept for later runs until another changes it. `status` shows each task's active model, and for a `FAILED(provider)` task the suggested next step is `round <task> --model <provider/id>` so changing models stays an explicit choice. The repoctl's sourced `answer` keeps its own `model` provenance separate from this run-model override.
+
 ## Lease, `/reload`, and code drift
 
 Run `/repoctl` in an interactive Pi session inside the target Git repository or plain directory to claim the repo lease.
@@ -53,8 +57,8 @@ The `repoctl` tool's read-only `propose` command writes nothing to `events.jsonl
 
 Runs in any Pi session in the repo without holding a lease:
 
-- `/repoctl setup --check`: read-only report of the committed `.pi/repoctl.json` (absent, invalid, or valid with its sha256 and whether it is trusted), the forge adapter (`gh`, `glab`, or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), the method `merge` would use for task PRs and for spec PRs, and the top-level `.env*` file names. It never opens a `.env*` file, runs no `setup`, and writes nothing.
-- `/repoctl setup`: the same report, then a starter `.pi/repoctl.json` for you to commit. It writes nothing. The starter holds the `.env` copy `setup` and the `.env*` `notes` line of [Gitignored `.env` files](configuration.md#gitignored-env-files) when a top-level `.env` exists, and is otherwise empty.
+- `/repoctl setup --check`: read-only report of the committed `.pi/repoctl.json` (absent, invalid, or valid with its sha256 and whether it is trusted), the forge adapter (`gh`, `glab`, or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), the method `merge` would use for task PRs and for spec PRs, the top-level `.env*` file names, and recognized dependency manifests at the repo root (Node `package-lock.json`, `pnpm-lock.yaml`, `package.json`; Python `uv.lock`, `poetry.lock`; Rust `Cargo.toml`) with the setup recipe and notes they imply. The Rust `cargo fetch --locked` recipe is proposed only when `Cargo.lock` is committed at `HEAD`; with only `Cargo.toml` or an uncommitted `Cargo.lock`, the report explains that no cargo recipe is proposed because `cargo fetch` would write `Cargo.lock` into a fresh worktree. When a proposed read-only `node_modules` symlink (npm with an existing `node_modules` directory) meets a trailing-slash `.gitignore` rule such as `node_modules/`, a warning explains that the rule ignores directories but not symlinks, so the link is left untracked and setup fails on a dirty worktree, and recommends the pattern without the trailing slash. It never opens a `.env*` file, runs no `setup`, and writes nothing.
+- `/repoctl setup`: the same report, then a starter `.pi/repoctl.json` for you to commit. It writes nothing and records no trust. The starter holds the `.env` copy `setup` and the `.env*` `notes` line of [Gitignored `.env` files](configuration.md#gitignored-env-files) when a top-level `.env` exists, plus the private install or read-only symlink recipes and notes for detected manifests, combined with the `.env` recipe when both apply; when neither applies it is empty.
 
 Both run in any mode: in print mode the report goes to standard output, and in JSON and RPC modes it is sent as a `repoctl` message. The `repoctl` tool and the script refuse `setup` and `trust`.
 

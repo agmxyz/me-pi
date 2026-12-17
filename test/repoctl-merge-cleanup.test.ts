@@ -217,7 +217,7 @@ function reportedNoneInMain(r: ReturnType<typeof remoteRepo>, id: string) {
 test("automatic fast-forward does not advance main while a none task awaits accept there", { timeout: 5000 }, (t) => {
 	const r = readyToMerge("main");
 	reportedNoneInMain(r, "work");
-	assert.match(r.run("status").out, /^work: REPORTED \(landing none, run 1\)$/m);
+	assert.match(r.run("status").out, /^work: REPORTED \(landing none, run 1, model m\)$/m);
 	const before = r.gitIn(r.repo, "rev-parse", "HEAD");
 	r.forge.mergePullRequest = () => {
 		r.pr.state = "MERGED";
@@ -1279,7 +1279,10 @@ test("a repoctl answer past the fixed cap is refused, and escalation still bring
 		f.script({ report: "BLOCKED\nand which language?\n" });
 		assert.equal(f.run("answer", "t", ...sourced(`answer ${run - 1}`)).code, 0, `answer ${run - 1}`);
 		await f.runWrapper();
-		assert.equal(f.run("status").out.split("\n")[0], `t: ASKED(repoctl) (landing none, run ${run})`);
+		assert.equal(
+			f.run("status").out.split("\n")[0],
+			`t: ASKED(repoctl) (landing none, run ${run}, model provider/model-x)`,
+		);
 	}
 	const before = f.log();
 	assert.deepEqual(f.run("answer", "t", ...sourced("answer 4")), {
@@ -1292,7 +1295,7 @@ test("a repoctl answer past the fixed cap is refused, and escalation still bring
 	f.script({});
 	assert.equal(f.runAsUser("answer", "t", "--words", "in French").code, 0);
 	await f.runWrapper();
-	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 5)");
+	assert.equal(f.run("status").out.split("\n")[0], "t: REPORTED (landing none, run 5, model provider/model-x)");
 });
 
 test("status lists the repoctl's answers under their task, and the state view carries them", async (t) => {
@@ -1308,7 +1311,7 @@ test("status lists the repoctl's answers under their task, and the state view ca
 	assert.equal(
 		f.run("status").out,
 		[
-			"t: REPORTED (landing none, run 3)",
+			"t: REPORTED (landing none, run 3, model provider/model-x)",
 			'  repoctl answer 1 of 3 (run 1, model "prov/repoctl-m", source brief "Goal: say hello.")',
 			'    asked: "which greeting?"',
 			'    answered: "say \\"hello\\""',
@@ -1345,7 +1348,7 @@ test("a repoctl answer recorded before sources replays as one without a source, 
 	assert.equal(
 		f.run("status").out,
 		[
-			"t: LAUNCHING (landing none, run 2)",
+			"t: LAUNCHING (landing none, run 2, model m)",
 			"  repoctl answer 1 of 3 (run 1, model unknown, source not recorded)",
 			'    answered: "Scope: nothing."',
 		].join("\n"),

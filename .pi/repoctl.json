@@ -1,0 +1,9 @@
+{
+  "setup": "test -L node_modules || ln -s \"$REPOCTL_MAIN_CHECKOUT/node_modules\" node_modules",
+  "fastCheck": "npm run lint && npm run comments && npm run typecheck && git --no-pager diff --check HEAD",
+  "notes": [
+    "Treat the linked `node_modules` as read-only: never run `npm ci` or `npm install` through it; report BLOCKED with any missing dependency.",
+    "Never run `npx biome`: use `./node_modules/.bin/biome` or `npm run ...`.",
+    "When adding new source files, update package manifest `files`, `test/repoctl-package.test.ts` `REPOCTL_PARTS`, and forge-ownership boundaries."
+  ]
+}

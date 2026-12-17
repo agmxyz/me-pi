@@ -1322,7 +1322,7 @@ test("a run wrapper that cannot be spawned leaves the task FAILED(launch) with t
 	assert.match(launched.out, /^error: could not start the run wrapper: .*ENOENT/);
 	assert.match(
 		f.run("status").out,
-		/^t: FAILED\(launch\) \(landing none, run 1\)\n {2}could not start the run wrapper: .*ENOENT/,
+		/^t: FAILED\(launch\) \(landing none, run 1, model m\)\n {2}could not start the run wrapper: .*ENOENT/,
 	);
 });
 
@@ -1365,7 +1365,7 @@ test("status --short: ten tasks take at most thirteen lines, grouped by who acts
 		"  kept: DROPPED, run 1 | next: ask: /repoctl cleanup kept",
 		"  orphan: QUEUED | next: ask: /repoctl drop orphan, or what it waits for instead",
 		"needs the repoctl:",
-		"  once: FAILED(provider), run 1 | next: round once",
+		"  once: FAILED(provider), run 1 | next: round once --model <provider/id>",
 		"  question: ASKED(repoctl), run 1 | next: answer or escalate question",
 		"  done: REPORTED, run 1 | next: accept done",
 		"  first: QUEUED | next: launch first --model <provider/id>",
