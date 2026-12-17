@@ -13,7 +13,9 @@ import {
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-repoctl/types.ts";
+import { processStatus } from "../packages/pi-repoctl/process.ts";
+import { systemRunner } from "../packages/pi-repoctl/runner.ts";
+import { type Identity, PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-repoctl/types.ts";
 import { lookPlain, plainPlaces } from "../packages/pi-repoctl/workspace.ts";
 import { main as tickMain, tickWorkspace } from "../scripts/repoctl-quota-tick.ts";
 import { TEST_HOME } from "./helpers/test-home.ts";
@@ -22,7 +24,7 @@ const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const REPOCTL_CLI = join(REPO_ROOT, "packages/pi-repoctl/repoctl-cli.mjs");
 const TICK_SCRIPT = join(REPO_ROOT, "scripts/repoctl-quota-tick.ts");
 
-function launchedPids(stateDir: string): number[] {
+function launchedProcesses(stateDir: string): Identity[] {
 	const eventsPath = join(stateDir, "events.jsonl");
 	if (!existsSync(eventsPath)) return [];
 	const events = readFileSync(eventsPath, "utf8")
@@ -30,36 +32,36 @@ function launchedPids(stateDir: string): number[] {
 		.slice(0, -1)
 		.filter((line) => line.trim())
 		.map((line) => JSON.parse(line));
-	const wrappers = new Set<number>();
+	const wrappers = new Map<string, Identity>();
 	for (const event of events) {
-		if (event.type === "wrapper-started" && typeof event.wrapper?.pid === "number") wrappers.add(event.wrapper.pid);
+		if (event.type === "wrapper-started" && typeof event.wrapper?.pid === "number")
+			wrappers.set(`${event.wrapper.pid}:${event.wrapper.start}`, event.wrapper);
 	}
-	const pids = new Set<number>(wrappers);
+	const processes = new Map<string, Identity>(wrappers);
 	for (const event of events) {
 		if (
 			event.type === "run-started" &&
 			typeof event.wrapper?.pid === "number" &&
-			wrappers.has(event.wrapper.pid) &&
+			wrappers.has(`${event.wrapper.pid}:${event.wrapper.start}`) &&
 			typeof event.pi?.pid === "number"
 		)
-			pids.add(event.pi.pid);
+			processes.set(`${event.pi.pid}:${event.pi.start}`, event.pi);
 	}
-	return [...pids];
-}
-
-function pidLive(pid: number): boolean {
-	const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
-	if (result.error) throw result.error;
-	if (result.status !== 0) return false;
-	const stat = result.stdout.trim();
-	return stat !== "" && !stat.startsWith("Z");
+	return [...processes.values()];
 }
 
 async function waitForRunsToExit(stateDir: string): Promise<void> {
-	const pids = launchedPids(stateDir);
+	const processes = launchedProcesses(stateDir);
 	const deadline = Date.now() + 30_000;
-	while (pids.some(pidLive)) {
-		if (Date.now() >= deadline) throw new Error(`run processes still live: ${pids.filter(pidLive).join(", ")}`);
+	for (;;) {
+		const remaining = processes
+			.map((process) => ({ pid: process.pid, status: processStatus(systemRunner, process) }))
+			.filter(({ status }) => status !== "gone");
+		if (remaining.length === 0) return;
+		if (Date.now() >= deadline)
+			throw new Error(
+				`run processes not gone: ${remaining.map(({ pid, status }) => `${pid} is ${status}`).join(", ")}`,
+			);
 		await new Promise((resolve) => setTimeout(resolve, 25));
 	}
 }
