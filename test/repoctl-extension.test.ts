@@ -4693,6 +4693,177 @@ test("/repoctl setup prints a starter .pi/repoctl.json to commit and writes noth
 	assert.deepEqual(b.notes.at(-1), { text: "usage: /repoctl setup, or /repoctl setup --check", type: "warning" });
 });
 
+test("/repoctl setup detects npm with node_modules, proposes the read-only symlink and notes, warns about trailing-slash .gitignore rules, combines .env and writes nothing", async () => {
+	const r = setupRepo();
+	writeFileSync(join(r.repo, "package-lock.json"), "{}\n");
+	writeFileSync(join(r.repo, "package.json"), "{}\n");
+	writeFileSync(join(r.repo, ".gitignore"), "node_modules/\n");
+	mkdirSync(join(r.repo, "node_modules"));
+	const a = session("a", r.repo, { runner: r.runner });
+	await a.repoctl("setup --check");
+	const check = latest(a);
+	assert.ok(
+		check.startsWith("The user typed `/repoctl setup --check`: no error, and some lines need your attention\n"),
+		check,
+	);
+	const warningLines = check.split("\n").filter((line) => line.startsWith("warning: "));
+	assert.equal(warningLines.length, 1, check);
+	assert.ok(warningLines[0]!.includes(".gitignore") && warningLines[0]!.includes("node_modules/"), check);
+	assert.ok(warningLines[0]!.includes("trailing slash"), check);
+	assert.deepEqual(a.notes.at(-1), { text: "/repoctl setup --check: warning", type: "warning" });
+	assert.equal(existsSync(join(r.repo, ".pi")), false, "setup --check wrote nothing");
+	assert.equal(existsSync(r.state), false, "setup --check recorded nothing");
+	await a.repoctl("setup");
+	assert.deepEqual(fencedJson(latest(a)), {
+		setup: '(test -f .env || cp "$REPOCTL_MAIN_CHECKOUT/.env" .env) && (test -L node_modules || ln -s "$REPOCTL_MAIN_CHECKOUT/node_modules" node_modules)',
+		notes: [
+			"Never read, print, or edit .env* files.",
+			"Treat a linked node_modules as read-only: never run npm ci or npm install in this worktree. Report BLOCKED with any missing dependency.",
+		],
+	});
+	assert.equal(existsSync(join(r.repo, ".pi")), false, "setup wrote nothing");
+	assert.equal(existsSync(r.state), false, "setup recorded nothing");
+	assert.deepEqual(a.dialogs, []);
+	assert.deepEqual(a.asUser, []);
+});
+
+test("/repoctl setup proposes private npm and pnpm installs, and warns only when a trailing-slash .gitignore rule meets a proposed symlink", async () => {
+	const npm = setupRepo({ env: false });
+	writeFileSync(join(npm.repo, "package-lock.json"), "{}\n");
+	writeFileSync(join(npm.repo, ".gitignore"), "node_modules/\n");
+	const a = session("a", npm.repo, { runner: npm.runner });
+	await a.repoctl("setup --check");
+	assert.equal(
+		latest(a)
+			.split("\n")
+			.some((line) => line.startsWith("warning: ")),
+		false,
+		latest(a),
+	);
+	assert.equal(a.notes.at(-1)!.type, "info");
+	await a.repoctl("setup");
+	assert.deepEqual(fencedJson(latest(a)), { setup: "test -d node_modules || npm ci" });
+	assert.equal(existsSync(join(npm.repo, ".pi")), false);
+	assert.equal(existsSync(npm.state), false);
+
+	const safe = setupRepo({ env: false });
+	writeFileSync(join(safe.repo, "package.json"), "{}\n");
+	writeFileSync(join(safe.repo, ".gitignore"), "node_modules\n");
+	mkdirSync(join(safe.repo, "node_modules"));
+	const b = session("b", safe.repo, { runner: safe.runner });
+	await b.repoctl("setup --check");
+	assert.equal(
+		latest(b)
+			.split("\n")
+			.some((line) => line.startsWith("warning: ")),
+		false,
+		latest(b),
+	);
+	assert.equal(b.notes.at(-1)!.type, "info");
+	await b.repoctl("setup");
+	assert.deepEqual(fencedJson(latest(b)), {
+		setup: 'test -L node_modules || ln -s "$REPOCTL_MAIN_CHECKOUT/node_modules" node_modules',
+		notes: [
+			"Treat a linked node_modules as read-only: never run npm ci or npm install in this worktree. Report BLOCKED with any missing dependency.",
+		],
+	});
+	assert.equal(existsSync(join(safe.repo, ".pi")), false);
+	assert.equal(existsSync(safe.state), false);
+
+	const pnpm = setupRepo({ env: false });
+	writeFileSync(join(pnpm.repo, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
+	writeFileSync(join(pnpm.repo, "package.json"), "{}\n");
+	writeFileSync(join(pnpm.repo, ".gitignore"), "node_modules/\n");
+	mkdirSync(join(pnpm.repo, "node_modules"));
+	const c = session("c", pnpm.repo, { runner: pnpm.runner });
+	await c.repoctl("setup --check");
+	assert.equal(
+		latest(c)
+			.split("\n")
+			.some((line) => line.startsWith("warning: ")),
+		false,
+		latest(c),
+	);
+	assert.equal(c.notes.at(-1)!.type, "info");
+	await c.repoctl("setup");
+	assert.deepEqual(fencedJson(latest(c)), { setup: "pnpm install --frozen-lockfile" });
+	assert.equal(existsSync(join(pnpm.repo, ".pi")), false);
+	assert.equal(existsSync(pnpm.state), false);
+});
+
+test("/repoctl setup proposes private installs for Python and Rust manifests and writes nothing", async () => {
+	const fixtures = [
+		{ files: [["uv.lock", "\n"]], recipe: "uv sync --frozen", commit: false },
+		{ files: [["poetry.lock", "\n"]], recipe: "poetry install --no-root", commit: false },
+		{
+			files: [
+				["Cargo.toml", "\n"],
+				["Cargo.lock", "version = 4\n"],
+			],
+			recipe: "cargo fetch --locked",
+			commit: true,
+		},
+	];
+	for (const { files, recipe, commit } of fixtures) {
+		const r = setupRepo({ env: false });
+		for (const [name, content] of files) writeFileSync(join(r.repo, name), content);
+		if (commit) {
+			git(r.repo, "add", ...files.map(([name]) => name));
+			git(r.repo, "commit", "-q", "-m", "manifest");
+		}
+		const a = session("a", r.repo, { runner: r.runner });
+		await a.repoctl("setup --check");
+		assert.equal(
+			latest(a)
+				.split("\n")
+				.some((line) => line.startsWith("warning: ")),
+			false,
+			files[0][0],
+		);
+		assert.equal(a.notes.at(-1)!.type, "info", files[0][0]);
+		await a.repoctl("setup");
+		assert.deepEqual(fencedJson(latest(a)), { setup: recipe }, files[0][0]);
+		assert.equal(existsSync(join(r.repo, ".pi")), false, files[0][0]);
+		assert.equal(existsSync(r.state), false, files[0][0]);
+	}
+});
+
+test("/repoctl setup proposes no cargo recipe when Cargo.toml has no committed Cargo.lock and explains why", async () => {
+	const r = setupRepo({ env: false });
+	writeFileSync(join(r.repo, "Cargo.toml"), "\n");
+	git(r.repo, "add", "Cargo.toml");
+	git(r.repo, "commit", "-q", "-m", "cargo");
+	const a = session("a", r.repo, { runner: r.runner });
+	const check = async () => {
+		await a.repoctl("setup --check");
+		const report = latest(a);
+		assert.equal(
+			report.split("\n").some((line) => line.startsWith("warning: ")),
+			false,
+			report,
+		);
+		assert.equal(
+			report.split("\n").some((line) => line.startsWith("proposed setup: ")),
+			false,
+			report,
+		);
+		assert.ok(
+			report.split("\n").some((line) => line.startsWith("dependency notice: ") && line.includes("Cargo.lock")),
+			report,
+		);
+		assert.equal(a.notes.at(-1)!.type, "info");
+		assert.equal(existsSync(join(r.repo, ".pi")), false);
+		assert.equal(existsSync(r.state), false);
+		await a.repoctl("setup");
+		assert.deepEqual(fencedJson(latest(a)), {});
+		assert.equal(existsSync(join(r.repo, ".pi")), false);
+		assert.equal(existsSync(r.state), false);
+	};
+	await check();
+	writeFileSync(join(r.repo, "Cargo.lock"), "version = 4\n");
+	await check();
+});
+
 test("/repoctl trust shows the committed file with No first, records config-trusted only on Yes, and the repoctl tool cannot trust", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = setupRepo({ env: false });
