@@ -55,13 +55,13 @@ const WRAPPER_VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
 	stdbuf: new Set(["-i", "-o", "-e"]),
 };
 
-export function shellCommands(command: string, opaque = false): string[][] {
+function parseShellCommands(command: string, opaque: boolean, substitutions: string[] = []): string[][] {
 	const commands: string[][] = [[]];
 	let word: string | undefined;
 	let quote: string | undefined;
 	let escaped = false;
 	let comment = false;
-	const outer: { quote: string | undefined; closer: string; depth: number }[] = [];
+	const outer: { quote: string | undefined; closer: string; depth: number; start?: number }[] = [];
 	const end = () => {
 		if (word !== undefined) commands.at(-1)!.push(word);
 		word = undefined;
@@ -87,11 +87,13 @@ export function shellCommands(command: string, opaque = false): string[][] {
 			((char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
 				(char === ")" && quote === undefined && outer.at(-1)?.closer === ")" && outer.at(-1)!.depth === 0))
 		) {
-			quote = outer.pop()!.quote;
+			const frame = outer.pop()!;
+			if (frame.start !== undefined) substitutions.push(chars.slice(frame.start, i).join(""));
+			quote = frame.quote;
 			split();
 		} else if (!opaque && quote !== "'" && (char === "`" || (char === "$" && chars[i + 1] === "("))) {
 			if (char === "$") i++;
-			outer.push({ quote, closer: char === "$" ? ")" : "`", depth: 0 });
+			outer.push({ quote, closer: char === "$" ? ")" : "`", depth: 0, start: i + 1 });
 			quote = undefined;
 			split();
 		} else if (quote) {
@@ -109,9 +111,40 @@ export function shellCommands(command: string, opaque = false): string[][] {
 		else word = (word ?? "") + char;
 	}
 	end();
-	return commands.map((words) =>
+	return commands;
+}
+
+export function shellCommands(command: string, opaque = false): string[][] {
+	return parseShellCommands(command, opaque).map((words) =>
 		words.filter((w, i) => !/^\d*[<>]/.test(w) && !/^\d*[<>]+$/.test(words[i - 1] ?? "")),
 	);
+}
+
+export function shellSubstitutions(command: string): string[] {
+	const substitutions: string[] = [];
+	parseShellCommands(command, false, substitutions);
+	return substitutions;
+}
+
+export function shellRedirectTargets(command: string): string[] {
+	const targets: string[] = [];
+	for (const words of parseShellCommands(command, false)) {
+		for (let i = 0; i < words.length; i++) {
+			const match = /^\d*(?:<<-|<<<|<<|>>|<>|>\||<|>)(.*)$/.exec(words[i]!);
+			if (!match) continue;
+			const rest = match[1]!;
+			if (rest) {
+				targets.push(rest);
+				continue;
+			}
+			const next = words[i + 1];
+			if (next !== undefined) {
+				targets.push(next);
+				i++;
+			}
+		}
+	}
+	return targets;
 }
 
 export function stripCommandPrefixes(words: string[]): string[] {

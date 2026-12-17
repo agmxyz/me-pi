@@ -2,7 +2,14 @@ import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { gitSubcommand, pushCommandTargets, shellCommands, stripCommandPrefixes } from "../approvals.ts";
+import {
+	gitSubcommand,
+	pushCommandTargets,
+	shellCommands,
+	shellRedirectTargets,
+	shellSubstitutions,
+	stripCommandPrefixes,
+} from "../approvals.ts";
 import { type InspectTask, systemRunner } from "../cli.ts";
 import { type Forge, ForgeUnavailable, forgeMergeCommandReason, readBranchRules, tryForge } from "../forge.ts";
 import { forgeOf } from "../git.ts";
@@ -158,6 +165,11 @@ function uninspectableShell(words: string[]): string | undefined {
 	return `running ${name} without an inspectable script is refused`;
 }
 
+function opaqueCommandWord(words: string[]): string | undefined {
+	if (!/^[$`(]/.test(words[0] ?? "")) return undefined;
+	return "a command word that is a variable expansion or substitution cannot be checked and is refused";
+}
+
 function nestedScript(words: string[]): string | undefined {
 	const name = basename(words[0] ?? "");
 	if (SHELLS.has(name)) {
@@ -285,6 +297,18 @@ function stateReference(repoctl: Held, text: string): string | undefined {
 				return "it references the repoctl state directory";
 		}
 	}
+	for (const target of shellRedirectTargets(text)) {
+		const decoded = textual(target);
+		if (decoded) return decoded;
+		const path = resolve(repoctl.places.repo, target);
+		let actual: string | undefined;
+		try {
+			actual = realpathSync(path);
+		} catch {
+			actual = undefined;
+		}
+		if (inside(path) || (actual !== undefined && inside(actual))) return "it references the repoctl state directory";
+	}
 	return undefined;
 }
 
@@ -335,13 +359,18 @@ function worktreeRemoveReason(words: string[]): string | undefined {
 	return firstPositional(git.args) === "remove" ? "git worktree remove is refused" : undefined;
 }
 
-function opaqueCommandReason(text: string): string | undefined {
+function opaqueCommandReason(text: string, depth = 0): string | undefined {
+	if (depth > 8) return "the command nests substitutions too deeply to check safely";
 	for (const rawWords of shellCommands(text, true)) {
 		if (rawWords.length === 0) continue;
 		const words = commandWords(rawWords);
 		if (words.length === 0) continue;
-		if (/^[$`(]/.test(words[0]!))
-			return "a command word that is a variable expansion or substitution cannot be checked and is refused";
+		const reason = opaqueCommandWord(words);
+		if (reason) return reason;
+	}
+	for (const substitution of shellSubstitutions(text)) {
+		const reason = opaqueCommandReason(substitution, depth + 1);
+		if (reason) return reason;
 	}
 	return undefined;
 }
@@ -362,6 +391,8 @@ function scanShell(repoctl: Held, text: string, depth: number): string | undefin
 		}
 		const words = commandWords(reserved);
 		if (words.length === 0) continue;
+		const opaqueWord = opaqueCommandWord(words);
+		if (opaqueWord) return opaqueWord;
 		const nested = nestedScript(words);
 		if (nested !== undefined) {
 			const state = stateReference(repoctl, nested);

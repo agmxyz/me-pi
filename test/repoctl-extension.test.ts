@@ -5405,6 +5405,15 @@ test("propose run refuses shell keywords, pipe-to-shell, opaque command words, a
 	const before = r.events().length;
 	const statePath = relative(r.repo, r.state);
 	for (const command of [
+		"CMD=gh; echo $($CMD pr merge 1)",
+		"x=$($CMD pr merge 1)",
+		"x=`$CMD pr merge 1`",
+		"echo $($(echo gh) pr merge 1)",
+		"echo `$(echo gh) pr merge 1`",
+		`cat < "${statePath.slice(0, -1)}""l/events.jso""nl"`,
+		`cat <"${statePath.slice(0, -1)}""l/events.jso""nl"`,
+		`echo x >> "${statePath.slice(0, -1)}""l/events.jso""nl"`,
+		`cat <<< "${statePath.slice(0, -1)}""l/events.jso""nl"`,
 		"if true; then gh pr merge 1; fi",
 		"if false; then true; else git worktree remove /tmp/wt; fi",
 		"while false; do gh pr merge 1; done",
@@ -5439,7 +5448,14 @@ test("propose run refuses shell keywords, pipe-to-shell, opaque command words, a
 	])
 		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
 	assert.equal(r.events().length, before);
-	for (const command of ["git merge --ff-only origin/main", "gh pr close --delete-branch", "git branch -D foo"])
+	for (const command of [
+		"git merge --ff-only origin/main",
+		"gh pr close --delete-branch",
+		"git branch -D foo",
+		"echo $(git rev-parse HEAD)",
+		"echo hi > /dev/null",
+		"cat < /dev/null",
+	])
 		await a.repoctlTool(["propose", "run", "--command", command]);
 	assert.equal(r.events().length, before);
 	await a.shutdown();
