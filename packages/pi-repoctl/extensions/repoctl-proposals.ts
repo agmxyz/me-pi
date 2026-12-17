@@ -11,7 +11,14 @@ import {
 	stripCommandPrefixes,
 } from "../approvals.ts";
 import { type InspectTask, systemRunner } from "../cli.ts";
-import { type Forge, ForgeUnavailable, forgeMergeCommandReason, readBranchRules, tryForge } from "../forge.ts";
+import {
+	type Forge,
+	ForgeUnavailable,
+	forgeMergeCommandReason,
+	readBranchRules,
+	shellWord,
+	tryForge,
+} from "../forge.ts";
 import { forgeOf } from "../git.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardClassifyQuery } from "../guard-protocol.ts";
 import type { Guard } from "./repoctl-guard.ts";
@@ -190,27 +197,61 @@ function nestedScript(words: string[]): string | undefined {
 	return undefined;
 }
 
-function envSplitScript(words: string[]): string | undefined {
+type EnvSplitResult = { script: string } | { refused: string };
+
+function joinEnvSplit(split: string, trailing: string[]): string {
+	return [split, ...trailing.map(shellWord)].join(" ");
+}
+
+function envSplitScript(words: string[]): EnvSplitResult | undefined {
 	let current = words;
-	for (;;) {
+	for (let depth = 0; ; depth++) {
+		if (depth > 8) return { refused: "the command nests env prefixes too deeply to check safely" };
 		const reserved = stripReserved(current);
 		const rest = stripCommandPrefixes(reserved, "env");
 		const word = rest[0];
 		if (!word) return undefined;
-		if (basename(word) === "env") {
-			for (let i = 1; i < rest.length; i++) {
-				const option = rest[i]!;
-				if (option === "-S" || option === "--split-string") return rest[i + 1];
-				if (option.startsWith("-S") && option.length > 2) return option.slice(2);
-				if (option.startsWith("--split-string=")) return option.slice("--split-string=".length);
-				if (option === "--") return undefined;
-				if (!option.startsWith("-")) return undefined;
-				if (option === "-u" || option === "-C" || option === "--unset" || option === "--chdir") i++;
-			}
-			return undefined;
+		if (basename(word) !== "env") {
+			if (rest.length === reserved.length) return undefined;
+			current = rest;
+			continue;
 		}
-		if (rest.length === reserved.length) return undefined;
-		current = rest;
+		let next: string | undefined;
+		let nextIndex = -1;
+		let afterDoubleDash = false;
+		for (let i = 1; i < rest.length; i++) {
+			const option = rest[i]!;
+			if (afterDoubleDash) {
+				if (/^[A-Za-z_]\w*=/.test(option)) continue;
+				next = option;
+				nextIndex = i;
+				break;
+			}
+			if (option === "-S" || option === "--split-string") {
+				const split = rest[i + 1];
+				if (split === undefined) return undefined;
+				return { script: joinEnvSplit(split, rest.slice(i + 2)) };
+			}
+			if (option.startsWith("-S") && option.length > 2)
+				return { script: joinEnvSplit(option.slice(2), rest.slice(i + 1)) };
+			if (option.startsWith("--split-string="))
+				return { script: joinEnvSplit(option.slice("--split-string=".length), rest.slice(i + 1)) };
+			if (option === "--") {
+				afterDoubleDash = true;
+				continue;
+			}
+			if (option === "-u" || option === "-C" || option === "--unset" || option === "--chdir") {
+				i++;
+				continue;
+			}
+			if (option.startsWith("-") && option !== "-") continue;
+			if (/^[A-Za-z_]\w*=/.test(option)) continue;
+			next = option;
+			nextIndex = i;
+			break;
+		}
+		if (next === undefined || basename(next) !== "env") return undefined;
+		current = rest.slice(nextIndex);
 	}
 }
 
@@ -400,7 +441,8 @@ function scanShell(repoctl: Held, text: string, depth: number): string | undefin
 		if (reserved.length === 0) continue;
 		const split = envSplitScript(reserved);
 		if (split !== undefined) {
-			const reason = scanScript(repoctl, split, depth);
+			if ("refused" in split) return split.refused;
+			const reason = scanScript(repoctl, split.script, depth);
 			if (reason) return reason;
 			continue;
 		}

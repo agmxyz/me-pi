@@ -5469,14 +5469,19 @@ test("propose run refuses wrapper-prefixed env -S scripts and state paths inside
 	const before = r.events().length;
 	for (const command of [
 		"command env -S 'gh pr merge 1'",
+		"command env -S gh pr merge 1",
+		"command env -S 'gh' pr merge 1",
 		"time env -S 'git push origin main'",
+		"env FOO=1 env -S 'gh pr merge 1'",
 		`env -S 'cat "events.jso""nl"'`,
 		`command env -S 'cat "events.jso""nl"'`,
+		`${"env FOO=1 ".repeat(10)}env -S 'git status'`,
 	])
 		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
 	assert.equal(r.events().length, before);
 	for (const command of [
 		"env FOO=1 git status",
+		"env FOO=1 env bar=2 git status",
 		"command git status",
 		"time git status",
 		"command env -S 'git status'",
