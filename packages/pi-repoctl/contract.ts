@@ -77,13 +77,13 @@ export function prDelivery(
 	const push = `git push -u ${REMOTE} ${shellWord(head)}`;
 	return [
 		"",
-		"- Stay on the task branch and leave a clean worktree. Commit only on a green local check. Never force push, rebase a pushed branch, merge the pull request, push to its base or the default branch, or remove the worktree.",
+		"- Stay on the task branch and leave a clean worktree. Commit only on the contract's required local check. Never force push, rebase a pushed branch, merge the pull request, push to its base or the default branch, or remove the worktree.",
 		baseMerge(base, push),
 		`- Look for this task's pull request with \`${commands.find}\`. Ignore pull requests from forks. Reuse the open pull request for these branches; if none has ever been opened, open exactly one with \`${commands.open}\`. If the existing pull request is closed or ambiguous, report BLOCKED rather than opening another. No approval is needed for this push or pull request: the pr landing authorizes both. Do not post comments, change labels or close issues.`,
 		"- The title follows the repo's commit convention. Set `title` to that title and `body` to the path of the pull request body file in scratch.",
 		...closingBody(task.pr!, defaultBranch),
 		`- Set \`pr\` to the pull request number and \`head\` to the exact pushed commit. Verify the pull request head with \`${commands.head}\` before and after waiting; do not count results for a different commit. Poll \`${commands.checks}\` until a check starts, then wait with \`${commands.wait}\`. If no check starts within five minutes of the push (or of opening the pull request if later), report RED.`,
-		`- If CI is red, fix it, check locally, commit, push with \`${push}\`, and wait again: up to ${cap} CI fixes per run. You may rerun a single failed job once per head commit, whatever the reason, including across rounds. Find runs for that commit with \`${commands.runs}\`; set \`run\` to the matching run ID and use \`${commands.jobs}\` to find the failed job ID. Set \`job\` to that ID and rerun with \`${commands.rerun}\`. Wait again after a rerun. If CI stays red after the cap, report RED.`,
+		`- If CI is red, fix it, run the contract's required local check, commit, push with \`${push}\`, and wait again: up to ${cap} CI fixes per run. You may rerun a single failed job once per head commit, whatever the reason, including across rounds. Find runs for that commit with \`${commands.runs}\`; set \`run\` to the matching run ID and use \`${commands.jobs}\` to find the failed job ID. Set \`job\` to that ID and rerun with \`${commands.rerun}\`. Wait again after a rerun. If CI stays red after the cap, report RED.`,
 		"- Report the pull request URL and every CI attempt: commit, failing job (if any), and what changed. Report DONE only when CI is green on the exact head commit as well as meeting the brief's checks.",
 	];
 }
@@ -184,7 +184,7 @@ export function contract(
 	const { landing } = task;
 	if (landing === LEGACY_LANDING) throw new Error(legacyLanding(task));
 	const repoctls = landing === "pr" && !task.noAdapter;
-	const fastCheck = repoctls && task.run > 1 ? config.fastCheck : undefined;
+	const fastCheck = repoctls ? config.fastCheck : undefined;
 	const line = (a: Approval) =>
 		`- action ${quoted(a.action)} on target ${quoted(a.target)}; the user's words: ${quoted(a.words)}${task.noAdapter && isMerge(a) && a !== merging ? "; it approves no merge in this run" : ""}`;
 	const approvals = task.approvals.filter((a) => !repoctls || !isMerge(a)).map(line);
@@ -232,7 +232,7 @@ export function contract(
 						: []),
 					`- When you changed files, run one independent read-only review of the change before you report: one reviewer, with no multi-round rebuttal unless the brief explicitly requests it. The repoctl handles any corrective-delta re-review. In your report, name the commit your review covered and list each commit after it with what it changed, or say that none came after it.`,
 					fastCheck !== undefined
-						? `- This is a follow-up round on an open pull request: the fast check is the command ${quoted(fastCheck)}, from its ${CONFIG_FILE}. Run it alone, with no pipe, and quote in your report its exit code and its result line. Exact-head green CI, verified by \`gate\`, is still required.`
+						? `- The repo's local fast check is ${quoted(fastCheck)}, from its ${CONFIG_FILE}. Run it alone, with no pipe, plus focused tests for your changes, and quote its exit code and result line. Exact-head green CI, verified by \`gate\`, is the full check—do not rerun the full suite locally unless your change touches shared config/infra or CI fails.`
 						: config.check === undefined
 							? "- Run the repo's check alone, with no pipe, and quote in your report its exit code and its result line."
 							: `- The repo's check is the command ${quoted(config.check)}, from its ${CONFIG_FILE}. Run it alone, with no pipe, and quote in your report its exit code and its result line.`,

@@ -381,11 +381,11 @@ test("check is injected into the contract as the repo check the executor quotes"
 	);
 });
 
-test("fastCheck replaces the full check rule only on forge-adapter pr follow-up rounds", async () => {
+test("fastCheck replaces the full check rule on every forge-backed pr run", async () => {
 	const full = (command: string) =>
 		`- The repo's check is the command ${JSON.stringify(command)}, from its .pi/repoctl.json. Run it alone, with no pipe, and quote in your report its exit code and its result line.`;
 	const fast = (command: string) =>
-		`- This is a follow-up round on an open pull request: the fast check is the command ${JSON.stringify(command)}, from its .pi/repoctl.json. Run it alone, with no pipe, and quote in your report its exit code and its result line. Exact-head green CI, verified by \`gate\`, is still required.`;
+		`- The repo's local fast check is ${JSON.stringify(command)}, from its .pi/repoctl.json. Run it alone, with no pipe, plus focused tests for your changes, and quote its exit code and result line. Exact-head green CI, verified by \`gate\`, is the full check—do not rerun the full suite locally unless your change touches shared config/infra or CI fails.`;
 	const prRules = (r: ReturnType<typeof remoteRepo>) => {
 		const contract = prContract(r);
 		return contract.slice(contract.indexOf("## Rules"), contract.indexOf("## Report"));
@@ -411,6 +411,7 @@ test("fastCheck replaces the full check rule only on forge-adapter pr follow-up 
 	none.add("t");
 	none.commitConfig(config);
 	assert.equal(none.run("launch", "t", "--model", "m").code, 0);
+	assert.ok(!rulesOf(none, "t").includes("fast check"));
 	none.script({});
 	await none.runWrapper();
 	round(none);
@@ -430,8 +431,15 @@ test("fastCheck replaces the full check rule only on forge-adapter pr follow-up 
 	const first = prRepo(config);
 	assert.equal(first.run("add", "t", "--landing", "pr", "--brief", first.brief).code, 0);
 	assert.equal(first.run("launch", "t", "--model", "m").code, 0);
-	assert.ok(prRules(first).includes(full("full check")));
-	assert.ok(!prRules(first).includes("fast check"));
+	const firstContract = prContract(first);
+	assert.ok(firstContract.includes("Commit only on the contract's required local check."));
+	assert.ok(
+		firstContract.includes("If CI is red, fix it, run the contract's required local check, commit, push with"),
+	);
+	assert.ok(!firstContract.includes("green local check"));
+	assert.ok(!firstContract.includes("check locally"));
+	assert.ok(prRules(first).includes(fast("fast check")));
+	assert.ok(!prRules(first).includes(full("full check")));
 	completePrRun(first, 1, "DONE");
 	round(first);
 	assert.ok(prRules(first).includes(fast("fast check")));
@@ -442,6 +450,8 @@ test("fastCheck replaces the full check rule only on forge-adapter pr follow-up 
 	noAdapter.runner.forge.deliveryCommands = () => null;
 	assert.equal(noAdapter.run("add", "t", "--landing", "pr", "--brief", noAdapter.brief).code, 0);
 	assert.equal(noAdapter.run("launch", "t", "--model", "m").code, 0);
+	assert.ok(prRules(noAdapter).includes(full("full check")));
+	assert.ok(!prRules(noAdapter).includes("fast check"));
 	completePrRun(noAdapter, 1, "DONE");
 	round(noAdapter);
 	assert.ok(prRules(noAdapter).includes(full("full check")));
@@ -450,6 +460,9 @@ test("fastCheck replaces the full check rule only on forge-adapter pr follow-up 
 	const unset = prRepo({ check: "full check" });
 	assert.equal(unset.run("add", "t", "--landing", "pr", "--brief", unset.brief).code, 0);
 	assert.equal(unset.run("launch", "t", "--model", "m").code, 0);
+	assert.ok(prContract(unset).includes("Commit only on the contract's required local check."));
+	assert.ok(prRules(unset).includes(full("full check")));
+	assert.ok(!prRules(unset).includes("fast check"));
 	completePrRun(unset, 1, "DONE");
 	round(unset);
 	assert.ok(prRules(unset).includes(full("full check")));

@@ -250,8 +250,9 @@ export function starterConfig(facts: Pick<SetupFacts, "envFiles" | "dependencySe
 const CONFIG_KEY_HELP: Record<ConfigKey, string> = {
 	base: "the branch a `pr` task targets when `--base` is omitted; defaults to the forge's default branch",
 	setup: "a shell command run in each new worktree before its run starts",
-	check: "the repo's check command, quoted in each executor contract",
-	fastCheck: "a faster check command for open-PR follow-up rounds, accepted when exact-head CI is green",
+	check: "the repo's check command, fallback when fastCheck does not apply and a local check is required",
+	fastCheck:
+		"a faster local check command on all forge-backed `pr` runs; exact-head CI green verified by `gate` is the full check",
 	notes: "extra lines added to each executor contract as standing rules",
 	protect: "glob patterns for paths and bases whose changes or merges wait for your approval",
 	autoMerge: "`true` lets a green gated merge into a protected base proceed without asking",
