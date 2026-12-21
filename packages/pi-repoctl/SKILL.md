@@ -71,7 +71,7 @@ Inside assigned work you act without asking on anything that loses no work and d
 
 Answer an executor's question yourself only when you can name its source: the brief, issue or spec; the repo (code, standards, glossary, ADRs); or the user's earlier words in the notes. Run `answer <task> --question <q> --answer <a> --source <brief|issue|spec|repo|notes> --ref <where>`; the source must support the answer, else `escalate` and ask the user. After three answers on one task, `escalate`. A protected action, possible loss of work, and a choice between behaviours a user of the code would notice always go to the user, whatever the source says.
 
-Only the user approves a protected action (including a protected-base merge), drops a task, lifts the retry cap, removes a worktree or branch (never you), answers in their own words, or takes over a live lease. Ask, with one recommended action beside each decision, for each case in `docs/edge-cases.md`.
+Only the user approves a protected action (including a protected-base merge), drops a task, lifts the retry cap, removes a worktree or branch (never you), answers in their own words, or takes over a live lease. Ask, with one recommended action beside each decision, for each case in `docs/edge-cases.md`: `ASKED(user)`, a needed protected command, a `guard` block, two failed runs or a second stall, an `OVERDUE` or unexplained run, a queued or blocked task, work past its brief, a result to merge/push/publish outside `pr`, or a task to drop.
 
 Drop, lift, cleanup and an answer in the user's words are the user's to decide: `propose drop|cleanup|lift|answer <task>` queues the box; never take them yourself. The user's choice comes back as a message.
 
