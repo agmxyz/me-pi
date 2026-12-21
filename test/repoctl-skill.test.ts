@@ -5,6 +5,7 @@ import test from "node:test";
 
 const root = join(import.meta.dirname, "../packages/pi-repoctl");
 const skill = readFileSync(join(root, "SKILL.md"), "utf8");
+const implementSkill = readFileSync(join(import.meta.dirname, "../skills/implement-me-pi/SKILL.md"), "utf8");
 const script = readFileSync(join(root, "cli.ts"), "utf8");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const commands = [
@@ -52,6 +53,24 @@ test("the repoctl skill routes user-only actions through propose and restricts p
 
 test("the repoctl skill names the four brief fields and has executors rule and go on", () => {
 	for (const field of ["Goal:", "Done when:", "Landing:", "Scope:"]) assert.ok(skill.includes(`\`${field}\``), field);
+});
+
+test("the repoctl skill accepts fastCheck on any pr run only with exact-head green CI and guides fastCheck briefs", () => {
+	assert.match(
+		skill,
+		/a `pr` run whose contract named `fastCheck` may quote it alone only with exact-head green CI verified by `gate`/,
+	);
+	assert.match(
+		skill,
+		/On `pr` tasks with `fastCheck`, cite the contract's required local check and exact-head green CI/,
+	);
+});
+
+test("the implement skill uses the contract's required local check and leaves the full suite to CI", () => {
+	assert.doesNotMatch(implementSkill, /full exact check/);
+	assert.match(implementSkill, /the contract's required local check passes on `HEAD`/);
+	assert.match(implementSkill, /Run the contract's required local check alone once fast checks pass/);
+	assert.match(implementSkill, /do not rerun the full suite locally after review fixes/);
 });
 
 test("every command the repoctl skill and its companion docs name is one the script has, with flags its usage takes", () => {
