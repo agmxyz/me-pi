@@ -250,7 +250,7 @@ export function starterConfig(facts: Pick<SetupFacts, "envFiles" | "dependencySe
 const CONFIG_KEY_HELP: Record<ConfigKey, string> = {
 	base: "the branch a `pr` task targets when `--base` is omitted; defaults to the forge's default branch",
 	setup: "a shell command run in each new worktree before its run starts",
-	check: "the repo's check command, the fallback local check when fastCheck does not apply",
+	check: "the repo's check command, fallback when fastCheck does not apply and a local check is required",
 	fastCheck:
 		"a faster local check command on all forge-backed `pr` runs; exact-head CI green verified by `gate` is the full check",
 	notes: "extra lines added to each executor contract as standing rules",
