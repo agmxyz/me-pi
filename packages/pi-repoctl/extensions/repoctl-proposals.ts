@@ -5,6 +5,7 @@ import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import {
 	gitSubcommand,
 	pushCommandTargets,
+	shellBraceExpansions,
 	shellCommands,
 	shellRedirectTargets,
 	shellSubstitutions,
@@ -483,8 +484,21 @@ function scanWords(repoctl: Held, rawWords: string[], depth: number): string | u
 	return undefined;
 }
 
+function braceExpansionReason(text: string, depth = 0): string | undefined {
+	if (depth > 8) return "the command nests shells too deeply to check safely";
+	const expansions = shellBraceExpansions(text);
+	if (expansions.length) return `shell brace expansion (${expansions.join(", ")}) cannot be checked and is refused`;
+	for (const substitution of shellSubstitutions(text)) {
+		const reason = braceExpansionReason(substitution, depth + 1);
+		if (reason) return reason;
+	}
+	return undefined;
+}
+
 function scanShell(repoctl: Held, text: string, depth: number): string | undefined {
 	if (depth > 8) return "the command nests shells too deeply to check safely";
+	const brace = braceExpansionReason(text);
+	if (brace) return brace;
 	const opaque = opaqueCommandReason(text);
 	if (opaque) return opaque;
 	for (const rawWords of shellCommands(text)) {

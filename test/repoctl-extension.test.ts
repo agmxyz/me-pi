@@ -5663,6 +5663,43 @@ test("propose run refuses shell keywords, pipe-to-shell, opaque command words, a
 	await a.shutdown();
 });
 
+test("propose run refuses brace expansion and builtin-hidden scripts while allowing literals and builtin echo", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	for (const command of [
+		"bash -c '{gh,pr} merge 1'",
+		"bash -c '{git,push} origin main'",
+		"git push origin {main,master}",
+		"git push origin {main,develop}",
+		"git push origin {a..b}",
+		"bash -c 'echo {a..b}'",
+		"echo $({gh,pr} merge 1)",
+		"bash -c \"builtin eval 'gh pr merge 1'\"",
+		"builtin eval 'git push origin main'",
+		"builtin eval 'gh pr merge 1'",
+		"builtin source ./script.sh",
+		"builtin . ./script.sh",
+	])
+		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(r.events().length, before);
+	for (const command of [
+		"git merge --ff-only origin/main",
+		"gh pr close --delete-branch",
+		"git branch -D foo",
+		"builtin echo hi",
+		"echo '{a,b}'",
+		"find . -exec echo {} \\;",
+		"echo {a}",
+		"echo '{gh,pr}'",
+	])
+		await a.repoctlTool(["propose", "run", "--command", command]);
+	assert.equal(r.events().length, before);
+	await a.shutdown();
+});
+
 test("propose run refuses wrapper-prefixed env -S scripts and state paths inside env -S with zero events", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();

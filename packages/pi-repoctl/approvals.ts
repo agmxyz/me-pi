@@ -35,6 +35,7 @@ const WRAPPERS = new Set([
 	"sudo",
 	"env",
 	"command",
+	"builtin",
 	"exec",
 	"time",
 	"nohup",
@@ -147,6 +148,50 @@ export function shellRedirectTargets(command: string): string[] {
 		}
 	}
 	return targets;
+}
+
+export function shellBraceExpansions(command: string): string[] {
+	const found: string[] = [];
+	const chars = [...command];
+	for (let i = 0; i < chars.length; i++) {
+		const char = chars[i]!;
+		if (char === "\\") {
+			i++;
+			continue;
+		}
+		if (char === "'" || char === '"') {
+			const quote = char;
+			for (i++; i < chars.length && chars[i] !== quote; i++) {
+				if (quote === '"' && chars[i] === "\\") i++;
+			}
+			continue;
+		}
+		if (char !== "{" || chars[i - 1] === "$") continue;
+		let depth = 1;
+		let body = "";
+		let j = i + 1;
+		for (; j < chars.length; j++) {
+			const inner = chars[j]!;
+			if (inner === "\\") {
+				if (j + 1 < chars.length) body += chars[++j]!;
+				continue;
+			}
+			if (/\s/.test(inner)) {
+				depth = 0;
+				break;
+			}
+			if (inner === "{") depth++;
+			else if (inner === "}") {
+				depth--;
+				if (depth === 0) break;
+			}
+			body += inner;
+		}
+		if (depth !== 0 || !/(?:,|\.\.)/.test(body)) continue;
+		found.push(chars.slice(i, j + 1).join(""));
+		i = j;
+	}
+	return found;
 }
 
 export function stripCommandPrefixes(words: string[], stopBefore?: string): string[] {
