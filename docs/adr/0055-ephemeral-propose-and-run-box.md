@@ -24,7 +24,7 @@ On `[r] Run`, the extension re-checks the lease, code drift and a single in-flig
 ## Consequences
 
 - Zero `events.jsonl` schema or replay changes: older logs replay and new runs append no proposal events.
-- Proposals are lost on `/reload` or session restart, by design; approvals remain persisted by the script.
+- Proposals survive a same-process `/reload` through a one-shot process-local (`globalThis` symbol) handoff: restored task proposals are pruned against live `inspect`, restored `run` proposals are revalidated by the reloaded code and dropped with a notification if now refused, and the activity widget refreshes at once. The handoff writes no files or `events.jsonl` events: proposals are still lost on quit, `/new`, `/resume`, `/fork`, session restart, or process exit/crash, and approvals remain persisted by the script.
 - `propose run` is not a sandbox and remains advisory in its guard preview; the command runs with the user's OS permissions in the main checkout, one at a time per checkout, and the user's verbatim `[r] Run` confirmation is the final gate. General-purpose runtimes (`node -e`, `python3 -c`, `perl -e`, `ruby -e`), local scripts (`./foo.sh`), `git -c alias.*`/`core.sshCommand`, and raw `gh api` calls are out of scope for static pre-queue blocking.
 - An unfinished `none`-landing task in the main checkout is shown in the box but not blocked, matching ADR 0007's no-loss rule; the user decides whether the chore can proceed.
 - The refusal list covers one argv-only simple command, refused shells, interpreters, OS wrappers and `find` exec clauses, and protected state and forge patterns but is not a sandbox or shell parser; it refuses unsupported syntax before queueing rather than promising to detect every obfuscation.

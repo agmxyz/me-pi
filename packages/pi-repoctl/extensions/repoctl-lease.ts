@@ -75,6 +75,42 @@ export function heldBy({ call }: RepoctlSession, repoctl: Held): StateView | und
 
 export const PROPOSAL_CAP = 8;
 
+export interface ProposalStash {
+	session: string;
+	generation: number;
+	repo: string;
+	proposals: Proposal[];
+}
+
+const STASH_KEY = Symbol.for("pi-repoctl.reload-proposals");
+
+const stashHost = () => globalThis as { [key: symbol]: ProposalStash | undefined };
+
+export function stashProposals(repoctl: Held): void {
+	const host = stashHost();
+	if (repoctl.proposals.length === 0) {
+		delete host[STASH_KEY];
+		return;
+	}
+	host[STASH_KEY] = {
+		session: repoctl.session,
+		generation: repoctl.generation,
+		repo: repoctl.places.repo,
+		proposals: repoctl.proposals.map((proposal) => ({ ...proposal })),
+	};
+}
+
+export function dropProposalStash(): void {
+	delete stashHost()[STASH_KEY];
+}
+
+export function takeProposalStash(): ProposalStash | undefined {
+	const host = stashHost();
+	const stash = host[STASH_KEY];
+	delete host[STASH_KEY];
+	return stash;
+}
+
 export function addProposal(repoctl: Held, verb: ProposalVerb, key: string): "added" | "duplicate" | "full" {
 	if (verb === "run") {
 		if (repoctl.proposals.some((waiting) => waiting.verb === "run" && waiting.command === key)) return "duplicate";

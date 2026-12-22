@@ -601,14 +601,20 @@ function proposeRun(session: RepoctlSession, repoctl: Held, args: string[]): Pro
 		);
 	if (leaseLost(session, repoctl))
 		throw new Error("refused: this session no longer holds the repoctl lease; nothing was proposed");
-	const parsed = parseRunCommand(command);
-	if ("refused" in parsed)
-		throw new Error(
-			`refused: propose run takes one argv-only simple command: ${parsed.refused}; nothing was proposed`,
-		);
-	const blocked = blockedRunCommand(repoctl, command, parsed.argv);
-	if (blocked) throw new Error(`refused: propose run cannot queue this command: ${blocked}; nothing was proposed`);
+	const refusal = runProposalRefusal(repoctl, command);
+	if (refusal) throw new Error(`refused: ${refusal}; nothing was proposed`);
 	return runProposalResult(addProposal(repoctl, "run", command), command);
+}
+
+export function runProposalRefusal(repoctl: Held, command: string): string | undefined {
+	if (command.includes("\0")) return "the propose run command holds a NUL character";
+	if (!command.trim()) return "the propose run command is empty";
+	if (command.length > MAX_RUN_COMMAND)
+		return `the propose run command is ${command.length} characters long; at most ${MAX_RUN_COMMAND} are allowed`;
+	const parsed = parseRunCommand(command);
+	if ("refused" in parsed) return `propose run takes one argv-only simple command: ${parsed.refused}`;
+	const blocked = blockedRunCommand(repoctl, command, parsed.argv);
+	return blocked ? `propose run cannot queue this command: ${blocked}` : undefined;
 }
 
 function mainBranch(repoctl: Held): string {
@@ -738,7 +744,18 @@ async function openRunProposal(
 			);
 			return;
 		}
-		if (await refuseDrift(session, dialogs, reload, "run", "the run box is refused and nothing was done")) return;
+		if (
+			await refuseDrift(
+				session,
+				dialogs,
+				reload,
+				"run",
+				"the run box is refused and nothing was done",
+				undefined,
+				true,
+			)
+		)
+			return;
 		dropProposal(repoctl, "run", command);
 		pi.sendMessage({
 			customType: KEY,
@@ -751,7 +768,10 @@ async function openRunProposal(
 		dialogs.notify("/repoctl run: refused: this session no longer holds the repoctl lease; nothing was run", "error");
 		return;
 	}
-	if (await refuseDrift(session, dialogs, reload, "run", "the run box is refused and nothing was run")) return;
+	if (
+		await refuseDrift(session, dialogs, reload, "run", "the run box is refused and nothing was run", undefined, true)
+	)
+		return;
 	if (inFlight.has(cwd)) {
 		dialogs.notify(
 			"/repoctl run: refused: a proposed command is still running in this checkout; wait for it to finish",
@@ -806,7 +826,18 @@ export async function openOldestProposal(
 	if (repoctl.proposals.length === 0) return dialogs.notify("no approval request is waiting", "info");
 	const next = repoctl.proposals[0]!;
 	if (next.verb === "run") {
-		if (await refuseDrift(session, dialogs, reload, "run", "the run box is refused and nothing was run")) return;
+		if (
+			await refuseDrift(
+				session,
+				dialogs,
+				reload,
+				"run",
+				"the run box is refused and nothing was run",
+				undefined,
+				true,
+			)
+		)
+			return;
 		session.dialogOpen = true;
 		try {
 			await openRunProposal(session, repoctl, next.command, fresh.view.tasks, dialogs, reload);
@@ -821,10 +852,15 @@ export async function openOldestProposal(
 		return dialogs.notify("no approval request is waiting", "info");
 	}
 	if (
-		await refuseDrift(session, dialogs, reload, next.verb, `the ${next.verb} box is refused and nothing was done`, {
-			idle: `open the ${next.verb} box again`,
-			busy: `open the ${next.verb} box again`,
-		})
+		await refuseDrift(
+			session,
+			dialogs,
+			reload,
+			next.verb,
+			`the ${next.verb} box is refused and nothing was done`,
+			undefined,
+			true,
+		)
 	)
 		return;
 	session.dialogOpen = true;
@@ -832,6 +868,7 @@ export async function openOldestProposal(
 		if (next.verb === "answer" && !ensureAnswerGuard(guard, repoctl, dialogs)) return;
 		await openTaskBox(session, guard, repoctl, next.verb, [live], false, dialogs, reload, {
 			followUp: next.verb !== "answer",
+			proposal: true,
 			beforeExecute: () => {
 				dropProposal(repoctl, next.verb, live.id);
 			},
@@ -850,6 +887,8 @@ export async function openOldestProposal(
 						reload,
 						next.verb,
 						`the ${next.verb} box is refused and nothing was done`,
+						undefined,
+						true,
 					)
 				)
 					return "abort";
