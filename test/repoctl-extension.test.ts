@@ -5509,7 +5509,7 @@ test("pickers refuse stale task changes, mid-dialog drift, lease loss, dialog ov
 	await e.shutdown();
 });
 
-test("propose run validates its command, refuses flags and blocked commands across compound shells, and writes no events", async (t) => {
+test("propose run validates its command, refuses flags and blocked commands with zero events", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -5555,6 +5555,8 @@ test("propose run validates its command, refuses flags and blocked commands acro
 		'sh -c "git worktree remove /tmp/wt"',
 		"node packages/pi-repoctl/repoctl-cli.mjs status",
 		"./repoctl-cli.mjs state",
+		"npx pi-repoctl status",
+		"npm exec @agmxyz/pi-repoctl status",
 		"git push origin main",
 		"git push origin HEAD:refs/heads/main",
 		"git push",
@@ -5568,120 +5570,301 @@ test("propose run validates its command, refuses flags and blocked commands acro
 	await a.shutdown();
 });
 
-test("propose run refuses shell keywords, pipe-to-shell, opaque command words, and quote-concatenated state references with zero events", async (t) => {
+test("propose run tokenizes whitespace and quotes literally and refuses malformed or shell syntax argv", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const before = r.events().length;
+	const command = `node -e 'console.log(JSON.stringify(process.argv.slice(1)))' one\ttwo "three four" "five\\"six" "seven\\\\eight" 'nine; $(id) | ten' '#hash' mid#word '{a,b}' ""`;
+	const made = await a.repoctlTool(["propose", "run", "--command", command]);
+	assert.match(made.content[0].text, /waits for the user/);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	const sent = a.sent.length;
+	a.keys = [" ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	await waitFor(() => a.sent.length > sent);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 0/);
+	const output = (a.sent.at(-1)!.message.content as string).split("Output:\n")[1]!;
+	assert.deepEqual(JSON.parse(output.trim()), [
+		"one",
+		"two",
+		"three four",
+		'five"six',
+		"seven\\eight",
+		"nine; $(id) | ten",
+		"#hash",
+		"mid#word",
+		"{a,b}",
+		"",
+	]);
+	for (const command of [
+		"",
+		" \t ",
+		"echo 'unclosed",
+		'echo "unclosed',
+		'echo "trailing\\"',
+		"echo trailing\\",
+		"echo one\ntwo",
+		"echo one\rtwo",
+		"echo a;b",
+		"echo a&b",
+		"echo a|b",
+		"echo a<b",
+		"echo a>b",
+		"echo (a)",
+		"echo $HOME",
+		"echo {a,b}",
+		"echo `id`",
+		"echo \\;",
+		"FOO=bar echo hi",
+		"'FOO=bar'",
+		"echo hi # comment",
+		"echo hi # {gh,pr} merge 1",
+		"#comment",
+		"! echo hi",
+		"bash -c $'\\x67it push origin main'",
+		"bash -c '{gh,pr} merge 1'",
+		'echo {a" ",b}',
+		"''",
+	])
+		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(r.events().length, before);
+	await a.shutdown();
+});
+
+test("propose run refuses shell constructs, wrappers, refused executables, find exec and state references with zero events", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
 	await a.repoctl();
 	const before = r.events().length;
 	const statePath = relative(r.repo, r.state);
+	const onPath = (name: string) =>
+		(process.env.PATH ?? "")
+			.split(":")
+			.map((dir) => join(dir, name))
+			.find((path) => existsSync(path));
+	const gitPath = onPath("git");
+	assert.ok(gitPath);
+	let npxPath = onPath("npx");
+	if (!npxPath) {
+		npxPath = join(r.repo, "npx");
+		writeFileSync(npxPath, "");
+	}
+	const npxEntryPath = realpathSync(npxPath);
+	symlinkSync("/bin/sh", join(r.repo, "fake-shell"));
+	symlinkSync(r.state, join(r.repo, "state-link"));
+	symlinkSync(r.state, join(r.repo, "state=link"));
+	symlinkSync(gitPath, join(r.repo, "git-alias"));
+	symlinkSync(npxPath, join(r.repo, "npx-alias"));
+	symlinkSync(npxEntryPath, join(r.repo, "npx-entry-alias"));
+	writeFileSync(join(r.repo, "npm-cli.js"), "");
+	symlinkSync("npm-cli.js", join(r.repo, "npm-entry-alias"));
+	mkdirSync(join(r.repo, "packages", "pi-repoctl", "docs"), { recursive: true });
+	writeFileSync(join(r.repo, "packages", "pi-repoctl", "cli.ts"), "");
+	mkdirSync(join(r.repo, "other"), { recursive: true });
+	writeFileSync(join(r.repo, "other", "cli.ts"), "");
+	symlinkSync("packages/pi-repoctl", join(r.repo, "d"));
+	symlinkSync("packages/pi-repoctl/docs", join(r.repo, "docs-link"));
 	for (const command of [
 		"CMD=gh; echo $($CMD pr merge 1)",
 		"x=$($CMD pr merge 1)",
 		"x=`$CMD pr merge 1`",
 		"echo $($(echo gh) pr merge 1)",
 		"echo `$(echo gh) pr merge 1`",
+		'"$CMD" pr merge 1',
+		"'`gh`' pr merge 1",
+		'"$(echo gh)" pr merge 1',
+		"(printf gh) pr merge 1",
+		"cat <<EOF",
+		"cat file>out",
+		"cat <file",
+		"echo x >>file",
+		"echo hi > /dev/null",
+		"cat < /dev/null",
+		"diff <(echo a) <(echo b)",
+		"cat >(echo hi)",
+		"echo $(git rev-parse HEAD)",
 		`cat < "${statePath.slice(0, -1)}""l/events.jso""nl"`,
 		`cat <"${statePath.slice(0, -1)}""l/events.jso""nl"`,
 		`echo x >> "${statePath.slice(0, -1)}""l/events.jso""nl"`,
 		`cat <<< "${statePath.slice(0, -1)}""l/events.jso""nl"`,
 		"if true; then gh pr merge 1; fi",
+		"if true; then git push origin main; fi",
 		"if false; then true; else git worktree remove /tmp/wt; fi",
 		"while false; do gh pr merge 1; done",
+		"then git push origin main",
 		"for x in a; do git push origin main; done",
 		"{ git push origin main; }",
 		"! gh pr merge 1",
+		"! git push origin main",
 		"time -p gh pr merge 1",
 		"coproc gh pr merge 1",
 		"printf 'git push origin main' | sh",
 		"printf 'gh pr merge 1' | bash",
-		"echo 'git worktree remove /tmp/wt' | zsh",
+		"printf 'git worktree remove /tmp/wt' | zsh",
+		"sh <<< 'git push origin main'",
 		"cat script.sh | sh",
 		"sh",
 		"sh script.sh",
+		"bash",
+		"zsh",
+		"dash",
+		"ksh",
+		"fish",
+		"csh",
+		"tcsh",
 		"eval",
+		"eval 'git push origin main'",
+		"source",
 		"source ./script.sh",
+		".",
 		". ./script.sh",
 		"x=gh; $x pr merge 1",
-		`\${CMD} pr merge 1`,
-		'"$CMD" pr merge 1',
-		"'`gh`' pr merge 1",
 		"`echo gh` pr merge 1",
 		"$(echo gh) pr merge 1",
 		"FOO=bar $(echo gh) pr merge 1",
-		'"$(echo gh)" pr merge 1',
-		"(printf gh) pr merge 1",
 		"\\(gh pr merge 1\\)",
+		"echo $'\\x67it push origin main'",
+		"git push origin {main,master}",
+		"echo {a..b}",
+		"git \\\npush origin main",
+		"find . -exec git push origin main \\;",
+		"find . -execdir gh pr merge 1 +",
+		"find . -ok gh pr merge 1 +",
+		"find . -okdir git push origin main +",
+		"find . -exec sh -c 'git push origin main' +",
+		"find . -exec echo {} +",
+		"xargs",
+		"xargs -I {} git push origin main",
+		"printf 'git push origin main' | xargs -I{} git status",
+		"sudo --user root git status",
+		"sudo -R / git status",
+		"doas -u root git status",
+		"env -S 'gh pr merge 1'",
+		"env FOO=1 git status",
+		"env -P /bin git status",
+		"command env -S 'gh pr merge 1'",
+		"command git status",
+		"builtin echo hi",
+		"builtin eval 'gh pr merge 1'",
+		"exec -a x xargs -I{} sh -c '{}'",
+		"time -o /tmp/out gh pr merge 1",
+		"time -p git status",
+		"nohup git status",
+		"nice git status",
+		"setsid git status",
+		"timeout -k 1 5 git status",
+		"stdbuf --output=L git status",
+		"busybox sh -c 'git status'",
 		`cd ${statePath}; cat "events.jso""nl"`,
+		'cd ../repo.worktrees/.repoctl; cat "events.jso""nl"',
+		`cd "${statePath.slice(0, -1)}""l"`,
+		"cd state-link",
+		"./fake-shell -c 'git status'",
+		"cat state-link/tasks",
 		'cat "events.jso""nl"',
 		'cat "../repo.worktrees/.rep""octl/tasks"',
-		`cd "${statePath.slice(0, -1)}""l"`,
+		'cat "$REPOCTL_STATE""_DIR"/tasks',
+		'cat "$REPOCTL_STATE_DIR""_DIR"/tasks',
+		'cat "$XDG_STATE_HOME/x"',
+		"node packages/pi-repoctl/repoctl-cli.mjs status",
+		"node packages/pi-repoctl/cli.ts status",
+		"./repoctl-cli.mjs state",
+		"./repoctl-cli state",
+		"npx pi-repoctl status",
+		"npx pi-repoctl@latest status",
+		"npx @agmxyz/pi-repoctl status",
+		"npx @agmxyz/pi-repoctl@0.3.1 status",
+		"npm exec pi-repoctl status",
+		"npm exec @agmxyz/pi-repoctl@latest status",
+		"pnpm dlx pi-repoctl status",
+		"pnpm dlx pi-repoctl@1 status",
+		"yarn pi-repoctl status",
+		"bunx pi-repoctl status",
+		"BASH -c 'git status'",
+		"GH pr merge 1",
+		"GIT push origin main",
+		"GIT worktree remove /tmp/wt",
+		"./git-alias push origin main",
+		"./git-alias worktree remove /tmp/wt",
+		"./npx-alias pi-repoctl status",
+		"./npx-alias @agmxyz/pi-repoctl@latest status",
+		"./npx-entry-alias pi-repoctl status",
+		"node ./npx-entry-alias pi-repoctl status",
+		"node ./npx-entry-alias @agmxyz/pi-repoctl@latest status",
+		`node ${npxEntryPath} pi-repoctl status`,
+		`node ${npxEntryPath} pi-repoctl@latest status`,
+		`node ${npxEntryPath} @agmxyz/pi-repoctl@0.3.1 status`,
+		"npx-cli.js pi-repoctl status",
+		"npm-cli.js exec pi-repoctl status",
+		"node npm-cli.js exec pi-repoctl status",
+		"node ./npm-entry-alias exec pi-repoctl status",
+		"node d/cli.ts",
+		"node docs-link/../cli.ts",
+		"./d/cli.ts",
+		"./docs-link/../cli.ts",
+		"cat .REPOCTL/tasks",
+		"cat EVENTS.JSONL",
+		"cp -ptstate-link/tasks x",
+		"cp -aptstate-link/tasks x",
+		"tar -xCfstate-link/tasks x",
+		"cp -ptstate=link/tasks x",
+		"tar -xCfstate=link/tasks x",
+		"cat state=link/tasks",
+		"curl -F 'name=<state-link/tasks'",
+		"curl -F 'name=<state=link/tasks'",
+		"curl -F 'name=>state-link/tasks'",
+		"curl -F 'name=@state-link/tasks'",
+		"curl --data-binary @state-link/tasks",
+		"curl -F 'name=@state=link/tasks'",
+		"cp -tstate-link/tasks x",
+		"grep -fstate-link/tasks f",
+		"git worktree remove /tmp/wt",
+		"git -C . worktree remove /tmp/wt",
+		"gh pr merge 1",
+		"gh pr merge --repo x/y 1",
+		"gh pr merge --squash 1",
+		"glab mr merge 2",
 	])
 		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
 	assert.equal(r.events().length, before);
 	for (const command of [
+		"git status --short",
 		"git merge --ff-only origin/main",
 		"gh pr close --delete-branch",
 		"git branch -D foo",
-		"echo $(git rev-parse HEAD)",
-		"echo hi > /dev/null",
-		"cat < /dev/null",
+		'printf "%s\\n" "a; $(id) | b"',
+		"git log pi-repoctl -- npm",
+		"node other/cli.ts",
+		"node -e 'process.exit(0)'",
 	])
 		await a.repoctlTool(["propose", "run", "--command", command]);
 	assert.equal(r.events().length, before);
+	assert.match(a.widget()!.at(-1)!, /you: run command \(ctrl\+alt\+a\)/);
 	await a.shutdown();
 });
 
-test("propose run refuses wrapper-prefixed env -S scripts and state paths inside env -S with zero events", async (t) => {
+test("propose run refuses direct pushes to PR-only and forge default branches, fails closed on unreadable rules, and allows another branch", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const a = session("a", r.repo);
-	await a.repoctl();
-	const before = r.events().length;
-	for (const command of [
-		"command env -S 'gh pr merge 1'",
-		"command env -S gh pr merge 1",
-		"command env -S 'gh' pr merge 1",
-		"time env -S 'git push origin main'",
-		"env FOO=1 env -S 'gh pr merge 1'",
-		"env FOO=1 command env -S 'gh pr merge 1'",
-		"env FOO=1 time env -S 'git push origin main'",
-		"env time env -S 'git push origin main'",
-		`env -S 'cat "events.jso""nl"'`,
-		`command env -S 'cat "events.jso""nl"'`,
-		`${"env FOO=1 ".repeat(10)}env -S 'git status'`,
-	])
-		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
-	assert.equal(r.events().length, before);
-	for (const command of [
-		"env FOO=1 git status",
-		"env FOO=1 env bar=2 git status",
-		"env FOO=1 command git status",
-		"env time git status",
-		"command git status",
-		"time git status",
-		"command env -S 'git status'",
-		"env FOO=1 command env -S 'git status'",
-	])
-		await a.repoctlTool(["propose", "run", "--command", command]);
-	assert.equal(r.events().length, before);
-	await a.shutdown();
-});
-
-test("propose run refuses direct pushes to PR-only and forge default branches but allows another branch", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	const r = repository();
-	const forge = {
+	const runnerFor = (forge: object) => ({ ...systemRunner, forge }) as unknown as typeof systemRunner;
+	const readable = {
 		name: "TestForge",
 		deliveryCommands: () => ({ open: "gh pr create" }),
 		defaultBranch: () => "trunk",
 		branchRules: (_cwd: string, branch: string) => ({ prOnly: branch === "spec-525", checks: [], upToDate: false }),
 	};
-	const runner = { ...systemRunner, forge } as typeof systemRunner;
-	const a = session("a", r.repo, { runner });
+	const r = repository();
+	const a = session("a", r.repo, { runner: runnerFor(readable) });
 	await a.repoctl();
 	const before = r.events().length;
-	for (const command of ["git push origin trunk", "git push origin spec-525", "git push origin +spec-525"])
+	for (const command of [
+		"git push origin trunk",
+		"git push origin spec-525",
+		"git push origin +spec-525",
+		"git push origin HEAD:refs/heads/main",
+	])
 		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
 	assert.equal(r.events().length, before);
 	await a.repoctlTool(["propose", "run", "--command", "git push origin feature"]);
@@ -5689,32 +5872,55 @@ test("propose run refuses direct pushes to PR-only and forge default branches bu
 	assert.equal(r.events().length, before);
 	await a.shutdown();
 
-	const unreadable = repository();
-	const failingForge = {
-		name: "FailingForge",
+	const unreadable = async (id: string, forge: object) => {
+		const repo = repository();
+		const b = session(id, repo.repo, { runner: runnerFor(forge) });
+		await b.repoctl();
+		const count = repo.events().length;
+		for (const command of ["git push origin feature", "git push origin spec-525", "git push origin trunk"])
+			await assert.rejects(b.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+		assert.equal(repo.events().length, count);
+		await b.shutdown();
+	};
+	await unreadable("b", {
+		name: "ThrowBranchRules",
 		deliveryCommands: () => ({ open: "gh pr create" }),
 		defaultBranch: () => "trunk",
 		branchRules: () => {
 			throw new ForgeUnavailable("gh api failed");
 		},
-	};
-	const failingRunner = { ...systemRunner, forge: failingForge } as typeof systemRunner;
-	const b = session("b", unreadable.repo, { runner: failingRunner });
-	await b.repoctl();
-	const unreadableBefore = unreadable.events().length;
-	await assert.rejects(b.repoctlTool(["propose", "run", "--command", "git push origin feature"]), /^Error: refused:/);
-	assert.equal(unreadable.events().length, unreadableBefore);
-	await b.shutdown();
+	});
+	await unreadable("c", {
+		name: "ReturnBranchRules",
+		deliveryCommands: () => ({ open: "gh pr create" }),
+		defaultBranch: () => "trunk",
+		branchRules: () => new ForgeUnavailable("gh api failed") as never,
+	});
+	await unreadable("d", {
+		name: "ThrowDefaultBranch",
+		deliveryCommands: () => ({ open: "gh pr create" }),
+		defaultBranch: () => {
+			throw new ForgeUnavailable("gh api failed");
+		},
+		branchRules: () => ({ prOnly: false, checks: [], upToDate: false }),
+	});
+	await unreadable("e", {
+		name: "ReturnDefaultBranch",
+		deliveryCommands: () => ({ open: "gh pr create" }),
+		defaultBranch: () => new ForgeUnavailable("gh api failed") as never,
+		branchRules: () => ({ prOnly: false, checks: [], upToDate: false }),
+	});
 });
 
-test("propose run overlay pages a multiline command, locks Run and ignores Enter, previews guard off and unavailable, and notes none tasks", async (t) => {
+test("propose run overlay pages a long command, locks Run and ignores Enter, previews guard off and unavailable, and notes none tasks", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	r.seed(...r.launch("n", r.repo, "main"));
 	const a = session("a", r.repo, { guard: true });
 	await a.repoctl();
 	await a.guard("off");
-	await a.repoctlTool(["propose", "run", "--command", "echo one\ngit push --force origin feature"]);
+	const longArg = "a".repeat(100);
+	await a.repoctlTool(["propose", "run", "--command", `git push --force origin feature '${longArg}'`]);
 	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
 	const sentBefore = a.sent.length;
 	a.steps = [
@@ -5735,8 +5941,7 @@ test("propose run overlay pages a multiline command, locks Run and ignores Enter
 	assert.equal(keyRow(a.frames[4]), "[r] Run  [d] Decline  [Esc] Later");
 	const shown = a.frames.flatMap(body).join("\n");
 	assert.match(shown, /Working directory: /);
-	assert.match(shown, /Command: echo one/);
-	assert.match(shown, /^git push --force origin feature$/m);
+	assert.match(shown, /Command: git push --force origin feature/);
 	assert.match(shown, /Guard preview: warnings only, not a clearance check\./);
 	assert.match(shown, /Warning: .*force push/);
 	assert.match(shown, /task n \(landing none, .*\) occupies the main checkout and awaits accept/);
@@ -5758,7 +5963,7 @@ test("propose run overlay pages a multiline command, locks Run and ignores Enter
 	await b.shutdown();
 });
 
-test("propose run confirms asynchronously in the main checkout, bounds output, relays a follow-up, declines, and keeps on Esc", async (t) => {
+test("propose run confirms asynchronously in the main checkout, runs quotes literally, bounds output, relays a follow-up, declines, and keeps on Esc", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo);
@@ -5767,7 +5972,7 @@ test("propose run confirms asynchronously in the main checkout, bounds output, r
 		a.keys = [" ", key];
 		await a.shortcut("ctrl+alt+a");
 	};
-	await a.repoctlTool(["propose", "run", "--command", 'printf "%s" "$PWD"']);
+	await a.repoctlTool(["propose", "run", "--command", "node -e 'console.log(process.cwd())'"]);
 	await confirm();
 	await waitFor(() =>
 		a.sent.some(({ options }) => options?.triggerTurn === true && options?.deliverAs === "followUp"),
@@ -5775,7 +5980,19 @@ test("propose run confirms asynchronously in the main checkout, bounds output, r
 	assert.match(a.sent.at(-1)!.message.content, /exit code 0/);
 	assert.ok(a.sent.at(-1)!.message.content.includes(r.repo));
 	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
-	await a.repoctlTool(["propose", "run", "--command", "printf out; printf err >&2; exit 3"]);
+	await a.repoctlTool(["propose", "run", "--command", 'printf "%s\\n" "a; $(id) | b"']);
+	const literalSent = a.sent.length;
+	await confirm();
+	await waitFor(() => a.sent.length > literalSent);
+	const literal = a.sent.at(-1)!.message.content as string;
+	assert.match(literal, /exit code 0/);
+	assert.ok(literal.endsWith("Output:\na; $(id) | b\n"));
+	await a.repoctlTool([
+		"propose",
+		"run",
+		"--command",
+		`node -e 'console.log("out"); console.error("err"); process.exitCode = 3'`,
+	]);
 	const sent = a.sent.length;
 	await confirm();
 	await waitFor(() => a.sent.length > sent);
@@ -5783,13 +6000,25 @@ test("propose run confirms asynchronously in the main checkout, bounds output, r
 	const failed = a.sent.at(-1)!.message.content as string;
 	assert.match(failed, /out/);
 	assert.match(failed, /err/);
-	await a.repoctlTool(["propose", "run", "--command", "head -c 20000 /dev/zero | tr '\\0' a"]);
+	await a.repoctlTool(["propose", "run", "--command", `node -e 'process.stdout.write("a".repeat(20000))'`]);
 	const capped = a.sent.length;
 	await confirm();
 	await waitFor(() => a.sent.length > capped);
 	const cappedContent = a.sent.at(-1)!.message.content as string;
 	assert.match(cappedContent, /truncated at 8 KB/);
 	assert.equal(Buffer.byteLength(cappedContent.split("Output:\n")[1]!), 8192);
+	await a.repoctlTool(["propose", "run", "--command", "./missing-propose-run-binary"]);
+	const spawnFailed = a.sent.length;
+	await confirm();
+	await waitFor(() => a.sent.length > spawnFailed);
+	const failedSpawn = a.sent.at(-1)!.message.content as string;
+	assert.match(failedSpawn, /exit code (?:-2|127)/);
+	assert.match(failedSpawn, /ENOENT/);
+	await a.repoctlTool(["propose", "run", "--command", `node -e 'process.kill(process.pid, "SIGTERM")'`]);
+	const signaledSent = a.sent.length;
+	await confirm();
+	await waitFor(() => a.sent.length > signaledSent);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 128/);
 	const marker = join(r.repo, "declined.txt");
 	await a.repoctlTool(["propose", "run", "--command", `touch ${marker}`]);
 	await confirm("d");
@@ -5807,12 +6036,12 @@ test("propose run confirms asynchronously in the main checkout, bounds output, r
 	await a.shutdown();
 });
 
-test("propose run times out a long command, kills it, reports exit code 124, and clears the in-flight guard", async (t) => {
+test("propose run times out a long command, kills its process group, reports exit code 124, and clears the in-flight guard", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
 	const a = session("a", r.repo, { runTimeout: 80 });
 	await a.repoctl();
-	await a.repoctlTool(["propose", "run", "--command", "sleep 5; printf late"]);
+	await a.repoctlTool(["propose", "run", "--command", `node -e 'setTimeout(() => console.log("late"), 5000)'`]);
 	a.keys = [" ", "r"];
 	await a.shortcut("ctrl+alt+a");
 	await waitFor(() =>
@@ -5821,7 +6050,7 @@ test("propose run times out a long command, kills it, reports exit code 124, and
 	assert.match(a.sent.at(-1)!.message.content, /exit code 124/);
 	assert.match(a.sent.at(-1)!.message.content, /timed out/);
 	assert.match(a.sent.at(-1)!.message.content, /Output:\n\(no output\)/);
-	await a.repoctlTool(["propose", "run", "--command", "printf after"]);
+	await a.repoctlTool(["propose", "run", "--command", `node -e 'console.log("after")'`]);
 	const sent = a.sent.length;
 	a.keys = [" ", "r"];
 	await a.shortcut("ctrl+alt+a");
@@ -5837,7 +6066,7 @@ test("propose run refuses a second in-flight command, drift, lease loss, and ano
 	const a = session("a", r.repo);
 	await a.repoctl();
 	const marker = join(r.repo, "second.txt");
-	await a.repoctlTool(["propose", "run", "--command", "sleep 0.2; printf first"]);
+	await a.repoctlTool(["propose", "run", "--command", `node -e 'setTimeout(() => console.log("first"), 300)'`]);
 	a.keys = [" ", "r"];
 	await a.shortcut("ctrl+alt+a");
 	await a.repoctlTool(["propose", "run", "--command", `touch ${marker}`]);

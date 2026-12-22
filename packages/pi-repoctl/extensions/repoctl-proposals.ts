@@ -1,24 +1,10 @@
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { basename, resolve, sep } from "node:path";
+import { accessSync, constants, lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import {
-	gitSubcommand,
-	pushCommandTargets,
-	shellCommands,
-	shellRedirectTargets,
-	shellSubstitutions,
-	stripCommandPrefixes,
-} from "../approvals.ts";
+import { gitSubcommand, pushCommandTargets } from "../approvals.ts";
 import { type InspectTask, systemRunner } from "../cli.ts";
-import {
-	type Forge,
-	ForgeUnavailable,
-	forgeMergeCommandReason,
-	readBranchRules,
-	shellWord,
-	tryForge,
-} from "../forge.ts";
+import { type Forge, ForgeUnavailable, forgeMergeCommandReason, readBranchRules, tryForge } from "../forge.ts";
 import { forgeOf } from "../git.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardClassifyQuery } from "../guard-protocol.ts";
 import type { Guard } from "./repoctl-guard.ts";
@@ -128,131 +114,183 @@ export function propose(session: RepoctlSession, repoctl: Held, args: string[]):
 	};
 }
 
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+type ParsedRunCommand = { argv: string[] } | { refused: string };
 
-const SHELL_INTERPRETERS = new Set([...SHELLS, "eval", "source", "."]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"]);
 
-const SHELL_RESERVED = new Set([
+const INTERPRETERS = new Set(["eval", "source", "."]);
+
+const WRAPPERS = new Set([
+	"sudo",
+	"doas",
+	"env",
+	"command",
+	"builtin",
+	"exec",
+	"time",
+	"nohup",
+	"nice",
+	"xargs",
+	"setsid",
+	"timeout",
+	"stdbuf",
+	"busybox",
+]);
+
+const SHELL_KEYWORDS = new Set([
+	"!",
 	"if",
 	"then",
 	"elif",
 	"else",
 	"fi",
 	"for",
+	"in",
 	"while",
 	"until",
 	"do",
 	"done",
 	"case",
 	"esac",
-	"{",
-	"}",
-	"!",
+	"function",
+	"select",
 	"coproc",
 ]);
 
-function stripReserved(words: string[]): string[] {
-	let at = 0;
-	while (at < words.length && SHELL_RESERVED.has(words[at]!)) at++;
-	return words.slice(at);
-}
+const FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 
-function commandWords(words: string[]): string[] {
-	let current = words;
-	for (;;) {
-		const next = stripCommandPrefixes(stripReserved(current));
-		if (next.length === current.length) return next;
-		current = next;
-	}
-}
+const SCRIPT_RUNTIMES = new Set(["node", "nodejs", "bun", "deno", "tsx", "ts-node"]);
 
-function uninspectableShell(words: string[]): string | undefined {
-	const name = basename(words[0] ?? "");
-	if (!SHELL_INTERPRETERS.has(name)) return undefined;
-	return `running ${name} without an inspectable script is refused`;
-}
+const PACKAGE_RUNNERS = new Set([
+	"npx",
+	"npm",
+	"pnpm",
+	"yarn",
+	"bunx",
+	"npx-cli.js",
+	"npm-cli.js",
+	"pnpm.cjs",
+	"pnpm.js",
+	"pnpm.mjs",
+	"yarn.js",
+	"yarn.cjs",
+	"yarn.mjs",
+	"bunx.js",
+]);
 
-function opaqueCommandWord(words: string[]): string | undefined {
-	if (!/^[$`(]/.test(words[0] ?? "")) return undefined;
-	return "a command word that is a variable expansion or substitution cannot be checked and is refused";
-}
+const UNQUOTED_SHELL_SYNTAX = new Set([";", "&", "|", "<", ">", "(", ")", "$", "{", "}", "`"]);
 
-function nestedScript(words: string[]): string | undefined {
-	const name = basename(words[0] ?? "");
-	if (SHELLS.has(name)) {
-		for (let i = 1; i < words.length; i++) {
-			const word = words[i]!;
-			if (word === "--") return undefined;
-			if (word === "-c" || (/^-[A-Za-z]*c[A-Za-z]*$/.test(word) && !word.startsWith("--"))) {
-				const script = words.slice(i + 1);
-				while (script[0] === "--") script.shift();
-				return script.join(" ") || undefined;
-			}
-			if (!word.startsWith("-")) return undefined;
-			if (["-o", "-O", "--rcfile", "--init-file"].includes(word)) i++;
-		}
-		return undefined;
-	}
-	if (name === "eval") return words.slice(1).join(" ") || undefined;
-	return undefined;
-}
-
-type EnvSplitResult = { script: string } | { refused: string };
-
-function joinEnvSplit(split: string, trailing: string[]): string {
-	return [split, ...trailing.map(shellWord)].join(" ");
-}
-
-function envSplitScript(words: string[]): EnvSplitResult | undefined {
-	let current = words;
-	for (let depth = 0; ; depth++) {
-		if (depth > 8) return { refused: "the command nests env prefixes too deeply to check safely" };
-		const reserved = stripReserved(current);
-		const rest = stripCommandPrefixes(reserved, "env");
-		const word = rest[0];
-		if (!word) return undefined;
-		if (basename(word) !== "env") {
-			if (rest.length === reserved.length) return undefined;
-			current = rest;
+function parseRunCommand(command: string): ParsedRunCommand {
+	const argv: string[] = [];
+	let word: string | undefined;
+	let quote: "'" | '"' | undefined;
+	const endWord = () => {
+		if (word === undefined) return;
+		argv.push(word);
+		word = undefined;
+	};
+	for (let i = 0; i < command.length; i++) {
+		const char = command[i]!;
+		if (char === "\r" || char === "\n")
+			return { refused: "CR and LF are not supported; use one simple command on one line" };
+		if (quote === "'") {
+			if (char === "'") quote = undefined;
+			else word = (word ?? "") + char;
 			continue;
 		}
-		let next: string | undefined;
-		let nextIndex = -1;
-		let afterDoubleDash = false;
-		for (let i = 1; i < rest.length; i++) {
-			const option = rest[i]!;
-			if (afterDoubleDash) {
-				if (/^[A-Za-z_]\w*=/.test(option)) continue;
-				next = option;
-				nextIndex = i;
-				break;
-			}
-			if (option === "-S" || option === "--split-string") {
-				const split = rest[i + 1];
-				if (split === undefined) return undefined;
-				return { script: joinEnvSplit(split, rest.slice(i + 2)) };
-			}
-			if (option.startsWith("-S") && option.length > 2)
-				return { script: joinEnvSplit(option.slice(2), rest.slice(i + 1)) };
-			if (option.startsWith("--split-string="))
-				return { script: joinEnvSplit(option.slice("--split-string=".length), rest.slice(i + 1)) };
-			if (option === "--") {
-				afterDoubleDash = true;
+		if (quote === '"') {
+			if (char === '"') {
+				quote = undefined;
 				continue;
 			}
-			if (option === "-u" || option === "-C" || option === "--unset" || option === "--chdir") {
-				i++;
-				continue;
+			if (char === "\\") {
+				const next = command[i + 1];
+				if (next === '"' || next === "\\") {
+					word = (word ?? "") + next;
+					i++;
+					continue;
+				}
 			}
-			if (option.startsWith("-") && option !== "-") continue;
-			if (/^[A-Za-z_]\w*=/.test(option)) continue;
-			next = option;
-			nextIndex = i;
+			word = (word ?? "") + char;
+			continue;
+		}
+		if (char === " " || char === "\t") {
+			endWord();
+			continue;
+		}
+		if (char === "'" || char === '"') {
+			quote = char;
+			word ??= "";
+			continue;
+		}
+		if (UNQUOTED_SHELL_SYNTAX.has(char))
+			return {
+				refused: `unquoted shell syntax ${char} is not supported; propose run takes one argv-only simple command`,
+			};
+		if (char === "\\") return { refused: "backslashes outside quotes are not supported" };
+		if (char === "!" && word === undefined) return { refused: "shell negation is not supported" };
+		if (char === "#" && word === undefined) return { refused: "shell comments are not supported" };
+		word = (word ?? "") + char;
+	}
+	if (quote) return { refused: "an unclosed quote is not supported" };
+	endWord();
+	if (argv.length === 0) return { refused: "the command has no argv words" };
+	if (argv[0] === "") return { refused: "the command word is empty" };
+	if (/^[$`(]/.test(argv[0]!)) return { refused: "an opaque command word is not supported" };
+	if (/^[A-Za-z_]\w*=/.test(argv[0]!)) return { refused: "a leading NAME=... assignment is not supported" };
+	return { argv };
+}
+
+function addExecutableNames(names: Set<string>, path: string): void {
+	let current = path;
+	const seen = new Set<string>();
+	for (let depth = 0; depth < 40; depth++) {
+		const name = basename(current);
+		if (name) names.add(name);
+		if (seen.has(current)) break;
+		seen.add(current);
+		try {
+			if (!lstatSync(current).isSymbolicLink()) break;
+			current = absolutePath(dirname(current), readlinkSync(current));
+		} catch {
 			break;
 		}
-		if (next === undefined) return undefined;
-		current = rest.slice(nextIndex);
 	}
+	try {
+		const name = basename(realpathSync.native(path));
+		if (name) names.add(name);
+	} catch {}
+}
+
+function executableNames(program: string, cwd: string): string[] {
+	const names = new Set<string>([basename(program)]);
+	if (program.includes("/")) {
+		addExecutableNames(names, absolutePath(cwd, program));
+		return [...names];
+	}
+	for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+		const path = `${absolutePath(cwd, dir || ".")}${sep}${program}`;
+		try {
+			if (!statSync(path).isFile()) continue;
+			accessSync(path, constants.X_OK);
+			addExecutableNames(names, path);
+			break;
+		} catch {}
+	}
+	return [...names];
+}
+
+function refusedExecutableReason(names: readonly string[], argv: readonly string[]): string | undefined {
+	for (const raw of names) {
+		const name = raw.toLowerCase();
+		if (SHELLS.has(name)) return `running ${name} is refused because propose run never uses a shell`;
+		if (INTERPRETERS.has(name)) return `running ${name} is refused because nested scripts cannot be checked`;
+		if (WRAPPERS.has(name)) return `running ${name} is refused because propose run runs one simple command directly`;
+		if (SHELL_KEYWORDS.has(name)) return `shell keyword ${name} is not a simple command`;
+	}
+	if (names.some((name) => name.toLowerCase() === "find") && argv.slice(1).some((word) => FIND_EXEC.has(word)))
+		return "find with -exec, -execdir, -ok or -okdir is refused because its child command cannot be checked";
+	return undefined;
 }
 
 const runnerOf = (repoctl: Held) => repoctl.runner ?? systemRunner;
@@ -271,6 +309,8 @@ function protectedPush(repoctl: Held, targets: string[]): string | undefined {
 	if (runnerOf(repoctl).exec("git", ["rev-parse", "--git-common-dir"], { cwd: repo }).code === 0) {
 		forge = forgeOf(runnerOf(repoctl), repo);
 		const remote = tryForge(() => forge!.defaultBranch(repo));
+		if (remote instanceof ForgeUnavailable)
+			return `a direct git push is refused because the forge default branch could not be read${remote.message ? ` (${remote.message})` : ""}`;
 		if (typeof remote === "string" && remote.trim()) defaults.add(remote.trim());
 		const symbolic = runnerOf(repoctl).exec("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], {
 			cwd: repo,
@@ -304,84 +344,161 @@ function pushReason(repoctl: Held, words: string[]): string | undefined {
 	return protectedPush(repoctl, [...new Set(targets)]);
 }
 
-function stateReference(repoctl: Held, text: string): string | undefined {
+function absolutePath(cwd: string, value: string): string {
+	if (isAbsolute(value)) return value;
+	return cwd.endsWith(sep) ? `${cwd}${value}` : `${cwd}${sep}${value}`;
+}
+
+function realPathOf(path: string): string | undefined {
+	try {
+		return realpathSync.native(path);
+	} catch {}
+	const parent = dirname(path);
+	if (parent === path) return undefined;
+	const realParent = realPathOf(parent);
+	return realParent === undefined ? undefined : join(realParent, basename(path));
+}
+
+function stateReference(repoctl: Held, command: string, argv: readonly string[]): string | undefined {
 	const stateDir = resolve(repoctl.places.stateDir);
 	let real: string | undefined;
 	try {
-		real = realpathSync(stateDir);
+		real = realpathSync.native(stateDir);
 	} catch {
 		real = undefined;
 	}
 	const names = [stateDir, repoctl.places.stateDir, ...(real ? [real] : [])];
+	const lowerNames = names.map((name) => name.toLowerCase());
 	const textual = (value: string): string | undefined => {
-		if (value.toLowerCase().includes("events.jsonl")) return "it references events.jsonl";
+		const lower = value.toLowerCase();
+		if (lower.includes("events.jsonl")) return "it references events.jsonl";
 		if (/(?:^|[^A-Za-z0-9_])(?:REPOCTL_STATE_DIR|XDG_STATE_HOME)(?:[^A-Za-z0-9_]|$)/.test(value))
 			return "it references the repoctl state directory";
-		if (names.some((name) => value.includes(name))) return "it references the repoctl state directory";
-		if (/(?:^|[/\s"'=])\.repoctl(?:$|[/\s"'])/.test(value)) return "it references the repoctl state directory";
+		if (lowerNames.some((name) => lower.includes(name))) return "it references the repoctl state directory";
+		if (/(?:^|[/\s"'=])\.repoctl(?:$|[/\s"'])/i.test(value)) return "it references the repoctl state directory";
 		return undefined;
 	};
-	const rawReason = textual(text);
+	const rawReason = textual(command);
 	if (rawReason) return rawReason;
-	const inside = (path: string) =>
-		path === stateDir ||
-		path.startsWith(`${stateDir}${sep}`) ||
-		(real !== undefined && (path === real || path.startsWith(`${real}${sep}`)));
-	for (const raw of shellCommands(text).flat()) {
-		const decoded = textual(raw);
+	const lowerStateDir = stateDir.toLowerCase();
+	const lowerReal = real?.toLowerCase();
+	const inside = (path: string) => {
+		const lower = path.toLowerCase();
+		return (
+			lower === lowerStateDir ||
+			lower.startsWith(`${lowerStateDir}${sep}`) ||
+			(lowerReal !== undefined && (lower === lowerReal || lower.startsWith(`${lowerReal}${sep}`)))
+		);
+	};
+	for (const word of argv) {
+		const decoded = textual(word);
 		if (decoded) return decoded;
-		const word = raw.replace(/^[A-Za-z_]\w*=/, "");
-		for (const part of word.split("=")) {
-			const candidate = part.replace(/^[<>]+/, "");
-			if (!candidate || candidate.startsWith("-")) continue;
-			const path = resolve(repoctl.places.repo, candidate);
-			let actual: string | undefined;
-			try {
-				actual = realpathSync(path);
-			} catch {
-				actual = undefined;
-			}
+		const candidates = new Set<string>();
+		const addWithCluster = (value: string) => {
+			const trimmed = value.replace(/^[<>@]+/, "");
+			if (!trimmed) return;
+			candidates.add(trimmed);
+			if (trimmed.startsWith("-") && !trimmed.startsWith("--"))
+				for (let i = 1; i < trimmed.length; i++) {
+					const suffix = trimmed.slice(i).replace(/^[<>@]+/, "");
+					if (suffix) candidates.add(suffix);
+				}
+		};
+		addWithCluster(word);
+		for (let at = 0; at < word.length; ) {
+			const equals = word.indexOf("=", at);
+			if (equals < 0) break;
+			addWithCluster(word.slice(equals + 1));
+			at = equals + 1;
+		}
+		for (const candidate of candidates) {
+			const path = absolutePath(repoctl.places.repo, candidate);
+			const actual = realPathOf(path);
 			if (inside(path) || (actual !== undefined && inside(actual)))
 				return "it references the repoctl state directory";
 		}
-	}
-	for (const target of shellRedirectTargets(text)) {
-		const decoded = textual(target);
-		if (decoded) return decoded;
-		const path = resolve(repoctl.places.repo, target);
-		let actual: string | undefined;
-		try {
-			actual = realpathSync(path);
-		} catch {
-			actual = undefined;
-		}
-		if (inside(path) || (actual !== undefined && inside(actual))) return "it references the repoctl state directory";
 	}
 	return undefined;
 }
 
 function repoctlCliReason(text: string): string | undefined {
+	const lower = text.toLowerCase();
 	if (
-		text.includes("repoctl-cli.mjs") ||
-		text.includes("REPOCTL_CLI") ||
-		text.includes("pi-repoctl/cli.ts") ||
-		(text.includes("cli.ts") && text.includes("pi-repoctl"))
+		lower.includes("repoctl-cli.mjs") ||
+		lower.includes("repoctl_cli") ||
+		lower.includes("pi-repoctl/cli.ts") ||
+		(lower.includes("cli.ts") && lower.includes("pi-repoctl"))
 	)
 		return "invoking the repoctl CLI directly is refused (ADR 0009)";
 	return undefined;
 }
 
-function repoctlCliCommandReason(words: string[]): string | undefined {
-	const name = basename(words[0] ?? "");
-	if (name === "pi-repoctl" || name === "repoctl-cli.mjs" || name === "repoctl-cli")
-		return "invoking the repoctl CLI directly is refused (ADR 0009)";
+function resolvedCliPathReason(words: readonly string[], cwd: string): string | undefined {
+	const candidates = new Set<string>();
+	for (const word of words) {
+		const cleaned = word.replace(/^--?[\w-]+=/, "");
+		if (!cleaned) continue;
+		candidates.add(cleaned);
+		for (const part of cleaned.split("=")) if (part) candidates.add(part);
+		if (cleaned.startsWith("-") && !cleaned.startsWith("--"))
+			for (let i = 1; i < cleaned.length; i++) candidates.add(cleaned.slice(i));
+	}
+	for (const candidate of candidates) {
+		const resolved = realPathOf(absolutePath(cwd, candidate));
+		if (!resolved) continue;
+		const lower = resolved.toLowerCase();
+		if (
+			lower.endsWith("pi-repoctl/cli.ts") ||
+			lower.endsWith("repoctl-cli.mjs") ||
+			lower.endsWith("/repoctl-cli") ||
+			lower === "repoctl-cli"
+		)
+			return "invoking the repoctl CLI directly is refused (ADR 0009)";
+	}
+	return undefined;
+}
+
+function packageRunnerReason(words: readonly string[], cwd: string): string | undefined {
+	const specIndexes = new Set<number>();
+	words.forEach((word, index) => {
+		if (/^(?:@agmxyz\/)?pi-repoctl(?:@.+)?$/i.test(word.replace(/^--?[\w-]+=/, ""))) specIndexes.add(index);
+	});
+	if (specIndexes.size === 0) return undefined;
+	const runtime = SCRIPT_RUNTIMES.has(basename(words[0] ?? "").toLowerCase());
+	for (let index = 0; index < words.length; index++) {
+		if (index > 0 && !runtime) break;
+		if (![...specIndexes].some((specIndex) => specIndex !== index)) continue;
+		const names = new Set<string>();
+		const word = words[index]!;
+		for (const candidate of new Set([word, word.replace(/^--?[\w-]+=/, "")])) {
+			if (!candidate) continue;
+			addExecutableNames(names, absolutePath(cwd, candidate));
+		}
+		if ([...names].some((name) => PACKAGE_RUNNERS.has(name.toLowerCase())))
+			return "invoking the repoctl CLI directly is refused (ADR 0009)";
+	}
+	return undefined;
+}
+
+function repoctlCliCommandReason(
+	programNames: readonly string[],
+	words: string[],
+	cwd: string,
+	rawWords: readonly string[] = words,
+): string | undefined {
 	if (
-		["npx", "npm", "pnpm", "yarn", "bunx"].includes(name) &&
-		words.slice(1).some((word) => word === "pi-repoctl" || word === "@agmxyz/pi-repoctl")
+		programNames.some((name) => {
+			const lower = name.toLowerCase();
+			return lower === "pi-repoctl" || lower === "repoctl-cli.mjs" || lower === "repoctl-cli";
+		})
 	)
 		return "invoking the repoctl CLI directly is refused (ADR 0009)";
+	const resolved = resolvedCliPathReason(rawWords, cwd) ?? resolvedCliPathReason(words, cwd);
+	if (resolved) return resolved;
+	const runner = packageRunnerReason(words, cwd);
+	if (runner) return runner;
 	for (const word of words.slice(1)) {
-		const cleaned = word.replace(/^--?[\w-]+=/, "");
+		const cleaned = word.replace(/^--?[\w-]+=/, "").toLowerCase();
 		if (
 			cleaned.endsWith("repoctl-cli.mjs") ||
 			cleaned.endsWith("repoctl-cli") ||
@@ -407,69 +524,25 @@ function worktreeRemoveReason(words: string[]): string | undefined {
 	return firstPositional(git.args) === "remove" ? "git worktree remove is refused" : undefined;
 }
 
-function opaqueCommandReason(text: string, depth = 0): string | undefined {
-	if (depth > 8) return "the command nests substitutions too deeply to check safely";
-	for (const rawWords of shellCommands(text, true)) {
-		if (rawWords.length === 0) continue;
-		const words = commandWords(rawWords);
-		if (words.length === 0) continue;
-		const reason = opaqueCommandWord(words);
-		if (reason) return reason;
-	}
-	for (const substitution of shellSubstitutions(text)) {
-		const reason = opaqueCommandReason(substitution, depth + 1);
-		if (reason) return reason;
-	}
-	return undefined;
-}
-
-function scanScript(repoctl: Held, script: string, depth: number): string | undefined {
-	const state = stateReference(repoctl, script);
+function blockedRunCommand(repoctl: Held, command: string, argv: string[]): string | undefined {
+	const state = stateReference(repoctl, command, argv);
 	if (state) return state;
-	const cli = repoctlCliReason(script);
+	const cli = repoctlCliReason(command);
 	if (cli) return cli;
-	return scanShell(repoctl, script, depth + 1);
-}
-
-function scanShell(repoctl: Held, text: string, depth: number): string | undefined {
-	if (depth > 8) return "the command nests shells too deeply to check safely";
-	const opaque = opaqueCommandReason(text);
-	if (opaque) return opaque;
-	for (const rawWords of shellCommands(text)) {
-		if (rawWords.length === 0) continue;
-		const reserved = stripReserved(rawWords);
-		if (reserved.length === 0) continue;
-		const split = envSplitScript(reserved);
-		if (split !== undefined) {
-			if ("refused" in split) return split.refused;
-			const reason = scanScript(repoctl, split.script, depth);
-			if (reason) return reason;
-			continue;
-		}
-		const words = commandWords(reserved);
-		if (words.length === 0) continue;
-		const opaqueWord = opaqueCommandWord(words);
-		if (opaqueWord) return opaqueWord;
-		const nested = nestedScript(words);
-		if (nested !== undefined) {
-			const reason = scanScript(repoctl, nested, depth);
-			if (reason) return reason;
-			continue;
-		}
-		const shell = uninspectableShell(words);
-		if (shell) return shell;
+	const names = executableNames(argv[0]!, repoctl.places.repo);
+	const refused = refusedExecutableReason(names, argv);
+	if (refused) return refused;
+	const normalized = [...new Set(names.map((name) => name.toLowerCase()))];
+	for (const name of normalized) {
+		const words = [name, ...argv.slice(1)];
 		const reason =
-			repoctlCliCommandReason(words) ??
+			repoctlCliCommandReason(names, words, repoctl.places.repo, argv) ??
 			forgeMergeCommandReason(words) ??
 			worktreeRemoveReason(words) ??
 			pushReason(repoctl, words);
 		if (reason) return reason;
 	}
 	return undefined;
-}
-
-function blockedRunCommand(repoctl: Held, command: string): string | undefined {
-	return stateReference(repoctl, command) ?? repoctlCliReason(command) ?? scanShell(repoctl, command, 0);
 }
 
 function runProposalResult(status: "added" | "duplicate" | "full", command: string): ProposeResult {
@@ -528,7 +601,12 @@ function proposeRun(session: RepoctlSession, repoctl: Held, args: string[]): Pro
 		);
 	if (leaseLost(session, repoctl))
 		throw new Error("refused: this session no longer holds the repoctl lease; nothing was proposed");
-	const blocked = blockedRunCommand(repoctl, command);
+	const parsed = parseRunCommand(command);
+	if ("refused" in parsed)
+		throw new Error(
+			`refused: propose run takes one argv-only simple command: ${parsed.refused}; nothing was proposed`,
+		);
+	const blocked = blockedRunCommand(repoctl, command, parsed.argv);
 	if (blocked) throw new Error(`refused: propose run cannot queue this command: ${blocked}; nothing was proposed`);
 	return runProposalResult(addProposal(repoctl, "run", command), command);
 }
@@ -563,7 +641,7 @@ interface RunResult {
 	timedOut: boolean;
 }
 
-function runCommand(command: string, cwd: string, timeout: number): Promise<RunResult> {
+function runCommand(argv: readonly string[], cwd: string, timeout: number): Promise<RunResult> {
 	return new Promise((resolveRun) => {
 		const chunks: Buffer[] = [];
 		let size = 0;
@@ -605,7 +683,7 @@ function runCommand(command: string, cwd: string, timeout: number): Promise<RunR
 		}, timeout);
 		timer.unref();
 		try {
-			child = spawn("/bin/sh", ["-c", command], {
+			child = spawn(argv[0]!, argv.slice(1), {
 				cwd,
 				detached: true,
 				stdio: ["ignore", "pipe", "pipe"],
@@ -644,6 +722,11 @@ async function openRunProposal(
 		.map(
 			(task) => `Note: task ${task.id} (landing none, ${task.state}) occupies the main checkout and awaits accept`,
 		);
+	const parsed = parseRunCommand(command);
+	if ("refused" in parsed) {
+		dialogs.notify(`/repoctl run: refused: ${parsed.refused}; nothing was run`, "error");
+		return;
+	}
 	const box = runOverlay({ cwd, command, guard: guardPreview(session, command, mainBranch(repoctl)), notes });
 	const choice = await dialogs.custom<RunChoice | undefined>(box.create, box.options);
 	if (!choice) return;
@@ -679,7 +762,7 @@ async function openRunProposal(
 	const timeout = session.runTimeout ?? RUN_TIMEOUT;
 	dropProposal(repoctl, "run", command);
 	inFlight.add(cwd);
-	runCommand(command, cwd, timeout)
+	runCommand(parsed.argv, cwd, timeout)
 		.then((result) => {
 			const content = [
 				`The user ran the proposed command in ${asciiOnly(cwd)}: \`${asciiOnly(command)}\` — exit code ${result.code}${result.timedOut ? ` (timed out after ${timeout === RUN_TIMEOUT ? "60 seconds" : `${timeout} ms`})` : ""}`,
