@@ -5697,6 +5697,14 @@ test("propose run refuses brace expansion and builtin-hidden scripts while allow
 		"printf 'gh pr merge 1' | xargs -I{} bash -c '{}'",
 		"printf 'main\\n' | xargs -I{} git push origin {}",
 		"printf 'main\\n' | xargs git push origin",
+		"echo hi # don't\ngit push origin main",
+		"echo x\r#; {gh,pr} merge 1",
+		"echo \"$($'\\x67it' push origin main)\"",
+		"echo \"$($\\\n'\\x67it' push origin main)\"",
+		"cat <<EOF\n'\nEOF\ngit push origin main",
+		"printf 'git push origin main' | sudo --user root xargs -I{} sh -c '{}'",
+		"printf 'git push origin main' | doas -u root xargs -I{} sh -c '{}'",
+		"exec -a x xargs -I{} sh -c '{}'",
 	])
 		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
 	assert.equal(r.events().length, before);

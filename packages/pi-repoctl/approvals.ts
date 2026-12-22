@@ -48,40 +48,119 @@ const WRAPPERS = new Set([
 ]);
 
 const WRAPPER_VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
-	sudo: new Set(["-u", "-g", "-C", "-p", "-r", "-t", "-U", "-h"]),
+	sudo: new Set([
+		"-a",
+		"-C",
+		"-D",
+		"-g",
+		"-h",
+		"-p",
+		"-r",
+		"-t",
+		"-T",
+		"-u",
+		"-U",
+		"--auth-type",
+		"--chdir",
+		"--close-from",
+		"--command-timeout",
+		"--group",
+		"--host",
+		"--login-class",
+		"--other-user",
+		"--prompt",
+		"--chroot",
+		"--role",
+		"--type",
+		"--user",
+	]),
 	env: new Set(["-u", "-S", "-C", "--unset", "--chdir"]),
+	doas: new Set(["-u", "-C"]),
+	exec: new Set(["-a"]),
 	nice: new Set(["-n", "--adjustment"]),
 	timeout: new Set(["-s", "--signal", "-k", "--kill-after"]),
 	xargs: new Set(["-I", "-n", "-P", "-d", "-L", "-s", "-a", "-E", "-R", "-J"]),
 	stdbuf: new Set(["-i", "-o", "-e"]),
 };
 
+const SHELL_WHITESPACE = /[ \t\n]/;
+
 function withoutLineContinuations(command: string): string {
 	const chars = [...command];
 	let out = "";
 	let quote: string | undefined;
-	for (let i = 0; i < chars.length; i++) {
+	let ansi = false;
+	let wordStart = true;
+	let i = 0;
+	while (i < chars.length) {
 		const char = chars[i]!;
-		if (char === "\\" && quote !== "'") {
-			if (chars[i + 1] === "\n") {
+		if (quote === undefined && char === "#" && wordStart) {
+			while (i < chars.length && chars[i] !== "\n") {
+				out += chars[i]!;
 				i++;
+			}
+			if (i < chars.length) {
+				out += chars[i]!;
+				i++;
+			}
+			wordStart = true;
+			continue;
+		}
+		if (ansi) {
+			if (char === "\\") {
+				if (chars[i + 1] === "\n") {
+					i += 2;
+					continue;
+				}
+				out += char;
+				if (i + 1 < chars.length) out += chars[i + 1]!;
+				i += 2;
 				continue;
 			}
 			out += char;
-			if (i + 1 < chars.length) out += chars[++i];
+			if (char === "'") {
+				quote = undefined;
+				ansi = false;
+			}
+			i++;
+			continue;
+		}
+		if (char === "\\" && quote !== "'") {
+			if (chars[i + 1] === "\n") {
+				i += 2;
+				continue;
+			}
+			out += char;
+			if (i + 1 < chars.length) out += chars[i + 1]!;
+			i += 2;
+			wordStart = false;
 			continue;
 		}
 		if (quote) {
-			if (char === quote) quote = undefined;
 			out += char;
+			if (char === quote) quote = undefined;
+			i++;
 			continue;
 		}
-		if (char === "'" || char === '"') {
-			quote = char;
+		if (char === "$" && chars[i + 1] === "'") {
+			out += "$'";
+			i += 2;
+			quote = "'";
+			ansi = true;
+			wordStart = false;
+			continue;
+		}
+		if (char === '"' || char === "'") {
 			out += char;
+			i++;
+			quote = char;
+			wordStart = false;
 			continue;
 		}
 		out += char;
+		i++;
+		if (SHELL_WHITESPACE.test(char) || /[;&|()<>]/.test(char)) wordStart = true;
+		else wordStart = false;
 	}
 	return out;
 }
@@ -113,8 +192,7 @@ function parseShellCommands(command: string, opaque: boolean, substitutions: str
 		} else if (ansi) {
 			if (char === "\\") {
 				const next = chars[i + 1];
-				if (next === "\n") i++;
-				else if (next !== undefined) {
+				if (next !== undefined) {
 					word = (word ?? "") + next;
 					i++;
 				}
@@ -159,7 +237,7 @@ function parseShellCommands(command: string, opaque: boolean, substitutions: str
 			const frame = outer.at(-1);
 			if (frame?.closer === ")") frame.depth += char === "(" ? 1 : char === ")" ? -1 : 0;
 			split();
-		} else if (/\s/.test(char)) end();
+		} else if (SHELL_WHITESPACE.test(char)) end();
 		else word = (word ?? "") + char;
 	}
 	end();
@@ -227,7 +305,49 @@ export function shellAnsiQuoting(command: string): boolean {
 			continue;
 		}
 		if (char === "$" && chars[i + 1] === "'") return true;
-		if (/\s/.test(char) || /[;&|()<>]/.test(char)) wordStart = true;
+		if (SHELL_WHITESPACE.test(char) || /[;&|()<>]/.test(char)) wordStart = true;
+		else wordStart = false;
+		i++;
+	}
+	return false;
+}
+
+export function shellHeredoc(command: string): boolean {
+	const chars = [...withoutLineContinuations(command)];
+	let wordStart = true;
+	let i = 0;
+	while (i < chars.length) {
+		const char = chars[i]!;
+		if (char === "\\") {
+			wordStart = false;
+			i += 2;
+			continue;
+		}
+		if (char === "'" || char === '"') {
+			const quote = char;
+			wordStart = false;
+			i++;
+			while (i < chars.length && chars[i] !== quote) {
+				if (quote === '"' && chars[i] === "\\") i++;
+				i++;
+			}
+			i++;
+			continue;
+		}
+		if (char === "#" && wordStart) {
+			while (i < chars.length && chars[i] !== "\n") i++;
+			wordStart = true;
+			continue;
+		}
+		if (char === "<" && chars[i + 1] === "<") {
+			let j = i + 2;
+			while (chars[j] === "<") j++;
+			if (j - i !== 3) return true;
+			i = j;
+			wordStart = false;
+			continue;
+		}
+		if (SHELL_WHITESPACE.test(char) || /[;&|()<>]/.test(char)) wordStart = true;
 		else wordStart = false;
 		i++;
 	}
@@ -264,7 +384,7 @@ export function shellBraceExpansions(command: string): string[] {
 		}
 		const parameterExpansion = char === "{" && chars[i - 1] === "$" && chars[i - 2] !== "\\";
 		if (char !== "{" || parameterExpansion) {
-			if (/\s/.test(char) || /[;&|()<>]/.test(char)) wordStart = true;
+			if (SHELL_WHITESPACE.test(char) || /[;&|()<>]/.test(char)) wordStart = true;
 			else wordStart = false;
 			i++;
 			continue;
@@ -293,7 +413,7 @@ export function shellBraceExpansions(command: string): string[] {
 				innerQuote = inner;
 				continue;
 			}
-			if (/\s/.test(inner)) {
+			if (SHELL_WHITESPACE.test(inner)) {
 				depth = 0;
 				break;
 			}

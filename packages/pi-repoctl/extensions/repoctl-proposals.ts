@@ -8,6 +8,7 @@ import {
 	shellAnsiQuoting,
 	shellBraceExpansions,
 	shellCommands,
+	shellHeredoc,
 	shellRedirectTargets,
 	shellSubstitutions,
 	stripCommandPrefixes,
@@ -457,7 +458,16 @@ function findExecCommands(words: string[]): string[][] {
 
 function xargsReason(words: string[]): string | undefined {
 	const before = stripCommandPrefixes(words, "xargs");
-	return basename(before[0] ?? "") === "xargs" ? "xargs input injection cannot be checked and is refused" : undefined;
+	if (basename(before[0] ?? "") === "xargs") return "xargs input injection cannot be checked and is refused";
+	let at = 0;
+	while (at < words.length && /^[A-Za-z_]\w*=/.test(words[at]!)) at++;
+	const leading = words.slice(at);
+	if (
+		stripCommandPrefixes(leading).length < leading.length &&
+		leading.slice(1).some((word) => basename(word) === "xargs")
+	)
+		return "xargs input injection cannot be checked and is refused";
+	return undefined;
 }
 
 function scanWords(repoctl: Held, rawWords: string[], depth: number): string | undefined {
@@ -492,12 +502,14 @@ function scanWords(repoctl: Held, rawWords: string[], depth: number): string | u
 	return undefined;
 }
 
-function braceExpansionReason(text: string, depth = 0): string | undefined {
+function syntaxReason(text: string, depth = 0): string | undefined {
 	if (depth > 8) return "the command nests shells too deeply to check safely";
+	if (shellAnsiQuoting(text)) return "shell ANSI-C quoting cannot be checked and is refused";
+	if (shellHeredoc(text)) return "shell heredoc redirection cannot be checked and is refused";
 	const expansions = shellBraceExpansions(text);
 	if (expansions.length) return `shell brace expansion (${expansions.join(", ")}) cannot be checked and is refused`;
 	for (const substitution of shellSubstitutions(text)) {
-		const reason = braceExpansionReason(substitution, depth + 1);
+		const reason = syntaxReason(substitution, depth + 1);
 		if (reason) return reason;
 	}
 	return undefined;
@@ -505,9 +517,8 @@ function braceExpansionReason(text: string, depth = 0): string | undefined {
 
 function scanShell(repoctl: Held, text: string, depth: number): string | undefined {
 	if (depth > 8) return "the command nests shells too deeply to check safely";
-	if (shellAnsiQuoting(text)) return "shell ANSI-C quoting cannot be checked and is refused";
-	const brace = braceExpansionReason(text);
-	if (brace) return brace;
+	const syntax = syntaxReason(text);
+	if (syntax) return syntax;
 	const opaque = opaqueCommandReason(text);
 	if (opaque) return opaque;
 	for (const rawWords of shellCommands(text)) {
