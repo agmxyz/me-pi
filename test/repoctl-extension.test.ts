@@ -5657,6 +5657,7 @@ test("propose run refuses shell keywords, pipe-to-shell, opaque command words, a
 		"echo hi > /dev/null",
 		"cat < /dev/null",
 		"find . -exec echo {} \\;",
+		"echo hi # {a,b}",
 	])
 		await a.repoctlTool(["propose", "run", "--command", command]);
 	assert.equal(r.events().length, before);
@@ -5677,6 +5678,11 @@ test("propose run refuses brace expansion and builtin-hidden scripts while allow
 		"git push origin {a..b}",
 		"bash -c 'echo {a..b}'",
 		"echo $({gh,pr} merge 1)",
+		"echo $'\\''; git push origin main",
+		"bash -c $'\\x67it push origin main'",
+		'echo {a" ",b}',
+		"bash -c 'echo {\"x y\",z}'",
+		'git push origin {main,"master"}',
 		"bash -c \"builtin eval 'gh pr merge 1'\"",
 		"builtin eval 'git push origin main'",
 		"builtin eval 'gh pr merge 1'",
@@ -5693,7 +5699,7 @@ test("propose run refuses brace expansion and builtin-hidden scripts while allow
 		"echo '{a,b}'",
 		"find . -exec echo {} \\;",
 		"echo {a}",
-		"echo '{gh,pr}'",
+		"echo {a\\,b}",
 	])
 		await a.repoctlTool(["propose", "run", "--command", command]);
 	assert.equal(r.events().length, before);

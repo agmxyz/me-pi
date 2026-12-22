@@ -5,6 +5,7 @@ import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import {
 	gitSubcommand,
 	pushCommandTargets,
+	shellAnsiQuoting,
 	shellBraceExpansions,
 	shellCommands,
 	shellRedirectTargets,
@@ -497,6 +498,7 @@ function braceExpansionReason(text: string, depth = 0): string | undefined {
 
 function scanShell(repoctl: Held, text: string, depth: number): string | undefined {
 	if (depth > 8) return "the command nests shells too deeply to check safely";
+	if (shellAnsiQuoting(text)) return "shell ANSI-C quoting cannot be checked and is refused";
 	const brace = braceExpansionReason(text);
 	if (brace) return brace;
 	const opaque = opaqueCommandReason(text);

@@ -150,30 +150,86 @@ export function shellRedirectTargets(command: string): string[] {
 	return targets;
 }
 
-export function shellBraceExpansions(command: string): string[] {
-	const found: string[] = [];
+export function shellAnsiQuoting(command: string): boolean {
 	const chars = [...command];
-	for (let i = 0; i < chars.length; i++) {
+	let i = 0;
+	while (i < chars.length) {
 		const char = chars[i]!;
 		if (char === "\\") {
-			i++;
+			i += 2;
 			continue;
 		}
 		if (char === "'" || char === '"') {
 			const quote = char;
-			for (i++; i < chars.length && chars[i] !== quote; i++) {
+			i++;
+			while (i < chars.length && chars[i] !== quote) {
 				if (quote === '"' && chars[i] === "\\") i++;
+				i++;
 			}
+			i++;
 			continue;
 		}
-		if (char !== "{" || chars[i - 1] === "$") continue;
+		if (char === "#" && (i === 0 || /[\s;&|()]/.test(chars[i - 1]!))) {
+			while (i < chars.length && chars[i] !== "\n") i++;
+			continue;
+		}
+		if (char === "$" && chars[i + 1] === "'") return true;
+		i++;
+	}
+	return false;
+}
+
+export function shellBraceExpansions(command: string): string[] {
+	const found: string[] = [];
+	const chars = [...command];
+	let i = 0;
+	while (i < chars.length) {
+		const char = chars[i]!;
+		if (char === "\\") {
+			i += 2;
+			continue;
+		}
+		if (char === "'" || char === '"') {
+			const quote = char;
+			i++;
+			while (i < chars.length && chars[i] !== quote) {
+				if (quote === '"' && chars[i] === "\\") i++;
+				i++;
+			}
+			i++;
+			continue;
+		}
+		if (char === "#" && (i === 0 || /[\s;&|()]/.test(chars[i - 1]!))) {
+			while (i < chars.length && chars[i] !== "\n") i++;
+			continue;
+		}
+		if (char !== "{" || chars[i - 1] === "$") {
+			i++;
+			continue;
+		}
 		let depth = 1;
-		let body = "";
+		let quote: string | undefined;
+		let escaped = false;
+		let comma = false;
+		let range = false;
 		let j = i + 1;
 		for (; j < chars.length; j++) {
 			const inner = chars[j]!;
-			if (inner === "\\") {
-				if (j + 1 < chars.length) body += chars[++j]!;
+			if (escaped) {
+				escaped = false;
+				continue;
+			}
+			if (inner === "\\" && quote !== "'") {
+				escaped = true;
+				continue;
+			}
+			if (quote) {
+				if (inner === quote) quote = undefined;
+				else if (inner === ",") comma = true;
+				continue;
+			}
+			if (inner === "'" || inner === '"') {
+				quote = inner;
 				continue;
 			}
 			if (/\s/.test(inner)) {
@@ -184,12 +240,15 @@ export function shellBraceExpansions(command: string): string[] {
 			else if (inner === "}") {
 				depth--;
 				if (depth === 0) break;
-			}
-			body += inner;
+			} else if (inner === ",") comma = true;
+			else if (inner === "." && chars[j + 1] === ".") range = true;
 		}
-		if (depth !== 0 || !/(?:,|\.\.)/.test(body)) continue;
+		if (depth !== 0 || (!comma && !range)) {
+			i++;
+			continue;
+		}
 		found.push(chars.slice(i, j + 1).join(""));
-		i = j;
+		i = j + 1;
 	}
 	return found;
 }
