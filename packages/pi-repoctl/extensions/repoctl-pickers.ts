@@ -125,17 +125,22 @@ export async function refuseDrift(
 	verb: PickVerb | "run",
 	refused: string,
 	retry?: { idle: string; busy: string },
+	proposal = false,
 ): Promise<boolean> {
 	const changed = session.drifted();
 	if (changed.length === 0) return false;
+	const reopen = (kind: PickVerb | "run") =>
+		kind === "run"
+			? "open it with ctrl+alt+a"
+			: `open it with ctrl+alt+a (or use the typed \`/repoctl ${kind}\` command)`;
 	if (!reload) {
 		dialogs.notify(
-			`${driftNote(changed)}: ${refused}; type /reload, then open it again (or /repoctl approve, which auto-reloads when idle)`,
+			`${driftNote(changed)}: ${refused}; type /reload, then ${proposal ? reopen(verb) : "open it again"}`,
 			"error",
 		);
 		return true;
 	}
-	const fallback = verb === "run" ? "open it again" : `open \`/repoctl ${verb}\` again`;
+	const fallback = proposal ? reopen(verb) : verb === "run" ? "open it again" : `open \`/repoctl ${verb}\` again`;
 	await reloadOnDrift(
 		session,
 		{ ...reload, notify: (text, type) => dialogs.notify(text, type) },
@@ -262,12 +267,13 @@ export async function recheckTargets(
 	verb: PickVerb,
 	baseline: Map<string, string>,
 	text: RecheckText,
+	proposal = false,
 ): Promise<{ refused: boolean; tasks?: Map<string, InspectTask> }> {
 	if (leaseLost(session, repoctl)) {
 		dialogs.notify(text.lease, "error");
 		return { refused: true };
 	}
-	if (await refuseDrift(session, dialogs, reload, verb, text.drift)) return { refused: true };
+	if (await refuseDrift(session, dialogs, reload, verb, text.drift, undefined, proposal)) return { refused: true };
 	const fresh = readInspect(session, repoctl);
 	if (!fresh.ok) {
 		dialogs.notify(`/repoctl ${verb}: ${fresh.out}`, "error");
@@ -286,6 +292,7 @@ export async function recheckTargets(
 
 export interface TaskBoxHooks {
 	followUp?: boolean;
+	proposal?: boolean;
 	onDecline?: () => Promise<"done" | "notify" | "abort">;
 	beforeExecute?: () => void;
 }
@@ -312,12 +319,21 @@ export async function openTaskBox(
 		if (words === undefined) return;
 		const trimmed = words.trim();
 		if (!trimmed) return dialogs.notify("/repoctl answer: no answer was given, and nothing was answered", "warning");
-		const checked = await recheckTargets(session, repoctl, dialogs, reload, verb, new Map([[target.id, stamp]]), {
-			lease: "/repoctl answer: refused: this session no longer holds the repoctl lease; nothing was answered",
-			drift: "the answer box is refused and nothing was answered",
-			stale: (id) =>
-				`/repoctl answer: refused: task ${id} changed while the answer box was open; nothing was answered`,
-		});
+		const checked = await recheckTargets(
+			session,
+			repoctl,
+			dialogs,
+			reload,
+			verb,
+			new Map([[target.id, stamp]]),
+			{
+				lease: "/repoctl answer: refused: this session no longer holds the repoctl lease; nothing was answered",
+				drift: "the answer box is refused and nothing was answered",
+				stale: (id) =>
+					`/repoctl answer: refused: task ${id} changed while the answer box was open; nothing was answered`,
+			},
+			hooks.proposal ?? false,
+		);
 		if (checked.refused) return;
 		hooks.beforeExecute?.();
 		runUserArgv(session, guard, repoctl, ["answer", target.id, `--words=${trimmed}`], dialogs);
@@ -335,11 +351,20 @@ export async function openTaskBox(
 		if (outcome !== "notify") return;
 		return dialogs.notify(VERB_TEXT[verb].nothing, "info");
 	}
-	const checked = await recheckTargets(session, repoctl, dialogs, reload, verb, stamps, {
-		lease: `/repoctl ${verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
-		drift: `the ${verb} box is refused and nothing was changed`,
-		stale: (id) => `/repoctl ${verb}: refused: task ${id} changed while the box was open; nothing was done`,
-	});
+	const checked = await recheckTargets(
+		session,
+		repoctl,
+		dialogs,
+		reload,
+		verb,
+		stamps,
+		{
+			lease: `/repoctl ${verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
+			drift: `the ${verb} box is refused and nothing was changed`,
+			stale: (id) => `/repoctl ${verb}: refused: task ${id} changed while the box was open; nothing was done`,
+		},
+		hooks.proposal ?? false,
+	);
 	if (checked.refused) return;
 	hooks.beforeExecute?.();
 	runUserArgv(session, guard, repoctl, verb === "cleanup" ? ["cleanup", ...ids] : [verb, ids[0]], dialogs, {

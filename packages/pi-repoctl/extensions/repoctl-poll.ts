@@ -112,7 +112,7 @@ export function createPoll(
 		if (changed.length > 0 && driftKey !== driftShown) {
 			driftShown = driftKey;
 			session.ui?.notify(
-				`${driftNote(changed)}; type /reload (or /repoctl approve to reload when idle) before approving`,
+				`${driftNote(changed)}; type /reload (or /repoctl approve to reload when idle) before approving or opening a proposal with ctrl+alt+a`,
 				"warning",
 			);
 		}

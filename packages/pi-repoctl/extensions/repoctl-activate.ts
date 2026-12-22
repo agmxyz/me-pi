@@ -7,8 +7,19 @@ import { missingConfigHint } from "../setup.ts";
 import type { Runner } from "../types.ts";
 import type { Display } from "./repoctl-display.ts";
 import { type Guard, onOff } from "./repoctl-guard.ts";
-import { type Held, KEY, ownLease, quotaDue, type RepoctlSession, readState, runOf } from "./repoctl-lease.ts";
+import {
+	dropProposal,
+	type Held,
+	KEY,
+	ownLease,
+	quotaDue,
+	type RepoctlSession,
+	readState,
+	runOf,
+	takeProposalStash,
+} from "./repoctl-lease.ts";
 import type { Poll } from "./repoctl-poll.ts";
+import { pruneProposals, runProposalRefusal } from "./repoctl-proposals.ts";
 import type { Activation } from "./repoctl-ui.ts";
 
 const SKILL = fileURLToPath(new URL("../SKILL.md", import.meta.url));
@@ -71,6 +82,7 @@ export async function activate(
 			"info",
 		);
 	}
+	const stash = takeProposalStash();
 	const id = ctx.sessionManager.getSessionId();
 	const view = readState(call, ctx.cwd);
 	if ("refused" in view) return ctx.ui.notify(`/repoctl: ${view.refused}`, "error");
@@ -127,10 +139,32 @@ export async function activate(
 	session.ui = ctx.ui;
 	const current = guard.now();
 	if (current) guard.record(held, current);
+	const restored =
+		rebindOnly &&
+		stash?.session === held.session &&
+		stash.generation === held.generation &&
+		stash.repo === held.places.repo
+			? stash
+			: undefined;
+	if (restored) {
+		held.proposals = restored.proposals.map((proposal) => ({ ...proposal }));
+		pruneProposals(session, held);
+		for (const proposal of [...held.proposals]) {
+			if (proposal.verb !== "run") continue;
+			const refused = runProposalRefusal(held, proposal.command);
+			if (!refused) continue;
+			dropProposal(held, "run", proposal.command);
+			ctx.ui.notify(
+				`repoctl: dropped a queued run proposal because the reloaded code refuses it: ${refused}; nothing was run`,
+				"warning",
+			);
+		}
+	}
 	registerTool();
 	poll.start();
 	tell(session, guard, held);
 	display.showBadge();
+	if (restored) display.showActivity(view);
 	ctx.ui.notify(claimed.out, "info");
 	if (!rebindOnly) {
 		const hint = missingConfigHint(runner, view.kind, repo);

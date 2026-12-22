@@ -748,7 +748,7 @@ test("the poll warns once per changed-file set when pi-repoctl drifts on disk, a
 	await tick(t);
 	assert.deepEqual(driftNotes(), [
 		{
-			text: "pi-repoctl changed on disk since this session loaded it (extensions/repoctl.ts); type /reload (or /repoctl approve to reload when idle) before approving",
+			text: "pi-repoctl changed on disk since this session loaded it (extensions/repoctl.ts); type /reload (or /repoctl approve to reload when idle) before approving or opening a proposal with ctrl+alt+a",
 			type: "warning",
 		},
 	]);
@@ -758,7 +758,7 @@ test("the poll warns once per changed-file set when pi-repoctl drifts on disk, a
 	await tick(t);
 	assert.deepEqual(driftNotes().slice(1), [
 		{
-			text: "pi-repoctl changed on disk since this session loaded it (extensions/repoctl-commands.ts, store.ts); type /reload (or /repoctl approve to reload when idle) before approving",
+			text: "pi-repoctl changed on disk since this session loaded it (extensions/repoctl-commands.ts, store.ts); type /reload (or /repoctl approve to reload when idle) before approving or opening a proposal with ctrl+alt+a",
 			type: "warning",
 		},
 	]);
@@ -768,7 +768,7 @@ test("the poll warns once per changed-file set when pi-repoctl drifts on disk, a
 	await tick(t);
 	assert.equal(
 		driftNotes().at(-1)!.text,
-		"pi-repoctl changed on disk since this session loaded it (extensions/repoctl-commands.ts, extensions/repoctl.ts); type /reload (or /repoctl approve to reload when idle) before approving",
+		"pi-repoctl changed on disk since this session loaded it (extensions/repoctl-commands.ts, extensions/repoctl.ts); type /reload (or /repoctl approve to reload when idle) before approving or opening a proposal with ctrl+alt+a",
 	);
 	await a.shutdown();
 });
@@ -6093,7 +6093,11 @@ test("propose run refuses a second in-flight command, drift, lease loss, and ano
 	changed = ["extensions/repoctl-ui.ts"];
 	await b.shortcut("ctrl+alt+a");
 	assert.deepEqual(b.dialogs, []);
-	assert.match(b.notes.at(-1)!.text, /the run box is refused and nothing was run/);
+	assert.equal(
+		b.notes.at(-1)!.text,
+		"pi-repoctl changed on disk since this session loaded it (extensions/repoctl-ui.ts): the run box is refused and nothing was run; type /reload, then open it with ctrl+alt+a",
+	);
+	assert.doesNotMatch(b.notes.at(-1)!.text, /\/repoctl approve/);
 	changed = [];
 	b.beforeKey = () => {
 		b.beforeKey = () => {};
@@ -6101,7 +6105,11 @@ test("propose run refuses a second in-flight command, drift, lease loss, and ano
 	};
 	b.keys = [" ", "r"];
 	await b.shortcut("ctrl+alt+a");
-	assert.match(b.notes.at(-1)!.text, /changed on disk.*the run box is refused and nothing was run/);
+	assert.equal(
+		b.notes.at(-1)!.text,
+		"pi-repoctl changed on disk since this session loaded it (extensions/repoctl-ui.ts): the run box is refused and nothing was run; type /reload, then open it with ctrl+alt+a",
+	);
+	assert.doesNotMatch(b.notes.at(-1)!.text, /\/repoctl approve/);
 	assert.equal(existsSync(driftMarker), false);
 	assert.equal(b.widget()!.at(-1), "you: run command (ctrl+alt+a)");
 	await b.shutdown();
@@ -6457,10 +6465,11 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	changed = ["extensions/repoctl-ui.ts"];
 	await b.shortcut("ctrl+alt+a");
 	assert.deepEqual(b.dialogs, []);
-	assert.match(
+	assert.equal(
 		b.notes.at(-1)!.text,
-		/changed on disk.*extensions\/repoctl-ui\.ts.*the drop box is refused and nothing was done; type \/reload/,
+		"pi-repoctl changed on disk since this session loaded it (extensions/repoctl-ui.ts): the drop box is refused and nothing was done; type /reload, then open it with ctrl+alt+a (or use the typed `/repoctl drop` command)",
 	);
+	assert.doesNotMatch(b.notes.at(-1)!.text, /\/repoctl approve/);
 	assert.equal(b.reloads(), 0);
 	changed = [];
 	b.selects = ["Yes"];
@@ -6470,7 +6479,11 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	};
 	await b.shortcut("ctrl+alt+a");
 	assert.equal(b.reloads(), 0);
-	assert.match(b.notes.at(-1)!.text, /changed on disk.*the drop box is refused and nothing was changed/);
+	assert.equal(
+		b.notes.at(-1)!.text,
+		"pi-repoctl changed on disk since this session loaded it (extensions/repoctl-ui.ts): the drop box is refused and nothing was changed; type /reload, then open it with ctrl+alt+a (or use the typed `/repoctl drop` command)",
+	);
+	assert.doesNotMatch(b.notes.at(-1)!.text, /\/repoctl approve/);
 	assert.equal(drift.events().filter((event) => event.type === "drop").length, 0);
 	assert.equal(
 		b.asUser.some((argv) => argv.includes("drop")),
@@ -6543,6 +6556,165 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	);
 	assert.equal(e.widget()!.at(-1), "you: decide answer ask (ctrl+alt+a)");
 	await e.shutdown();
+});
+
+test("a matching reload restores task and run proposals, prunes obsolete tasks, and refreshes the widget with no events", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "t", r.worktree, "wt");
+	r.seed(failedOnce("t"));
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "drop", "t"]);
+	await a.repoctlTool(["propose", "drop", "q"]);
+	await a.repoctlTool(["propose", "run", "--command", "printf ok"]);
+	assert.equal(a.widget()!.at(-1), "you: decide drop t (ctrl+alt+a) +2 more");
+	await a.shutdown("reload");
+	r.seed({ type: "drop", task: "q" });
+	const events = r.events().length;
+	const reloaded = session("a", r.repo);
+	await reloaded.start("reload");
+	assert.equal(r.events().length, events, "the proposal handoff writes no events");
+	assert.equal(reloaded.widget()!.at(-1), "you: decide drop t (ctrl+alt+a) +1 more");
+	reloaded.selects = ["No"];
+	await reloaded.shortcut("ctrl+alt+a");
+	assert.match(reloaded.sent.at(-1)!.message.content, /declined the proposal to drop task t/);
+	assert.equal(reloaded.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	assert.equal(r.events().length, events, "declining a restored proposal records no event");
+	reloaded.keys = ["\x1b"];
+	await reloaded.shortcut("ctrl+alt+a");
+	assert.match(reloaded.boxes.at(-1)!.join(""), /printf ok/);
+	assert.equal(reloaded.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	await reloaded.shutdown();
+});
+
+test("a matching reload drops and notifies a restored run proposal the reloaded code refuses, with zero events", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	let prOnly = false;
+	const forge = {
+		name: "TestForge",
+		deliveryCommands: () => ({ open: "gh pr create" }),
+		defaultBranch: () => "main",
+		branchRules: (_cwd: string, branch: string) => ({
+			prOnly: prOnly && branch === "feature",
+			checks: [],
+			upToDate: false,
+		}),
+	};
+	const runner = { ...systemRunner, forge } as unknown as typeof systemRunner;
+	const r = repository();
+	const a = session("a", r.repo, { runner });
+	await a.repoctl();
+	await a.repoctlTool(["propose", "run", "--command", "git push origin feature"]);
+	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
+	const events = r.events().length;
+	await a.shutdown("reload");
+	prOnly = true;
+	const reloaded = session("a", r.repo, { runner });
+	await reloaded.start("reload");
+	assert.equal(r.events().length, events, "revalidating writes no events");
+	assert.match(
+		reloaded.notes.find((note) => note.type === "warning")?.text ?? "",
+		/^repoctl: dropped a queued run proposal because the reloaded code refuses it: propose run cannot queue this command: a direct git push to PR-only branch feature is refused; nothing was run$/,
+	);
+	assert.ok(!reloaded.widget()?.some((line) => line.includes("you: run command")));
+	assert.deepEqual(reloaded.dialogs, []);
+	await reloaded.shutdown();
+});
+
+test("non-reload shutdown and session, generation or repo mismatch drop the reload proposal stash", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const STASH_KEY = Symbol.for("pi-repoctl.reload-proposals");
+	const stash = () => (globalThis as any)[STASH_KEY];
+	for (const reason of ["quit", "new", "resume", "fork"]) {
+		const r = repository();
+		const a = session("a", r.repo);
+		await a.repoctl();
+		await a.repoctlTool(["propose", "run", "--command", "printf ok"]);
+		await a.shutdown(reason);
+		assert.equal(stash(), undefined, `${reason} stashes no proposal`);
+	}
+	const lost = repository();
+	const before = session("a", lost.repo);
+	await before.repoctl();
+	await before.repoctlTool(["propose", "run", "--command", "printf lost"]);
+	await before.shutdown("reload");
+	assert.ok(stash());
+	await before.shutdown("quit");
+	assert.equal(stash(), undefined, "a non-reload shutdown drops the stash");
+	const lostReload = session("a", lost.repo);
+	await lostReload.start("reload");
+	assert.equal(lostReload.widget(), undefined);
+	await lostReload.shutdown();
+
+	const restarted = repository();
+	const old = session("a", restarted.repo);
+	await old.repoctl();
+	await old.repoctlTool(["propose", "run", "--command", "printf restarted"]);
+	await old.shutdown("reload");
+	assert.ok(stash());
+	const fresh = session("a", restarted.repo);
+	await fresh.start("startup");
+	assert.equal(stash(), undefined, "a non-reload session start drops the stash");
+	await fresh.shutdown();
+	const afterStart = session("a", restarted.repo);
+	await afterStart.start("reload");
+	assert.equal(afterStart.widget(), undefined);
+	await afterStart.shutdown();
+
+	const r1 = repository();
+	const a1 = session("a", r1.repo);
+	await a1.repoctl();
+	await a1.repoctlTool(["propose", "run", "--command", "printf r1"]);
+	await a1.shutdown("reload");
+	assert.ok(stash());
+	const r2 = repository();
+	assert.equal(script(r2.repo, "--session", "b", "claim", "--pid", String(process.pid)).code, 0);
+	const b = session("b", r2.repo);
+	await b.start("reload");
+	assert.equal(stash(), undefined, "a session mismatch drops the stash");
+	assert.equal(b.widget(), undefined);
+	await b.shutdown();
+	const back = session("a", r1.repo);
+	await back.start("reload");
+	assert.equal(back.widget(), undefined);
+	await back.shutdown();
+
+	const r3 = repository();
+	const a3 = session("a", r3.repo);
+	await a3.repoctl();
+	await a3.repoctlTool(["propose", "run", "--command", "printf r3"]);
+	await a3.shutdown("reload");
+	assert.ok(stash());
+	const r4 = repository();
+	assert.equal(script(r4.repo, "--session", "a", "claim", "--pid", String(process.pid)).code, 0);
+	const a4 = session("a", r4.repo);
+	await a4.start("reload");
+	assert.equal(stash(), undefined, "a repo mismatch drops the stash");
+	assert.equal(a4.widget(), undefined);
+	await a4.shutdown();
+	const back3 = session("a", r3.repo);
+	await back3.start("reload");
+	assert.equal(back3.widget(), undefined);
+	await back3.shutdown();
+
+	const r5 = repository();
+	const a5 = session("a", r5.repo);
+	await a5.repoctl();
+	await a5.repoctlTool(["propose", "run", "--command", "printf r5"]);
+	await a5.shutdown("reload");
+	assert.ok(stash());
+	assert.equal(
+		main(["--session", "a", "claim", "--pid", String(process.pid), "--takeover", "1"], systemRunner, r5.repo, "user")
+			.code,
+		0,
+	);
+	const a5Reload = session("a", r5.repo);
+	await a5Reload.start("reload");
+	assert.equal(stash(), undefined, "a generation mismatch drops the stash");
+	assert.equal(a5Reload.widget(), undefined);
+	await a5Reload.shutdown();
 });
 
 test("confirmation boxes bound and escape live facts", async (t) => {
