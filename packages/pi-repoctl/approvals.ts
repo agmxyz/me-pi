@@ -56,10 +56,41 @@ const WRAPPER_VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
 	stdbuf: new Set(["-i", "-o", "-e"]),
 };
 
+function withoutLineContinuations(command: string): string {
+	const chars = [...command];
+	let out = "";
+	let quote: string | undefined;
+	for (let i = 0; i < chars.length; i++) {
+		const char = chars[i]!;
+		if (char === "\\" && quote !== "'") {
+			if (chars[i + 1] === "\n") {
+				i++;
+				continue;
+			}
+			out += char;
+			if (i + 1 < chars.length) out += chars[++i];
+			continue;
+		}
+		if (quote) {
+			if (char === quote) quote = undefined;
+			out += char;
+			continue;
+		}
+		if (char === "'" || char === '"') {
+			quote = char;
+			out += char;
+			continue;
+		}
+		out += char;
+	}
+	return out;
+}
+
 function parseShellCommands(command: string, opaque: boolean, substitutions: string[] = []): string[][] {
 	const commands: string[][] = [[]];
 	let word: string | undefined;
 	let quote: string | undefined;
+	let ansi = false;
 	let escaped = false;
 	let comment = false;
 	const outer: { quote: string | undefined; closer: string; depth: number; start?: number }[] = [];
@@ -71,20 +102,33 @@ function parseShellCommands(command: string, opaque: boolean, substitutions: str
 		end();
 		commands.push([]);
 	};
-	const chars = [...command];
+	const chars = [...withoutLineContinuations(command)];
 	for (let i = 0; i < chars.length; i++) {
-		const char = chars[i];
+		const char = chars[i]!;
 		if (comment) {
 			if (char === "\n") {
 				comment = false;
 				split();
 			}
+		} else if (ansi) {
+			if (char === "\\") {
+				const next = chars[i + 1];
+				if (next === "\n") i++;
+				else if (next !== undefined) {
+					word = (word ?? "") + next;
+					i++;
+				}
+			} else if (char === "'") {
+				quote = undefined;
+				ansi = false;
+			} else {
+				word = (word ?? "") + char;
+			}
 		} else if (escaped) {
 			word = (word ?? "") + char;
 			escaped = false;
 		} else if (char === "\\" && quote !== "'") {
-			if (chars[i + 1] === "\n") i++;
-			else escaped = true;
+			escaped = true;
 		} else if (
 			!opaque &&
 			((char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
@@ -99,6 +143,11 @@ function parseShellCommands(command: string, opaque: boolean, substitutions: str
 			outer.push({ quote, closer: char === "$" ? ")" : "`", depth: 0, start: i + 1 });
 			quote = undefined;
 			split();
+		} else if (quote === undefined && char === "$" && chars[i + 1] === "'") {
+			i++;
+			word ??= "";
+			quote = "'";
+			ansi = true;
 		} else if (quote) {
 			if (char === quote) quote = undefined;
 			else word = (word ?? "") + char;
@@ -151,16 +200,19 @@ export function shellRedirectTargets(command: string): string[] {
 }
 
 export function shellAnsiQuoting(command: string): boolean {
-	const chars = [...command];
+	const chars = [...withoutLineContinuations(command)];
+	let wordStart = true;
 	let i = 0;
 	while (i < chars.length) {
 		const char = chars[i]!;
 		if (char === "\\") {
+			wordStart = false;
 			i += 2;
 			continue;
 		}
 		if (char === "'" || char === '"') {
 			const quote = char;
+			wordStart = false;
 			i++;
 			while (i < chars.length && chars[i] !== quote) {
 				if (quote === '"' && chars[i] === "\\") i++;
@@ -169,11 +221,14 @@ export function shellAnsiQuoting(command: string): boolean {
 			i++;
 			continue;
 		}
-		if (char === "#" && (i === 0 || /[\s;&|()]/.test(chars[i - 1]!))) {
+		if (char === "#" && wordStart) {
 			while (i < chars.length && chars[i] !== "\n") i++;
+			wordStart = true;
 			continue;
 		}
 		if (char === "$" && chars[i + 1] === "'") return true;
+		if (/\s/.test(char) || /[;&|()<>]/.test(char)) wordStart = true;
+		else wordStart = false;
 		i++;
 	}
 	return false;
@@ -181,16 +236,19 @@ export function shellAnsiQuoting(command: string): boolean {
 
 export function shellBraceExpansions(command: string): string[] {
 	const found: string[] = [];
-	const chars = [...command];
+	const chars = [...withoutLineContinuations(command)];
+	let wordStart = true;
 	let i = 0;
 	while (i < chars.length) {
 		const char = chars[i]!;
 		if (char === "\\") {
+			wordStart = false;
 			i += 2;
 			continue;
 		}
 		if (char === "'" || char === '"') {
 			const quote = char;
+			wordStart = false;
 			i++;
 			while (i < chars.length && chars[i] !== quote) {
 				if (quote === '"' && chars[i] === "\\") i++;
@@ -199,16 +257,20 @@ export function shellBraceExpansions(command: string): string[] {
 			i++;
 			continue;
 		}
-		if (char === "#" && (i === 0 || /[\s;&|()]/.test(chars[i - 1]!))) {
+		if (char === "#" && wordStart) {
 			while (i < chars.length && chars[i] !== "\n") i++;
+			wordStart = true;
 			continue;
 		}
-		if (char !== "{" || chars[i - 1] === "$") {
+		const parameterExpansion = char === "{" && chars[i - 1] === "$" && chars[i - 2] !== "\\";
+		if (char !== "{" || parameterExpansion) {
+			if (/\s/.test(char) || /[;&|()<>]/.test(char)) wordStart = true;
+			else wordStart = false;
 			i++;
 			continue;
 		}
 		let depth = 1;
-		let quote: string | undefined;
+		let innerQuote: string | undefined;
 		let escaped = false;
 		let comma = false;
 		let range = false;
@@ -219,17 +281,16 @@ export function shellBraceExpansions(command: string): string[] {
 				escaped = false;
 				continue;
 			}
-			if (inner === "\\" && quote !== "'") {
+			if (inner === "\\" && innerQuote !== "'") {
 				escaped = true;
 				continue;
 			}
-			if (quote) {
-				if (inner === quote) quote = undefined;
-				else if (inner === ",") comma = true;
+			if (innerQuote) {
+				if (inner === innerQuote) innerQuote = undefined;
 				continue;
 			}
 			if (inner === "'" || inner === '"') {
-				quote = inner;
+				innerQuote = inner;
 				continue;
 			}
 			if (/\s/.test(inner)) {
@@ -244,10 +305,12 @@ export function shellBraceExpansions(command: string): string[] {
 			else if (inner === "." && chars[j + 1] === ".") range = true;
 		}
 		if (depth !== 0 || (!comma && !range)) {
+			wordStart = false;
 			i++;
 			continue;
 		}
 		found.push(chars.slice(i, j + 1).join(""));
+		wordStart = false;
 		i = j + 1;
 	}
 	return found;

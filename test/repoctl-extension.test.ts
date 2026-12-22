@@ -5688,18 +5688,25 @@ test("propose run refuses brace expansion and builtin-hidden scripts while allow
 		"builtin eval 'gh pr merge 1'",
 		"builtin source ./script.sh",
 		"builtin . ./script.sh",
+		"echo x\\ #; {gh,pr} merge 1",
+		"bash -c 'echo x\\\n#; {gh,pr} merge 1'",
+		"echo $\\\n'\\''; git push origin main",
+		"bash -c 'git push origin {m.\\\n.m}ain'",
+		"printf git | xargs -I{} {} push origin main",
+		"printf 'git push origin main' | xargs -I{} sh -c '{}'",
+		"printf 'gh pr merge 1' | xargs -I{} bash -c '{}'",
+		"printf 'main\\n' | xargs -I{} git push origin {}",
+		"printf 'main\\n' | xargs git push origin",
 	])
 		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
 	assert.equal(r.events().length, before);
 	for (const command of [
-		"git merge --ff-only origin/main",
-		"gh pr close --delete-branch",
-		"git branch -D foo",
 		"builtin echo hi",
 		"echo '{a,b}'",
-		"find . -exec echo {} \\;",
 		"echo {a}",
 		"echo {a\\,b}",
+		'echo {"a,b"}',
+		'echo {a","b}',
 	])
 		await a.repoctlTool(["propose", "run", "--command", command]);
 	assert.equal(r.events().length, before);

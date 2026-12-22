@@ -455,10 +455,17 @@ function findExecCommands(words: string[]): string[][] {
 	return commands;
 }
 
+function xargsReason(words: string[]): string | undefined {
+	const before = stripCommandPrefixes(words, "xargs");
+	return basename(before[0] ?? "") === "xargs" ? "xargs input injection cannot be checked and is refused" : undefined;
+}
+
 function scanWords(repoctl: Held, rawWords: string[], depth: number): string | undefined {
 	if (depth > 8) return "the command nests shells too deeply to check safely";
 	const reserved = stripReserved(rawWords);
 	if (reserved.length === 0) return undefined;
+	const xargs = xargsReason(reserved);
+	if (xargs) return xargs;
 	const split = envSplitScript(reserved);
 	if (split !== undefined) {
 		if ("refused" in split) return split.refused;
