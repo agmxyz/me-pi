@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants, realpathSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, join, resolve, sep } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { gitSubcommand, pushCommandTargets } from "../approvals.ts";
@@ -234,8 +234,9 @@ function executableNames(program: string, cwd: string): string[] {
 		return [...names];
 	}
 	for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-		const path = resolve(dir || cwd, program);
+		const path = resolve(cwd, dir || ".", program);
 		try {
+			if (!statSync(path).isFile()) continue;
 			accessSync(path, constants.X_OK);
 			addResolved(path);
 			break;
@@ -245,13 +246,14 @@ function executableNames(program: string, cwd: string): string[] {
 }
 
 function refusedExecutableReason(names: readonly string[], argv: readonly string[]): string | undefined {
-	for (const name of names) {
+	for (const raw of names) {
+		const name = raw.toLowerCase();
 		if (SHELLS.has(name)) return `running ${name} is refused because propose run never uses a shell`;
 		if (INTERPRETERS.has(name)) return `running ${name} is refused because nested scripts cannot be checked`;
 		if (WRAPPERS.has(name)) return `running ${name} is refused because propose run runs one simple command directly`;
 		if (SHELL_KEYWORDS.has(name)) return `shell keyword ${name} is not a simple command`;
 	}
-	if (names.includes("find") && argv.slice(1).some((word) => FIND_EXEC.has(word)))
+	if (names.some((name) => name.toLowerCase() === "find") && argv.slice(1).some((word) => FIND_EXEC.has(word)))
 		return "find with -exec, -execdir, -ok or -okdir is refused because its child command cannot be checked";
 	return undefined;
 }
@@ -326,27 +328,40 @@ function stateReference(repoctl: Held, command: string, argv: readonly string[])
 		real = undefined;
 	}
 	const names = [stateDir, repoctl.places.stateDir, ...(real ? [real] : [])];
+	const lowerNames = names.map((name) => name.toLowerCase());
 	const textual = (value: string): string | undefined => {
-		if (value.toLowerCase().includes("events.jsonl")) return "it references events.jsonl";
+		const lower = value.toLowerCase();
+		if (lower.includes("events.jsonl")) return "it references events.jsonl";
 		if (/(?:^|[^A-Za-z0-9_])(?:REPOCTL_STATE_DIR|XDG_STATE_HOME)(?:[^A-Za-z0-9_]|$)/.test(value))
 			return "it references the repoctl state directory";
-		if (names.some((name) => value.includes(name))) return "it references the repoctl state directory";
-		if (/(?:^|[/\s"'=])\.repoctl(?:$|[/\s"'])/.test(value)) return "it references the repoctl state directory";
+		if (lowerNames.some((name) => lower.includes(name))) return "it references the repoctl state directory";
+		if (/(?:^|[/\s"'=])\.repoctl(?:$|[/\s"'])/i.test(value)) return "it references the repoctl state directory";
 		return undefined;
 	};
 	const rawReason = textual(command);
 	if (rawReason) return rawReason;
-	const inside = (path: string) =>
-		path === stateDir ||
-		path.startsWith(`${stateDir}${sep}`) ||
-		(real !== undefined && (path === real || path.startsWith(`${real}${sep}`)));
+	const lowerStateDir = stateDir.toLowerCase();
+	const lowerReal = real?.toLowerCase();
+	const inside = (path: string) => {
+		const lower = path.toLowerCase();
+		return (
+			lower === lowerStateDir ||
+			lower.startsWith(`${lowerStateDir}${sep}`) ||
+			(lowerReal !== undefined && (lower === lowerReal || lower.startsWith(`${lowerReal}${sep}`)))
+		);
+	};
 	for (const word of argv) {
 		const decoded = textual(word);
 		if (decoded) return decoded;
 		const cleaned = word.replace(/^[A-Za-z_]\w*=/, "");
+		const candidates: string[] = [];
 		for (const part of cleaned.split("=")) {
-			const candidate = part.replace(/^[<>]+/, "");
-			if (!candidate || candidate.startsWith("-")) continue;
+			const trimmed = part.replace(/^[<>]+/, "");
+			if (!trimmed) continue;
+			candidates.push(trimmed);
+			if (/^-[^-]/.test(trimmed) && trimmed.length > 2) candidates.push(trimmed.slice(2));
+		}
+		for (const candidate of candidates) {
 			const path = resolve(repoctl.places.repo, candidate);
 			const actual = realPathOf(path);
 			if (inside(path) || (actual !== undefined && inside(actual)))
@@ -357,27 +372,33 @@ function stateReference(repoctl: Held, command: string, argv: readonly string[])
 }
 
 function repoctlCliReason(text: string): string | undefined {
+	const lower = text.toLowerCase();
 	if (
-		text.includes("repoctl-cli.mjs") ||
-		text.includes("REPOCTL_CLI") ||
-		text.includes("pi-repoctl/cli.ts") ||
-		(text.includes("cli.ts") && text.includes("pi-repoctl"))
+		lower.includes("repoctl-cli.mjs") ||
+		lower.includes("repoctl_cli") ||
+		lower.includes("pi-repoctl/cli.ts") ||
+		(lower.includes("cli.ts") && lower.includes("pi-repoctl"))
 	)
 		return "invoking the repoctl CLI directly is refused (ADR 0009)";
 	return undefined;
 }
 
 function repoctlCliCommandReason(programNames: readonly string[], words: string[]): string | undefined {
-	if (programNames.some((name) => name === "pi-repoctl" || name === "repoctl-cli.mjs" || name === "repoctl-cli"))
+	if (
+		programNames.some((name) => {
+			const lower = name.toLowerCase();
+			return lower === "pi-repoctl" || lower === "repoctl-cli.mjs" || lower === "repoctl-cli";
+		})
+	)
 		return "invoking the repoctl CLI directly is refused (ADR 0009)";
-	const name = basename(words[0] ?? "");
+	const name = basename(words[0] ?? "").toLowerCase();
 	if (
 		["npx", "npm", "pnpm", "yarn", "bunx"].includes(name) &&
-		words.slice(1).some((word) => word === "pi-repoctl" || word === "@agmxyz/pi-repoctl")
+		words.slice(1).some((word) => /^(?:@agmxyz\/)?pi-repoctl(?:@.+)?$/i.test(word.replace(/^--?[\w-]+=/, "")))
 	)
 		return "invoking the repoctl CLI directly is refused (ADR 0009)";
 	for (const word of words.slice(1)) {
-		const cleaned = word.replace(/^--?[\w-]+=/, "");
+		const cleaned = word.replace(/^--?[\w-]+=/, "").toLowerCase();
 		if (
 			cleaned.endsWith("repoctl-cli.mjs") ||
 			cleaned.endsWith("repoctl-cli") ||

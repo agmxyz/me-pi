@@ -5748,11 +5748,20 @@ test("propose run refuses shell constructs, wrappers, refused executables, find 
 		"./repoctl-cli.mjs state",
 		"./repoctl-cli state",
 		"npx pi-repoctl status",
+		"npx pi-repoctl@latest status",
 		"npx @agmxyz/pi-repoctl status",
+		"npx @agmxyz/pi-repoctl@0.3.1 status",
 		"npm exec pi-repoctl status",
+		"npm exec @agmxyz/pi-repoctl@latest status",
 		"pnpm dlx pi-repoctl status",
+		"pnpm dlx pi-repoctl@1 status",
 		"yarn pi-repoctl status",
 		"bunx pi-repoctl status",
+		"BASH -c 'git status'",
+		"cat .REPOCTL/tasks",
+		"cat EVENTS.JSONL",
+		"cp -tstate-link/tasks x",
+		"grep -fstate-link/tasks f",
 		"git worktree remove /tmp/wt",
 		"git -C . worktree remove /tmp/wt",
 		"gh pr merge 1",
@@ -5939,6 +5948,18 @@ test("propose run confirms asynchronously in the main checkout, runs quotes lite
 	const cappedContent = a.sent.at(-1)!.message.content as string;
 	assert.match(cappedContent, /truncated at 8 KB/);
 	assert.equal(Buffer.byteLength(cappedContent.split("Output:\n")[1]!), 8192);
+	await a.repoctlTool(["propose", "run", "--command", "./missing-propose-run-binary"]);
+	const spawnFailed = a.sent.length;
+	await confirm();
+	await waitFor(() => a.sent.length > spawnFailed);
+	const failedSpawn = a.sent.at(-1)!.message.content as string;
+	assert.match(failedSpawn, /exit code (?:-2|127)/);
+	assert.match(failedSpawn, /ENOENT/);
+	await a.repoctlTool(["propose", "run", "--command", `node -e 'process.kill(process.pid, "SIGTERM")'`]);
+	const signaledSent = a.sent.length;
+	await confirm();
+	await waitFor(() => a.sent.length > signaledSent);
+	assert.match(a.sent.at(-1)!.message.content, /exit code 128/);
 	const marker = join(r.repo, "declined.txt");
 	await a.repoctlTool(["propose", "run", "--command", `touch ${marker}`]);
 	await confirm("d");
