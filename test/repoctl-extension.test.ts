@@ -5576,7 +5576,7 @@ test("propose run tokenizes whitespace and quotes literally and refuses malforme
 	const a = session("a", r.repo);
 	await a.repoctl();
 	const before = r.events().length;
-	const command = `node -e 'console.log(JSON.stringify(process.argv.slice(1)))' one\ttwo "three four" "five\\"six" "seven\\\\eight" 'nine; $(id) | ten' '#hash' mid#word ""`;
+	const command = `node -e 'console.log(JSON.stringify(process.argv.slice(1)))' one\ttwo "three four" "five\\"six" "seven\\\\eight" 'nine; $(id) | ten' '#hash' mid#word '{a,b}' ""`;
 	const made = await a.repoctlTool(["propose", "run", "--command", command]);
 	assert.match(made.content[0].text, /waits for the user/);
 	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
@@ -5595,6 +5595,7 @@ test("propose run tokenizes whitespace and quotes literally and refuses malforme
 		"nine; $(id) | ten",
 		"#hash",
 		"mid#word",
+		"{a,b}",
 		"",
 	]);
 	for (const command of [
@@ -5651,12 +5652,15 @@ test("propose run refuses shell constructs, wrappers, refused executables, find 
 		npxPath = join(r.repo, "npx");
 		writeFileSync(npxPath, "");
 	}
+	const npxEntryPath = realpathSync(npxPath);
 	symlinkSync("/bin/sh", join(r.repo, "fake-shell"));
 	symlinkSync(r.state, join(r.repo, "state-link"));
 	symlinkSync(r.state, join(r.repo, "state=link"));
 	symlinkSync(gitPath, join(r.repo, "git-alias"));
 	symlinkSync(npxPath, join(r.repo, "npx-alias"));
-	symlinkSync(realpathSync(npxPath), join(r.repo, "npx-entry-alias"));
+	symlinkSync(npxEntryPath, join(r.repo, "npx-entry-alias"));
+	writeFileSync(join(r.repo, "npm-cli.js"), "");
+	symlinkSync("npm-cli.js", join(r.repo, "npm-entry-alias"));
 	mkdirSync(join(r.repo, "packages", "pi-repoctl", "docs"), { recursive: true });
 	writeFileSync(join(r.repo, "packages", "pi-repoctl", "cli.ts"), "");
 	mkdirSync(join(r.repo, "other"), { recursive: true });
@@ -5788,10 +5792,19 @@ test("propose run refuses shell constructs, wrappers, refused executables, find 
 		"./npx-alias pi-repoctl status",
 		"./npx-alias @agmxyz/pi-repoctl@latest status",
 		"./npx-entry-alias pi-repoctl status",
+		"node ./npx-entry-alias pi-repoctl status",
+		"node ./npx-entry-alias @agmxyz/pi-repoctl@latest status",
+		`node ${npxEntryPath} pi-repoctl status`,
+		`node ${npxEntryPath} pi-repoctl@latest status`,
+		`node ${npxEntryPath} @agmxyz/pi-repoctl@0.3.1 status`,
 		"npx-cli.js pi-repoctl status",
 		"npm-cli.js exec pi-repoctl status",
+		"node npm-cli.js exec pi-repoctl status",
+		"node ./npm-entry-alias exec pi-repoctl status",
 		"node d/cli.ts",
 		"node docs-link/../cli.ts",
+		"./d/cli.ts",
+		"./docs-link/../cli.ts",
 		"cat .REPOCTL/tasks",
 		"cat EVENTS.JSONL",
 		"cp -ptstate-link/tasks x",
@@ -5800,6 +5813,12 @@ test("propose run refuses shell constructs, wrappers, refused executables, find 
 		"cp -ptstate=link/tasks x",
 		"tar -xCfstate=link/tasks x",
 		"cat state=link/tasks",
+		"curl -F 'name=<state-link/tasks'",
+		"curl -F 'name=<state=link/tasks'",
+		"curl -F 'name=>state-link/tasks'",
+		"curl -F 'name=@state-link/tasks'",
+		"curl --data-binary @state-link/tasks",
+		"curl -F 'name=@state=link/tasks'",
 		"cp -tstate-link/tasks x",
 		"grep -fstate-link/tasks f",
 		"git worktree remove /tmp/wt",
@@ -5817,9 +5836,9 @@ test("propose run refuses shell constructs, wrappers, refused executables, find 
 		"gh pr close --delete-branch",
 		"git branch -D foo",
 		'printf "%s\\n" "a; $(id) | b"',
-		"echo '{a,b}'",
-		'echo "$(id) and ; | #"',
+		"git log pi-repoctl -- npm",
 		"node other/cli.ts",
+		"node -e 'process.exit(0)'",
 	])
 		await a.repoctlTool(["propose", "run", "--command", command]);
 	assert.equal(r.events().length, before);

@@ -159,6 +159,8 @@ const SHELL_KEYWORDS = new Set([
 
 const FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 
+const SCRIPT_RUNTIMES = new Set(["node", "nodejs", "bun", "deno", "tsx", "ts-node"]);
+
 const PACKAGE_RUNNERS = new Set([
 	"npx",
 	"npm",
@@ -393,14 +395,22 @@ function stateReference(repoctl: Held, command: string, argv: readonly string[])
 		if (decoded) return decoded;
 		const candidates = new Set<string>();
 		const addWithCluster = (value: string) => {
-			if (!value) return;
-			candidates.add(value);
-			if (value.startsWith("-") && !value.startsWith("--"))
-				for (let i = 1; i < value.length; i++) candidates.add(value.slice(i));
+			const trimmed = value.replace(/^[<>@]+/, "");
+			if (!trimmed) return;
+			candidates.add(trimmed);
+			if (trimmed.startsWith("-") && !trimmed.startsWith("--"))
+				for (let i = 1; i < trimmed.length; i++) {
+					const suffix = trimmed.slice(i).replace(/^[<>@]+/, "");
+					if (suffix) candidates.add(suffix);
+				}
 		};
 		addWithCluster(word);
-		const equals = word.indexOf("=");
-		if (equals >= 0) addWithCluster(word.slice(equals + 1));
+		for (let at = 0; at < word.length; ) {
+			const equals = word.indexOf("=", at);
+			if (equals < 0) break;
+			addWithCluster(word.slice(equals + 1));
+			at = equals + 1;
+		}
 		for (const candidate of candidates) {
 			const path = absolutePath(repoctl.places.repo, candidate);
 			const actual = realPathOf(path);
@@ -448,7 +458,34 @@ function resolvedCliPathReason(words: readonly string[], cwd: string): string | 
 	return undefined;
 }
 
-function repoctlCliCommandReason(programNames: readonly string[], words: string[], cwd: string): string | undefined {
+function packageRunnerReason(words: readonly string[], cwd: string): string | undefined {
+	const specIndexes = new Set<number>();
+	words.forEach((word, index) => {
+		if (/^(?:@agmxyz\/)?pi-repoctl(?:@.+)?$/i.test(word.replace(/^--?[\w-]+=/, ""))) specIndexes.add(index);
+	});
+	if (specIndexes.size === 0) return undefined;
+	const runtime = SCRIPT_RUNTIMES.has(basename(words[0] ?? "").toLowerCase());
+	for (let index = 0; index < words.length; index++) {
+		if (index > 0 && !runtime) break;
+		if (![...specIndexes].some((specIndex) => specIndex !== index)) continue;
+		const names = new Set<string>();
+		const word = words[index]!;
+		for (const candidate of new Set([word, word.replace(/^--?[\w-]+=/, "")])) {
+			if (!candidate) continue;
+			addExecutableNames(names, absolutePath(cwd, candidate));
+		}
+		if ([...names].some((name) => PACKAGE_RUNNERS.has(name.toLowerCase())))
+			return "invoking the repoctl CLI directly is refused (ADR 0009)";
+	}
+	return undefined;
+}
+
+function repoctlCliCommandReason(
+	programNames: readonly string[],
+	words: string[],
+	cwd: string,
+	rawWords: readonly string[] = words,
+): string | undefined {
 	if (
 		programNames.some((name) => {
 			const lower = name.toLowerCase();
@@ -456,14 +493,10 @@ function repoctlCliCommandReason(programNames: readonly string[], words: string[
 		})
 	)
 		return "invoking the repoctl CLI directly is refused (ADR 0009)";
-	const resolved = resolvedCliPathReason(words, cwd);
+	const resolved = resolvedCliPathReason(rawWords, cwd) ?? resolvedCliPathReason(words, cwd);
 	if (resolved) return resolved;
-	const name = basename(words[0] ?? "").toLowerCase();
-	if (
-		PACKAGE_RUNNERS.has(name) &&
-		words.slice(1).some((word) => /^(?:@agmxyz\/)?pi-repoctl(?:@.+)?$/i.test(word.replace(/^--?[\w-]+=/, "")))
-	)
-		return "invoking the repoctl CLI directly is refused (ADR 0009)";
+	const runner = packageRunnerReason(words, cwd);
+	if (runner) return runner;
 	for (const word of words.slice(1)) {
 		const cleaned = word.replace(/^--?[\w-]+=/, "").toLowerCase();
 		if (
@@ -503,7 +536,7 @@ function blockedRunCommand(repoctl: Held, command: string, argv: string[]): stri
 	for (const name of normalized) {
 		const words = [name, ...argv.slice(1)];
 		const reason =
-			repoctlCliCommandReason(names, words, repoctl.places.repo) ??
+			repoctlCliCommandReason(names, words, repoctl.places.repo, argv) ??
 			forgeMergeCommandReason(words) ??
 			worktreeRemoveReason(words) ??
 			pushReason(repoctl, words);
