@@ -5586,15 +5586,22 @@ test("propose run refuses shell keywords, pipe-to-shell, opaque command words, a
 		`echo x >> "${statePath.slice(0, -1)}""l/events.jso""nl"`,
 		`cat <<< "${statePath.slice(0, -1)}""l/events.jso""nl"`,
 		"if true; then gh pr merge 1; fi",
+		"if true; then git push origin main; fi",
 		"if false; then true; else git worktree remove /tmp/wt; fi",
 		"while false; do gh pr merge 1; done",
+		"while false; do git push origin main; done",
+		"then git push origin main",
 		"for x in a; do git push origin main; done",
 		"{ git push origin main; }",
 		"! gh pr merge 1",
+		"! git push origin main",
 		"time -p gh pr merge 1",
 		"coproc gh pr merge 1",
 		"printf 'git push origin main' | sh",
+		"echo 'git push origin main' | sh",
 		"printf 'gh pr merge 1' | bash",
+		"printf 'gh pr merge 1\\n' | bash",
+		"sh <<< 'git push origin main'",
 		"echo 'git worktree remove /tmp/wt' | zsh",
 		"cat script.sh | sh",
 		"sh",
@@ -5603,19 +5610,33 @@ test("propose run refuses shell keywords, pipe-to-shell, opaque command words, a
 		"source ./script.sh",
 		". ./script.sh",
 		"x=gh; $x pr merge 1",
+		"cmd=git; $cmd push origin main",
 		`\${CMD} pr merge 1`,
+		`\${CMD} push origin main`,
 		'"$CMD" pr merge 1',
 		"'`gh`' pr merge 1",
 		"`echo gh` pr merge 1",
 		"$(echo gh) pr merge 1",
+		"$(echo git) push origin main",
 		"FOO=bar $(echo gh) pr merge 1",
 		'"$(echo gh)" pr merge 1',
 		"(printf gh) pr merge 1",
 		"\\(gh pr merge 1\\)",
+		"find . -exec git push origin main \\;",
+		"find . -execdir gh pr merge 1 +",
+		"find . -exec sh -c 'git push origin main' \\;",
+		"xargs -I {} git push origin main",
+		"env -S 'gh pr merge 1'",
+		"eval 'git push origin main'",
+		"bash -c 'git push origin main'",
+		"git -C . push origin main",
 		`cd ${statePath}; cat "events.jso""nl"`,
+		'cd ../repo.worktrees/.repoctl; cat "events.jso""nl"',
 		'cat "events.jso""nl"',
 		'cat "../repo.worktrees/.rep""octl/tasks"',
 		`cd "${statePath.slice(0, -1)}""l"`,
+		'cat "$REPOCTL_STATE""_DIR"/tasks',
+		'cat "$REPOCTL_STATE_DIR""_DIR"/tasks',
 	])
 		await assert.rejects(a.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
 	assert.equal(r.events().length, before);
@@ -5702,9 +5723,28 @@ test("propose run refuses direct pushes to PR-only and forge default branches bu
 	const b = session("b", unreadable.repo, { runner: failingRunner });
 	await b.repoctl();
 	const unreadableBefore = unreadable.events().length;
-	await assert.rejects(b.repoctlTool(["propose", "run", "--command", "git push origin feature"]), /^Error: refused:/);
+	for (const command of ["git push origin feature", "git push origin spec-525", "git push origin trunk"])
+		await assert.rejects(b.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
 	assert.equal(unreadable.events().length, unreadableBefore);
 	await b.shutdown();
+
+	const noDefault = repository();
+	const noDefaultForge = {
+		name: "NoDefaultForge",
+		deliveryCommands: () => ({ open: "gh pr create" }),
+		defaultBranch: () => {
+			throw new ForgeUnavailable("gh api failed");
+		},
+		branchRules: () => ({ prOnly: false, checks: [], upToDate: false }),
+	};
+	const noDefaultRunner = { ...systemRunner, forge: noDefaultForge } as typeof systemRunner;
+	const c = session("c", noDefault.repo, { runner: noDefaultRunner });
+	await c.repoctl();
+	const noDefaultBefore = noDefault.events().length;
+	for (const command of ["git push origin trunk", "git push origin spec-525", "git push origin feature"])
+		await assert.rejects(c.repoctlTool(["propose", "run", "--command", command]), /^Error: refused:/, command);
+	assert.equal(noDefault.events().length, noDefaultBefore);
+	await c.shutdown();
 });
 
 test("propose run overlay pages a multiline command, locks Run and ignores Enter, previews guard off and unavailable, and notes none tasks", async (t) => {

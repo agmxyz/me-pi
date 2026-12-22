@@ -268,10 +268,13 @@ function protectedPush(repoctl: Held, targets: string[]): string | undefined {
 	const repo = repoctl.places.repo;
 	const defaults = new Set(["main", "master"]);
 	let forge: Forge | undefined;
+	let unreadableDefault: string | undefined;
 	if (runnerOf(repoctl).exec("git", ["rev-parse", "--git-common-dir"], { cwd: repo }).code === 0) {
 		forge = forgeOf(runnerOf(repoctl), repo);
 		const remote = tryForge(() => forge!.defaultBranch(repo));
-		if (typeof remote === "string" && remote.trim()) defaults.add(remote.trim());
+		if (remote instanceof ForgeUnavailable)
+			unreadableDefault = `a direct git push is refused because the forge default branch could not be read${remote.message ? ` (${remote.message})` : ""}`;
+		else if (typeof remote === "string" && remote.trim()) defaults.add(remote.trim());
 		const symbolic = runnerOf(repoctl).exec("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], {
 			cwd: repo,
 		});
@@ -282,6 +285,7 @@ function protectedPush(repoctl: Held, targets: string[]): string | undefined {
 	}
 	for (const branch of targets)
 		if (defaults.has(branch)) return `a direct git push to default branch ${branch} is refused`;
+	if (unreadableDefault) return unreadableDefault;
 	if (!forge) return undefined;
 	for (const branch of targets) {
 		const rules = readBranchRules(forge, repo, branch);
@@ -431,38 +435,55 @@ function scanScript(repoctl: Held, script: string, depth: number): string | unde
 	return scanShell(repoctl, script, depth + 1);
 }
 
+function findExecCommands(words: string[]): string[][] {
+	if (basename(words[0] ?? "") !== "find") return [];
+	const commands: string[][] = [];
+	for (let i = 1; i < words.length; i++) {
+		if (!["-exec", "-execdir", "-ok", "-okdir"].includes(words[i]!)) continue;
+		let end = i + 1;
+		while (end < words.length && words[end] !== ";" && words[end] !== "+") end++;
+		commands.push(words.slice(i + 1, end));
+		i = end;
+	}
+	return commands;
+}
+
+function scanWords(repoctl: Held, rawWords: string[], depth: number): string | undefined {
+	if (depth > 8) return "the command nests shells too deeply to check safely";
+	const reserved = stripReserved(rawWords);
+	if (reserved.length === 0) return undefined;
+	const split = envSplitScript(reserved);
+	if (split !== undefined) {
+		if ("refused" in split) return split.refused;
+		return scanScript(repoctl, split.script, depth);
+	}
+	const words = commandWords(reserved);
+	if (words.length === 0) return undefined;
+	const opaqueWord = opaqueCommandWord(words);
+	if (opaqueWord) return opaqueWord;
+	const nested = nestedScript(words);
+	if (nested !== undefined) return scanScript(repoctl, nested, depth);
+	const shell = uninspectableShell(words);
+	if (shell) return shell;
+	const reason =
+		repoctlCliCommandReason(words) ??
+		forgeMergeCommandReason(words) ??
+		worktreeRemoveReason(words) ??
+		pushReason(repoctl, words);
+	if (reason) return reason;
+	for (const exec of findExecCommands(words)) {
+		const inner = scanWords(repoctl, exec, depth + 1);
+		if (inner) return inner;
+	}
+	return undefined;
+}
+
 function scanShell(repoctl: Held, text: string, depth: number): string | undefined {
 	if (depth > 8) return "the command nests shells too deeply to check safely";
 	const opaque = opaqueCommandReason(text);
 	if (opaque) return opaque;
 	for (const rawWords of shellCommands(text)) {
-		if (rawWords.length === 0) continue;
-		const reserved = stripReserved(rawWords);
-		if (reserved.length === 0) continue;
-		const split = envSplitScript(reserved);
-		if (split !== undefined) {
-			if ("refused" in split) return split.refused;
-			const reason = scanScript(repoctl, split.script, depth);
-			if (reason) return reason;
-			continue;
-		}
-		const words = commandWords(reserved);
-		if (words.length === 0) continue;
-		const opaqueWord = opaqueCommandWord(words);
-		if (opaqueWord) return opaqueWord;
-		const nested = nestedScript(words);
-		if (nested !== undefined) {
-			const reason = scanScript(repoctl, nested, depth);
-			if (reason) return reason;
-			continue;
-		}
-		const shell = uninspectableShell(words);
-		if (shell) return shell;
-		const reason =
-			repoctlCliCommandReason(words) ??
-			forgeMergeCommandReason(words) ??
-			worktreeRemoveReason(words) ??
-			pushReason(repoctl, words);
+		const reason = scanWords(repoctl, rawWords, depth);
 		if (reason) return reason;
 	}
 	return undefined;
