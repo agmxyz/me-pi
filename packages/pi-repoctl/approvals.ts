@@ -81,8 +81,10 @@ function parseShellCommands(command: string, opaque: boolean, substitutions: str
 		} else if (escaped) {
 			word = (word ?? "") + char;
 			escaped = false;
-		} else if (char === "\\" && quote !== "'") escaped = true;
-		else if (
+		} else if (char === "\\" && quote !== "'") {
+			if (chars[i + 1] === "\n") i++;
+			else escaped = true;
+		} else if (
 			!opaque &&
 			((char === "`" && quote === undefined && outer.at(-1)?.closer === "`") ||
 				(char === ")" && quote === undefined && outer.at(-1)?.closer === ")" && outer.at(-1)!.depth === 0))

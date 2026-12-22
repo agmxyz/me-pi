@@ -5624,7 +5624,16 @@ test("propose run refuses shell keywords, pipe-to-shell, opaque command words, a
 		"\\(gh pr merge 1\\)",
 		"find . -exec git push origin main \\;",
 		"find . -execdir gh pr merge 1 +",
+		"find . -ok gh pr merge 1 \\;",
+		"find . -okdir git push origin main +",
 		"find . -exec sh -c 'git push origin main' \\;",
+		"git $(echo push) origin main",
+		"gh $(echo pr) merge 1",
+		"find . -exec $(echo git) push origin main \\;",
+		"git $sub push origin main",
+		"g$X push origin main",
+		"git \\\npush origin main",
+		"find . -exec \\\ngit push origin main \\;",
 		"xargs -I {} git push origin main",
 		"env -S 'gh pr merge 1'",
 		"eval 'git push origin main'",
@@ -5647,6 +5656,7 @@ test("propose run refuses shell keywords, pipe-to-shell, opaque command words, a
 		"echo $(git rev-parse HEAD)",
 		"echo hi > /dev/null",
 		"cat < /dev/null",
+		"find . -exec echo {} \\;",
 	])
 		await a.repoctlTool(["propose", "run", "--command", command]);
 	assert.equal(r.events().length, before);

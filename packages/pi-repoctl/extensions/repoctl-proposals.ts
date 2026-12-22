@@ -132,6 +132,23 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 
 const SHELL_INTERPRETERS = new Set([...SHELLS, "eval", "source", "."]);
 
+const GUARDED_PROGRAMS = new Set([
+	...SHELL_INTERPRETERS,
+	"git",
+	"gh",
+	"glab",
+	"find",
+	"node",
+	"npx",
+	"npm",
+	"pnpm",
+	"yarn",
+	"bunx",
+	"pi-repoctl",
+	"repoctl-cli.mjs",
+	"repoctl-cli",
+]);
+
 const SHELL_RESERVED = new Set([
 	"if",
 	"then",
@@ -173,7 +190,8 @@ function uninspectableShell(words: string[]): string | undefined {
 }
 
 function opaqueCommandWord(words: string[]): string | undefined {
-	if (!/^[$`(]/.test(words[0] ?? "")) return undefined;
+	const word = words[0] ?? "";
+	if (!/[$`]/.test(word) && !word.startsWith("(")) return undefined;
 	return "a command word that is a variable expansion or substitution cannot be checked and is refused";
 }
 
@@ -419,6 +437,8 @@ function opaqueCommandReason(text: string, depth = 0): string | undefined {
 		if (words.length === 0) continue;
 		const reason = opaqueCommandWord(words);
 		if (reason) return reason;
+		if (GUARDED_PROGRAMS.has(basename(words[0] ?? "")) && words.slice(1).some((word) => /[$`]/.test(word)))
+			return "an argument of the command holds a variable expansion or substitution that cannot be checked and is refused";
 	}
 	for (const substitution of shellSubstitutions(text)) {
 		const reason = opaqueCommandReason(substitution, depth + 1);
