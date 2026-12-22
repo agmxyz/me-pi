@@ -132,22 +132,7 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 
 const SHELL_INTERPRETERS = new Set([...SHELLS, "eval", "source", "."]);
 
-const GUARDED_PROGRAMS = new Set([
-	...SHELL_INTERPRETERS,
-	"git",
-	"gh",
-	"glab",
-	"find",
-	"node",
-	"npx",
-	"npm",
-	"pnpm",
-	"yarn",
-	"bunx",
-	"pi-repoctl",
-	"repoctl-cli.mjs",
-	"repoctl-cli",
-]);
+const OPAQUE_ARGUMENT_ALLOWED = new Set(["echo", "printf"]);
 
 const SHELL_RESERVED = new Set([
 	"if",
@@ -437,7 +422,7 @@ function opaqueCommandReason(text: string, depth = 0): string | undefined {
 		if (words.length === 0) continue;
 		const reason = opaqueCommandWord(words);
 		if (reason) return reason;
-		if (GUARDED_PROGRAMS.has(basename(words[0] ?? "")) && words.slice(1).some((word) => /[$`]/.test(word)))
+		if (!OPAQUE_ARGUMENT_ALLOWED.has(basename(words[0] ?? "")) && words.slice(1).some((word) => /[$`]/.test(word)))
 			return "an argument of the command holds a variable expansion or substitution that cannot be checked and is refused";
 	}
 	for (const substitution of shellSubstitutions(text)) {
