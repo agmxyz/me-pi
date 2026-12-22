@@ -5639,8 +5639,30 @@ test("propose run refuses shell constructs, wrappers, refused executables, find 
 	await a.repoctl();
 	const before = r.events().length;
 	const statePath = relative(r.repo, r.state);
+	const onPath = (name: string) =>
+		(process.env.PATH ?? "")
+			.split(":")
+			.map((dir) => join(dir, name))
+			.find((path) => existsSync(path));
+	const gitPath = onPath("git");
+	assert.ok(gitPath);
+	let npxPath = onPath("npx");
+	if (!npxPath) {
+		npxPath = join(r.repo, "npx");
+		writeFileSync(npxPath, "");
+	}
 	symlinkSync("/bin/sh", join(r.repo, "fake-shell"));
 	symlinkSync(r.state, join(r.repo, "state-link"));
+	symlinkSync(r.state, join(r.repo, "state=link"));
+	symlinkSync(gitPath, join(r.repo, "git-alias"));
+	symlinkSync(npxPath, join(r.repo, "npx-alias"));
+	symlinkSync(realpathSync(npxPath), join(r.repo, "npx-entry-alias"));
+	mkdirSync(join(r.repo, "packages", "pi-repoctl", "docs"), { recursive: true });
+	writeFileSync(join(r.repo, "packages", "pi-repoctl", "cli.ts"), "");
+	mkdirSync(join(r.repo, "other"), { recursive: true });
+	writeFileSync(join(r.repo, "other", "cli.ts"), "");
+	symlinkSync("packages/pi-repoctl", join(r.repo, "d"));
+	symlinkSync("packages/pi-repoctl/docs", join(r.repo, "docs-link"));
 	for (const command of [
 		"CMD=gh; echo $($CMD pr merge 1)",
 		"x=$($CMD pr merge 1)",
@@ -5758,8 +5780,26 @@ test("propose run refuses shell constructs, wrappers, refused executables, find 
 		"yarn pi-repoctl status",
 		"bunx pi-repoctl status",
 		"BASH -c 'git status'",
+		"GH pr merge 1",
+		"GIT push origin main",
+		"GIT worktree remove /tmp/wt",
+		"./git-alias push origin main",
+		"./git-alias worktree remove /tmp/wt",
+		"./npx-alias pi-repoctl status",
+		"./npx-alias @agmxyz/pi-repoctl@latest status",
+		"./npx-entry-alias pi-repoctl status",
+		"npx-cli.js pi-repoctl status",
+		"npm-cli.js exec pi-repoctl status",
+		"node d/cli.ts",
+		"node docs-link/../cli.ts",
 		"cat .REPOCTL/tasks",
 		"cat EVENTS.JSONL",
+		"cp -ptstate-link/tasks x",
+		"cp -aptstate-link/tasks x",
+		"tar -xCfstate-link/tasks x",
+		"cp -ptstate=link/tasks x",
+		"tar -xCfstate=link/tasks x",
+		"cat state=link/tasks",
 		"cp -tstate-link/tasks x",
 		"grep -fstate-link/tasks f",
 		"git worktree remove /tmp/wt",
@@ -5779,7 +5819,7 @@ test("propose run refuses shell constructs, wrappers, refused executables, find 
 		'printf "%s\\n" "a; $(id) | b"',
 		"echo '{a,b}'",
 		'echo "$(id) and ; | #"',
-		"echo mid#word",
+		"node other/cli.ts",
 	])
 		await a.repoctlTool(["propose", "run", "--command", command]);
 	assert.equal(r.events().length, before);

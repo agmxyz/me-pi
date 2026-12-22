@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
-import { basename, delimiter, dirname, join, resolve, sep } from "node:path";
+import { accessSync, constants, lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { gitSubcommand, pushCommandTargets } from "../approvals.ts";
 import { type InspectTask, systemRunner } from "../cli.ts";
@@ -159,6 +159,23 @@ const SHELL_KEYWORDS = new Set([
 
 const FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 
+const PACKAGE_RUNNERS = new Set([
+	"npx",
+	"npm",
+	"pnpm",
+	"yarn",
+	"bunx",
+	"npx-cli.js",
+	"npm-cli.js",
+	"pnpm.cjs",
+	"pnpm.js",
+	"pnpm.mjs",
+	"yarn.js",
+	"yarn.cjs",
+	"yarn.mjs",
+	"bunx.js",
+]);
+
 const UNQUOTED_SHELL_SYNTAX = new Set([";", "&", "|", "<", ">", "(", ")", "$", "{", "}", "`"]);
 
 function parseRunCommand(command: string): ParsedRunCommand {
@@ -222,23 +239,39 @@ function parseRunCommand(command: string): ParsedRunCommand {
 	return { argv };
 }
 
+function addExecutableNames(names: Set<string>, path: string): void {
+	let current = path;
+	const seen = new Set<string>();
+	for (let depth = 0; depth < 40; depth++) {
+		const name = basename(current);
+		if (name) names.add(name);
+		if (seen.has(current)) break;
+		seen.add(current);
+		try {
+			if (!lstatSync(current).isSymbolicLink()) break;
+			current = absolutePath(dirname(current), readlinkSync(current));
+		} catch {
+			break;
+		}
+	}
+	try {
+		const name = basename(realpathSync.native(path));
+		if (name) names.add(name);
+	} catch {}
+}
+
 function executableNames(program: string, cwd: string): string[] {
 	const names = new Set<string>([basename(program)]);
-	const addResolved = (path: string) => {
-		try {
-			names.add(basename(realpathSync(path)));
-		} catch {}
-	};
 	if (program.includes("/")) {
-		addResolved(resolve(cwd, program));
+		addExecutableNames(names, absolutePath(cwd, program));
 		return [...names];
 	}
 	for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-		const path = resolve(cwd, dir || ".", program);
+		const path = `${absolutePath(cwd, dir || ".")}${sep}${program}`;
 		try {
 			if (!statSync(path).isFile()) continue;
 			accessSync(path, constants.X_OK);
-			addResolved(path);
+			addExecutableNames(names, path);
 			break;
 		} catch {}
 	}
@@ -309,9 +342,14 @@ function pushReason(repoctl: Held, words: string[]): string | undefined {
 	return protectedPush(repoctl, [...new Set(targets)]);
 }
 
+function absolutePath(cwd: string, value: string): string {
+	if (isAbsolute(value)) return value;
+	return cwd.endsWith(sep) ? `${cwd}${value}` : `${cwd}${sep}${value}`;
+}
+
 function realPathOf(path: string): string | undefined {
 	try {
-		return realpathSync(path);
+		return realpathSync.native(path);
 	} catch {}
 	const parent = dirname(path);
 	if (parent === path) return undefined;
@@ -323,7 +361,7 @@ function stateReference(repoctl: Held, command: string, argv: readonly string[])
 	const stateDir = resolve(repoctl.places.stateDir);
 	let real: string | undefined;
 	try {
-		real = realpathSync(stateDir);
+		real = realpathSync.native(stateDir);
 	} catch {
 		real = undefined;
 	}
@@ -353,16 +391,18 @@ function stateReference(repoctl: Held, command: string, argv: readonly string[])
 	for (const word of argv) {
 		const decoded = textual(word);
 		if (decoded) return decoded;
-		const cleaned = word.replace(/^[A-Za-z_]\w*=/, "");
-		const candidates: string[] = [];
-		for (const part of cleaned.split("=")) {
-			const trimmed = part.replace(/^[<>]+/, "");
-			if (!trimmed) continue;
-			candidates.push(trimmed);
-			if (/^-[^-]/.test(trimmed) && trimmed.length > 2) candidates.push(trimmed.slice(2));
-		}
+		const candidates = new Set<string>();
+		const addWithCluster = (value: string) => {
+			if (!value) return;
+			candidates.add(value);
+			if (value.startsWith("-") && !value.startsWith("--"))
+				for (let i = 1; i < value.length; i++) candidates.add(value.slice(i));
+		};
+		addWithCluster(word);
+		const equals = word.indexOf("=");
+		if (equals >= 0) addWithCluster(word.slice(equals + 1));
 		for (const candidate of candidates) {
-			const path = resolve(repoctl.places.repo, candidate);
+			const path = absolutePath(repoctl.places.repo, candidate);
 			const actual = realPathOf(path);
 			if (inside(path) || (actual !== undefined && inside(actual)))
 				return "it references the repoctl state directory";
@@ -383,7 +423,32 @@ function repoctlCliReason(text: string): string | undefined {
 	return undefined;
 }
 
-function repoctlCliCommandReason(programNames: readonly string[], words: string[]): string | undefined {
+function resolvedCliPathReason(words: readonly string[], cwd: string): string | undefined {
+	const candidates = new Set<string>();
+	for (const word of words) {
+		const cleaned = word.replace(/^--?[\w-]+=/, "");
+		if (!cleaned) continue;
+		candidates.add(cleaned);
+		for (const part of cleaned.split("=")) if (part) candidates.add(part);
+		if (cleaned.startsWith("-") && !cleaned.startsWith("--"))
+			for (let i = 1; i < cleaned.length; i++) candidates.add(cleaned.slice(i));
+	}
+	for (const candidate of candidates) {
+		const resolved = realPathOf(absolutePath(cwd, candidate));
+		if (!resolved) continue;
+		const lower = resolved.toLowerCase();
+		if (
+			lower.endsWith("pi-repoctl/cli.ts") ||
+			lower.endsWith("repoctl-cli.mjs") ||
+			lower.endsWith("/repoctl-cli") ||
+			lower === "repoctl-cli"
+		)
+			return "invoking the repoctl CLI directly is refused (ADR 0009)";
+	}
+	return undefined;
+}
+
+function repoctlCliCommandReason(programNames: readonly string[], words: string[], cwd: string): string | undefined {
 	if (
 		programNames.some((name) => {
 			const lower = name.toLowerCase();
@@ -391,9 +456,11 @@ function repoctlCliCommandReason(programNames: readonly string[], words: string[
 		})
 	)
 		return "invoking the repoctl CLI directly is refused (ADR 0009)";
+	const resolved = resolvedCliPathReason(words, cwd);
+	if (resolved) return resolved;
 	const name = basename(words[0] ?? "").toLowerCase();
 	if (
-		["npx", "npm", "pnpm", "yarn", "bunx"].includes(name) &&
+		PACKAGE_RUNNERS.has(name) &&
 		words.slice(1).some((word) => /^(?:@agmxyz\/)?pi-repoctl(?:@.+)?$/i.test(word.replace(/^--?[\w-]+=/, "")))
 	)
 		return "invoking the repoctl CLI directly is refused (ADR 0009)";
@@ -430,13 +497,19 @@ function blockedRunCommand(repoctl: Held, command: string, argv: string[]): stri
 	const cli = repoctlCliReason(command);
 	if (cli) return cli;
 	const names = executableNames(argv[0]!, repoctl.places.repo);
-	return (
-		refusedExecutableReason(names, argv) ??
-		repoctlCliCommandReason(names, argv) ??
-		forgeMergeCommandReason(argv) ??
-		worktreeRemoveReason(argv) ??
-		pushReason(repoctl, argv)
-	);
+	const refused = refusedExecutableReason(names, argv);
+	if (refused) return refused;
+	const normalized = [...new Set(names.map((name) => name.toLowerCase()))];
+	for (const name of normalized) {
+		const words = [name, ...argv.slice(1)];
+		const reason =
+			repoctlCliCommandReason(names, words, repoctl.places.repo) ??
+			forgeMergeCommandReason(words) ??
+			worktreeRemoveReason(words) ??
+			pushReason(repoctl, words);
+		if (reason) return reason;
+	}
+	return undefined;
 }
 
 function runProposalResult(status: "added" | "duplicate" | "full", command: string): ProposeResult {
