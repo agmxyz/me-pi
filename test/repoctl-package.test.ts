@@ -48,6 +48,7 @@ const REPOCTL_PARTS = [
 	"extensions/repoctl-lease.ts",
 	"extensions/repoctl-pickers.ts",
 	"extensions/repoctl-poll.ts",
+	"extensions/repoctl-proposals.ts",
 	"extensions/repoctl-setup.ts",
 	"extensions/repoctl-tool.ts",
 ];

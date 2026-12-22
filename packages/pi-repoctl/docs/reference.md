@@ -12,6 +12,10 @@ Repoctl chooses the landing from the task:
 | `branch` | Local-only work or a repo without a forge | Commits on a task branch in its own worktree; accepted on report, never pushed. |
 | `none` | Knowledge work (research, review, diagnosis, plan) or a plain non-Git directory | A report; the checkout or plain directory must stay unchanged since launch. |
 
+## Run model overrides
+
+`launch <task> --model <provider/id>` sets the task's executor model. `round <task> [--message <file>] [--model <provider/id>]` and `answer <task> ... [--model <provider/id>]` take the same optional `--model` flag to override the next run's model: the override is validated as a non-empty one-line model reference, recorded in the event log, and used on the task's existing worktree and branch. Omitting `--model` on `round` or `answer` preserves the task's last run model, and an override is kept for later runs until another changes it. `status` shows each task's active model, and for a `FAILED(provider)` task the suggested next step is `round <task> --model <provider/id>` so changing models stays an explicit choice. The repoctl's sourced `answer` keeps its own `model` provenance separate from this run-model override.
+
 ## Lease, `/reload`, and code drift
 
 Run `/repoctl` in an interactive Pi session inside the target Git repository or plain directory to claim the repo lease.
@@ -22,17 +26,23 @@ Run `/repoctl` in an interactive Pi session inside the target Git repository or 
 
 ## User-only commands
 
-Drop, lift, cleanup, gc, trust, setup, and an answer in your words are only typed by you: the `repoctl` tool refuses them, and the repoctl asks you, with its recommendation, when one is due.
+Drop, lift, cleanup, gc, trust, setup, and an answer in your words are only yours to decide: the `repoctl` tool refuses them directly and can only queue ephemeral `propose` boxes for you, while your typed `/repoctl` commands run at once. The repoctl asks you, with its recommendation, when one is due.
 
 - `/repoctl approve`: opens the oldest waiting approval request, one at a time. `/repoctl approve <task>` opens that task's request or records one approval for its next run. `ctrl+alt+a` serves waiting approval requests first, then the oldest ephemeral proposal.
+- `/repoctl drop`, `/repoctl cleanup`, `/repoctl lift`, and `/repoctl answer` with `<task>` omitted open a picker of eligible tasks, likeliest first; one eligible task skips the list, zero notifies, and `/repoctl cleanup` offers `All N finished worktrees` when several finished tasks keep worktrees. `/repoctl answer <task>` without words opens the answer input. Every confirmation is a `"No"`-first select showing code-fetched task state, landing, pull-request, worktree clean/dirty/wrong-branch, attached-checkout, unpushed-commit, auto-clean preview and unfinished dependent facts. Explicit typed forms bypass the dialogs.
+- `/repoctl` Tab completion suggests verbs and verb-filtered eligible task IDs, deduplicating multiple `cleanup` arguments; without a lease it completes only `setup` options.
 - `/repoctl drop <task>`, `/repoctl cleanup <task>`, `/repoctl lift <task>`, `/repoctl answer <task> <words>`: the user's own typed forms stay available; the repoctl can queue the same decisions as ephemeral proposals with the read-only `propose` tool command below.
 - `/repoctl answer <task> <words>`: answers a task in `ASKED(user)`.
 - `/repoctl drop <task>`: stops a task permanently; linked issues stay open.
 - `/repoctl lift <task>`: resets the retry cap after two consecutive failures.
 - `/repoctl cleanup <task> [task ...]`: removes each named worktree and keeps its branch.
-- `/repoctl gc`: deletes `runs/*/stream.jsonl` of every finished (`MERGED`, `ACCEPTED`, or `DROPPED`) task and prints how many files and bytes it reclaimed. Active and queued tasks are untouched, and `report.md`, `contract.md`, `stderr.log`, and `events.jsonl` are kept. Automatic cleanup of a merged or dropped task's worktree deletes that task's run streams the same way.
+- `/repoctl gc`: deletes `runs/*/stream.jsonl` of every finished (`MERGED`, `ACCEPTED`, or `DROPPED`) task, prints how many files and bytes it reclaimed, and runs a best-effort `git remote prune origin` reporting any pruned refs. Active and queued tasks are untouched, and `report.md`, `contract.md`, `stderr.log`, and `events.jsonl` are kept. Automatic cleanup of a merged or dropped task's worktree deletes that task's run streams the same way, and a completed `MERGED` cleanup also prunes stale `origin/*` refs. Offline or prune errors do not fail `gc` or cleanup.
 - `/repoctl trust` (or `/repoctl trust <task>` for a `pr` task, whose config is read from its base): opens a box showing the committed `.pi/repoctl.json` and its sha256, with "No" first, and records `config-trusted` for that hash only on "Yes". See [`docs/configuration.md#trust`](configuration.md#trust).
 - `/guard on` or `/guard off` (with `guard` loaded): sets guard for future executor runs. Live runs keep their initial state.
+
+## Automatic housekeeping
+
+`status` retries fast-forwarding the main checkout to a `MERGED` task's base when the checkout is on that base, clean and idle, and explains any hold (wrong branch, uncommitted or untracked entries, a live run, or an unfinished `none`-landing task awaiting `accept`); it never advances over that `none` task.
 
 ## Ephemeral proposals (`propose`)
 
@@ -47,8 +57,8 @@ The `repoctl` tool's read-only `propose` command writes nothing to `events.jsonl
 
 Runs in any Pi session in the repo without holding a lease:
 
-- `/repoctl setup --check`: read-only report of the committed `.pi/repoctl.json` (absent, invalid, or valid with its sha256 and whether it is trusted), the forge adapter (`gh`, `glab`, or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), the method `merge` would use for task PRs and for spec PRs, and the top-level `.env*` file names. It never opens a `.env*` file, runs no `setup`, and writes nothing.
-- `/repoctl setup`: the same report, then a starter `.pi/repoctl.json` for you to commit. It writes nothing. The starter holds the `.env` copy `setup` and the `.env*` `notes` line of [Gitignored `.env` files](configuration.md#gitignored-env-files) when a top-level `.env` exists, and is otherwise empty.
+- `/repoctl setup --check`: read-only report of the committed `.pi/repoctl.json` (absent, invalid, or valid with its sha256 and whether it is trusted), the forge adapter (`gh`, `glab`, or none), the default branch, the merge methods the forge allows (project settings and the default branch's rules), the method `merge` would use for task PRs and for spec PRs, the top-level `.env*` file names, and recognized dependency manifests at the repo root (Node `package-lock.json`, `pnpm-lock.yaml`, `package.json`; Python `uv.lock`, `poetry.lock`; Rust `Cargo.toml`) with the setup recipe and notes they imply. The Rust `cargo fetch --locked` recipe is proposed only when `Cargo.lock` is committed at `HEAD`; with only `Cargo.toml` or an uncommitted `Cargo.lock`, the report explains that no cargo recipe is proposed because `cargo fetch` would write `Cargo.lock` into a fresh worktree. When a proposed read-only `node_modules` symlink (npm with an existing `node_modules` directory) meets a trailing-slash `.gitignore` rule such as `node_modules/`, a warning explains that the rule ignores directories but not symlinks, so the link is left untracked and setup fails on a dirty worktree, and recommends the pattern without the trailing slash. It never opens a `.env*` file, runs no `setup`, and writes nothing.
+- `/repoctl setup`: the same report, then a starter `.pi/repoctl.json` for you to commit. It writes nothing and records no trust. The starter holds the `.env` copy `setup` and the `.env*` `notes` line of [Gitignored `.env` files](configuration.md#gitignored-env-files) when a top-level `.env` exists, plus the private install or read-only symlink recipes and notes for detected manifests, combined with the `.env` recipe when both apply; when neither applies it is empty.
 
 Both run in any mode: in print mode the report goes to standard output, and in JSON and RPC modes it is sent as a `repoctl` message. The `repoctl` tool and the script refuse `setup` and `trust`.
 

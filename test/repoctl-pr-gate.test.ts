@@ -195,7 +195,10 @@ test("pr landing: accept is refused on a pr task, and records nothing", () => {
 		out: "refused: task t has landing pr, which accept does not end, so the task stays REPORTED",
 	});
 	assert.equal(readFileSync(join(r.state, "events.jsonl"), "utf8"), before);
-	assert.match(r.run("status").out, /^t: REPORTED \(landing pr, run 1\)\n {2}base main, head branch t, no issues$/m);
+	assert.match(
+		r.run("status").out,
+		/^t: REPORTED \(landing pr, run 1, model m\)\n {2}base main, head branch t, no issues$/m,
+	);
 });
 
 test("pr landing: status shows the task's base, head branch and issues", () => {
@@ -423,7 +426,7 @@ function launchedPr() {
 test("a RED pr report records FAILED(ci) and the round continues its session", { timeout: 5000 }, () => {
 	const r = launchedPr();
 	completePrRun(r, 1, "RED");
-	assert.match(r.run("status").out, /^t: FAILED\(ci\) \(landing pr, run 1\)/m);
+	assert.match(r.run("status").out, /^t: FAILED\(ci\) \(landing pr, run 1, model m\)/m);
 	assert.equal(r.run("round", "t").code, 0);
 	assert.equal(
 		r.events().find((e) => e.type === "round").session,

@@ -47,6 +47,14 @@ test("opt-in coordinator status logs a provider-error stop and announces spend b
 		ctx,
 	);
 	await handlers.agent_settled({ aborted: false }, ctx);
+	await handlers.message_end(
+		assistant(0, {
+			stopReason: "error",
+			errorMessage: "Model access is disabled for claude-opus-5-5 in this workspace",
+		}),
+		ctx,
+	);
+	await handlers.agent_settled({ aborted: false }, ctx);
 	const lines = readFileSync(log, "utf8")
 		.trim()
 		.split("\n")
@@ -55,9 +63,10 @@ test("opt-in coordinator status logs a provider-error stop and announces spend b
 		"WARNING: estimated spend $0.01 of the $0.01 budget",
 		"BUDGET: estimated spend $0.01 of the $0.01 budget reached; stop starting work",
 		"STOPPED: account: 403 Key limit exceeded (total limit) (BLOCKER: needs the user)",
+		"STOPPED: model-access: Model access is disabled for claude-opus-5-5 in this workspace (BLOCKER: needs the user)",
 	]);
 	assert.equal(statSync(log).mode & 0o777, 0o600);
-	assert.equal(notes.length, 3);
+	assert.equal(notes.length, 4);
 });
 
 test("registers delegate in the main session; workers get only the secret-path block", (t) => {

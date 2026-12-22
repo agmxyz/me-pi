@@ -2,9 +2,23 @@ import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { gitSubcommand, pushCommandTargets, shellCommands, stripCommandPrefixes } from "../approvals.ts";
+import {
+	gitSubcommand,
+	pushCommandTargets,
+	shellCommands,
+	shellRedirectTargets,
+	shellSubstitutions,
+	stripCommandPrefixes,
+} from "../approvals.ts";
 import { type InspectTask, systemRunner } from "../cli.ts";
-import { type Forge, ForgeUnavailable, forgeMergeCommandReason, readBranchRules, tryForge } from "../forge.ts";
+import {
+	type Forge,
+	ForgeUnavailable,
+	forgeMergeCommandReason,
+	readBranchRules,
+	shellWord,
+	tryForge,
+} from "../forge.ts";
 import { forgeOf } from "../git.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardClassifyQuery } from "../guard-protocol.ts";
 import type { Guard } from "./repoctl-guard.ts";
@@ -116,6 +130,53 @@ export function propose(session: RepoctlSession, repoctl: Held, args: string[]):
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 
+const SHELL_INTERPRETERS = new Set([...SHELLS, "eval", "source", "."]);
+
+const SHELL_RESERVED = new Set([
+	"if",
+	"then",
+	"elif",
+	"else",
+	"fi",
+	"for",
+	"while",
+	"until",
+	"do",
+	"done",
+	"case",
+	"esac",
+	"{",
+	"}",
+	"!",
+	"coproc",
+]);
+
+function stripReserved(words: string[]): string[] {
+	let at = 0;
+	while (at < words.length && SHELL_RESERVED.has(words[at]!)) at++;
+	return words.slice(at);
+}
+
+function commandWords(words: string[]): string[] {
+	let current = words;
+	for (;;) {
+		const next = stripCommandPrefixes(stripReserved(current));
+		if (next.length === current.length) return next;
+		current = next;
+	}
+}
+
+function uninspectableShell(words: string[]): string | undefined {
+	const name = basename(words[0] ?? "");
+	if (!SHELL_INTERPRETERS.has(name)) return undefined;
+	return `running ${name} without an inspectable script is refused`;
+}
+
+function opaqueCommandWord(words: string[]): string | undefined {
+	if (!/^[$`(]/.test(words[0] ?? "")) return undefined;
+	return "a command word that is a variable expansion or substitution cannot be checked and is refused";
+}
+
 function nestedScript(words: string[]): string | undefined {
 	const name = basename(words[0] ?? "");
 	if (SHELLS.has(name)) {
@@ -136,21 +197,62 @@ function nestedScript(words: string[]): string | undefined {
 	return undefined;
 }
 
-function envSplitScript(words: string[]): string | undefined {
-	let at = 0;
-	while (at < words.length && /^[A-Za-z_]\w*=/.test(words[at]!)) at++;
-	const word = words[at];
-	if (!word || basename(word) !== "env") return undefined;
-	for (let i = at + 1; i < words.length; i++) {
-		const option = words[i]!;
-		if (option === "-S" || option === "--split-string") return words[i + 1];
-		if (option.startsWith("-S") && option.length > 2) return option.slice(2);
-		if (option.startsWith("--split-string=")) return option.slice("--split-string=".length);
-		if (option === "--") return undefined;
-		if (!option.startsWith("-")) return undefined;
-		if (option === "-u" || option === "-C" || option === "--unset" || option === "--chdir") i++;
+type EnvSplitResult = { script: string } | { refused: string };
+
+function joinEnvSplit(split: string, trailing: string[]): string {
+	return [split, ...trailing.map(shellWord)].join(" ");
+}
+
+function envSplitScript(words: string[]): EnvSplitResult | undefined {
+	let current = words;
+	for (let depth = 0; ; depth++) {
+		if (depth > 8) return { refused: "the command nests env prefixes too deeply to check safely" };
+		const reserved = stripReserved(current);
+		const rest = stripCommandPrefixes(reserved, "env");
+		const word = rest[0];
+		if (!word) return undefined;
+		if (basename(word) !== "env") {
+			if (rest.length === reserved.length) return undefined;
+			current = rest;
+			continue;
+		}
+		let next: string | undefined;
+		let nextIndex = -1;
+		let afterDoubleDash = false;
+		for (let i = 1; i < rest.length; i++) {
+			const option = rest[i]!;
+			if (afterDoubleDash) {
+				if (/^[A-Za-z_]\w*=/.test(option)) continue;
+				next = option;
+				nextIndex = i;
+				break;
+			}
+			if (option === "-S" || option === "--split-string") {
+				const split = rest[i + 1];
+				if (split === undefined) return undefined;
+				return { script: joinEnvSplit(split, rest.slice(i + 2)) };
+			}
+			if (option.startsWith("-S") && option.length > 2)
+				return { script: joinEnvSplit(option.slice(2), rest.slice(i + 1)) };
+			if (option.startsWith("--split-string="))
+				return { script: joinEnvSplit(option.slice("--split-string=".length), rest.slice(i + 1)) };
+			if (option === "--") {
+				afterDoubleDash = true;
+				continue;
+			}
+			if (option === "-u" || option === "-C" || option === "--unset" || option === "--chdir") {
+				i++;
+				continue;
+			}
+			if (option.startsWith("-") && option !== "-") continue;
+			if (/^[A-Za-z_]\w*=/.test(option)) continue;
+			next = option;
+			nextIndex = i;
+			break;
+		}
+		if (next === undefined) return undefined;
+		current = rest.slice(nextIndex);
 	}
-	return undefined;
 }
 
 const runnerOf = (repoctl: Held) => repoctl.runner ?? systemRunner;
@@ -183,8 +285,9 @@ function protectedPush(repoctl: Held, targets: string[]): string | undefined {
 	if (!forge) return undefined;
 	for (const branch of targets) {
 		const rules = readBranchRules(forge, repo, branch);
-		if (!(rules instanceof ForgeUnavailable) && rules?.prOnly)
-			return `a direct git push to PR-only branch ${branch} is refused`;
+		if (rules instanceof ForgeUnavailable)
+			return `a direct git push to branch ${branch} is refused because its forge branch rules could not be read${rules.message ? ` (${rules.message})` : ""}`;
+		if (rules?.prOnly) return `a direct git push to PR-only branch ${branch} is refused`;
 	}
 	return undefined;
 }
@@ -202,7 +305,6 @@ function pushReason(repoctl: Held, words: string[]): string | undefined {
 }
 
 function stateReference(repoctl: Held, text: string): string | undefined {
-	if (text.toLowerCase().includes("events.jsonl")) return "it references events.jsonl";
 	const stateDir = resolve(repoctl.places.stateDir);
 	let real: string | undefined;
 	try {
@@ -210,24 +312,50 @@ function stateReference(repoctl: Held, text: string): string | undefined {
 	} catch {
 		real = undefined;
 	}
-	if (/(?:^|[^A-Za-z0-9_])(?:REPOCTL_STATE_DIR|XDG_STATE_HOME)(?:[^A-Za-z0-9_]|$)/.test(text))
-		return "it references the repoctl state directory";
-	if (text.includes(stateDir) || text.includes(repoctl.places.stateDir) || (real && text.includes(real)))
-		return "it references the repoctl state directory";
-	if (/(?:^|[/\s"'=])\.repoctl(?:$|[/\s"'])/.test(text)) return "it references the repoctl state directory";
+	const names = [stateDir, repoctl.places.stateDir, ...(real ? [real] : [])];
+	const textual = (value: string): string | undefined => {
+		if (value.toLowerCase().includes("events.jsonl")) return "it references events.jsonl";
+		if (/(?:^|[^A-Za-z0-9_])(?:REPOCTL_STATE_DIR|XDG_STATE_HOME)(?:[^A-Za-z0-9_]|$)/.test(value))
+			return "it references the repoctl state directory";
+		if (names.some((name) => value.includes(name))) return "it references the repoctl state directory";
+		if (/(?:^|[/\s"'=])\.repoctl(?:$|[/\s"'])/.test(value)) return "it references the repoctl state directory";
+		return undefined;
+	};
+	const rawReason = textual(text);
+	if (rawReason) return rawReason;
+	const inside = (path: string) =>
+		path === stateDir ||
+		path.startsWith(`${stateDir}${sep}`) ||
+		(real !== undefined && (path === real || path.startsWith(`${real}${sep}`)));
 	for (const raw of shellCommands(text).flat()) {
+		const decoded = textual(raw);
+		if (decoded) return decoded;
 		const word = raw.replace(/^[A-Za-z_]\w*=/, "");
 		for (const part of word.split("=")) {
 			const candidate = part.replace(/^[<>]+/, "");
 			if (!candidate || candidate.startsWith("-")) continue;
 			const path = resolve(repoctl.places.repo, candidate);
-			if (
-				path === stateDir ||
-				path.startsWith(`${stateDir}${sep}`) ||
-				(real && (path === real || path.startsWith(`${real}${sep}`)))
-			)
+			let actual: string | undefined;
+			try {
+				actual = realpathSync(path);
+			} catch {
+				actual = undefined;
+			}
+			if (inside(path) || (actual !== undefined && inside(actual)))
 				return "it references the repoctl state directory";
 		}
+	}
+	for (const target of shellRedirectTargets(text)) {
+		const decoded = textual(target);
+		if (decoded) return decoded;
+		const path = resolve(repoctl.places.repo, target);
+		let actual: string | undefined;
+		try {
+			actual = realpathSync(path);
+		} catch {
+			actual = undefined;
+		}
+		if (inside(path) || (actual !== undefined && inside(actual))) return "it references the repoctl state directory";
 	}
 	return undefined;
 }
@@ -279,28 +407,57 @@ function worktreeRemoveReason(words: string[]): string | undefined {
 	return firstPositional(git.args) === "remove" ? "git worktree remove is refused" : undefined;
 }
 
+function opaqueCommandReason(text: string, depth = 0): string | undefined {
+	if (depth > 8) return "the command nests substitutions too deeply to check safely";
+	for (const rawWords of shellCommands(text, true)) {
+		if (rawWords.length === 0) continue;
+		const words = commandWords(rawWords);
+		if (words.length === 0) continue;
+		const reason = opaqueCommandWord(words);
+		if (reason) return reason;
+	}
+	for (const substitution of shellSubstitutions(text)) {
+		const reason = opaqueCommandReason(substitution, depth + 1);
+		if (reason) return reason;
+	}
+	return undefined;
+}
+
+function scanScript(repoctl: Held, script: string, depth: number): string | undefined {
+	const state = stateReference(repoctl, script);
+	if (state) return state;
+	const cli = repoctlCliReason(script);
+	if (cli) return cli;
+	return scanShell(repoctl, script, depth + 1);
+}
+
 function scanShell(repoctl: Held, text: string, depth: number): string | undefined {
 	if (depth > 8) return "the command nests shells too deeply to check safely";
+	const opaque = opaqueCommandReason(text);
+	if (opaque) return opaque;
 	for (const rawWords of shellCommands(text)) {
 		if (rawWords.length === 0) continue;
-		const split = envSplitScript(rawWords);
+		const reserved = stripReserved(rawWords);
+		if (reserved.length === 0) continue;
+		const split = envSplitScript(reserved);
 		if (split !== undefined) {
-			const reason = scanShell(repoctl, split, depth + 1);
+			if ("refused" in split) return split.refused;
+			const reason = scanScript(repoctl, split.script, depth);
 			if (reason) return reason;
 			continue;
 		}
-		const words = stripCommandPrefixes(rawWords);
+		const words = commandWords(reserved);
 		if (words.length === 0) continue;
+		const opaqueWord = opaqueCommandWord(words);
+		if (opaqueWord) return opaqueWord;
 		const nested = nestedScript(words);
 		if (nested !== undefined) {
-			const state = stateReference(repoctl, nested);
-			if (state) return state;
-			const cli = repoctlCliReason(nested);
-			if (cli) return cli;
-			const inner = scanShell(repoctl, nested, depth + 1);
-			if (inner) return inner;
+			const reason = scanScript(repoctl, nested, depth);
+			if (reason) return reason;
 			continue;
 		}
+		const shell = uninspectableShell(words);
+		if (shell) return shell;
 		const reason =
 			repoctlCliCommandReason(words) ??
 			forgeMergeCommandReason(words) ??

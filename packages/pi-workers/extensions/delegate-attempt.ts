@@ -52,13 +52,18 @@ export interface RunResult {
 	ms: number;
 }
 
+const MODEL_ACCESS =
+	/\bpermission_error\b|\bmodel access (?:is |has been )?(?:disabled|denied|forbidden|not enabled|not allowed)\b|\b(?:not (?:authorized|permitted|allowed) to|no access to)\b[^\n]{0,60}\bmodel\b|\b(?:unknown|invalid|no such|missing|unusable|unavailable)\s+(?:model|catalog)\b(?!\s+parameter\b)|\bmodel\s+(?:ref|reference|id|name)\b[^\n]{0,60}\b(?:invalid|unknown|unusable|unavailable|missing|unrecognized|not found|does not exist)\b|\bmodel\b[^\n]{0,80}\b(?:not found|does not exist|doesn't exist|is disabled|has been disabled|disabled for|unusable|not usable|not supported|unsupported|removed|retired)\b|\bmodel\b[^\n]{0,80}\b(?:is |has been )?(?:unavailable|not available)\b|\bmodel\b[^\n]{0,80}\bnot (?:in|part of) (?:the )?catalog\b/i;
+const TRANSIENT_MODEL_ACCESS =
+	/\b(?:temporarily|transient(?:ly)?|momentarily|intermittently)\b|\boverloaded\b|\brate.?limit\b|\btoo many requests\b|\b(?:unable|cannot|can't|could not|couldn't)\s+(?:to\s+)?(?:connect|reach)\b|\b(?:network|connection|timeout|timed out)\b|ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i;
 const ACCOUNT_LIMIT =
 	/usage limit|quota|insufficient[_ ](?:quota|credits|funds|balance)|billing|out of budget|available balance|key limit|(?:^|HTTP\s*|status(?:\s*code)?\s*:?\s*)40[13]\b|unauthori[sz]ed|invalid api key/i;
 const INFRA_FAILURE =
-	/(?:^|HTTP\s*|status(?:\s*code)?\s*:?\s*|code\s*:?\s*)(?:408|409|425|429|5\d\d)\b|overloaded|rate.?limit|too many requests|service.?(?:is.?)?(?:temporarily.?)?unavailable|server.?error|internal.?error|upstream|provider.?returned|network|connection|fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|socket hang up|timed? ?out|timeout|stream ended|ended without|terminated/i;
+	/(?:^|HTTP\s*|status(?:\s*code)?\s*:?\s*|code\s*:?\s*)(?:408|409|425|429|5\d\d)\b|overloaded|rate.?limit|too many requests|service.?(?:is.?)?(?:temporarily.?)?unavailable|temporarily\s+(?:not\s+)?available|server.?error|internal.?error|upstream|provider.?returned|network|connection|unable to (?:connect|reach)|cannot (?:connect|reach)|could not (?:connect|reach)|fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ECONNREFUSED|socket hang up|timed? ?out|timeout|stream ended|ended without|terminated/i;
 
 export function classifyProviderError(message: string | undefined): FailureClass {
 	if (!message) return "model/task";
+	if (!TRANSIENT_MODEL_ACCESS.test(message) && MODEL_ACCESS.test(message)) return "model-access";
 	if (ACCOUNT_LIMIT.test(message)) return "account";
 	return INFRA_FAILURE.test(message) ? "infra" : "model/task";
 }

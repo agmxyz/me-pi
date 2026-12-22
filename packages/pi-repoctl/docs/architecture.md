@@ -4,7 +4,7 @@ Module layout, seams, guard bridge, and safety boundaries of `@agmxyz/pi-repoctl
 
 ## Packaging and runtime
 
-`@agmxyz/pi-repoctl` has zero runtime dependencies, zero imports outside the package root, and no build step (`repoctl-cli.mjs` strips TypeScript natively on Node ≥22.19). Repoctl loads `SKILL.md` dynamically on `/repoctl` activation and does not expose it in Pi's `/skill:` list (`pi.skills: []`); it reads `docs/spec-flow.md`, `docs/edge-cases.md`, and `docs/tracker-sync.md` only when `SKILL.md` points it there.
+`@agmxyz/pi-repoctl` has zero runtime dependencies, zero imports outside the package root, and no build step (`repoctl-cli.mjs` strips TypeScript natively on Node ≥22.19). Repoctl loads `SKILL.md` dynamically on `/repoctl` activation and does not expose it in Pi's `/skill:` list (`pi.skills: []`); it reads its companion docs (`docs/reference.md`, `docs/configuration.md`, `docs/spec-flow.md`, `docs/edge-cases.md`, and `docs/tracker-sync.md`) only when `SKILL.md` points it there.
 
 ## Module layers
 
@@ -20,7 +20,7 @@ Modules form a strict acyclic graph with one owning module per invariant (acycli
   - **Layer 6:** `runner.ts` (`Runner` implementation).
   - **Layer 7:** `cli.ts` (CLI dispatch).
   - **Layer 8:** `repoctl-cli.mjs` (executable entrypoint).
-- **Extension layer (`extensions/`):** `extensions/repoctl.ts` (entrypoint: wires the modules below, the write fence, session start, and shutdown), `extensions/repoctl-lease.ts` (the held lease, cached places, and proposal queue), `extensions/repoctl-activate.ts` (`/repoctl` claim and activation message), `extensions/repoctl-commands.ts` (typed `/repoctl` commands and the approval box), `extensions/repoctl-drift.ts` (on-disk `.ts` change detection), `extensions/repoctl-setup.ts` (`/repoctl setup` and the `/repoctl trust` box), `extensions/repoctl-poll.ts` (look, wake, and CI loop), `extensions/repoctl-tool.ts` (`repoctl` tool), `extensions/repoctl-guard.ts` (`pi.events` guard bridge), `extensions/repoctl-proposals.ts` (ephemeral `propose` queue, `propose run` validation/blocklist and bounded main-checkout execution), `extensions/repoctl-display.ts` (badge and activity widget), `extensions/repoctl-ui.ts` (TUI views, approval and run overlays), `extensions/pi-stream.ts`, `extensions/write-fence.ts`.
+- **Extension layer (`extensions/`):** `extensions/repoctl.ts` (entrypoint: wires the modules below, the write fence, session start, and shutdown), `extensions/repoctl-lease.ts` (the held lease, cached places, and proposal queue), `extensions/repoctl-activate.ts` (`/repoctl` claim and activation message), `extensions/repoctl-commands.ts` (typed `/repoctl` commands and the approval box), `extensions/repoctl-pickers.ts` (optional-arg pickers, live facts, shared confirmation and answer-input box flow, Tab completion), `extensions/repoctl-drift.ts` (on-disk `.ts` change detection), `extensions/repoctl-setup.ts` (`/repoctl setup` and the `/repoctl trust` box), `extensions/repoctl-poll.ts` (look, wake, and CI loop), `extensions/repoctl-tool.ts` (`repoctl` tool), `extensions/repoctl-guard.ts` (`pi.events` guard bridge), `extensions/repoctl-proposals.ts` (ephemeral `propose` queue, `propose run` validation/blocklist and bounded main-checkout execution), `extensions/repoctl-display.ts` (badge and activity widget), `extensions/repoctl-ui.ts` (TUI views, approval and run overlays), `extensions/pi-stream.ts`, `extensions/write-fence.ts`.
 
 ## Seams
 

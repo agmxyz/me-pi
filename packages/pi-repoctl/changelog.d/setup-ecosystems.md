@@ -1,0 +1,1 @@
+- `/repoctl setup` now detects Node, Python, and Rust dependency manifests, proposes private install and read-only `node_modules` symlink recipes with notes (combining them with the `.env` recipe; the Rust `cargo fetch --locked` recipe is proposed when `Cargo.lock` is committed), and warns when a trailing-slash `.gitignore` rule conflicts with a proposed symlink.

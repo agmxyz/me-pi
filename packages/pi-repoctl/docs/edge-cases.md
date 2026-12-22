@@ -32,10 +32,28 @@ A `merge <task>` that needs the user (a protected base, a `protect` path, a hold
 - **Outcome unknown.** Read `status` before retrying; retry only when it says the PR is still open at the gated commit.
 - **Merged or closed by hand.** If the user merged a PR by hand, read `status` to see where it merged; if they closed it without merging, ask whether to drop the task or reopen the PR.
 
-After a merge the script removes the task's worktree and local branch itself when nothing can be lost, and fast-forwards the main checkout only when it is on the base, clean and idle; `status` says what it kept and why, and how far the local base is behind. Leave other worktrees to the user's `/repoctl cleanup`, which keeps the branch; never remove a worktree or branch yourself.
+After a merge the script removes the task's worktree and local branch itself when nothing can be lost, and fast-forwards the main checkout only when it is on the base, clean and idle; `status` retries that fast-forward on later calls once the checkout clears, leaves it untouched while a live run or an unfinished `none`-landing task awaiting `accept` occupies it, and says what it kept and why (wrong branch, uncommitted or untracked entries) and how far the local base is behind. `/repoctl gc` and completed `MERGED` automatic cleanup run a best-effort `git remote prune origin` and ignore offline or prune errors. Leave other worktrees to the user's `/repoctl cleanup`, which keeps the branch; never remove a worktree or branch yourself.
 
 ## Proposal boxes and `propose run`
 
 The read-only `propose drop|cleanup|lift|answer <task>` and `propose run --command <cmd>` tool commands queue proposals in memory behind approval requests; they append zero `events.jsonl` events, cap at 8, deduplicate, and keep the activity widget showing `you: decide <verb> <task> (ctrl+alt+a)` or `you: run command (ctrl+alt+a)` even when every task is finished. Typed `/repoctl approve` opens approval requests only; `ctrl+alt+a` opens the oldest approval request first, then the oldest proposal. `Esc` keeps a proposal queued, `[d] Decline` clears it and sends the repoctl a message, and the user's choice comes back as a message. Proposal boxes refuse on drift, lease loss and while another dialog is open.
 
 `propose run` takes only `--command <cmd>` (non-empty, no NUL, at most 2,000 characters; no `--reason`, `--label` or `--cwd`) and hard-refuses state-directory or `events.jsonl` references, `gh pr merge`/`glab mr merge`, `git worktree remove`, direct `repoctl-cli.mjs`/`cli.ts` invocation, and direct pushes to default or PR-only branches, including inside `&&`, `;`, pipes, command substitutions, wrappers and shell `-c` strings. The paged bottom overlay shows the main checkout or plain directory, every line of the verbatim ASCII-escaped command, an unconditional advisory `guard` preview queried even while `/guard off` (or `unavailable` when guard is not loaded), and a note for any unfinished `none`-landing task occupying the main checkout. `[r] Run` and `[d] Decline` unlock only on the last page; stray `Enter` is ignored and resizing resets review. Confirming re-checks lease, drift and the single in-flight guard, removes the proposal, runs asynchronously in the main checkout with a 60-second timeout and an 8 KB combined stdout/stderr cap, and relays the exit code and bounded output to the repoctl as a follow-up turn.
+
+## Guard blocks
+
+`guard` is off by default; only the user sets it with `/guard on` or `/guard off`, which apply to future executor runs. When `guard` blocked a command only running it would settle, quote the command and guard's reason to the user. An approval recorded for the task does not lift the block. `/guard off` lifts it for the next round, and `status` marks the `guarded` run. Answer a guard block yourself only when a named source decides it and the answer is to not run the command; never route around the block yourself.
+
+## Asking the user
+
+`SKILL.md` holds who acts without asking; these are the routes and details.
+
+- A task in `ASKED(user)`: quote what was found, suggest an answer, and queue `propose answer <task>`.
+- A needed protected command: file `request <task> --action <action> --target <target> --reason <reason> --command <the exact command>`.
+- Two runs in a row failed: say what each found and queue `propose lift <task>`. After a `STALLED` cancel, start one snapshot-quoting fix round requiring a timeout on the hung command; a second stall of the same task goes to the user.
+- An `OVERDUE` run: nothing stopped; recommend waiting or `cancel`. An unexplained run: `status <task>` says why; touch nothing of that task until it is explained.
+- A queued task waits on one that releases nothing, a `branch` dependent needs the main checkout updated, the work grew past its brief or a new task was not asked for, or a result must be merged, pushed or published outside the `pr` flow.
+- A task should be dropped or its worktree removed: queue `propose drop <task>` or `propose cleanup <task>`.
+- Only the user approves a protected action (including a protected-base merge), drops a task, lifts the retry cap, removes a worktree or branch (never you), answers in their own words, or takes over a live lease.
+- Drop, lift, cleanup and an answer in the user's words are the user's to decide: `propose drop|cleanup|lift|answer <task>` queues the box; never take them yourself. The user's choice comes back as a message.
+- Ask with one recommended action beside each decision; give each command for the user alone in its own code block, on one short line, never inside a sentence.
