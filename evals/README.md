@@ -9,8 +9,8 @@ The A/B runner for implementation tasks is in [`ab/README.md`](ab/README.md).
 Provider-agnostic baseline checks for both `@agmxyz/pi-workers` (non-git notes survey, ops log JSON triage, multi-round `rebuttal` session reuse) and `@agmxyz/pi-repoctl` (non-git workspace claim, multi-line brief validation, parallel `--landing none` launches, and non-coding RFC executor ceremony):
 
 ```sh
-node evals/generalist.ts --dry-run
-node evals/generalist.ts --model opencode-go/deepseek-v4.1-flash --thinking low
+node evals/generalist.ts --dry-run  # multiline-brief-add still launches, then cancels, an executor
+node evals/generalist.ts --model opencode-go/deepseek-v4.1-flash --thinking low  # tests installed workers; --load-local-workers tests this checkout's
 node evals/generalist.ts --suite repoctl --only non-git-workspace,parallel-none,multiline-brief-add
 ```
 
@@ -18,7 +18,7 @@ Records default to `~/.local/state/me-pi-evals/generalist-<timestamp>.jsonl`.
 
 ## Isolation
 
-Each ref gets its own temp root; `HOME` and `PI_CODING_AGENT_DIR` point inside it, next to a clone of the ref with no remote. Pi runs under `env -i` and loads me-pi from that clone. The run never touches `install.sh`, live settings, `delegate.json`, skills, `auth.json`, or the live checkout, and warns if the live settings, `delegate.json`, skills or `auth.json` changed while it ran. Only the Pi binary itself (`~/.pi/agent/install`) is shared.
+This covers `run.ts`; `generalist.ts` uses your live Pi environment and login. Each ref gets its own temp root; `HOME` and `PI_CODING_AGENT_DIR` point inside it, next to a clone of the ref with no remote. Pi runs under `env -i` and loads me-pi from that clone. The run never touches `install.sh`, live settings, `delegate.json`, skills, `auth.json`, or the live checkout, and warns if the live settings, `delegate.json`, skills or `auth.json` changed while it ran. Only the Pi binary itself (`~/.pi/agent/install`) is shared.
 
 Personal skills and extensions are not loaded, and routing depends on them. To match a live rig, pass its skills with `--skill <dir>` and its extensions with `--extension <file>`. Compare refs only under the same setup.
 

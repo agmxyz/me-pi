@@ -14,7 +14,7 @@ Requires Pi 1.5.0 (the version CI tests) on macOS or Linux (CI covers Linux; mac
 pi install npm:@agmxyz/pi-workers
 ```
 
-To track `main` instead, install `git:github.com/agmxyz/me-pi`. Install only one of the two: both load the same extensions.
+To track `main` instead, install `git:github.com/agmxyz/me-pi`. Install only one of the two: the Git package includes these extensions too.
 
 Restart Pi or run `/reload`, then just work. You don't name roles: Pi decides when a task is worth delegating and which worker gets it. Small reads and every edit stay in your session. For example:
 
@@ -86,9 +86,9 @@ Calls with `web: true` need web tools: `pi install npm:pi-web-access`.
 ## Safety
 
 - Not a sandbox. Extensions and workers run with your OS permissions; the secret-path fence (and optional standalone `guard`) are guardrails, not security boundaries.
-- Worker file-read tools refuse common secret paths (`.env*`, keys, `~/.ssh`, `~/.pi/agent/auth.json`).
+- Worker file-read tools refuse common secret paths (`.env*`, keys, `~/.ssh`, `~/.pi/agent/auth.json`) and withhold them from search results.
 - The [recovery rules](https://github.com/agmxyz/me-pi/blob/main/packages/pi-workers/docs/delegate.md#coordinator-recovery) are guidance for the main session, not runtime enforcement.
-- pi-workers itself sends nothing anywhere; workers talk only to your configured model providers, plus fetched pages when web tools are on.
+- pi-workers itself sends nothing anywhere; workers talk only to your configured model providers, plus fetched pages when web tools are on and MCP servers a profile enables.
 
 ## Uninstall
 

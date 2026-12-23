@@ -1,0 +1,1 @@
+- Correct package docs where they disagreed with the code (stall handling, base defaults, GitLab `merge`, proposal boxes, drop states, approval lifetime, cleanup of ignored files), and replace copied command rules with one short summary.

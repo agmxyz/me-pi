@@ -28,9 +28,9 @@ Commit `.pi/repoctl.json` to the repository to describe it to Repoctl. Every key
 - `autoMerge`: `true` or `false`. `true` lets `merge` take a gated green PR into a protected base without your approval, as merge when green does; it needs [Trust](#trust), and a `protect` path or a hold still blocks it.
 - `maxParallel`: whole number from 1 to 4; at most this many tasks launch or run at once (4 without it).
 
-Repoctl reads the file from the committed tree with `git`, never from a working tree or a task worktree: each run of a `pr` task fetches its base and reads `origin/<base>:.pi/repoctl.json`; everything else reads the main checkout's `HEAD`, and `status` also reads the last fetched base of each active `pr` task. An uncommitted edit is not read. Any other key or a value of the wrong type is refused, naming the key. A plain directory has no `.pi/repoctl.json` and runs with none of these keys.
+Repoctl reads the file from the committed tree with `git`, never from a working tree or a task worktree: each run, `merge` or `trust <task>` of a `pr` task fetches its base and reads `origin/<base>:.pi/repoctl.json`; everything else reads the main checkout's `HEAD`, and `status` also reads the last fetched base of each active `pr` task. An uncommitted edit is not read. Any other key or a value of the wrong type is refused, naming the key. A plain directory has no `.pi/repoctl.json` and runs with none of these keys.
 
-The caps are fixed: at most 4 tasks run at once (fewer with `maxParallel`), 3 red-CI fix rounds per `pr` run, and 3 grounded answers from Repoctl per task before it escalates.
+The caps are fixed: at most 4 tasks run at once (fewer with `maxParallel`), 3 red-CI fixes per `pr` run, and 3 grounded answers from Repoctl per task before it escalates.
 
 ## Trust
 
@@ -162,7 +162,7 @@ Derive per-task names and ports from `REPOCTL_TASK`. Task IDs may start with a d
 
 ### Trusted script paths
 
-`setup` runs outside `guard` with Repoctl's environment. Move a long recipe into a script in the main checkout and call it by absolute path, never by a path relative to the worktree: a relative path runs whatever the task branch contains.
+`setup` runs outside `guard` with Repoctl's environment. Move a long recipe into a script in the main checkout and call it by absolute path, never by a path relative to the worktree: a relative path runs whatever the task branch contains. Trust does not cover the script's contents: commit it and list its repo-relative path (`scripts/repoctl-setup.sh`) in `protect`, so a PR that changes it needs your approval.
 
 ```json
 { "setup": "sh \"$REPOCTL_MAIN_CHECKOUT/scripts/repoctl-setup.sh\"" }
