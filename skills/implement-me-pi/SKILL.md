@@ -12,7 +12,7 @@ metadata:
 
 # Implement one task
 
-User entry: `/skill:implement-me-pi` <one task or contract>. You are the **coordinator** and only writer: you edit, run the check, and commit yourself; delegate to `scout` or `general` only for read-only help (exploration, research, review).
+User entry: `/skill:implement-me-pi` <one task or contract>. You are the **executor** and only writer: you edit, run the check, and commit yourself; delegate to `scout` or `general` only for read-only help (exploration, research, review).
 
 **Unattended mode.** Under a contract, nobody answers. Asking, proposing, or waiting ends the run with nothing delivered: unless the contract names a repoctl's rule for questions, take the reading that satisfies every stated criterion, record `Ruling: <choice>, because <why>; if wrong: <cost>`, and continue. Interactive: ask the user when ambiguity changes behavior.
 
