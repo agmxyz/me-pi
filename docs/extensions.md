@@ -6,12 +6,12 @@ What each small extension in this repo shows and how to use it. The [README](../
 
 Source: [`extensions/guard.ts`](../extensions/guard.ts) · filter entry: `"extensions/guard.ts"`
 
-Asks before risky `bash` commands: force pushes, pushes to `main`/`master`, git history rewrites (in delegate workers), git discards (`reset --hard`/`--merge`, `clean -f`, `checkout --`/`.`/`-f`/`-p`, `restore`, `switch -f`, `stash drop`/`clear`, `rm -f`, `worktree remove -f`, `submodule deinit -f`, `read-tree --reset`/`-u`, `checkout-index -f`), git options or env vars that run arbitrary commands, non-disposable recursive `rm`, and `npm ci`/`install`/`add` through a symlinked `node_modules` (or after a directory change).
+Asks before risky `bash` commands: force pushes, pushes to `main`/`master`, git history rewrites (in main sessions only `filter-repo` and rewrites that run a command), git discards such as `reset --hard`, git options or env vars that run arbitrary commands, non-disposable recursive `rm`, and `npm ci`/`install`/`add` through a symlinked `node_modules` (or after a directory change).
 
 - **Toggle:** `/guard on` and `/guard off` toggle enforcement for the current session (default off).
 - **Environment:**
   - `ME_PI_GUARD=on`: starts the session with guard on (default off). Delegate workers (`ME_PI_RUN=1`) always start with guard on.
-  - `ME_PI_UNATTENDED=1`: starts with guard off unless `ME_PI_GUARD=on` is set; once guard is on (at start or via `/guard on`), refuses risky commands without prompting and refuses `/guard off` (for supervised or headless panes where another process may send input).
+  - `ME_PI_UNATTENDED=1`: starts with guard off unless `ME_PI_GUARD=on` is set; once guard is on (at start or via `/guard on`), refuses risky commands without prompting (as guard always does without a UI) and refuses `/guard off` (for supervised or headless panes where another process may send input).
 - **Extension hooks (`pi.events`):**
   - `me-pi:guard-query`: pass `(state: { enabled: boolean }) => void` to read the current guard state synchronously.
   - `me-pi:guard-state`: emitted with `{ enabled: boolean }` after every `/guard on` or `/guard off`.
@@ -33,7 +33,7 @@ A live checklist below the editor, which the model sets through a `plan` tool. T
 
 Source: [`extensions/watch.ts`](../extensions/watch.ts) · filter entry: `"extensions/watch.ts"`
 
-Background work the model started shows in the footer, and the model is woken once when it ends. It costs no tokens while the work runs: the extension only runs `ps`, and never signals a process.
+Background work the model started shows in the footer, and the model is woken once when it ends while the session is open. It costs no tokens while the work runs: the extension only runs `ps`, and never signals a process.
 
 The model registers the work with the `watch` tool:
 
@@ -65,7 +65,7 @@ Source: [`extensions/choose.ts`](../extensions/choose.ts) · filter entry: `"ext
 
 The model uses `choose` when your next step is a pick from a closed option set and the picker saves a round trip, rather than for open-ended questions, missing deciding facts, or requests for judgment. Each question lists its options, the first marked `(recommended)`, and a last `Type my own` that opens a text input. Pick with ↑↓ and Enter. Several questions show as tabs (Tab or ←→ to switch) with a Submit tab at the end, which needs a choice for every question.
 
-- **Result.** The model gets the exact label you picked, or `typed: "<text>"`. The transcript shows one line per question, such as `Purpose → Yes, general (recommended)`.
+- **Result.** The model gets one `<id>: <label>` line per question, or `<id>: typed: "<text>"`. The transcript shows one line per question, such as `Purpose → Yes, general (recommended)`.
 - **Esc** cancels the whole dialog, with no partial choices; the model gets `cancelled: nothing chosen; ask in your reply`.
 - **Outside the TUI** (print, JSON, RPC) the tool is still registered but refuses with `no interactive user; ask in your reply`.
 - **Authority.** A choice goes back to the calling model only: it is never a repoctl approval, answer, drop, lift, cleanup, takeover or merge approval ([ADR 0009](adr/0009-chief-lease-and-user-authority.md)).
@@ -80,7 +80,7 @@ One-line footer: `folder (branch)  ctx%/window (auto)` left, `model • thinking
 
 Source: [`extensions/autocompact.ts`](../extensions/autocompact.ts) · filter entry: `"extensions/autocompact.ts"`
 
-`/autocompact 50` makes Pi auto-compact the current model at 50% of its context window (whole numbers 35 to 80), in every project; `/autocompact auto` returns it to Pi's default; `/autocompact` alone shows the current threshold and where it comes from.
+`/autocompact 50` makes Pi auto-compact the current model at 50% of its context window (whole numbers 35 to 80), in every project without its own override; `/autocompact auto` removes that setting; `/autocompact` alone shows the current threshold and where it comes from.
 
 ## `compact-tools`
 

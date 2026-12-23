@@ -63,7 +63,7 @@ node evals/ab.ts --task <t1> --task <t2> --auth <file> --skill <dir> --n 2 --res
 
 **No sleep.** A machine that sleeps mid-attempt spoils the timing, so on macOS the runner holds `caffeinate` for the whole sweep; without it the runner warns and goes on. `caffeinate -s` blocks system sleep only on AC power: on battery a closed lid still sleeps the Mac. An attempt the machine slept through is recorded `incomplete`, and `--resume` runs it again.
 
-**What the coordinator cannot do.** Pi runs under `env -i`, so it has no `GH_TOKEN` or `GITHUB_TOKEN`, and git refuses every ssh remote (`fatal: transport 'ssh' not allowed`) and cannot prompt, so the agent cannot push with your keys. Coordinators run with `ME_PI_UNATTENDED=1`: nobody answers a dialog, so guard refuses risky commands instead of waiting.
+**What the coordinator cannot do.** Pi runs under `env -i`, so it has no `GH_TOKEN` or `GITHUB_TOKEN`, and git refuses every ssh remote (`fatal: transport 'ssh' not allowed`) and cannot prompt, so the agent cannot push with your keys. Coordinators run with `ME_PI_UNATTENDED=1` but without `ME_PI_GUARD=on`, so guard is off and does not refuse risky commands.
 
 Ctrl-C stops every started attempt and its processes before removing the sandboxes. Records and patches stay outside the repo; post only summary tables.
 

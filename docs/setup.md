@@ -7,7 +7,7 @@ Before you run it:
 - Read `GLOBAL_AGENTS.md` and `install.sh`: the first becomes the policy of every Pi session.
 - Put `pi` on `PATH`; the script stops without it.
 - Run it from the live checkout's main session, never from a worktree, temp clone, or worker: it registers the path of the checkout it runs in.
-- Remove earlier installs, or their extensions load twice: `install.sh` checks `pi list` for `npm:@agmxyz/pi-workers`, `npm:@agmxyz/pi-repoctl`, and `me-pi` Git sources, and checks `~/.pi/agent/extensions/` for duplicate copies of the rig's extensions (`pi.extensions` in `package.json`). If it finds any, it stops before changing anything and prints the exact `pi remove` and `rm` commands to run first.
+- Remove earlier installs, or their extensions load twice: `install.sh` checks `pi list` for earlier me-pi packages, and checks `~/.pi/agent/extensions/` for duplicate copies of the rig's extensions (`pi.extensions` in `package.json`). If it finds any, it stops before changing anything and prints the exact `pi remove` and `rm` commands to run first.
 
 What it changes:
 
@@ -66,7 +66,7 @@ This repo commits [`.pi/repoctl.json`](../.pi/repoctl.json), which sets the read
 
 ### Scheduled provider retry wakes (`launchd` / `cron`)
 
-When an executor stops on a provider retry (`FAILED(provider)` with `resumeAfter`, shown in `status` as `provider retry: resume after <time>`), an interactive `/repoctl` session wakes it automatically. To wake due provider retries while no interactive Repoctl session is open (0 MB idle RAM), schedule `scripts/repoctl-quota-tick.ts` with one or more Git repositories or plain-directory workspaces. On each tick it inspects `state`, skips any workspace with a live Repoctl lease, leaves idle workspaces untouched with zero writes, and for workspaces with due `FAILED(provider)` tasks (`resumeAfter <= now`) claims a short-lived Repoctl lease, runs `reconcile`, starts a new `round` per due task, and always releases the lease in `finally`.
+When an executor stops on a provider retry (`FAILED(provider)` with `resumeAfter`, shown in `status` as `provider retry: resume after <time>`), an interactive `/repoctl` session wakes it automatically. To wake due provider retries while no interactive Repoctl session is open (0 MB idle RAM), schedule `scripts/repoctl-quota-tick.ts` with one or more Git repositories or plain-directory workspaces. On each tick it inspects `state`, skips any workspace with a live or unclear Repoctl lease, leaves idle workspaces untouched with zero writes, and for workspaces with due `FAILED(provider)` tasks (`resumeAfter <= now`) claims a short-lived Repoctl lease, runs `reconcile`, starts a new `round` per due task, and always releases the lease in `finally`.
 
 **macOS (`launchd`)**: save as `~/Library/LaunchAgents/com.agmxyz.repoctl-quota-tick.plist` and load with `launchctl load -w ~/Library/LaunchAgents/com.agmxyz.repoctl-quota-tick.plist`:
 

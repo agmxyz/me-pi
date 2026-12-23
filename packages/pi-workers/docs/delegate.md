@@ -7,7 +7,7 @@ The `delegate` tool starts child Pi workers, each with its role's tools and a de
 - `general` is the default, for read-only work of any kind: investigation, review, research, or challenging a plan. Set `answer` for a specific answer format.
 - `scout` is a short, bounded local lookup with path-and-line evidence.
 - Custom names in `profiles` select a configured worker profile; `profiles.general` and `profiles.scout` override built-in defaults without changing their model pools.
-- `web: true` turns on web tools for that call; nothing else does. They come from the separately installed `pi-web-access` extension (`pi install npm:pi-web-access`). A web-enabled worker reads project files as well as fetched pages, so enable web only when outside sources are needed.
+- `web: true`, on the call or in the role's profile, turns on web tools; `resume` and `forkFrom` in the same role keep the source worker's setting unless the call sets `web`. They come from the separately installed `pi-web-access` extension (`pi install npm:pi-web-access`). A web-enabled worker reads project files as well as fetched pages, so enable web only when outside sources are needed.
 - `output: true` adds the `write` tool, restricted to that worker's own new directory under the OS temp directory; the result reports its path. Review and copy any draft you want to keep.
 - `runs` repeats the same task once per model, for a second opinion or a panel; `rebuttal: true` lets each run answer the others.
 
@@ -71,7 +71,7 @@ Only `"version": 3` is accepted. An older file (v1 `{ "models": [...], "default"
 
 The `review` pool was removed, and a file that still has a `review` key fails every call. Move the `review.models` entries not already listed into `worker.models` after the first entry, delete `review`, and `/reload`. For a second-opinion review, pass `runs: [{ model: "<review model>" }]`.
 
-A run can set either field for one call, for example `runs: [{ model: "provider/model", thinking: "high" }]`; this never changes `delegate.json`. A model named this way need not be in a pool, but Pi must report it as available. An omitted thinking level falls back to the model's entry, then the pool level, then the session level.
+A run can set either field for one call, for example `runs: [{ model: "provider/model", thinking: "high" }]`; this never changes `delegate.json`. A model named this way need not be in a pool, but Pi must report it as available. An omitted thinking level falls back to the profile's `thinking`, then the model's entry, then the pool level, then the session level.
 
 Each run uses exactly one model and never switches to another pool entry or provider, whatever the failure. Choosing another model after a failure is the coordinator's call, with the user's consent.
 
@@ -83,11 +83,11 @@ These variables are read from the environment Pi starts in:
 
 - `ME_PI_STATUS_LOG=<path>`, for a supervisor that watches a file: when a coordinator turn ends on a provider error after Pi's own retries, the extension appends one `<ISO time> STOPPED: <infra|account|model-access|model/task>: <error>` line (account and model-access failures add `(BLOCKER: needs the user)`). A coordinator that stalls without an error, or a session killed outright, leaves no line.
 - `ME_PI_SPEND_BUDGET_USD=<n>` adds `WARNING:` and then `BUDGET:` lines to that log, and UI warnings, once the session's estimated spend (coordinator turns plus workers) passes 80% and 100% of the budget. Pi's cost is an estimate and the extension cannot see a provider's account limit, so set the budget below it.
-- `ME_PI_UNATTENDED=1` and `ME_PI_GUARD=off` configure the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension when loaded. Workers inherit `ME_PI_UNATTENDED` (not `ME_PI_STATUS_LOG` or `ME_PI_SPEND_BUDGET_USD`), and a worker always starts with `guard` on.
+- `ME_PI_UNATTENDED=1` and `ME_PI_GUARD=on` (default off) configure the standalone [`guard`](https://github.com/agmxyz/me-pi/blob/main/docs/extensions.md#guard) extension when loaded. Workers inherit `ME_PI_UNATTENDED` (not `ME_PI_STATUS_LOG` or `ME_PI_SPEND_BUDGET_USD`), and a worker always starts with `guard` on.
 
 ## Safety and recovery
 
-This is not a sandbox: Pi extensions and the coordinator's Bash run with Pi's operating-system permissions. Workers can read project files; web-enabled ones combine local reads with network access, so treat fetched content as untrusted data. When the standalone `guard` extension is loaded, it asks before matching risky Bash commands (or blocks them when there is no UI or `ME_PI_UNATTENDED=1` is set), and emits `me-pi:guard-stop` on `pi.events` so worker provenance records denials. Use a clean feature branch and review the result.
+This is not a sandbox: Pi extensions and the coordinator's Bash run with Pi's operating-system permissions. Workers can read project files; web-enabled ones combine local reads with network access, so treat fetched content as untrusted data. When the standalone `guard` extension is loaded and on (default off in main sessions), it asks before matching risky Bash commands (or blocks them when there is no UI or `ME_PI_UNATTENDED=1` is set), and emits `me-pi:guard-stop` on `pi.events` so worker provenance records denials. Use a clean feature branch and review the result.
 
 ### Limits
 
@@ -112,7 +112,7 @@ Cancellation stops the worker's process group. A worker has no edits to roll bac
 
 `@agmxyz/pi-workers` 0.3.0 removed the `implement` role, its `check` parameter, and the `implementSkills` config key ([ADR 0001](https://github.com/agmxyz/me-pi/blob/main/docs/adr/0001-coordinators-write-no-implement-worker.md) has the evidence). A `delegate` call with `role: "implement"` or `check`, or a `delegate.json` with `implementSkills`, fails with an error pointing here and starts no worker; the config file is never rewritten.
 
-- **Calls.** Make the change in the calling session: edit, run the check, and commit there. Use `scout` or `general` for read-only exploration and review. A change too big for one session's context is split by whoever starts the session (you, or a chief launching one coordinator per part).
+- **Calls.** Make the change in the calling session: edit, run the check, and commit there. Use `scout` or `general` for read-only exploration and review. A change too big for one session's context is split by whoever starts the session (you, or a repoctl launching one executor per part).
 - **Config.** Delete the `implementSkills` key and `/reload`. `readOnlySkills` is unchanged.
-- **Policy.** Rename a `GLOBAL_AGENTS.md` section marker `(coordinator and implement only)` to `(coordinator only)`: workers no longer drop a section with the old marker.
+- **Policy.** Rename a `GLOBAL_AGENTS.md` section marker `(coordinator and implement only)` to `(not workers)`: workers no longer drop a section with the old marker.
 - **Locks.** No session takes `me-pi-implement.lock` any more; one left in a checkout's git dir by an older version can be deleted.
