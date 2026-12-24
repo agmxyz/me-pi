@@ -1,1 +1,0 @@
-- Say "repoctl" instead of "chief" in the `delegate` guidelines.
