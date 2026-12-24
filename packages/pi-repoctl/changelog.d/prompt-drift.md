@@ -1,0 +1,1 @@
+- `SKILL.md` no longer says the executor has its fixes re-checked, and notes that `maxParallel` can lower the four-run limit.
