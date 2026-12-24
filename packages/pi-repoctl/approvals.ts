@@ -457,5 +457,5 @@ export function approveAction(
 	const dir = stateDir(runner, cwd);
 	settle(dir, runner, by);
 	commitEvent(dir, runner, by, () => ({ type: "approval", task: id, action, target, words }));
-	return `task ${id}: the user approved action ${JSON.stringify(action)} on target ${JSON.stringify(target)}; the contract of the task's next run holds it`;
+	return `task ${id}: the user approved action ${JSON.stringify(action)} on target ${JSON.stringify(target)}; every later run of the task carries it`;
 }
