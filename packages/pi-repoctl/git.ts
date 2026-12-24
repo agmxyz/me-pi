@@ -1,6 +1,16 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+	closeSync,
+	existsSync,
+	fstatSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	readSync,
+	statSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { type Forge, remoteForge } from "./forge.ts";
 import { commit as commitStore, label, parseConfig, refuseDirectoryPattern, writePrivate } from "./store.ts";
 import {
@@ -375,14 +385,45 @@ const IGNORED = [
 	"--no-optional-locks",
 	"status",
 	"--porcelain=v2",
-	"--ignored=traditional",
+	"--ignored=matching",
 	"--untracked-files=normal",
 	"-z",
 ];
 
 export const NOTHING_REMOVED = "nothing was removed";
 
-export function removableCheckout(runner: Runner, checkout: string, branch: string, attached: boolean) {
+export function ignoredEntries(runner: Runner, checkout: string): { entries: string[] } | { failed: string } {
+	const listed = runner.exec("git", IGNORED, { cwd: checkout });
+	if (listed.code !== 0) return { failed: listed.stderr.trim() || `exit ${listed.code}` };
+	return {
+		entries: listed.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [entry.slice(2)] : [])),
+	};
+}
+
+function sameFile(a: string, b: string): boolean {
+	try {
+		return statSync(a).isFile() && statSync(b).isFile() && readFileSync(a).equals(readFileSync(b));
+	} catch {
+		return false;
+	}
+}
+
+export const isEnvEntry = (entry: string) => !entry.endsWith("/") && basename(entry).startsWith(".env");
+
+export const unsharedEnvFiles = (repo: string, checkout: string, entries: string[]) =>
+	entries.filter((entry) => {
+		if (!isEnvEntry(entry)) return false;
+		const path = join(checkout, entry);
+		const link = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+		return !link && !sameFile(path, join(repo, entry));
+	});
+
+export function removableCheckout(
+	runner: Runner,
+	checkout: string,
+	branch: string,
+	keep: { allIgnored: boolean; envNotIn?: string },
+) {
 	const kept = NOTHING_REMOVED;
 	const now = look(runner, checkout);
 	if (typeof now === "string") throw new Refusal(`worktree ${checkout} cannot be read: ${now}; ${kept}`);
@@ -391,15 +432,12 @@ export function removableCheckout(runner: Runner, checkout: string, branch: stri
 			`worktree ${checkout} is on branch ${now.at.branch}, not on ${branch}, the task's branch: commits made there may be on no branch that is kept; ${kept}`,
 		);
 	const lost = [...now.changes];
-	if (attached) {
-		const ignored = runner.exec("git", IGNORED, { cwd: checkout });
-		if (ignored.code !== 0)
-			throw new Refusal(
-				`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
-			);
-		lost.push(
-			...ignored.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
-		);
+	if (keep.allIgnored || keep.envNotIn !== undefined) {
+		const ignored = ignoredEntries(runner, checkout);
+		if ("failed" in ignored)
+			throw new Refusal(`the ignored files of worktree ${checkout} could not be listed: ${ignored.failed}; ${kept}`);
+		const entries = keep.allIgnored ? ignored.entries : unsharedEnvFiles(keep.envNotIn!, checkout, ignored.entries);
+		lost.push(...entries.map((entry) => `!! ${entry}`));
 	}
 	if (lost.length > 0)
 		throw new Refusal(

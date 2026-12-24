@@ -835,7 +835,7 @@ export function cleanupTask(dir: string, runner: Runner, repo: string, by: Repoc
 					runner,
 					repo,
 					checkout,
-					removableCheckout(runner, checkout, branch, attachedCheckouts.has(checkout)).at,
+					removableCheckout(runner, checkout, branch, { allIgnored: attachedCheckouts.has(checkout) }).at,
 				);
 		} finally {
 			release();
@@ -947,8 +947,8 @@ export function automaticCleanup(
 				const tip = cleanupTip(runner, repo, ref);
 				if (tip === undefined && !worktreeGone) throw new Refusal("local branch tip cannot be read");
 				if (tip !== undefined && tip !== expected) throw new Refusal(tipMismatch);
-				const ignoredCheck = attachedCheckouts.has(checkout);
-				const before = missing ? undefined : removableCheckout(runner, checkout, branch, ignoredCheck).at;
+				const keep = { allIgnored: attachedCheckouts.has(checkout), envNotIn: repo };
+				const before = missing ? undefined : removableCheckout(runner, checkout, branch, keep).at;
 				if (before && before.commit !== expected) throw new Refusal(tipMismatch);
 				if (tip !== undefined && task.state === "DROPPED") {
 					const shared = runner.exec(

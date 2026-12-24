@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { main } from "../packages/pi-repoctl/cli.ts";
@@ -854,6 +863,12 @@ function ignoredIn(r: ReturnType<typeof readyToMerge>) {
 	writeFileSync(join(r.checkout, "build.log"), "ignored\n");
 }
 
+function envIn(r: ReturnType<typeof readyToMerge>, worktree: string, main?: string) {
+	writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env\n");
+	writeFileSync(join(r.checkout, ".env"), worktree);
+	if (main !== undefined) writeFileSync(join(r.repo, ".env"), main);
+}
+
 test(
 	"automatic cleanup removes a merged worktree containing only ignored files if never attached",
 	{ timeout: 5000 },
@@ -862,6 +877,28 @@ test(
 		assert.match(cleanupStatus(r, t, true), /automatic cleanup: worktree and local branch removed/);
 		assert.equal(existsSync(r.checkout), false);
 		assert.equal(localTip(r), "");
+	},
+);
+
+test("automatic cleanup removes a merged worktree whose .env matches the main checkout's", { timeout: 5000 }, (t) => {
+	const r = mergedForCleanup((ready) => envIn(ready, "KEY=main\n", "KEY=main\n"));
+	assert.match(cleanupStatus(r, t, true), /automatic cleanup: worktree and local branch removed/);
+	assert.equal(existsSync(r.checkout), false);
+	assert.equal(readFileSync(join(r.repo, ".env"), "utf8"), "KEY=main\n");
+});
+
+test(
+	"automatic cleanup removes a merged worktree whose .env is a link, and keeps the target",
+	{ timeout: 5000 },
+	(t) => {
+		const r = mergedForCleanup((ready) => {
+			writeFileSync(join(ready.repo, ".git", "info", "exclude"), ".env\n");
+			writeFileSync(join(ready.repo, ".env"), "KEY=main\n");
+			symlinkSync(join(ready.repo, ".env"), join(ready.checkout, ".env"));
+		});
+		assert.match(cleanupStatus(r, t, true), /automatic cleanup: worktree and local branch removed/);
+		assert.equal(existsSync(r.checkout), false);
+		assert.equal(readFileSync(join(r.repo, ".env"), "utf8"), "KEY=main\n");
 	},
 );
 
@@ -915,6 +952,28 @@ for (const [name, change, reason] of [
 			ignoredIn(r);
 		},
 		/!! build\.log/,
+	],
+	["an .env the main checkout does not have", (r) => envIn(r, "KEY=worktree\n"), /!! \.env/],
+	["an .env that differs from the main checkout's", (r) => envIn(r, "KEY=worktree\n", "KEY=main\n"), /!! \.env/],
+	[
+		"an .env.local alone in an untracked directory",
+		(r) => {
+			writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env*\n");
+			mkdirSync(join(r.checkout, "docker"));
+			writeFileSync(join(r.checkout, "docker", ".env.local"), "KEY=worktree\n");
+		},
+		/!! docker\/\.env\.local/,
+	],
+	[
+		"a nested .env.local the main checkout does not have",
+		(r) => {
+			writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env*\n");
+			mkdirSync(join(r.checkout, "app"));
+			writeFileSync(join(r.checkout, "app", "tracked"), "x\n");
+			r.gitIn(r.checkout, "add", "app/tracked");
+			writeFileSync(join(r.checkout, "app", ".env.local"), "KEY=worktree\n");
+		},
+		/!! app\/\.env\.local/,
 	],
 	[
 		"a moved merged branch tip",

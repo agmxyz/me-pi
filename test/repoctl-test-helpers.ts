@@ -171,9 +171,7 @@ export function fixture({ plain = false }: { plain?: boolean } = {}) {
 				const entries = [`# branch.oid ${at.commit}`, `# branch.head ${at.branch}`, ...(at.changes ?? [])];
 				return ok(entries.map((entry) => `${entry}\0`).join(""));
 			}
-			if (
-				line === "git --no-optional-locks status --porcelain=v2 --ignored=traditional --untracked-files=normal -z"
-			) {
+			if (line === "git --no-optional-locks status --porcelain=v2 --ignored=matching --untracked-files=normal -z") {
 				if (failing.ignored) return { code: 1, stdout: "", stderr: failing.ignored };
 				return ok((ignored.get(options?.cwd ?? "") ?? []).map((entry) => `${entry}\0`).join(""));
 			}

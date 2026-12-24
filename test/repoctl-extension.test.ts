@@ -5129,6 +5129,12 @@ test("/repoctl cleanup offers batch cleanup of finished worktrees, tags unfinish
 		r.seed(failedOnce(id));
 	}
 	r.seed({ type: "drop", task: "one" }, { type: "drop", task: "two" });
+	writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env\nbuild/\n");
+	for (const checkout of [two, three]) {
+		mkdirSync(join(checkout, "build"));
+		writeFileSync(join(checkout, "build", "out"), "x");
+		writeFileSync(join(checkout, ".env"), "KEY=secret");
+	}
 	const a = session("a", r.repo);
 	await a.repoctl();
 	a.selects = ["All 2 finished worktrees", "Yes"];
@@ -5145,6 +5151,11 @@ test("/repoctl cleanup offers batch cleanup of finished worktrees, tags unfinish
 	assert.match(confirm.title, /one: DROPPED/);
 	assert.match(confirm.title, /two: DROPPED/);
 	assert.match(confirm.title, / {2}Worktree: /);
+	assert.match(
+		confirm.title,
+		/^Cleanup 2 finished worktrees\?\nTask two: Removing the worktree deletes 1 ignored \.env\*: \.env\n[\s\S]*\nTask two: Removing the worktree deletes 1 other ignored: build\/$/,
+	);
+	assert.doesNotMatch(confirm.title, /Task one: Removing|KEY=secret/);
 	assert.match(confirm.message!, /^No Yes, cleanup 2 finished worktrees$/);
 	assert.equal(existsSync(one), false);
 	assert.equal(existsSync(two), false);
@@ -5163,6 +5174,10 @@ test("/repoctl cleanup offers batch cleanup of finished worktrees, tags unfinish
 	await a.repoctl("cleanup");
 	assert.match(a.dialogs.at(-1)!.title, /^Cleanup task three\?/);
 	assert.match(a.dialogs.at(-1)!.title, /Warning: task is unfinished: cleanup moves it to ASKED\(user\)/);
+	assert.match(
+		a.dialogs.at(-1)!.title,
+		/\nRemoving the worktree deletes 1 ignored \.env\*: \.env\nRemoving the worktree deletes 1 other ignored: build\/\n/,
+	);
 	assert.equal(existsSync(three), true);
 	a.selects = ["Yes"];
 	await a.repoctl("cleanup");
@@ -5377,6 +5392,31 @@ test("optional pickers work in a plain non-Git directory", async () => {
 		if (before === undefined) delete process.env.REPOCTL_STATE_DIR;
 		else process.env.REPOCTL_STATE_DIR = before;
 	}
+});
+
+test("an ignored file that appears while a box is open refuses cleanup, which would delete it, but not lift", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	writeFileSync(join(r.repo, ".git", "info", "exclude"), ".env\nout\n");
+	branchTask(r, "t", r.worktree, "wt");
+	r.seed(failedOnce("t"), { type: "round", task: "t", session: "t-2", launcher: GONE }, failedOnce("t", 2));
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const appears = (name: string) => () => {
+		a.beforeSelect = () => undefined;
+		writeFileSync(join(r.worktree, name), "x");
+	};
+	a.beforeSelect = appears("out");
+	a.selects = ["Yes"];
+	await a.repoctl("lift");
+	assert.equal(r.events().at(-1).type, "cap-lifted");
+
+	a.beforeSelect = appears(".env");
+	a.selects = ["Yes"];
+	await a.repoctl("cleanup");
+	assert.match(a.notes.at(-1)!.text, /task t changed while the box was open; nothing was done$/);
+	assert.equal(existsSync(join(r.worktree, ".env")), true);
+	await a.shutdown();
 });
 
 test("pickers refuse stale task changes, mid-dialog drift, lease loss, dialog overlap, and unrecorded guard on answer", async (t) => {

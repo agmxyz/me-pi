@@ -135,7 +135,7 @@ If the main `.git/config` sets `core.worktree` or `core.bare`, move them to the 
 
 ### Per-task resources
 
-Derive per-task names and ports from `REPOCTL_TASK`. Task IDs may start with a digit and contain hyphens, so prefix and sanitize them before using them as SQL identifiers or hostnames. This Postgres example writes the task's database into the copied `.env`; drop it yourself once the task is done:
+Derive per-task names and ports from `REPOCTL_TASK`. Task IDs may start with a digit and contain hyphens, so prefix and sanitize them before using them as SQL identifiers or hostnames. This Postgres example writes the task's database into the copied `.env`, which then differs from the main checkout's, so the worktree stays until you type `/repoctl cleanup <task>`; drop the database yourself once the task is done:
 
 ```json
 {

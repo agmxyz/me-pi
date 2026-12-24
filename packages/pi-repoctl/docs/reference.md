@@ -35,7 +35,7 @@ Drop, lift, cleanup, gc, trust, setup, and an answer in your words are only your
 - `/repoctl answer <task> <words>`: answers a task in `ASKED(user)`.
 - `/repoctl drop <task>`: stops a task permanently; linked issues stay open.
 - `/repoctl lift <task>`: resets the retry cap after two consecutive failures.
-- `/repoctl cleanup <task> [task ...]`: removes each named worktree and keeps its branch; an unfinished task moves to `ASKED(user)`, and gitignored files are deleted without being listed.
+- `/repoctl cleanup <task> [task ...]`: removes each named worktree and keeps its branch; an unfinished task moves to `ASKED(user)`, and gitignored files, `.env*` included, are deleted; the picker and `propose` boxes list them, the typed command does not.
 - `/repoctl gc`: deletes `runs/*/stream.jsonl` of every finished (`MERGED`, `ACCEPTED`, or `DROPPED`) task, prints how many files and bytes it reclaimed, and runs a best-effort `git remote prune origin` reporting any pruned refs. Active and queued tasks are untouched, and `report.md`, `contract.md`, `stderr.log`, and `events.jsonl` are kept. Automatic cleanup of a merged or dropped task's worktree deletes that task's run streams the same way, and a completed `MERGED` cleanup also prunes stale `origin/*` refs. Offline or prune errors do not fail `gc` or cleanup.
 - `/repoctl trust` (or `/repoctl trust <task>` for a `pr` task, whose config is read from its base): opens a box showing the committed `.pi/repoctl.json` and its sha256, with "No" first, and records `config-trusted` for that hash only on "Yes". See [`docs/configuration.md#trust`](configuration.md#trust).
 - `/guard on` or `/guard off` (with `guard` loaded): sets guard for future executor runs. Live runs keep their initial state.

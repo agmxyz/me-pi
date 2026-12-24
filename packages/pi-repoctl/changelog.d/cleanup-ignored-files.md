@@ -1,0 +1,1 @@
+- Automatic cleanup keeps a worktree whose gitignored `.env*` file is missing from the main checkout or differs there; remove it with `/repoctl cleanup <task>`. Cleanup and drop confirmations list the ignored files a removal deletes.

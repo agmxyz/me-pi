@@ -215,16 +215,24 @@ function worktreeLines(task: InspectTask): string[] {
 	else if (checkout.branch) lines.push(`Branch: on ${checkout.branch}`);
 	return lines;
 }
-function attachedText(task: InspectTask): string {
-	const checkout = task.checkout;
-	if (!checkout) return "Attached checkout: no";
-	const ignored = checkout.ignoredError
-		? ` (ignored files unreadable: ${checkout.ignoredError})`
-		: (checkout.ignoredEntries?.length ?? 0) > 0
-			? ` (ignored files: ${checkout.ignoredEntries!.slice(0, 5).join(", ")})`
-			: "";
-	return `Attached checkout: ${checkout.attached ? "yes" : "no"}${ignored}`;
+const attachedText = (task: InspectTask) => `Attached checkout: ${task.checkout?.attached ? "yes" : "no"}`;
+
+function ignoredText(task: InspectTask): { env: string[]; others: string[] } {
+	const { ignoredError, ignoredCount = 0, ignoredEntries = [], ignoredEnvFiles = [] } = task.checkout ?? {};
+	if (task.worktree !== "made") return { env: [], others: [] };
+	if (ignoredError) return { env: [`Ignored files in the worktree could not be listed: ${ignoredError}`], others: [] };
+	const others = ignoredCount - ignoredEnvFiles.length;
+	return {
+		env:
+			ignoredEnvFiles.length > 0
+				? [`Removing the worktree deletes ${ignoredEnvFiles.length} ignored .env*: ${ignoredEnvFiles.join(", ")}`]
+				: [],
+		others: others > 0 ? [`Removing the worktree deletes ${others} other ignored: ${ignoredEntries.join(", ")}`] : [],
+	};
 }
+
+const boxStamp = (verb: PickVerb, task: InspectTask) =>
+	verb === "drop" || verb === "cleanup" ? JSON.stringify(task) : task.stamp;
 
 function prText(task: InspectTask): string {
 	if (!task.pr) return "Pull request: none";
@@ -232,10 +240,13 @@ function prText(task: InspectTask): string {
 }
 
 export function factsFor(verb: PickVerb, task: InspectTask): string[] {
+	const ignored = verb === "drop" || verb === "cleanup" ? ignoredText(task) : { env: [], others: [] };
 	const lines = [
 		`Task: ${task.id} is ${task.state} (landing ${task.landing}, run ${task.run})`,
 		prText(task),
 		...worktreeLines(task),
+		...ignored.env,
+		...ignored.others,
 		`${attachedText(task)}; Commits ahead of base (unpushed): ${aheadText(task)}`,
 		`automatic cleanup preview (auto-clean preview): ${verb === "drop" ? task.dropAutoCleanPreview : task.autoCleanPreview}`,
 		`Unfinished dependents (--after): ${task.dependents.join(", ") || "none"}`,
@@ -245,7 +256,9 @@ export function factsFor(verb: PickVerb, task: InspectTask): string[] {
 }
 
 function batchFacts(verb: PickVerb, tasks: InspectTask[]): string[] {
-	const lines: string[] = [];
+	const ignored = (part: "env" | "others") =>
+		tasks.flatMap((task) => ignoredText(task)[part].map((line) => `Task ${task.id}: ${line}`));
+	const lines = ignored("env");
 	for (const task of tasks) {
 		lines.push(
 			`Task ${task.id}: ${task.state}, landing ${task.landing}; ${prText(task)}; ${attachedText(task)}`,
@@ -255,6 +268,7 @@ function batchFacts(verb: PickVerb, tasks: InspectTask[]): string[] {
 		if (verb === "cleanup" && !task.finished)
 			lines.push(`  Warning: task ${task.id} is unfinished: cleanup moves it to ASKED(user)`);
 	}
+	lines.push(...ignored("others"));
 	return lines;
 }
 export type RecheckText = { lease: string; drift: string; stale: (id: string) => string };
@@ -282,7 +296,7 @@ export async function recheckTargets(
 	const tasks = new Map(fresh.view.tasks.map((task) => [task.id, task]));
 	for (const [id, stamp] of baseline) {
 		const now = tasks.get(id);
-		if (!now || JSON.stringify(now) !== stamp) {
+		if (!now || boxStamp(verb, now) !== stamp) {
 			dialogs.notify(text.stale(id), "error");
 			return { refused: true };
 		}
@@ -310,7 +324,7 @@ export async function openTaskBox(
 ) {
 	if (verb === "answer") {
 		const target = targets[0];
-		const stamp = JSON.stringify(target);
+		const stamp = boxStamp(verb, target);
 		const words = await answerInputBox(
 			dialogs,
 			`Answer task ${target.id} in your own words`,
@@ -340,7 +354,7 @@ export async function openTaskBox(
 		return;
 	}
 	const ids = targets.map((task) => task.id);
-	const stamps = new Map(targets.map((task) => [task.id, JSON.stringify(task)]));
+	const stamps = new Map(targets.map((task) => [task.id, boxStamp(verb, task)]));
 	const title = batch ? `Cleanup ${ids.length} finished worktrees?` : confirmationTitle(verb, ids[0]);
 	const facts = batch ? batchFacts(verb, targets) : factsFor(verb, targets[0]);
 	const yes = batch ? `Yes, cleanup ${ids.length} finished worktrees` : yesLabel(verb, ids[0]);
@@ -437,7 +451,7 @@ export async function routePickers(
 					entries.find((entry) => !entry.batch && picked.startsWith(`${entry.ids[0]}: `));
 				if (!chosen) return;
 				const initialById = new Map(initial.view.tasks.map((task) => [task.id, task]));
-				const baseline = new Map(chosen.ids.map((id) => [id, JSON.stringify(initialById.get(id))] as const));
+				const baseline = new Map(chosen.ids.map((id) => [id, boxStamp(verb, initialById.get(id)!)] as const));
 				const checked = await recheckTargets(session, repoctl, dialogs, reload, verb, baseline, {
 					lease: `/repoctl ${verb}: refused: this session no longer holds the repoctl lease; nothing was done`,
 					drift: `the ${verb} box is refused and nothing was changed`,

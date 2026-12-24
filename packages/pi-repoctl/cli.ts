@@ -23,6 +23,8 @@ import {
 	fetchCut,
 	fetchForTask,
 	forgeOf,
+	ignoredEntries,
+	isEnvEntry,
 	look,
 	onRemote,
 	places,
@@ -31,6 +33,7 @@ import {
 	repoConfig,
 	stateDir,
 	topOf,
+	unsharedEnvFiles,
 	withRemote,
 } from "./git.ts";
 import { GUARD_OFF, GUARD_ON } from "./guard-protocol.ts";
@@ -734,7 +737,10 @@ export interface InspectCheckout {
 	clean?: boolean;
 	dirtyCount?: number;
 	dirtyEntries?: string[];
+	ignoredCount?: number;
 	ignoredEntries?: string[];
+	ignoredEnvFiles?: string[];
+	unsharedEnvFiles?: string[];
 	ignoredError?: string;
 	attached: boolean;
 	gone?: boolean;
@@ -778,15 +784,6 @@ const CLEANUP_STATES: State[] = [
 	"MERGED",
 ];
 
-const INSPECT_IGNORED = [
-	"--no-optional-locks",
-	"status",
-	"--porcelain=v2",
-	"--ignored=traditional",
-	"--untracked-files=normal",
-	"-z",
-];
-
 const INSPECT_LISTED = 10;
 
 function inspectCheckout(runner: Runner, repo: string, task: Task, attached: boolean): InspectCheckout | undefined {
@@ -821,16 +818,15 @@ function inspectCheckout(runner: Runner, repo: string, task: Task, attached: boo
 	facts.dirtyEntries = looked.changes.slice(0, INSPECT_LISTED);
 	if (looked.changes.length > INSPECT_LISTED)
 		facts.dirtyEntries.push(`... and ${looked.changes.length - INSPECT_LISTED} more`);
-	if (attached) {
-		const ignored = runner.exec("git", INSPECT_IGNORED, { cwd: path });
-		if (ignored.code !== 0) facts.ignoredError = ignored.stderr.trim() || `exit ${ignored.code}`;
+	if (attached || (ownWorktree(task.landing) && task.worktree === "made")) {
+		const ignored = ignoredEntries(runner, path);
+		if ("failed" in ignored) facts.ignoredError = ignored.failed;
 		else {
-			const entries = ignored.stdout
-				.split("\0")
-				.flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : []));
-			facts.ignoredEntries = entries.slice(0, INSPECT_LISTED);
-			if (entries.length > INSPECT_LISTED)
-				facts.ignoredEntries.push(`... and ${entries.length - INSPECT_LISTED} more`);
+			const env = ignored.entries.filter(isEnvEntry);
+			facts.ignoredCount = ignored.entries.length;
+			facts.ignoredEnvFiles = env;
+			facts.ignoredEntries = ignored.entries.filter((entry) => !isEnvEntry(entry)).slice(0, INSPECT_LISTED);
+			facts.unsharedEnvFiles = unsharedEnvFiles(repo, path, env);
 		}
 	}
 	if (task.branch && task.base) {
@@ -841,6 +837,15 @@ function inspectCheckout(runner: Runner, repo: string, task: Task, attached: boo
 	}
 	return facts;
 }
+
+const withoutIgnored = (checkout: InspectCheckout): InspectCheckout => ({
+	...checkout,
+	ignoredCount: undefined,
+	ignoredEntries: undefined,
+	ignoredEnvFiles: undefined,
+	unsharedEnvFiles: undefined,
+	ignoredError: undefined,
+});
 
 function autoCleanPreview(
 	runner: Runner,
@@ -871,10 +876,12 @@ function autoCleanPreview(
 		return `keeps the worktree: the worktree is on branch ${facts.branch}, not on ${task.branch}`;
 	if (!gone && (facts?.dirtyCount ?? 0) > 0)
 		return `keeps the worktree: the worktree is dirty with ${facts!.dirtyCount} ${facts!.dirtyCount === 1 ? "entry" : "entries"}`;
-	if (!gone && facts?.attached && facts.ignoredError)
+	if (!gone && facts?.ignoredError)
 		return `keeps the worktree: its ignored files could not be listed: ${facts.ignoredError}`;
-	if (!gone && facts?.attached && (facts.ignoredEntries?.length ?? 0) > 0)
-		return `keeps the worktree: it holds ${facts.ignoredEntries!.length} ignored ${facts.ignoredEntries!.length === 1 ? "entry" : "entries"}`;
+	if (!gone && facts?.attached && (facts.ignoredCount ?? 0) > 0)
+		return `keeps the worktree: it holds ${facts.ignoredCount} ignored ${facts.ignoredCount === 1 ? "entry" : "entries"}`;
+	if (!gone && (facts?.unsharedEnvFiles?.length ?? 0) > 0)
+		return `keeps the worktree: its ${facts!.unsharedEnvFiles!.join(", ")} is not the same in the main checkout`;
 	let linked: string[][];
 	try {
 		linked = cleanupWorktrees(runner, repo);
@@ -967,7 +974,7 @@ function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): strin
 				cleanup: common && CLEANUP_STATES.includes(task.state) && task.worktree === "made",
 				answer: common && task.state === "ASKED(user)",
 			},
-			stamp: JSON.stringify({ task, checkout }),
+			stamp: JSON.stringify({ task, checkout: checkout && withoutIgnored(checkout), dependents }),
 		};
 	});
 	return JSON.stringify({ tasks } satisfies InspectView);
