@@ -3791,7 +3791,10 @@ async function shownBox(a: ReturnType<typeof session>): Promise<string[]> {
 	const last = a.frames.findIndex((frame) => keyRow(frame)!.startsWith("[a] Approve"));
 	assert.ok(last >= 0, "the box reached its last page");
 	for (const frame of a.frames) assert.equal(body(frame)[0], "repoctl: t wants approval for every later run");
-	return ["repoctl: t wants approval for every later run", ...a.frames.slice(0, last + 1).flatMap((frame) => body(frame).slice(1))];
+	return [
+		"repoctl: t wants approval for every later run",
+		...a.frames.slice(0, last + 1).flatMap((frame) => body(frame).slice(1)),
+	];
 }
 
 const GUARD_CHECK_ENV = "ME_PI_REPOCTL_GUARD_CHECK";
