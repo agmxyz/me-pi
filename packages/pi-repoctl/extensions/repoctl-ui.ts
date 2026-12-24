@@ -420,7 +420,7 @@ function describeApproval(
 	}
 	return {
 		maxRows: BOX_ROWS,
-		title: `repoctl: ${taskId} wants approval`,
+		title: `repoctl: ${taskId} wants approval for every later run`,
 		lines: [
 			`Action: ${display(request.action)}`,
 			`Target: ${display(request.target)}`,

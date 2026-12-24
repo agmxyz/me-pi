@@ -1906,7 +1906,7 @@ test("the request box is drawn over the bottom of the screen, never the transcri
 	const key = (name: string) => `<accent>**[${name}]**</>`;
 	assert.deepEqual(a.boxes[0], [
 		rule,
-		"<accent>**repoctl: t wants approval**</>",
+		"<accent>**repoctl: t wants approval for every later run**</>",
 		'Action: "publish"',
 		'Target: "artifact"',
 		'Not checked: "the request carries no command, so whether it can run was not checked"',
@@ -2077,7 +2077,7 @@ test("a long request is paged to its end before one key approves exactly its sto
 	await a.repoctl("approve t");
 	assert.equal(keyRow(a.frames[0]), "[space] More  [Esc] Later");
 	assert.equal(keyRow(a.frames[1]), "[a] Approve  [d] Deny  [n] Note  [Esc] Later");
-	for (const frame of a.frames) assert.equal(body(frame)[0], "repoctl: t wants approval");
+	for (const frame of a.frames) assert.equal(body(frame)[0], "repoctl: t wants approval for every later run");
 	assert.equal(
 		a.frames.flatMap((frame) => body(frame).slice(1)).join(""),
 		`Action: "publish"Target: ${JSON.stringify(target)}Not checked: "the request carries no command, so whether it can run was not checked"Reason: "needed"`,
@@ -3790,8 +3790,8 @@ async function shownBox(a: ReturnType<typeof session>): Promise<string[]> {
 	await a.repoctl("approve t");
 	const last = a.frames.findIndex((frame) => keyRow(frame)!.startsWith("[a] Approve"));
 	assert.ok(last >= 0, "the box reached its last page");
-	for (const frame of a.frames) assert.equal(body(frame)[0], "repoctl: t wants approval");
-	return ["repoctl: t wants approval", ...a.frames.slice(0, last + 1).flatMap((frame) => body(frame).slice(1))];
+	for (const frame of a.frames) assert.equal(body(frame)[0], "repoctl: t wants approval for every later run");
+	return ["repoctl: t wants approval for every later run", ...a.frames.slice(0, last + 1).flatMap((frame) => body(frame).slice(1))];
 }
 
 const GUARD_CHECK_ENV = "ME_PI_REPOCTL_GUARD_CHECK";
@@ -3826,7 +3826,7 @@ test("the box shows the stored guard warning of a request whose command guard wo
 		"--command=git push --force origin feature",
 	]);
 	assert.deepEqual(await shownBox(a), [
-		"repoctl: t wants approval",
+		"repoctl: t wants approval for every later run",
 		'Action: "push"',
 		'Target: "feature"',
 		'Command: "git push --force origin feature"',
@@ -3852,7 +3852,7 @@ test("the box shows no warning when the task's next run would start unguarded (t
 		"--command=git push --force origin feature",
 	]);
 	assert.deepEqual(await shownBox(a), [
-		"repoctl: t wants approval",
+		"repoctl: t wants approval for every later run",
 		'Action: "push"',
 		'Target: "feature"',
 		'Command: "git push --force origin feature"',

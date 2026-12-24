@@ -5075,7 +5075,7 @@ test("an approval is taken only from the user, names one action, one target and 
 
 	assert.deepEqual(f.runAsUser(...APPROVE), {
 		code: 0,
-		out: 'task t: the user approved action "git branch -D" on target "branch old-spike"; the contract of the task\'s next run holds it',
+		out: 'task t: the user approved action "git branch -D" on target "branch old-spike"; every later run of the task carries it',
 	});
 	const { at: _at, ...event } = f.events().at(-1);
 	assert.deepEqual(event, {

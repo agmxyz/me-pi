@@ -1,0 +1,1 @@
+- The approval box and `/repoctl approve` say that an approval is carried by every later run of the task, not only the next one.
