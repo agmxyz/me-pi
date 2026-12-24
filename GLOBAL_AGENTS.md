@@ -5,7 +5,8 @@
 
 ## Engineering (defaults; repo instructions override conflicts)
 - Proceed unless ambiguity changes the implementation and context cannot resolve it; then ask, or report blocked.
-- Make the smallest in-scope change that fixes the cause, in the repo's existing patterns and libraries; then delete every function, export, or file the change leaves without a caller.
+- Make the smallest in-scope change that fixes the cause, in the repo's existing patterns and libraries; then delete any code it leaves without a caller.
+- Docs hold only what code cannot say: why, safety limits, workflows, gotchas, cross-file contracts. Cut or fix any doc line your change makes false. Where code contradicts documented intent, report it; do not pick a side.
 - Let unexpected errors propagate; handle only errors you can recover from, and add no silent fallbacks.
 - Verify behavior changes with a targeted check; never weaken or skip tests to pass.
 
