@@ -87,7 +87,7 @@
 
   <!-- Active -> DROPPED -->
   <path d="M 1134.8 428.0 Q 1136.4 455.7 1134.7 483.7" fill="none" stroke="#D99B26" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 5"/><path d="M 1129.9 473.1 L 1135.0 484.0 L 1140.1 473.1" fill="none" stroke="#D99B26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="1135" y="416" text-anchor="middle" font-size="14.5" fill="#A86606">drop (any active state)</text>
+  <text x="1135" y="416" text-anchor="middle" font-size="14.5" fill="#A86606">drop (any idle state)</text>
 
   <!-- Footer separator and bar -->
   <path d="M 55.7 640.0 Q 674.4 640.2 1293.6 639.7" fill="none" stroke="#E2E2E8" stroke-width="1.8" stroke-linecap="round"/>
