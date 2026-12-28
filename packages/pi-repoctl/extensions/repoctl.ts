@@ -11,13 +11,13 @@ import {
 	type Answer,
 	asRepoctl,
 	type Call,
-	dropProposalStash,
+	dropReloadStash,
 	heldBy,
 	KEY,
 	ownLease,
 	type RepoctlSession,
 	readState,
-	stashProposals,
+	stashForReload,
 } from "./repoctl-lease.ts";
 import { argumentCompletions } from "./repoctl-pickers.ts";
 import { createPoll, type Reconcile } from "./repoctl-poll.ts";
@@ -132,14 +132,14 @@ export function createRepoctl({
 
 		pi.on("session_start", (event, ctx) => {
 			const reload = event?.reason === "reload";
-			if (!reload) dropProposalStash();
+			if (!reload) dropReloadStash();
 			if (ctx.mode !== "tui") {
-				dropProposalStash();
+				dropReloadStash();
 				return;
 			}
 			const view = readState(call, ctx.cwd);
 			if ("refused" in view) {
-				dropProposalStash();
+				dropReloadStash();
 				return;
 			}
 			const { lease } = view;
@@ -154,7 +154,7 @@ export function createRepoctl({
 					runner,
 					rebindOnly: true,
 				});
-			dropProposalStash();
+			dropReloadStash();
 			const other = lease && lease.process !== "gone" && lease.session !== ctx.sessionManager.getSessionId();
 			const writing = view.tasks.filter((task) => task.writing).map((task) => task.id);
 			if (!other && writing.length === 0) return;
@@ -166,16 +166,17 @@ export function createRepoctl({
 		});
 
 		pi.on("session_shutdown", (event) => {
+			session.closed = true;
 			poll.stop();
 			display.hideActivity();
 			display.hideBadge();
 			session.ui = undefined;
-			dropProposalStash();
+			dropReloadStash();
 			if (!session.held) return;
 			const repoctl = session.held;
 			session.held = undefined;
 			if (event?.reason === "reload") {
-				stashProposals(repoctl);
+				stashForReload(repoctl);
 				return;
 			}
 			const released = call([...asRepoctl(repoctl), "release"], repoctl.places.repo);

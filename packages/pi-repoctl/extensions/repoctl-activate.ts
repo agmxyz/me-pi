@@ -16,7 +16,7 @@ import {
 	type RepoctlSession,
 	readState,
 	runOf,
-	takeProposalStash,
+	takeReloadStash,
 } from "./repoctl-lease.ts";
 import type { Poll } from "./repoctl-poll.ts";
 import { pruneProposals, runProposalRefusal } from "./repoctl-proposals.ts";
@@ -82,7 +82,7 @@ export async function activate(
 			"info",
 		);
 	}
-	const stash = takeProposalStash();
+	const stash = takeReloadStash();
 	const id = ctx.sessionManager.getSessionId();
 	const view = readState(call, ctx.cwd);
 	if ("refused" in view) return ctx.ui.notify(`/repoctl: ${view.refused}`, "error");
@@ -147,6 +147,7 @@ export async function activate(
 			? stash
 			: undefined;
 	if (restored) {
+		Object.assign(held, restored.seen);
 		held.proposals = restored.proposals.map((proposal) => ({ ...proposal }));
 		pruneProposals(session, held);
 		for (const proposal of [...held.proposals]) {

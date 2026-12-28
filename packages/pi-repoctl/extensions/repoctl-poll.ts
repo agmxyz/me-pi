@@ -5,6 +5,7 @@ import type { Guard } from "./repoctl-guard.ts";
 import {
 	type Answer,
 	asRepoctl,
+	deliverCommandRun,
 	type Held,
 	heldBy,
 	KEY,
@@ -118,6 +119,7 @@ export function createPoll(
 		}
 		if (repoctl.unrecorded) guard.record(repoctl, repoctl.unrecorded, "again");
 		let view = heldBy(session, repoctl);
+		if (view) deliverCommandRun(session, repoctl);
 		if (view?.tasks.some((task) => task.live)) {
 			const reconciled = await reconcile([...asRepoctl(repoctl), "reconcile"], repoctl.places.repo);
 			if (session.held !== repoctl) return;

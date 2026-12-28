@@ -9,15 +9,18 @@ import { forgeOf } from "../git.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardClassifyQuery } from "../guard-protocol.ts";
 import type { Guard } from "./repoctl-guard.ts";
 import {
-	ANSWERED,
 	addProposal,
+	commandRunning,
+	deliverCommandRun,
 	dropProposal,
+	endCommandRun,
 	type Held,
 	KEY,
 	PROPOSAL_CAP,
 	type Proposal,
 	type ProposalVerb,
 	type RepoctlSession,
+	startCommandRun,
 } from "./repoctl-lease.ts";
 import {
 	ensureAnswerGuard,
@@ -34,6 +37,7 @@ const PROPOSE_VERBS: readonly Exclude<ProposalVerb, "run">[] = ["drop", "cleanup
 const MAX_RUN_COMMAND = 2000;
 const RUN_TIMEOUT = 60_000;
 const OUTPUT_CAP = 8 * 1024;
+const KILL_GRACE = 1000;
 
 export const PROPOSE_SYNTAX = "propose drop|cleanup|lift|answer <task>, or propose run --command <cmd>";
 
@@ -686,6 +690,7 @@ function runCommand(argv: readonly string[], cwd: string, timeout: number): Prom
 					if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
 				}
 			} else child?.kill("SIGKILL");
+			setTimeout(() => finish(124), KILL_GRACE).unref();
 		}, timeout);
 		timer.unref();
 		try {
@@ -710,8 +715,6 @@ function runCommand(argv: readonly string[], cwd: string, timeout: number): Prom
 		});
 	});
 }
-
-const inFlight = new Set<string>();
 
 async function openRunProposal(
 	session: RepoctlSession,
@@ -772,7 +775,7 @@ async function openRunProposal(
 		await refuseDrift(session, dialogs, reload, "run", "the run box is refused and nothing was run", undefined, true)
 	)
 		return;
-	if (inFlight.has(cwd)) {
+	if (commandRunning(cwd)) {
 		dialogs.notify(
 			"/repoctl run: refused: a proposed command is still running in this checkout; wait for it to finish",
 			"error",
@@ -781,20 +784,17 @@ async function openRunProposal(
 	}
 	const timeout = session.runTimeout ?? RUN_TIMEOUT;
 	dropProposal(repoctl, "run", command);
-	inFlight.add(cwd);
-	runCommand(parsed.argv, cwd, timeout)
-		.then((result) => {
-			const content = [
-				`The user ran the proposed command in ${asciiOnly(cwd)}: \`${asciiOnly(command)}\` — exit code ${result.code}${result.timedOut ? ` (timed out after ${timeout === RUN_TIMEOUT ? "60 seconds" : `${timeout} ms`})` : ""}`,
-				...(result.truncated ? ["Output was truncated at 8 KB."] : []),
-				"Output:",
-				result.output || "(no output)",
-			].join("\n");
-			pi.sendMessage({ customType: KEY, content, display: true }, ANSWERED);
-		})
-		.finally(() => {
-			inFlight.delete(cwd);
-		});
+	deliverCommandRun(session, repoctl);
+	const run = startCommandRun(repoctl);
+	runCommand(parsed.argv, cwd, timeout).then((result) => {
+		const content = [
+			`The user ran the proposed command in ${asciiOnly(cwd)}: \`${asciiOnly(command)}\` — exit code ${result.code}${result.timedOut ? ` (timed out after ${timeout === RUN_TIMEOUT ? "60 seconds" : `${timeout} ms`})` : ""}`,
+			...(result.truncated ? ["Output was truncated at 8 KB."] : []),
+			"Output:",
+			result.output || "(no output)",
+		].join("\n");
+		endCommandRun(session, cwd, run, content);
+	});
 }
 
 export async function openOldestProposal(

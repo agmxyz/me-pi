@@ -46,6 +46,7 @@ export interface RepoctlSession {
 	held?: Held;
 	ui?: ExtensionUIContext;
 	dialogOpen: boolean;
+	closed?: true;
 	drifted: () => string[];
 	runTimeout?: number;
 }
@@ -75,40 +76,83 @@ export function heldBy({ call }: RepoctlSession, repoctl: Held): StateView | und
 
 export const PROPOSAL_CAP = 8;
 
-export interface ProposalStash {
+type Seen = Pick<Held, "ended" | "overdue" | "stalled" | "resumed" | "ciWoken">;
+
+export interface ReloadStash {
 	session: string;
 	generation: number;
 	repo: string;
 	proposals: Proposal[];
+	seen?: Seen;
 }
 
 const STASH_KEY = Symbol.for("pi-repoctl.reload-proposals");
 
-const stashHost = () => globalThis as { [key: symbol]: ProposalStash | undefined };
+const stashHost = () => globalThis as { [key: symbol]: ReloadStash | undefined };
 
-export function stashProposals(repoctl: Held): void {
-	const host = stashHost();
-	if (repoctl.proposals.length === 0) {
-		delete host[STASH_KEY];
-		return;
-	}
-	host[STASH_KEY] = {
+export function stashForReload(repoctl: Held): void {
+	const { ended, overdue, stalled, resumed, ciWoken } = repoctl;
+	stashHost()[STASH_KEY] = {
 		session: repoctl.session,
 		generation: repoctl.generation,
 		repo: repoctl.places.repo,
 		proposals: repoctl.proposals.map((proposal) => ({ ...proposal })),
+		seen: { ended, overdue, stalled, resumed, ciWoken },
 	};
 }
 
-export function dropProposalStash(): void {
+export function dropReloadStash(): void {
 	delete stashHost()[STASH_KEY];
 }
 
-export function takeProposalStash(): ProposalStash | undefined {
+export function takeReloadStash(): ReloadStash | undefined {
 	const host = stashHost();
 	const stash = host[STASH_KEY];
 	delete host[STASH_KEY];
 	return stash;
+}
+
+interface CommandRun {
+	session: string;
+	generation: number;
+	result?: string;
+}
+
+const RUNS_KEY = Symbol.for("pi-repoctl.command-runs");
+
+function commandRuns(): Map<string, CommandRun> {
+	const host = globalThis as { [key: symbol]: Map<string, CommandRun> | undefined };
+	host[RUNS_KEY] ??= new Map();
+	return host[RUNS_KEY];
+}
+
+export function commandRunning(cwd: string): boolean {
+	const run = commandRuns().get(cwd);
+	return run !== undefined && run.result === undefined;
+}
+
+export function startCommandRun(repoctl: Held): CommandRun {
+	const run = { session: repoctl.session, generation: repoctl.generation };
+	commandRuns().set(repoctl.places.repo, run);
+	return run;
+}
+
+export function endCommandRun(session: RepoctlSession, cwd: string, run: CommandRun, result: string): void {
+	if (session.closed) {
+		run.result = result;
+		return;
+	}
+	commandRuns().delete(cwd);
+	session.pi.sendMessage({ customType: KEY, content: result, display: true }, ANSWERED);
+}
+
+export function deliverCommandRun({ pi }: RepoctlSession, repoctl: Held): void {
+	const cwd = repoctl.places.repo;
+	const run = commandRuns().get(cwd);
+	if (run?.result === undefined) return;
+	commandRuns().delete(cwd);
+	if (run.session !== repoctl.session || run.generation !== repoctl.generation) return;
+	pi.sendMessage({ customType: KEY, content: run.result, display: true }, ANSWERED);
 }
 
 export function addProposal(repoctl: Held, verb: ProposalVerb, key: string): "added" | "duplicate" | "full" {
