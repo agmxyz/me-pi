@@ -1,0 +1,1 @@
+- `protect` refuses a directory name that contains `[`, such as `app/[id]`, and says to write `app/[id]/**`. It used to accept the name and protect nothing in it.
