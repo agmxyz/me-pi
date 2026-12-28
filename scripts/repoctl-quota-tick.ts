@@ -169,7 +169,7 @@ export function main(argv: string[], options: TickOptions = {}): number {
 		const outcome = tickWorkspace(workspace, options);
 		if (outcome.guarded) {
 			process.stdout.write(
-				`${outcome.workspace}: left ${outcome.guarded.join(", ")}: the last run was guarded, and a run started here is not; open /repoctl to resume\n`,
+				`${outcome.workspace}: left ${outcome.guarded.join(", ")}: the last run was guarded, and a run started here is not; open /repoctl and type /guard on to resume\n`,
 			);
 		}
 		if (outcome.status === "woke") {

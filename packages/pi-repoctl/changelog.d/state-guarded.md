@@ -1,1 +1,1 @@
-- `state` marks a task whose last run was guarded with `guarded: true`.
+- `state` marks a failed task whose last run was guarded with `guarded: true`.

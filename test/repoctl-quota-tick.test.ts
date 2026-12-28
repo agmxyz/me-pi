@@ -274,7 +274,7 @@ test("leaves a due task whose last run was guarded, names it, and writes nothing
 	assert.equal(readFileSync(path, "utf8"), before);
 	const cli = spawnSync(process.execPath, [TICK_SCRIPT, ws.workspace], { env: ws.env, encoding: "utf8" });
 	assert.equal(cli.status, 0);
-	assert.match(cli.stdout, /left t1: the last run was guarded, .*open \/repoctl to resume/);
+	assert.match(cli.stdout, /left t1: the last run was guarded, .*open \/repoctl and type \/guard on to resume/);
 });
 
 test("wakes the unguarded task and leaves the guarded one when both are due", () => {
