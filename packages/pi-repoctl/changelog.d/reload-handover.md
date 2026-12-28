@@ -1,0 +1,2 @@
+- `/reload`, `/new`, `/resume` or `/fork` while a confirmed `propose run` command is running no longer makes Pi exit. After a `/reload`, the reloaded session gets the result and still refuses a second command until the first ends.
+- A run that ends just before a `/reload` wakes the reloaded session instead of being missed.

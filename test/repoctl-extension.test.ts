@@ -6626,6 +6626,122 @@ test("a matching reload drops and notifies a restored run proposal the reloaded 
 	await reloaded.shutdown();
 });
 
+const RUN_SLOWLY = (go: string) =>
+	`node -e 'const fs = require("fs"); const t = setInterval(() => { if (fs.existsSync("${go}")) { clearInterval(t); console.log("slow done"); } }, 20)'`;
+
+async function runningAcross(t: any, reason: string) {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const go = join(r.worktrees, `go-${reason}`);
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "run", "--command", RUN_SLOWLY(go)]);
+	a.keys = [" ", " ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	const sent = a.sent.length;
+	await a.shutdown(reason);
+	const finish = async () => {
+		writeFileSync(go, "");
+		const runs = (globalThis as any)[Symbol.for("pi-repoctl.command-runs")];
+		await waitFor(() => runs.get(r.repo)?.result !== undefined);
+	};
+	return { r, a, sent, finish };
+}
+
+const results = (s: ReturnType<typeof session>) =>
+	s.sent.filter(({ message }) => /The user ran the proposed command/.test(message.content));
+
+for (const when of ["before", "after"])
+	test(`a proposed command that ends ${when} the reloaded session starts hands it the result once`, async (t) => {
+		const { r, a, sent, finish } = await runningAcross(t, "reload");
+		if (when === "before") await finish();
+		const reloaded = session("a", r.repo);
+		await reloaded.start("reload");
+		if (when === "after") {
+			await tick(t);
+			assert.deepEqual(results(reloaded), []);
+			await reloaded.repoctlTool(["propose", "run", "--command", "printf second"]);
+			reloaded.keys = [" ", "r"];
+			await reloaded.shortcut("ctrl+alt+a");
+			assert.match(reloaded.notes.at(-1)!.text, /a proposed command is still running in this checkout/);
+			await finish();
+		}
+		await tick(t, 2);
+		assert.equal(a.sent.length, sent, "the replaced extension sends nothing");
+		assert.equal(results(reloaded).length, 1);
+		assert.match(results(reloaded)[0].message.content, /exit code 0\nOutput:\nslow done/);
+		assert.deepEqual(results(reloaded)[0].options, ANSWERED);
+		await reloaded.shutdown();
+	});
+
+test("a result waiting for the reloaded session is not lost when another command is confirmed first", async (t) => {
+	const { r, finish } = await runningAcross(t, "reload");
+	await finish();
+	const reloaded = session("a", r.repo);
+	await reloaded.start("reload");
+	await reloaded.repoctlTool(["propose", "run", "--command", "printf second"]);
+	reloaded.keys = [" ", "r"];
+	await reloaded.shortcut("ctrl+alt+a");
+	await waitFor(() => results(reloaded).length === 2);
+	assert.match(results(reloaded)[0].message.content, /slow done/);
+	assert.match(results(reloaded)[1].message.content, /second/);
+	await reloaded.shutdown();
+});
+
+test("a proposed command whose detached child keeps its output open still ends at the timeout", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo, { runTimeout: 1500 });
+	await a.repoctl();
+	const child = 'require("child_process").spawn("sleep", ["6"], { detached: true, stdio: "inherit" }).unref()';
+	await a.repoctlTool(["propose", "run", "--command", `node -e '${child}'`]);
+	a.keys = [" ", " ", "r"];
+	await a.shortcut("ctrl+alt+a");
+	await waitFor(() => results(a).length === 1);
+	assert.match(results(a)[0].message.content, /exit code 124/);
+	await a.shutdown();
+});
+
+test("a proposed command that outlives its session sends its result to no other session", async (t) => {
+	const { r, a, sent, finish } = await runningAcross(t, "new");
+	const next = session("b", r.repo);
+	await next.repoctl();
+	await finish();
+	await tick(t, 2);
+	assert.equal(a.sent.length, sent);
+	assert.deepEqual(results(next), []);
+	await next.repoctlTool(["propose", "run", "--command", "printf free"]);
+	next.keys = [" ", "r"];
+	await next.shortcut("ctrl+alt+a");
+	await waitFor(() => results(next).length === 1);
+	await next.shutdown();
+});
+
+test("a run that ends while a reload is under way wakes the reloaded session once, and one already told does not", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const a = session("a", r.repo);
+	await a.repoctl();
+	r.seed(...r.launch("told", r.repo, "main"), failedOnce("told"));
+	await tick(t);
+	assert.equal(a.wakes().length, 1);
+	a.idle = false;
+	r.seed(...r.launch("missed", r.worktree, "wt"), failedOnce("missed"));
+	await tick(t);
+	assert.equal(a.wakes().length, 1, "a busy session is not woken");
+	await a.shutdown("reload");
+	const reloaded = session("a", r.repo);
+	await reloaded.start("reload");
+	await tick(t, 3);
+	assert.equal(reloaded.wakes().length, 1);
+	await reloaded.shutdown("reload");
+	const again = session("a", r.repo);
+	await again.start("reload");
+	await tick(t, 3);
+	assert.deepEqual(again.wakes(), []);
+	await again.shutdown();
+});
+
 test("non-reload shutdown and session, generation or repo mismatch drop the reload proposal stash", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const STASH_KEY = Symbol.for("pi-repoctl.reload-proposals");
