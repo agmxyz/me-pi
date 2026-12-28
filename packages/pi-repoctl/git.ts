@@ -86,7 +86,7 @@ export function committedConfig(runner: Runner, kind: Places["kind"], repo: stri
 
 function refuseDirectoryPatterns(runner: Runner, repo: string, ref: string, protect: string[]): void {
 	for (const pattern of protect) {
-		if (/[*?[]/.test(pattern) || protect.includes(`${pattern}/**`)) continue;
+		if (/[*?]/.test(pattern) || protect.includes(`${pattern}/**`)) continue;
 		const listed = runner.exec("git", ["--literal-pathspecs", "ls-tree", ref, "--", pattern], { cwd: repo });
 		if (listed.code !== 0)
 			throw new Refusal(`git could not list ${pattern} at ${ref} of ${repo}: ${listed.stderr.trim()}`);
