@@ -40,6 +40,7 @@ for relative in (
     "skills/ticket-readiness/RUBRIC.md",
     "skills/test-audit/SKILL.md",
     "skills/test-audit/RUBRIC.md",
+    "skills/docs-audit/SKILL.md",
 ):
     original = os.path.join(source, relative)
     if not os.path.isfile(original):
@@ -190,7 +191,8 @@ assert_skill_links() {
   local agent_dir="$1" repo_root="$2"
   assert_link "$agent_dir/skills/implement-me-pi" "$repo_root/skills/implement-me-pi" &&
     assert_link "$agent_dir/skills/ticket-readiness" "$repo_root/skills/ticket-readiness" &&
-    assert_link "$agent_dir/skills/test-audit" "$repo_root/skills/test-audit"
+    assert_link "$agent_dir/skills/test-audit" "$repo_root/skills/test-audit" &&
+    assert_link "$agent_dir/skills/docs-audit" "$repo_root/skills/docs-audit"
 }
 SKILL_LOADER_RUN=0
 run_skill_loader() {
@@ -672,14 +674,14 @@ for kind in skill-file skill-link test-audit-file pilot-name; do
   case "$kind" in
     skill-file)
       collision_path="$COLLISION_AGENT/skills/implement-me-pi"
-      other_skills="ticket-readiness test-audit"
+      other_skills="ticket-readiness test-audit docs-audit"
       mkdir -p "$(dirname "$collision_path")"
       printf '%s\n' 'user skill file sentinel' > "$collision_path"
       expected_collision_message="$collision_path already exists and is not a link"
       ;;
     skill-link)
       collision_path="$COLLISION_AGENT/skills/ticket-readiness"
-      other_skills="implement-me-pi test-audit"
+      other_skills="implement-me-pi test-audit docs-audit"
       collision_target="$TMP/user-skill-link-sentinel.md"
       mkdir -p "$(dirname "$collision_path")"
       printf '%s\n' 'user skill link sentinel' > "$collision_target"
@@ -688,14 +690,14 @@ for kind in skill-file skill-link test-audit-file pilot-name; do
       ;;
     test-audit-file)
       collision_path="$COLLISION_AGENT/skills/test-audit"
-      other_skills="implement-me-pi ticket-readiness"
+      other_skills="implement-me-pi ticket-readiness docs-audit"
       mkdir -p "$(dirname "$collision_path")"
       printf '%s\n' 'user test-audit file sentinel' > "$collision_path"
       expected_collision_message="$collision_path already exists and is not a link"
       ;;
     pilot-name)
       collision_path="$HOME_SKILL_COLLISION/.agents/skills/implement-me-pi/SKILL.md"
-      other_skills="implement-me-pi ticket-readiness test-audit"
+      other_skills="implement-me-pi ticket-readiness test-audit docs-audit"
       PILOT_CONTENT=$'---\nname: implement-me-pi\ndescription: Isolated personal pilot collision fixture.\ndisable-model-invocation: true\n---\n\nPersonal pilot source remains intact.'
       mkdir -p "$(dirname "$collision_path")"
       printf '%s\n' "$PILOT_CONTENT" > "$collision_path"

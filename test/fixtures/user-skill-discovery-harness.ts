@@ -18,6 +18,7 @@ const { skills, diagnostics } = resourceLoader.getSkills();
 const byName = new Map(skills.map((skill) => [skill.name, skill]));
 const expectedNames = [
 	...(inRepo ? ["delete-comment"] : []),
+	"docs-audit",
 	"implement",
 	"implement-me-pi",
 	"implement-spec",
@@ -37,6 +38,9 @@ assert.equal(readiness.disableModelInvocation, false);
 const testAudit = byName.get("test-audit");
 assert.equal(testAudit.filePath, join(resolvedAgentDir, "skills", "test-audit", "SKILL.md"));
 assert.equal(testAudit.disableModelInvocation, true);
+const docsAudit = byName.get("docs-audit");
+assert.equal(docsAudit.filePath, join(resolvedAgentDir, "skills", "docs-audit", "SKILL.md"));
+assert.equal(docsAudit.disableModelInvocation, true);
 
 for (const name of ["implement", "implement-spec"]) {
 	assert.equal(byName.get(name).filePath, join(process.env.HOME, ".agents", "skills", name, "SKILL.md"));
