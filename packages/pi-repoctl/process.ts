@@ -636,6 +636,7 @@ export function startRun(
 	let afterReport = false;
 	let lost: Round["lost"];
 	let moved: string | undefined;
+	let unsent = "";
 	const pr = replay(dir).tasks.get(id)?.pr;
 	if (pr && kind === "git")
 		fetchForTask(runner, repo, id, pr.base, `its ${CONFIG_FILE} cannot be read and no run was started`);
@@ -661,10 +662,13 @@ export function startRun(
 		const event = reserve({ task: before, tasks, session: nextSession(before), launcher, brief, found });
 		if (event.type === "launch") holdsMerges(runner, repo, tasks, before, event.as.commit);
 		if (moved === undefined) return lease?.guarded ? { ...event, guard: GUARD_ON } : event;
+		if (event.type === "round" && event.message !== undefined)
+			unsent = "; the round's message was not kept, so send it again in a later round";
 		if (alreadyAsked(before.finding, before.detail, moved, found)) return undefined;
 		return checkoutChanged(id, moved, now!);
 	}).get(id)!;
-	if (moved !== undefined) throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}`);
+	if (moved !== undefined)
+		throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}${unsent}`);
 	let pid: number | undefined;
 	try {
 		const defaultBranch = () => remoteDefault(runner, repo);

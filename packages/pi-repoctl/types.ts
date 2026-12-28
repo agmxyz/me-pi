@@ -335,7 +335,7 @@ export interface Task {
 	gateFailed?: true;
 	answers: RepoctlAnswer[];
 	asking: boolean;
-	brought?: Brought;
+	brought: Brought[];
 	session?: string;
 	guarded?: boolean;
 	model?: string;

@@ -1,0 +1,3 @@
+- Answers and round messages stay with a task until a run ends `DONE` or `BLOCKED`. A user's answer or a new message no longer replaces review findings from a run that failed. A new message is refused when it and the undelivered ones pass 40,000 characters.
+- `round --message` is accepted after a `STALLED` cancel even when an earlier question was answered; the answer is kept beside it. An earlier version cannot replay a log with such a round.
+- A round that finds a changed checkout says that its message was not kept.

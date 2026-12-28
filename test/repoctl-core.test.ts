@@ -2994,6 +2994,131 @@ test("a retry of the run that got an answer brings that answer again and takes n
 	);
 });
 
+async function findingsUndelivered() {
+	const f = launchedAs("none");
+	f.script({});
+	await f.runWrapper();
+	const say = (name: string, text: string) => {
+		const path = join(f.repo, "..", name);
+		writeFileSync(path, text);
+		return path;
+	};
+	assert.equal(f.run("round", "t", "--message", say("findings.md", "FINDING: fix the leak")).code, 0);
+	return { f, say, contract: () => readFileSync(join(f.state, "tasks/t/contract.md"), "utf8") };
+}
+
+const inOrder = (text: string, ...parts: string[]) => {
+	const at = parts.map((part) => text.indexOf(part));
+	assert.ok(
+		at.every((index, i) => index >= 0 && (i === 0 || index > at[i - 1])),
+		`${JSON.stringify(parts)} at ${at}\n${text}`,
+	);
+};
+
+test("the user's answer about a changed checkout is added to findings no run has reported on, until one does", async () => {
+	const { f, contract } = await findingsUndelivered();
+	f.script({ exit: 1 });
+	await f.runWrapper();
+	assert.match(f.run("status").out, /^t: FAILED\(crash\)/);
+	f.checkout({ changes: ["? notes.txt"] });
+	assert.match(f.run("round", "t").out, /task t is now ASKED\(user\)/);
+	f.script({});
+	assert.equal(f.runAsUser("answer", "t", "--words", "keep the notes").code, 0);
+	inOrder(
+		contract(),
+		"2 instructions follow, oldest first.",
+		"What the repoctl asks of this run is",
+		"FINDING: fix the leak",
+		"the repoctl's script found the following about your checkout",
+		"? notes.txt",
+		"The user's answer to your question is",
+		"keep the notes",
+	);
+	await f.runWrapper();
+	assert.match(f.run("status").out, /^t: REPORTED/);
+	f.script({});
+	assert.equal(f.run("round", "t", "--message", join(f.repo, "..", "findings.md")).code, 0);
+	assert.doesNotMatch(contract(), /keep the notes|instructions follow/);
+});
+
+test("a message after a failed run is added to the one before it, up to a limit a plain retry never meets", async () => {
+	const { f, say, contract } = await findingsUndelivered();
+	f.script({ exit: 1 });
+	await f.runWrapper();
+	const before = f.log();
+	const long = say("long.md", "x".repeat(20_000));
+	f.script({ exit: 1 });
+	assert.equal(f.run("round", "t", "--message", long).code, 0);
+	inOrder(contract(), "FINDING: fix the leak", "x".repeat(20_000));
+	await f.runWrapper();
+	assert.notEqual(f.log(), before);
+	assert.equal(f.runAsUser("lift", "t").code, 0);
+	const refused = f.run("round", "t", "--message", long);
+	assert.match(refused.out, /^refused: task t still carries 20021 characters no run has reported on/);
+	f.script({});
+	assert.equal(f.run("round", "t").code, 0);
+	inOrder(contract(), "FINDING: fix the leak", "x".repeat(20_000));
+});
+
+test("a continued session is told an earlier run may have done part of what it carries", async () => {
+	const { f, say, contract } = await findingsUndelivered();
+	f.script({ report: null });
+	await f.runWrapper();
+	assert.match(f.run("status").out, /^t: FAILED\(no_report\)/);
+	f.script({});
+	assert.equal(f.run("round", "t", "--message", say("more.md", "write the report too")).code, 0);
+	inOrder(
+		contract(),
+		"This run continues your session for this task",
+		"an earlier run may have done part: check, then do what remains",
+		"FINDING: fix the leak",
+		"write the report too",
+	);
+});
+
+test("a round that finds a changed checkout says its message was not kept", async () => {
+	const f = launchedAs("none");
+	f.script({});
+	await f.runWrapper();
+	const message = join(f.repo, "..", "findings.md");
+	writeFileSync(message, "FINDING: fix the leak");
+	f.checkout({ changes: ["? notes.txt"] });
+	assert.match(
+		f.run("round", "t", "--message", message).out,
+		/task t is now ASKED\(user\)[\s\S]*; the round's message was not kept, so send it again in a later round$/,
+	);
+});
+
+test("a stalled run after an answered question takes a message, which is added to the answer", async () => {
+	const f = await ran("BLOCKED\nwhich greeting?\n");
+	f.seed({ type: "escalate", task: "t" });
+	assert.equal(f.runAsUser("answer", "t", "--words", "say goodbye").code, 0);
+	f.wrappers.shift();
+	f.seed(
+		{ task: "t", ...started, run: 2 },
+		{ type: "cancel", task: "t", cause: "stalled" },
+		{ type: "stopped", task: "t", cause: "stalled", found: AS },
+	);
+	const message = join(f.repo, "..", "stall.md");
+	writeFileSync(message, "npm test hung: run it with a timeout");
+	f.script({ report: null });
+	assert.deepEqual(f.run("round", "t", "--message", message), {
+		code: 0,
+		out: "task t: LAUNCHING run 3 (wrapper pid 4242)",
+	});
+	inOrder(
+		readFileSync(join(f.state, "tasks/t/contract.md"), "utf8"),
+		"No message changes an answer.",
+		"The user's answer to your question is",
+		"say goodbye",
+		"What the repoctl asks of this run is",
+		"npm test hung",
+	);
+	await f.runWrapper();
+	assert.equal(f.runAsUser("lift", "t").code, 0);
+	assert.match(f.run("round", "t", "--message", message).out, /brings the answer already given, and takes no message/);
+});
+
 test("an answer's run that is cancelled: the retry starts a new session, brings the answer and the question's report, and the repoctl's answers count across its runs", async () => {
 	const f = await ran("BLOCKED\nwhich greeting?\n");
 	f.seed({ type: "escalate", task: "t" });
@@ -4001,9 +4126,10 @@ test("a branch switched after a run moves the task to ASKED(user) at accept and 
 		writeFileSync(message, "fix the greeting\n");
 		const found = `checkout ${f.repo} is on branch other, not on main, the branch recorded for the task; nothing was reset or restored`;
 		const what = command === "accept" ? "was not accepted" : "no run was started";
+		const unsent = command === "round" ? "; the round's message was not kept, so send it again in a later round" : "";
 		assert.deepEqual(f.run(command, "t", ...(command === "round" ? ["--message", message] : [])), {
 			code: 1,
-			out: `refused: task t is now ASKED(user), and ${what}: ${found}`,
+			out: `refused: task t is now ASKED(user), and ${what}: ${found}${unsent}`,
 		});
 		const event = f.events().at(-1);
 		assert.deepEqual([event.type, event.detail], ["checkout-changed", found]);
@@ -5467,7 +5593,9 @@ test("a worktree removed under a task moves it to ASKED(user), at accept and bef
 		assert.equal(result.code, 1);
 		const found = `checkout ${worktree} cannot be read: the directory is gone; nothing was reset or restored`;
 		assert.match(result.out, /^refused: task t is now ASKED\(user\), and (was not accepted|no run was started): /);
-		assert.equal(result.out.endsWith(found), true, result.out);
+		const unsent =
+			command[0] === "round" ? "; the round's message was not kept, so send it again in a later round" : "";
+		assert.equal(result.out.endsWith(`${found}${unsent}`), true, result.out);
 		assert.equal(
 			f.run("status").out,
 			`t: ASKED(user) (landing branch, run 1, model m)\n  worktree ${worktree}, on branch t made from c0\n  ${found}`,

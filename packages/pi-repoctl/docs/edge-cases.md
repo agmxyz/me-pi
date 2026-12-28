@@ -50,7 +50,7 @@ The read-only `propose drop|cleanup|lift|answer <task>` and `propose run --comma
 
 - A task in `ASKED(user)`: quote what was found, suggest an answer, and queue `propose answer <task>`.
 - A needed protected command: file `request <task> --action <action> --target <target> --reason <reason> --command <the exact command>`.
-- Two runs in a row failed: say what each found and queue `propose lift <task>`. After a `STALLED` cancel, start one snapshot-quoting fix round requiring a timeout on the hung command; a second stall of the same task goes to the user.
+- An answer or message from a failed run comes back by itself in the next round: do not send it again. Two runs in a row failed: say what each found and queue `propose lift <task>`. After a `STALLED` cancel, start one snapshot-quoting fix round requiring a timeout on the hung command; a second stall of the same task goes to the user.
 - An `OVERDUE` run: nothing stopped; recommend waiting or `cancel`. An unexplained run: `status <task>` says why; touch nothing of that task until it is explained.
 - A queued task waits on one that releases nothing, a `branch` dependent needs the main checkout updated, the work grew past its brief or a new task was not asked for, or a result must be merged, pushed or published outside the `pr` flow.
 - A task should be dropped or its worktree removed: queue `propose drop <task>` or `propose cleanup <task>`.

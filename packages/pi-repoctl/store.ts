@@ -351,11 +351,11 @@ function fold(task: Task, e: LifecycleEvent): void {
 			if (e.type !== "launch" && e.runModel !== undefined)
 				task.model = modelRef(e.runModel, `the ${e.type} of task ${task.id}`);
 			if (e.type === "round" && e.message !== undefined) {
-				if (task.asking)
+				if (task.asking && task.reason !== "stalled")
 					throw new Refusal(
 						`task ${task.id} asked a question and no run has reported since: a round on it brings the answer already given, and takes no message`,
 					);
-				task.brought = { what: "the repoctl's message", text: e.message };
+				task.brought.push({ what: "the repoctl's message", text: e.message });
 			}
 			Object.assign(task, {
 				session: e.session,
@@ -421,7 +421,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 				switched();
 				break;
 			}
-			task.brought = undefined;
+			task.brought = [];
 			task.asking = e.outcome === "asked";
 			become(e.outcome === "reported" ? "REPORTED" : "ASKED(repoctl)");
 			switched();
@@ -641,11 +641,11 @@ function takeAnswer(task: Task, e: Extract<LifecycleEvent, { type: "answer" }>):
 			words: e.words,
 			...(sourced && { question: e.question, source: { kind: e.source!.kind, ref: e.source!.ref }, model: e.model }),
 		});
-	task.brought = { what: `the ${e.by}'s answer`, text: e.words };
+	const about = e.by === "user" && task.finding ? task.detail : undefined;
+	task.brought.push({ what: `the ${e.by}'s answer`, text: e.words, ...(about !== undefined && { about }) });
 	if (e.by !== "user") return;
 	if (!isCheckout(e.found))
 		throw new Refusal(`the user's answer on task ${task.id} must name the checkout it was given for`);
-	if (task.finding) task.brought.about = task.detail;
 }
 
 function lapse(tasks: Map<string, Task>, task: Task): void {
@@ -867,6 +867,7 @@ function applyEvent(log: Log, e: RepoctlEvent): void {
 			stall,
 			answers: [],
 			asking: false,
+			brought: [],
 			...fresh,
 		});
 		return;

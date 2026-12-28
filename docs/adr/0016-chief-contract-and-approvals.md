@@ -8,6 +8,7 @@ Each run's prompt is a contract the script writes from the task's brief, the app
 - Guard is the sole owner of what is blocked: the contract says what to do when guard blocks, and an approval in it does not lift a block.
 - Beyond the rule on dependencies a `setup` prepared, the contract carries no toolchain rule of its own. Repo-specific precautions, such as the one on a linked `node_modules` that replaced the built-in line from #297, come from the repo's `notes` in `.pi/chief.json` and are printed at the end of Rules. They apply with guard off too, and grant no approval.
 - The prompt is a single Pi command-line argument, so what it carries is limited in size (`CARRIED`).
+- Answers and round messages stay with the task until a run ends `DONE` or `BLOCKED` ([#571](https://github.com/agmxyz/me-pi/issues/571)). The contract prints them oldest first and says that no message changes an answer. While a question is open a message is taken only after a stall ([ADR 0053](0053-stall-recovery.md)), because otherwise it would act as a second answer; an earlier version cannot replay a log that has one.
 - On a `pr` task with a forge adapter, merge approvals are listed apart, as the chief's for its script's `merge` alone: listed among the coordinator's approvals they read as leave to merge.
 - Approvals are read again when the run starts, because a withdrawal can land in the log after the reservation.
 
