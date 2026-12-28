@@ -452,6 +452,7 @@ export interface StateView {
 		reason?: FailReason;
 		detail?: string;
 		resumeAfter?: string;
+		guarded?: true;
 		landing: Landing;
 		branch?: string;
 		after?: { id: string; holds: boolean }[];
