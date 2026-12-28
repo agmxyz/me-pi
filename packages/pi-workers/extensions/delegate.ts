@@ -442,7 +442,7 @@ function buildSchema(roleNames = ROLE_NAMES) {
 			web: {
 				type: "boolean",
 				description:
-					"Web tools are on only when this is true. Set it only when the task needs outside sources: fetched pages can steer a worker into sending local files out.",
+					"Web tools are on only when this is true or the role's profile sets it; `resume` and `forkFrom` do not carry it over. Set it only when the task needs outside sources: fetched pages can steer a worker into sending local files out.",
 			},
 			answer: {
 				type: "string",
@@ -826,7 +826,7 @@ export default function (pi: ExtensionAPI) {
 				job = {
 					role,
 					jobId: randomUUID(),
-					web: web ?? cached?.job.web ?? profile?.web ?? false,
+					web: web ?? (profile?.web === true && cached?.job.web !== false),
 					answer: answer?.trim() ?? (cached ? cached.job.answer : (profile?.answer ?? ROLES[role]?.answer)),
 					output: output ?? cached?.job.output ?? profile?.output ?? false,
 					skills: cached ? cached.job.skills : (profile?.skills ?? set.readOnlySkills),

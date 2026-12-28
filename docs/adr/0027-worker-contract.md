@@ -4,7 +4,7 @@ A worker reads, answers and stops: it gets no `delegate` tool, so delegation can
 
 ## Rules
 
-- Web tools are opt-in per call: a worker with both local reads and the network could be steered by untrusted content into sending files out.
+- Web tools are opt-in per call, or per role in a profile the user writes; `resume` and `forkFrom` do not carry a call's `web: true` over. A worker with both local reads and the network could be steered by untrusted content into sending files out.
 - The wrap-up budget sits below the hard limits and blocks tool calls once it is spent, so the model gives a final answer before a hard limit kills it without one.
 - `parseBudget` throws on a malformed `ME_PI_BUDGET`, so the worker fails at start: no worker runs unbounded.
 - The prompt goes to the worker on stdin: no argv size limit applies, and a leading `-` or `@` is not parsed as an option.
@@ -14,4 +14,4 @@ A worker reads, answers and stops: it gets no `delegate` tool, so delegation can
 
 ## Consequences
 
-- A worker never starts further workers, and reaches the network only when the call sets `web: true`.
+- A worker never starts further workers, and reaches the network only when the call or its role's profile sets `web: true`, or its profile enables MCP tools.
