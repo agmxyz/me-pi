@@ -357,6 +357,22 @@ test("protect refuses directory patterns and names the ** form", { timeout: 1000
 	assert.deepEqual(writes, []);
 });
 
+test("protect refuses a directory whose name has brackets, which are literal in a pattern", { timeout: 10000 }, () => {
+	const r = readyToMerge("spec");
+	const other = join(r.dir, "other");
+	r.gitIn(other, "fetch", "-q", "origin");
+	r.gitIn(other, "checkout", "-q", "-B", "spec", "origin/spec");
+	mkdirSync(join(other, "app/[id]"), { recursive: true });
+	writeFileSync(join(other, "app/[id]/page.tsx"), "x\n");
+	r.gitIn(other, "add", "app");
+	r.gitIn(other, "commit", "-q", "-m", "route");
+	r.gitIn(other, "push", "-q", "origin", "spec");
+	commitConfig(r, "spec", { protect: ["app/[id]"] });
+	const writes = merging(r);
+	assert.match(r.run("merge", "t").out, /protect pattern "app\/\[id\]" names a directory.*write "app\/\[id\]\/\*\*"/);
+	assert.deepEqual(writes, []);
+});
+
 test("a protect directory check that git cannot list makes the base config unreadable", { timeout: 10000 }, () => {
 	const r = readyToMerge("spec");
 	commitConfig(r, "spec", { protect: ["migrations"] });
