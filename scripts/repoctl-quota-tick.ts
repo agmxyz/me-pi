@@ -115,14 +115,14 @@ export function tickWorkspace(workspacePath: string, options: TickOptions = {}):
 	const claimOut = combinedOutput(claimed);
 	if (claimed.code !== 0) {
 		if (claimed.code === 1 && /the repoctl lease is held/i.test(claimOut)) {
-			return { workspace, status: "skipped-live-lease", woke: [], errors: [] };
+			return { workspace, status: "skipped-live-lease", woke: [], ...skipped, errors: [] };
 		}
-		return { workspace, status: "error", woke: [], errors: [`claim failed: ${failureMessage(claimed)}`] };
+		return { workspace, status: "error", woke: [], ...skipped, errors: [`claim failed: ${failureMessage(claimed)}`] };
 	}
 
 	const match = /holds generation (\d+)/.exec(claimOut);
 	if (!match) {
-		return { workspace, status: "error", woke: [], errors: [`unexpected claim output: ${claimOut}`] };
+		return { workspace, status: "error", woke: [], ...skipped, errors: [`unexpected claim output: ${claimOut}`] };
 	}
 	const generation = match[1];
 	const callerArgs = ["--session", session, "--generation", generation];
