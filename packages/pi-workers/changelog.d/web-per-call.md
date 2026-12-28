@@ -1,0 +1,1 @@
+- `resume` and `forkFrom` no longer keep web tools from an earlier call's `web: true`: pass `web: true` again when the follow-up needs them. A profile's `web: true` still applies, unless the source worker had the same role and ran without web.

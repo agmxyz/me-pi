@@ -7,7 +7,7 @@ The `delegate` tool starts child Pi workers, each with its role's tools and a de
 - `general` is the default, for read-only work of any kind: investigation, review, research, or challenging a plan. Set `answer` for a specific answer format.
 - `scout` is a short, bounded local lookup with path-and-line evidence.
 - Custom names in `profiles` select a configured worker profile; `profiles.general` and `profiles.scout` override built-in defaults without changing their model pools.
-- `web: true`, on the call or in the role's profile, turns on web tools; `resume` and `forkFrom` in the same role keep the source worker's setting unless the call sets `web`. They come from the separately installed `pi-web-access` extension (`pi install npm:pi-web-access`). A web-enabled worker reads project files as well as fetched pages, so enable web only when outside sources are needed.
+- `web: true`, on the call or in the role's profile, turns on web tools; `resume` and `forkFrom` do not carry a call's `web: true` over, so pass it again. A profile's still applies to a follow-up, unless the source worker had the same role and ran without web. They come from the separately installed `pi-web-access` extension (`pi install npm:pi-web-access`). A web-enabled worker reads project files as well as fetched pages, so enable web only when outside sources are needed.
 - `output: true` adds the `write` tool, restricted to that worker's own new directory under the OS temp directory; the result reports its path. Review and copy any draft you want to keep.
 - `runs` repeats the same task once per model, for a second opinion or a panel; `rebuttal: true` lets each run answer the others.
 

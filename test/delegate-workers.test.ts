@@ -398,6 +398,29 @@ test("forkFrom rejects invalid inputs before launching a worker", async (t) => {
 	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 1, "only the initial worker launched");
 });
 
+test("resume and forkFrom need web: true again, unless the role's profile sets it and the source did not turn it off", async (t) => {
+	const { tool } = setup(t, {
+		config: { ...modelSet([HAIKU, OPUS]), profiles: { researcher: { web: true } } },
+	});
+	const tools = async (params: Record<string, unknown>) => {
+		const res = await run(tool, { task: "x", ...params });
+		assert.equal(res.isError, false, text(res));
+		return / tools=(\S+)/.exec(text(res))![1];
+	};
+	assert.equal(await tools({ role: "general", web: true }), WEB_TOOLS);
+	assert.equal(await tools({ forkFrom: "w1" }), LOCAL_TOOLS);
+	assert.equal(await tools({ resume: "w1" }), LOCAL_TOOLS);
+	assert.equal(await tools({ resume: "w1", web: true }), WEB_TOOLS);
+
+	assert.equal(await tools({ role: "researcher" }), WEB_TOOLS);
+	assert.equal(await tools({ resume: "w3" }), WEB_TOOLS);
+	assert.equal(await tools({ role: "researcher", web: false }), LOCAL_TOOLS);
+	assert.equal(await tools({ resume: "w4" }), LOCAL_TOOLS);
+	assert.equal(await tools({ forkFrom: "w4" }), LOCAL_TOOLS);
+	assert.equal(await tools({ resume: "w1", role: "researcher" }), WEB_TOOLS);
+	assert.equal(await tools({ resume: "w3", role: "general" }), LOCAL_TOOLS);
+});
+
 test("failed forkFrom preserves the source handle and does not publish failed handles", async (t) => {
 	const { tool } = setup(t);
 	const first = await run(tool, { task: "initial success" });
