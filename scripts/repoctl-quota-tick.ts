@@ -1,13 +1,10 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_REPOCTL_CLI = fileURLToPath(new URL("../packages/pi-repoctl/repoctl-cli.mjs", import.meta.url));
-const DEFAULT_WAKE_NOTE = "Quota cooldown elapsed; resume from the last checkpoint.\n";
 
 interface StateLease {
 	session: string;
@@ -21,6 +18,7 @@ interface StateTask {
 	state: string;
 	reason?: string;
 	resumeAfter?: string;
+	guarded?: true;
 }
 
 interface StateSnapshot {
@@ -38,7 +36,6 @@ export interface TickOptions {
 	repoctlCli?: string;
 	env?: NodeJS.ProcessEnv;
 	now?: () => number;
-	wakeNote?: string;
 	execRepoctl?: (args: string[], cwd: string) => ExecResult;
 }
 
@@ -46,6 +43,7 @@ export interface WorkspaceTickOutcome {
 	workspace: string;
 	status: "idle" | "skipped-live-lease" | "skipped-unclear-lease" | "woke" | "partial" | "error";
 	woke: string[];
+	guarded?: string[];
 	errors: string[];
 }
 
@@ -87,7 +85,6 @@ export function tickWorkspace(workspacePath: string, options: TickOptions = {}):
 	const repoctlCli = options.repoctlCli ?? DEFAULT_REPOCTL_CLI;
 	const env = options.env ?? process.env;
 	const now = options.now ?? Date.now;
-	const wakeNote = options.wakeNote ?? DEFAULT_WAKE_NOTE;
 	const execRepoctl = options.execRepoctl ?? defaultExecRepoctl(repoctlCli, env);
 
 	let initialState: StateSnapshot;
@@ -106,9 +103,11 @@ export function tickWorkspace(workspacePath: string, options: TickOptions = {}):
 		};
 	}
 
-	const initialDue = initialState.tasks.filter((task) => isDueQuotaTask(task, now()));
-	if (initialDue.length === 0) {
-		return { workspace, status: "idle", woke: [], errors: [] };
+	const due = initialState.tasks.filter((task) => isDueQuotaTask(task, now()));
+	const guarded = due.filter((task) => task.guarded).map((task) => task.id);
+	const skipped = guarded.length > 0 ? { guarded } : {};
+	if (due.length === guarded.length) {
+		return { workspace, status: "idle", woke: [], ...skipped, errors: [] };
 	}
 
 	const session = `quota-tick-${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -129,7 +128,6 @@ export function tickWorkspace(workspacePath: string, options: TickOptions = {}):
 	const callerArgs = ["--session", session, "--generation", generation];
 	const woke: string[] = [];
 	const errors: string[] = [];
-	let noteDir: string | undefined;
 
 	try {
 		const reconciled = execRepoctl([...callerArgs, "reconcile"], workspace);
@@ -137,31 +135,23 @@ export function tickWorkspace(workspacePath: string, options: TickOptions = {}):
 			errors.push(`reconcile failed: ${failureMessage(reconciled)}`);
 		} else {
 			const refreshed = readState(execRepoctl, workspace);
-			const dueTasks = refreshed.tasks.filter((task) => isDueQuotaTask(task, now()));
-			if (dueTasks.length > 0) {
-				noteDir = mkdtempSync(join(tmpdir(), "repoctl-quota-tick-"));
-				const notePath = join(noteDir, "wake.md");
-				writeFileSync(notePath, wakeNote, { mode: 0o600 });
-
-				for (const task of dueTasks) {
-					const res = execRepoctl([...callerArgs, "round", task.id, "--message", notePath], workspace);
-					if (res.code === 0) woke.push(task.id);
-					else errors.push(`round ${task.id} failed: ${failureMessage(res)}`);
-				}
+			for (const task of refreshed.tasks.filter((task) => isDueQuotaTask(task, now()) && !task.guarded)) {
+				const res = execRepoctl([...callerArgs, "round", task.id], workspace);
+				if (res.code === 0) woke.push(task.id);
+				else errors.push(`round ${task.id} failed: ${failureMessage(res)}`);
 			}
 		}
 	} catch (error) {
 		errors.push((error as Error).message);
 	} finally {
-		if (noteDir) rmSync(noteDir, { recursive: true, force: true });
 		const released = execRepoctl([...callerArgs, "release"], workspace);
 		if (released.code !== 0) {
 			errors.push(`release failed: ${failureMessage(released)}`);
 		}
 	}
 
-	if (errors.length > 0) return { workspace, status: woke.length > 0 ? "partial" : "error", woke, errors };
-	return { workspace, status: woke.length > 0 ? "woke" : "idle", woke, errors };
+	if (errors.length > 0) return { workspace, status: woke.length > 0 ? "partial" : "error", woke, ...skipped, errors };
+	return { workspace, status: woke.length > 0 ? "woke" : "idle", woke, ...skipped, errors };
 }
 
 export function main(argv: string[], options: TickOptions = {}): number {
@@ -177,6 +167,11 @@ export function main(argv: string[], options: TickOptions = {}): number {
 	let exitCode = 0;
 	for (const workspace of workspaces) {
 		const outcome = tickWorkspace(workspace, options);
+		if (outcome.guarded) {
+			process.stdout.write(
+				`${outcome.workspace}: left ${outcome.guarded.join(", ")}: the last run was guarded, and a run started here is not; open /repoctl to resume\n`,
+			);
+		}
 		if (outcome.status === "woke") {
 			process.stdout.write(`${outcome.workspace}: woke ${outcome.woke.join(", ")}\n`);
 		} else if (outcome.status === "partial") {

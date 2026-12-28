@@ -208,6 +208,94 @@ test("wakes due FAILED(provider) tasks in a Git repository and releases the Repo
 	assert.equal(state.tasks[0].resumeAfter, undefined);
 });
 
+function rewriteEvents(ws: ReturnType<typeof makeWorkspace>, change: (event: any) => any[]) {
+	const path = join(ws.stateDir, "events.jsonl");
+	const events = readFileSync(path, "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	writeFileSync(
+		path,
+		`${events
+			.flatMap(change)
+			.map((event) => JSON.stringify(event))
+			.join("\n")}\n`,
+	);
+}
+
+test("wakes a task whose run failed after its question was answered, and brings that answer again", (t) => {
+	const ws = makeWorkspace(t, "git");
+	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z" });
+	const gone = { pid: 999991, start: "Mon Jan  1 00:00:00 2024" };
+	rewriteEvents(ws, (event) => {
+		if (event.type !== "run-ended") return [event];
+		const { task, found, at } = event;
+		return [
+			{ type: "run-ended", task, run: 1, exit: 0, outcome: "asked", found, at },
+			{
+				type: "answer",
+				task,
+				by: "repoctl",
+				words: "use the old flag",
+				question: "which flag?",
+				source: { kind: "brief", ref: "Goal" },
+				model: "test/model",
+				session: "t1-1",
+				launcher: gone,
+				at,
+			},
+			{ type: "run-started", task, run: 2, wrapper: gone, pi: { ...gone, pid: 999992 }, at },
+			{ ...event, run: 2 },
+		];
+	});
+
+	const outcome = tickWorkspace(ws.workspace, { env: ws.env, now: () => Date.parse("2026-12-08T00:10:00.000Z") });
+	assert.deepEqual(outcome, { workspace: ws.workspace, status: "woke", woke: ["t1"], errors: [] });
+	assert.equal(JSON.parse(ws.runRepoctl("state").stdout).tasks[0].run, 3);
+	assert.match(readFileSync(join(ws.stateDir, "tasks/t1/contract.md"), "utf8"), /use the old flag/);
+});
+
+test("leaves a due task whose last run was guarded, names it, and writes nothing", (t) => {
+	const ws = makeWorkspace(t, "git");
+	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z" });
+	rewriteEvents(ws, (event) => {
+		if (event.type !== "launch") return [event];
+		return [
+			{ type: "lease-guard", session: "seed", generation: 1, guard: "on", at: event.at },
+			{ ...event, guard: "on" },
+		];
+	});
+	const path = join(ws.stateDir, "events.jsonl");
+	const before = readFileSync(path, "utf8");
+
+	const now = () => Date.parse("2026-12-08T00:10:00.000Z");
+	const outcome = tickWorkspace(ws.workspace, { env: ws.env, now });
+	assert.deepEqual(outcome, { workspace: ws.workspace, status: "idle", woke: [], guarded: ["t1"], errors: [] });
+	assert.equal(readFileSync(path, "utf8"), before);
+	const cli = spawnSync(process.execPath, [TICK_SCRIPT, ws.workspace], { env: ws.env, encoding: "utf8" });
+	assert.equal(cli.status, 0);
+	assert.match(cli.stdout, /left t1: the last run was guarded, .*open \/repoctl to resume/);
+});
+
+test("wakes the unguarded task and leaves the guarded one when both are due", () => {
+	const task = { state: "FAILED(provider)", reason: "provider", resumeAfter: "2026-12-08T00:05:00.000Z" };
+	const tasks = [
+		{ ...task, id: "open" },
+		{ ...task, id: "fenced", guarded: true },
+	];
+	const rounds: string[][] = [];
+	const outcome = tickWorkspace("/workspace", {
+		now: () => Date.parse("2026-12-08T00:10:00.000Z"),
+		execRepoctl: (args) => {
+			if (args[0] === "state") return { code: 0, stdout: JSON.stringify({ tasks }), stderr: "" };
+			if (args.includes("round")) rounds.push(args.slice(args.indexOf("round")));
+			return { code: 0, stdout: args.includes("claim") ? "session x holds generation 3" : "", stderr: "" };
+		},
+	});
+	assert.deepEqual(rounds, [["round", "open"]]);
+	assert.deepEqual([outcome.status, outcome.woke, outcome.guarded], ["woke", ["open"], ["fenced"]]);
+});
+
 test("skips a workspace with a live Repoctl lease without taking over", (t) => {
 	const ws = makeWorkspace(t, "git");
 	seedQuotaTask(ws, "git", { resumeAfter: "2026-12-08T00:05:00.000Z", holdLiveLease: true });
