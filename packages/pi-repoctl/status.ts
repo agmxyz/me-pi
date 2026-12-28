@@ -473,6 +473,7 @@ export function stateView(runner: Runner, cwd: string, at: Where = whereOf(runne
 					reason: task.reason,
 					...(task.detail !== undefined && { detail: task.detail }),
 					...(task.resumeAfter !== undefined && { resumeAfter: task.resumeAfter }),
+					...(task.guarded && { guarded: true }),
 				}),
 				landing: task.landing,
 				...(task.branch !== undefined && { branch: task.branch }),
