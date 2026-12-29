@@ -294,19 +294,35 @@ function withOutput(message: string, output: string, fallback: string): string {
 	return `${message}; output ${output}: ${tail || fallback.trim().slice(-2000)}`;
 }
 
-function makeWorktree(runner: Runner, repo: string, task: Task, setupPending: boolean): void {
+const CREATING = "creating\n";
+const PENDING = "pending\n";
+const PREPARED = "prepared\n";
+
+const markerOf = (dir: string, id: string) => join(dir, "tasks", id, "setup-pending");
+
+function readMarker(dir: string, id: string): string | undefined {
+	const marker = markerOf(dir, id);
+	return existsSync(marker) ? readFileSync(marker, "utf8") : undefined;
+}
+
+function creationArgs(runner: Runner, repo: string, task: Task, marked: string | undefined): string[] | undefined {
 	const { checkout, branch, base } = task as Required<Task>;
 	const now = look(runner, checkout);
-	if (typeof now !== "string" && now.at.branch === branch && now.at.commit === base && (setupPending || !now.at.tree))
-		return;
+	const setupBegan = marked === PENDING || marked === PREPARED;
+	if (typeof now !== "string" && now.at.branch === branch && now.at.commit === base && (setupBegan || !now.at.tree))
+		return undefined;
 	const other = (what: string) =>
 		new Error(
 			`${what}, which is not what the launch of task ${task.id} makes (a worktree ${checkout} on branch ${branch} at ${base}, clean); nothing was touched`,
 		);
-	if (lstatSync(checkout, { throwIfNoEntry: false })) throw other(`${checkout} exists`);
+	if (lstatSync(checkout, { throwIfNoEntry: false }))
+		throw other(`${checkout} exists${marked === CREATING ? " and its creation never finished" : ""}`);
 	const tip = runner.exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repo });
 	if (tip.code === 0 && tip.stdout.trim() !== base) throw other(`branch ${branch} exists at ${tip.stdout.trim()}`);
-	const args = tip.code === 0 ? [checkout, branch] : ["-b", branch, checkout, base];
+	return tip.code === 0 ? [checkout, branch] : ["-b", branch, checkout, base];
+}
+
+function createWorktree(runner: Runner, repo: string, { checkout, branch }: Task, args: string[]): void {
 	const out = runner.exec("git", ["worktree", "add", ...args], { cwd: repo });
 	if (out.code !== 0) throw new Error(`git made no worktree ${checkout} on branch ${branch}: ${out.stderr.trim()}`);
 }
@@ -320,8 +336,7 @@ const taskEnv = (repo: string, task: Task) => ({
 });
 
 export function worktreePrepared(dir: string, id: string): boolean {
-	const marker = join(dir, "tasks", id, "setup-pending");
-	return existsSync(marker) && readFileSync(marker, "utf8") === "prepared\n";
+	return readMarker(dir, id) === PREPARED;
 }
 
 export function prepareWorktree(
@@ -333,16 +348,28 @@ export function prepareWorktree(
 	setup: string | undefined,
 ): void {
 	const { id } = task;
-	const marker = join(dir, "tasks", id, "setup-pending");
-	commitEvent(dir, runner, by, (tasks) => {
-		const now = tasks.get(id)!;
-		if (now.state !== "LAUNCHING" || now.run !== task.run)
-			throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
-		makeWorktree(runner, repo, now, existsSync(marker));
+	const marker = markerOf(dir, id);
+	const whileLaunching = (step: (now: Task) => Unstamped<RepoctlEvent> | undefined) =>
+		commitEvent(dir, runner, by, (tasks) => {
+			const now = tasks.get(id)!;
+			if (now.state !== "LAUNCHING" || now.run !== task.run)
+				throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
+			return step(now);
+		});
+	let creation: string[] | undefined;
+	whileLaunching((now) => {
+		creation = creationArgs(runner, repo, now, readMarker(dir, id));
 		mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
-		writePrivate(marker, "pending\n");
+		writePrivate(marker, creation ? CREATING : PENDING);
 		return undefined;
 	});
+	if (creation) {
+		createWorktree(runner, repo, task, creation);
+		whileLaunching(() => {
+			writePrivate(marker, PENDING);
+			return undefined;
+		});
+	}
 	const output = setup === undefined ? undefined : join(dir, "tasks", id, `setup-${task.run}.log`);
 	if (setup !== undefined && output !== undefined) {
 		writePrivate(output, "");
@@ -362,11 +389,8 @@ export function prepareWorktree(
 			output,
 		);
 	if (after.changes.length) throw setupFailure(`setup left the worktree dirty: ${after.changes.join(", ")}`, output);
-	commitEvent(dir, runner, by, (tasks) => {
-		const now = tasks.get(id)!;
-		if (now.state !== "LAUNCHING" || now.run !== task.run)
-			throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
-		if (setup !== undefined) writePrivate(marker, "prepared\n");
+	whileLaunching(() => {
+		if (setup !== undefined) writePrivate(marker, PREPARED);
 		return { type: "worktree-created", task: id, run: task.run };
 	});
 }

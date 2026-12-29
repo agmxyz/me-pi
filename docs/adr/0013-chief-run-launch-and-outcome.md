@@ -6,6 +6,9 @@ Launching a run is a sequence of steps, and the launching command or the run's w
 
 - The stream must state completion, not merely fail to deny it. The exit status cannot stand in for it: in JSON mode Pi (1.6.0) exits 0 on a failed or aborted reply (only text mode exits 1), which is why the result is read from the stream.
 - The exit status is published by rename, so a wrapper killed while writing leaves only a temporary file, which is not evidence.
+- `git worktree add` runs outside the repo lock, because a large checkout or a `post-checkout` hook can outlast the time others wait for that lock, and a wrapper that cannot record its start kills its Pi. The reservation keeps other launches off the task. The state and run are checked under the lock before creation and again after it, before `setup` or Pi starts.
+- `git worktree add` gets no time limit, because killing it can leave a partial directory.
+- A marker written before creation says that creation began, and becomes the one that lets a retry accept a dirty tree as `setup`'s work only once creation is over. After an interrupted creation, a retry goes on only with a clean worktree on the task's branch at its base; anything else is refused by name and never deleted, because what is in it cannot be told.
 - If the wrapper cannot record that Pi started, it SIGKILLs Pi (which cannot be ignored), because a Pi the log does not know must not keep running.
 
 ## Consequences
