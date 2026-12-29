@@ -424,6 +424,13 @@ export interface RepoConfig {
 	text?: string;
 }
 
+export interface Eligibility {
+	drop: boolean;
+	lift: boolean;
+	cleanup: boolean;
+	answer: boolean;
+}
+
 export interface StateView {
 	kind: WorkspaceKind;
 	repo: string;
@@ -450,6 +457,7 @@ export interface StateView {
 		waitsOnUser: boolean;
 		finishedThisGeneration: boolean;
 		waitsForCi: string | false;
+		eligible: Eligibility;
 		reason?: FailReason;
 		detail?: string;
 		resumeAfter?: string;

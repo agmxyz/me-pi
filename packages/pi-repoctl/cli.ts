@@ -50,6 +50,7 @@ import {
 	atFailureCap,
 	carriable,
 	comesAfter,
+	eligibility,
 	free,
 	GUARD_STATES,
 	guard,
@@ -58,7 +59,6 @@ import {
 	isSha256,
 	label,
 	leaseLabel,
-	liftable,
 	modelRef,
 	needsCommit,
 	needsTrust,
@@ -77,8 +77,8 @@ import {
 	type Caller,
 	type CiRead,
 	CONFIG_FILE,
+	type Eligibility,
 	FINISHED,
-	IDLE,
 	isPlainTask,
 	LANDINGS,
 	type Landing,
@@ -766,24 +766,13 @@ export interface InspectTask {
 	autoCleanPreview: string;
 	dropAutoCleanPreview: string;
 	dependents: string[];
-	eligible: { drop: boolean; lift: boolean; cleanup: boolean; answer: boolean };
+	eligible: Eligibility;
 	stamp: string;
 }
 
 export interface InspectView {
 	tasks: InspectTask[];
 }
-
-const CLEANUP_STATES: State[] = [
-	"ASKED(repoctl)",
-	"ASKED(user)",
-	"REPORTED",
-	"GATED",
-	"FAILED",
-	"ACCEPTED",
-	"DROPPED",
-	"MERGED",
-];
 
 const INSPECT_IGNORED = [
 	"--no-optional-locks",
@@ -937,7 +926,6 @@ function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): strin
 	const all = [...log.tasks.values()];
 	const tasks: InspectTask[] = all.map((task) => {
 		const checkout = inspectCheckout(runner, where.repo, task, log.attachedCheckouts.has(task.checkout ?? ""));
-		const common = !task.mergeIntent && !task.updateIntent;
 		const dependents = all
 			.filter(
 				(other) => other.id !== task.id && !FINISHED.includes(other.state) && (other.after ?? []).includes(task.id),
@@ -968,12 +956,7 @@ function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): strin
 			autoCleanPreview: autoCleanPreview(runner, where.repo, task, checkout, task.state),
 			dropAutoCleanPreview: autoCleanPreview(runner, where.repo, task, checkout, "DROPPED"),
 			dependents,
-			eligible: {
-				drop: common && IDLE.includes(task.state),
-				lift: common && liftable(task),
-				cleanup: common && CLEANUP_STATES.includes(task.state) && task.worktree === "made",
-				answer: common && task.state === "ASKED(user)",
-			},
+			eligible: eligibility(task),
 			stamp: JSON.stringify({ task, checkout }),
 		};
 	});
