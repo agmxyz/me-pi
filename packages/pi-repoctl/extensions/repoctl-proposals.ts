@@ -17,7 +17,6 @@ import {
 	type Held,
 	KEY,
 	PROPOSAL_CAP,
-	type Proposal,
 	type ProposalVerb,
 	type RepoctlSession,
 	startCommandRun,
@@ -54,23 +53,11 @@ export interface ProposeResult {
 	command?: string;
 }
 
-function keptProposal(proposal: Proposal, tasks: Map<string, InspectTask>): boolean {
-	if (proposal.verb === "run") return true;
-	return tasks.get(proposal.task)?.eligible[proposal.verb] === true;
-}
-
-function pruneAgainst(repoctl: Held, tasks: Map<string, InspectTask>): boolean {
-	const kept = repoctl.proposals.filter((proposal) => keptProposal(proposal, tasks));
-	if (kept.length === repoctl.proposals.length) return false;
-	repoctl.proposals.splice(0, repoctl.proposals.length, ...kept);
-	return true;
-}
-
-export function pruneProposals(session: RepoctlSession, repoctl: Held): boolean {
-	if (repoctl.proposals.length === 0) return false;
-	const read = readInspect(session, repoctl);
-	if (!read.ok) return false;
-	return pruneAgainst(repoctl, new Map(read.view.tasks.map((task) => [task.id, task])));
+export function pruneProposals(repoctl: Held, tasks: readonly Pick<InspectTask, "id" | "eligible">[]): void {
+	const eligible = new Map(tasks.map((task) => [task.id, task.eligible]));
+	repoctl.proposals = repoctl.proposals.filter(
+		(proposal) => proposal.verb === "run" || eligible.get(proposal.task)?.[proposal.verb],
+	);
 }
 
 export function propose(session: RepoctlSession, repoctl: Held, args: string[]): ProposeResult {
@@ -92,7 +79,7 @@ export function propose(session: RepoctlSession, repoctl: Held, args: string[]):
 	const read = readInspect(session, repoctl);
 	if (!read.ok) throw new Error(read.out.startsWith("refused:") ? read.out : `refused: ${read.out}`);
 	const tasks = new Map(read.view.tasks.map((found) => [found.id, found]));
-	pruneAgainst(repoctl, tasks);
+	pruneProposals(repoctl, read.view.tasks);
 	const found = tasks.get(task);
 	if (!found) throw new Error(`refused: there is no task ${task}; add it first`);
 	if (!found.eligible[choice]) {
@@ -838,7 +825,7 @@ export async function openOldestProposal(
 		return dialogs.notify(`the proposal box: ${fresh.out}`, "error");
 	}
 	const tasks = new Map(fresh.view.tasks.map((task) => [task.id, task]));
-	pruneAgainst(repoctl, tasks);
+	pruneProposals(repoctl, fresh.view.tasks);
 	if (repoctl.proposals.length === 0) return dialogs.notify("no approval request is waiting", "info");
 	const next = repoctl.proposals[0]!;
 	if (next.verb === "run") {

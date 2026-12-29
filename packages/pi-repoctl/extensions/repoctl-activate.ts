@@ -149,7 +149,7 @@ export async function activate(
 	if (restored) {
 		Object.assign(held, restored.seen);
 		held.proposals = restored.proposals.map((proposal) => ({ ...proposal }));
-		pruneProposals(session, held);
+		pruneProposals(held, view.tasks);
 		for (const proposal of [...held.proposals]) {
 			if (proposal.verb !== "run") continue;
 			const refused = runProposalRefusal(held, proposal.command);

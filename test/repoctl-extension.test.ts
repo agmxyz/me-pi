@@ -1315,6 +1315,7 @@ test("state reads the log for a session that is not the repoctl, and records not
 		waitsOnUser: false,
 		finishedThisGeneration: false,
 		waitsForCi: false,
+		eligible: { drop: task.id === "q", lift: false, cleanup: false, answer: false },
 		landing: "none",
 	}));
 	const lease = { session: "a", generation: 1, pid: process.pid, process: "live" };
@@ -6633,6 +6634,101 @@ test("polling and ctrl+alt+a prune obsolete proposals", async (t) => {
 	await a.shortcut("ctrl+alt+a");
 	assert.match(a.dialogs.at(-1)!.title, /^Drop task t3\?/);
 	assert.equal(a.widget()!.at(-1), "you: decide drop t3 (ctrl+alt+a)");
+	await a.shutdown();
+});
+
+const fakeGit = (r: ReturnType<typeof repository>, spawned: string[]) => {
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	const branchAt = (checkout: string) => (checkout === r.repo ? "main" : checkout.slice(r.worktrees.length + 1));
+	const answer = (cmd: string, args: string[], cwd = r.repo): string => {
+		const line = args.join(" ");
+		if (cmd === "ps") return `S    ${LIVE.start}\n`;
+		if (line === "rev-parse --show-toplevel") return `${cwd}\n`;
+		if (line.endsWith("--git-common-dir")) return `${join(r.repo, ".git")}\n`;
+		if (line === "rev-parse --verify --quiet HEAD:.pi/repoctl.json") return `${commit}\n`;
+		if (args[0] === "cat-file") return "{}";
+		if (line.includes("--ignored=")) return "";
+		if (line.includes("status --porcelain=v2")) return `# branch.oid ${commit}\0# branch.head ${branchAt(cwd)}\0`;
+		if (args[0] === "rev-list") return "0\n";
+		if (line.startsWith("worktree list"))
+			return ["main", "wt", ...Array.from({ length: 20 }, (_, i) => `done${i}`)]
+				.map((name) => {
+					const path = name === "main" ? r.repo : join(r.worktrees, name);
+					return `worktree ${path}\0HEAD ${commit}\0branch refs/heads/${name}\0\0`;
+				})
+				.join("");
+		if (line.startsWith("for-each-ref") && line.includes("--contains=")) return "refs/heads/main\0\n";
+		if (args[0] === "for-each-ref") return `${args.at(-1)}\0${commit}\0\n`;
+		throw new Error(`the fake runner has no answer for ${cmd} ${line}`);
+	};
+	return {
+		...systemRunner,
+		exec: (cmd: string, args: string[], options?: Parameters<typeof systemRunner.exec>[2]) => {
+			spawned.push([cmd, ...args].join(" "));
+			return { code: 0, stdout: answer(cmd, args, options?.cwd), stderr: "" };
+		},
+	};
+};
+
+test("a look with a waiting proposal starts one process however many tasks the log holds, and its box still reads Git", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const where = whereOf(systemRunner, r.repo);
+	branchTask(r, "t", r.worktree, "wt");
+	r.seed(failedOnce("t"));
+	const spawned: string[] = [];
+	const a = session("a", r.repo, { runner: fakeGit(r, spawned), where: () => where });
+	await a.repoctl();
+	await a.repoctlTool(["propose", "drop", "t"]);
+	const look = async () => {
+		spawned.length = 0;
+		await tick(t);
+		return [...spawned];
+	};
+	const holder = `ps -o stat= -o lstart= -p ${process.pid}`;
+	assert.deepEqual(await look(), [holder]);
+	for (let i = 0; i < 20; i++) {
+		branchTask(r, `done${i}`, join(r.worktrees, `done${i}`), `done${i}`);
+		r.seed(failedOnce(`done${i}`), { type: "drop", task: `done${i}` });
+	}
+	assert.deepEqual(await look(), [holder], "20 finished tasks add no process");
+	assert.equal(a.widget()!.at(-1), "you: decide drop t (ctrl+alt+a)");
+	a.selects = [undefined];
+	spawned.length = 0;
+	await a.shortcut("ctrl+alt+a");
+	assert.ok(spawned.some((line) => line.startsWith("git ") && line.includes("status --porcelain=v2")));
+	assert.match(a.dialogs.at(-1)!.title, /removes the worktree and local branch/);
+	r.seed({ type: "drop", task: "t" });
+	assert.deepEqual(await look(), [holder]);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")), "the changed task's proposal is pruned");
+	await a.shutdown();
+});
+
+test("a look keeps a proposal of each verb while its task allows it and prunes it once the task changed", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "cx", r.worktree, "wt");
+	r.seed(failedOnce("cx"));
+	seedTwoFailures(r, "cap");
+	seedAsked(r, "ask", true);
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const changes: [string, string, object][] = [
+		["cleanup", "cx", { type: "cleanup", task: "cx" }],
+		["lift", "cap", { type: "cap-lifted", task: "cap" }],
+		["answer", "ask", { type: "drop", task: "ask" }],
+		["drop", "q", { type: "drop", task: "q" }],
+	];
+	for (const [verb, task] of changes) await a.repoctlTool(["propose", verb, task]);
+	for (const [i, [verb, task, change]] of changes.entries()) {
+		await tick(t);
+		const more = changes.length - 1 - i;
+		assert.equal(a.widget()!.at(-1), `you: decide ${verb} ${task} (ctrl+alt+a)${more ? ` +${more} more` : ""}`);
+		r.seed(change);
+	}
+	await tick(t);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
 	await a.shutdown();
 });
 

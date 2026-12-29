@@ -21,6 +21,7 @@ import {
 	DEADLINE_MINUTES,
 	DEFER_HAND_MERGE,
 	DETACHED,
+	type Eligibility,
 	FAILURE_CAP,
 	type FailReason,
 	FINISHED,
@@ -126,6 +127,16 @@ export const asked = (type: LifecycleEvent["type"]) =>
 export const atFailureCap = (task: Task) => task.failures >= FAILURE_CAP;
 
 export const liftable = (task: Task) => atFailureCap(task) && ACCEPTS["cap-lifted"].includes(task.state);
+
+export function eligibility(task: Task): Eligibility {
+	const settled = !task.mergeIntent && !task.updateIntent;
+	return {
+		drop: settled && ACCEPTS.drop.includes(task.state),
+		lift: settled && liftable(task),
+		cleanup: settled && ACCEPTS.cleanup.includes(task.state) && task.worktree === "made",
+		answer: settled && task.state === "ASKED(user)",
+	};
+}
 
 export const finished = (task: Task) => FINISHED.includes(task.state);
 

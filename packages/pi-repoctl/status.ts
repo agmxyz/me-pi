@@ -26,6 +26,7 @@ import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
 import {
 	atFailureCap,
+	eligibility,
 	finished,
 	greenRequestHolder,
 	heldBack,
@@ -471,6 +472,7 @@ export function stateView(runner: Runner, cwd: string, at: Where = whereOf(runne
 				waitsOnUser: waitsOnUser(task),
 				finishedThisGeneration: finished(task) && !!held && task.finishedInGeneration === held.generation,
 				waitsForCi: waitsForCi(task) && task.updated!.to,
+				eligible: eligibility(task),
 				...(task.state === "FAILED" && {
 					reason: task.reason,
 					...(task.detail !== undefined && { detail: task.detail }),
