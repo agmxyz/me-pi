@@ -384,7 +384,9 @@ test("forkFrom branches single and parallel workers from an existing handle with
 
 test("a session being resumed refuses resume and forkFrom until that call ends; an idle one takes several forks", async (t) => {
 	const marker = scratch("session-in-use-marker");
-	const { tool, commands, messages, handlers } = setup(t, { env: { FAKE_PI_MARKER: marker } });
+	const { tool, commands, messages, handlers } = setup(t, {
+		env: { FAKE_PI_MARKER: marker, FAKE_PI_MODE: undefined },
+	});
 	t.after(async () => {
 		await handlers.session_shutdown();
 	});
