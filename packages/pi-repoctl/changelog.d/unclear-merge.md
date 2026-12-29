@@ -1,0 +1,2 @@
+- `merge` releases a task whose earlier merge had no clear outcome: at once when the PR is closed or the forge rejects the retry, and an hour after the first request when the open PR is red, conflicting or no longer authorized. Before, `round`, `drop`, `cleanup` and `hold` stayed refused.
+- The forge gets 30 seconds, not 5, to answer a merge request.

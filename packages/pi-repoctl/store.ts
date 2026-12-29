@@ -491,7 +491,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 				(e.intent.autoMerge !== undefined && (!isSha256(e.intent.autoMerge) || e.intent.greenWords !== undefined))
 			)
 				throw new Refusal(`merge intent for task ${task.id} does not match its gate`);
-			task.mergeIntent = e.intent;
+			task.mergeIntent = { ...e.intent, at: e.at };
 			break;
 		case "hand-merge-observed":
 			if (!validHandMerge(task, e.hand) || task.observedMerge || !e.mergeCommit)
