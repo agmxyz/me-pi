@@ -151,6 +151,20 @@ export const commitEvent = (
 		return typeof now === "string" ? undefined : now.at;
 	});
 
+export const commitWhileLaunching = (
+	dir: string,
+	runner: Runner,
+	by: Repoctl,
+	{ id, run }: Task,
+	step: (now: Task) => Unstamped<RepoctlEvent> | undefined,
+) =>
+	commitEvent(dir, runner, by, (tasks) => {
+		const now = tasks.get(id)!;
+		if (now.state !== "LAUNCHING" || now.run !== run)
+			throw new Error(`task ${id} is no longer launching run ${run}; nothing was started`);
+		return step(now);
+	});
+
 const LISTED = 20;
 
 export function changed(task: Task, now: Looked): string | undefined {
@@ -350,12 +364,7 @@ export function prepareWorktree(
 	const { id } = task;
 	const marker = markerOf(dir, id);
 	const whileLaunching = (step: (now: Task) => Unstamped<RepoctlEvent> | undefined) =>
-		commitEvent(dir, runner, by, (tasks) => {
-			const now = tasks.get(id)!;
-			if (now.state !== "LAUNCHING" || now.run !== task.run)
-				throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
-			return step(now);
-		});
+		commitWhileLaunching(dir, runner, by, task, step);
 	let creation: string[] | undefined;
 	whileLaunching((now) => {
 		creation = creationArgs(runner, repo, now, readMarker(dir, id));

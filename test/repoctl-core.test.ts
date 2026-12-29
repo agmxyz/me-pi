@@ -5600,6 +5600,7 @@ test("in a real repository: a launch killed in the post-checkout hook is retried
 	assert.equal((await g.repoctl("add", "slow", "--landing", "branch", "--brief", g.brief)).code, 0);
 	const killed = g.repoctl("launch", "slow", "--model", "m");
 	const gitPid = await g.entered();
+	assert.match((await g.repoctl("status")).out, /^slow: LAUNCHING/m);
 	const events = readFileSync(join(g.state, "events.jsonl"), "utf8").trim().split("\n");
 	process.kill(JSON.parse(events.at(-1)!).launcher.pid, "SIGKILL");
 	process.kill(gitPid, "SIGKILL");
