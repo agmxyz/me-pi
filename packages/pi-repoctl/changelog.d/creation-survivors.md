@@ -1,0 +1,1 @@
+- A `round` after a launch was interrupted while its worktree was being made is now refused as long as `git worktree add` or the repo's `post-checkout` hook still runs, or when that cannot be told. The refusal names the worktree and the processes left; it stops nothing and costs no retry. Before, `setup` and Pi could start beside the hook.

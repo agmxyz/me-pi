@@ -2,12 +2,37 @@ import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { ME_PI_REPOCTL_GUARD_CHECK } from "./guard-protocol.ts";
+import { PS_ENV } from "./process.ts";
 import { runDirOf } from "./store.ts";
 import type { Runner } from "./types.ts";
 
 export const OUTPUT_LIMIT = 64 * 1024 * 1024;
 
 export const REPOCTL_CLI = join(import.meta.dirname, "repoctl-cli.mjs");
+
+const RECORDED = `
+const { spawn, spawnSync } = require('node:child_process');
+const { closeSync, fsyncSync, openSync, renameSync, writeSync } = require('node:fs');
+const [command, args, record, launcher, psEnv] = JSON.parse(process.argv[1]);
+const fail = message => { console.error(message); process.exit(1); };
+const gated = 'read go <&3 || exit 1; exec 3<&-; exec "$@"';
+const child = spawn('sh', ['-c', gated, 'sh', command, ...args], { detached: true, stdio: ['ignore', 'inherit', 'inherit', 'pipe'] });
+child.on('error', error => fail(error.message));
+child.on('exit', code => process.exit(code ?? 1));
+if (child.pid) {
+  const gate = child.stdio[3];
+  gate.on('error', () => {});
+  const ps = spawnSync('ps', ['-o', 'lstart=', '-p', String(child.pid)], { env: { ...process.env, ...psEnv }, encoding: 'utf8' });
+  const start = ps.status === 0 ? ps.stdout.trim() : '';
+  if (!start) fail('the start time of process ' + child.pid + ' could not be read, so ' + command + ' was not started');
+  const fd = openSync(record + '.tmp', 'w', 0o600);
+  writeSync(fd, JSON.stringify({ pid: child.pid, start }));
+  fsyncSync(fd);
+  closeSync(fd);
+  renameSync(record + '.tmp', record);
+  if (process.ppid !== launcher) fail('the launching process is gone, so ' + command + ' was not started');
+  gate.end('go\\n');
+}`;
 
 export const systemRunner: Runner = {
 	classifyCommand(_command, branch) {
@@ -110,7 +135,11 @@ child.on('close', code => { ended = true; status = code ?? 1; });`;
 				closeSync(fd);
 			}
 		}
-		const result = spawnSync(cmd, args, {
+		const [file, argv] =
+			options?.record === undefined
+				? [cmd, args]
+				: [process.execPath, ["-e", RECORDED, JSON.stringify([cmd, args, options.record, process.pid, PS_ENV])]];
+		const result = spawnSync(file, argv, {
 			cwd: options?.cwd,
 			env,
 			encoding: "utf8",
