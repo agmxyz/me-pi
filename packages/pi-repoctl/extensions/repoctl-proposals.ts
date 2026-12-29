@@ -29,6 +29,7 @@ import {
 	type ReloadHook,
 	readInspect,
 	refuseDrift,
+	relayRefusals,
 } from "./repoctl-pickers.ts";
 import { APPROVE_KEY, asciiOnly, type RunChoice, runOverlay } from "./repoctl-ui.ts";
 
@@ -94,7 +95,10 @@ export function propose(session: RepoctlSession, repoctl: Held, args: string[]):
 	pruneAgainst(repoctl, tasks);
 	const found = tasks.get(task);
 	if (!found) throw new Error(`refused: there is no task ${task}; add it first`);
-	if (!found.eligible[choice]) throw new Error(`refused: task ${task} is ${found.state}: ${choice} is not allowed`);
+	if (!found.eligible[choice]) {
+		const count = choice === "lift" ? ` with ${found.failures} failed runs in a row` : "";
+		throw new Error(`refused: task ${task} is ${found.state}${count}: ${choice} is not allowed`);
+	}
 	const status = addProposal(repoctl, choice, task);
 	if (status === "duplicate")
 		return {
@@ -651,8 +655,13 @@ interface RunResult {
 	timedOut: boolean;
 }
 
-function runCommand(argv: readonly string[], cwd: string, timeout: number): Promise<RunResult> {
-	return new Promise((resolveRun) => {
+function runCommand(
+	argv: readonly string[],
+	cwd: string,
+	timeout: number,
+): { done: Promise<RunResult>; stop: () => void } {
+	let stop = () => {};
+	const done = new Promise<RunResult>((resolveRun) => {
 		const chunks: Buffer[] = [];
 		let size = 0;
 		let truncated = false;
@@ -681,16 +690,20 @@ function runCommand(argv: readonly string[], cwd: string, timeout: number): Prom
 			clearTimeout(timer);
 			resolveRun({ code, output: Buffer.concat(chunks).toString("utf8"), truncated, timedOut });
 		};
-		const timer = setTimeout(() => {
-			timedOut = true;
+		stop = () => {
+			if (settled) return;
 			if (child?.pid) {
 				try {
 					process.kill(-child.pid, "SIGKILL");
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
 				}
-			} else child?.kill("SIGKILL");
+			}
 			setTimeout(() => finish(124), KILL_GRACE).unref();
+		};
+		const timer = setTimeout(() => {
+			timedOut = true;
+			stop();
 		}, timeout);
 		timer.unref();
 		try {
@@ -714,6 +727,7 @@ function runCommand(argv: readonly string[], cwd: string, timeout: number): Prom
 			finish(timedOut ? 124 : (code ?? (failed ? 127 : signal ? 128 : 1)));
 		});
 	});
+	return { done, stop };
 }
 
 async function openRunProposal(
@@ -767,16 +781,17 @@ async function openRunProposal(
 		});
 		return;
 	}
+	const relayed = relayRefusals(session, repoctl, dialogs, `run \`${asciiOnly(command)}\``);
 	if (leaseLost(session, repoctl)) {
 		dialogs.notify("/repoctl run: refused: this session no longer holds the repoctl lease; nothing was run", "error");
 		return;
 	}
 	if (
-		await refuseDrift(session, dialogs, reload, "run", "the run box is refused and nothing was run", undefined, true)
+		await refuseDrift(session, relayed, reload, "run", "the run box is refused and nothing was run", undefined, true)
 	)
 		return;
 	if (commandRunning(cwd)) {
-		dialogs.notify(
+		relayed.notify(
 			"/repoctl run: refused: a proposed command is still running in this checkout; wait for it to finish",
 			"error",
 		);
@@ -785,8 +800,9 @@ async function openRunProposal(
 	const timeout = session.runTimeout ?? RUN_TIMEOUT;
 	dropProposal(repoctl, "run", command);
 	deliverCommandRun(session, repoctl);
-	const run = startCommandRun(repoctl);
-	runCommand(parsed.argv, cwd, timeout).then((result) => {
+	const running = runCommand(parsed.argv, cwd, timeout);
+	const run = startCommandRun(repoctl, running.stop);
+	running.done.then((result) => {
 		const content = [
 			`The user ran the proposed command in ${asciiOnly(cwd)}: \`${asciiOnly(command)}\` — exit code ${result.code}${result.timedOut ? ` (timed out after ${timeout === RUN_TIMEOUT ? "60 seconds" : `${timeout} ms`})` : ""}`,
 			...(result.truncated ? ["Output was truncated at 8 KB."] : []),

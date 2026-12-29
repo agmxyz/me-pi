@@ -97,7 +97,7 @@ const ACCEPTS: Record<LifecycleEvent["type"], State[]> = {
 	"worktree-fast-forwarded": ["REPORTED"],
 	"gate-ci-failed": ["REPORTED"],
 	drop: IDLE,
-	"cap-lifted": ["FAILED"],
+	"cap-lifted": ["REPORTED", "FAILED"],
 	cleanup: ["ASKED(repoctl)", "ASKED(user)", "REPORTED", "GATED", "FAILED", "ACCEPTED", "DROPPED", "MERGED"],
 	"auto-cleanup-started": ["MERGED", "DROPPED"],
 	"auto-cleaned": ["MERGED", "DROPPED"],
@@ -122,6 +122,10 @@ export const label = (task: Task) => (task.state === "FAILED" ? `FAILED(${task.r
 
 export const asked = (type: LifecycleEvent["type"]) =>
 	type === "cap-lifted" ? "lift" : type === "merge-intent" ? "merge" : type;
+
+export const atFailureCap = (task: Task) => task.failures >= FAILURE_CAP;
+
+export const liftable = (task: Task) => atFailureCap(task) && ACCEPTS["cap-lifted"].includes(task.state);
 
 export const finished = (task: Task) => FINISHED.includes(task.state);
 
@@ -181,7 +185,7 @@ export const unmade = (task: Task) => ownWorktree(task.landing) && task.worktree
 
 export const isMinutes = (minutes: unknown): minutes is number => Number.isInteger(minutes) && (minutes as number) > 0;
 
-const isIdentity = (p: unknown): p is Identity =>
+export const isIdentity = (p: unknown): p is Identity =>
 	typeof p === "object" &&
 	p !== null &&
 	Number.isInteger((p as Identity).pid) &&
@@ -314,7 +318,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 		case "launch":
 		case "answer":
 		case "round": {
-			if (e.type === "round" && task.failures >= FAILURE_CAP)
+			if (e.type === "round" && atFailureCap(task))
 				throw new Refusal(
 					`task ${task.id} has FAILED ${task.failures} runs in a row: a further round waits until the user lifts the cap`,
 				);
@@ -462,7 +466,7 @@ function fold(task: Task, e: LifecycleEvent): void {
 			ask(e.detail, e.found === undefined ? undefined : named(e.found, "the checkout as found"));
 			break;
 		case "cap-lifted":
-			if (task.failures < FAILURE_CAP)
+			if (!atFailureCap(task))
 				throw new Refusal(
 					`task ${task.id} has FAILED ${task.failures} runs in a row, and the cap is ${FAILURE_CAP}: there is nothing to lift, and a round may start`,
 				);
@@ -649,7 +653,7 @@ function takeAnswer(task: Task, e: Extract<LifecycleEvent, { type: "answer" }>):
 }
 
 function lapse(tasks: Map<string, Task>, task: Task): void {
-	const why = task.state === "ASKED(user)" ? "asked-user" : task.failures >= FAILURE_CAP ? "failed-twice" : undefined;
+	const why = task.state === "ASKED(user)" ? "asked-user" : atFailureCap(task) ? "failed-twice" : undefined;
 	if (FINISHED.includes(task.state)) shrinkGreenRequest(tasks, task.id);
 	else if (why) dropGreenRequests(tasks, task.id);
 	if (why && greenInForce(task)) task.green!.lapsed = why;

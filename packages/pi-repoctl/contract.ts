@@ -66,12 +66,7 @@ export function closingBody({ base, issues }: PrFields, defaultBranch: () => str
 	return ["  End the body with these lines:", "", ...fenced(issues.map((n) => `${closing} #${n}`).join("\n")), ""];
 }
 
-export function prDelivery(
-	task: Task,
-	commands: DeliveryCommands | null,
-	cap: number,
-	defaultBranch: () => string,
-): string[] {
+export function prDelivery(task: Task, commands: DeliveryCommands | null, closing: string[], cap: number): string[] {
 	const { base, head } = task.pr!;
 	if (!commands) throw new Refusal(`no pull request delivery adapter for ${REMOTE}`);
 	const push = `git push -u ${REMOTE} ${shellWord(head)}`;
@@ -81,7 +76,7 @@ export function prDelivery(
 		baseMerge(base, push),
 		`- Look for this task's pull request with \`${commands.find}\`. Ignore pull requests from forks. Reuse the open pull request for these branches; if none has ever been opened, open exactly one with \`${commands.open}\`. If the existing pull request is closed or ambiguous, report BLOCKED rather than opening another. No approval is needed for this push or pull request: the pr landing authorizes both. Do not post comments, change labels or close issues.`,
 		"- The title follows the repo's commit convention. Set `title` to that title and `body` to the path of the pull request body file in scratch.",
-		...closingBody(task.pr!, defaultBranch),
+		...closing,
 		`- Set \`pr\` to the pull request number and \`head\` to the exact pushed commit. Verify the pull request head with \`${commands.head}\` before and after waiting; do not count results for a different commit. Poll \`${commands.checks}\` until a check starts, then wait with \`${commands.wait}\`. If no check starts within five minutes of the push (or of opening the pull request if later), report RED.`,
 		`- If CI is red, fix it, run the contract's required local check, commit, push with \`${push}\`, and wait again: up to ${cap} CI fixes per run. You may rerun a single failed job once per head commit, whatever the reason, including across rounds. Find runs for that commit with \`${commands.runs}\`; set \`run\` to the matching run ID and use \`${commands.jobs}\` to find the failed job ID. Set \`job\` to that ID and rerun with \`${commands.rerun}\`. Wait again after a rerun. If CI stays red after the cap, report RED.`,
 		"- Report the pull request URL and every CI attempt: commit, failing job (if any), and what changed. Report DONE only when CI is green on the exact head commit as well as meeting the brief's checks.",

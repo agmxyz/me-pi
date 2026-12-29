@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { main, REPOCTL_CLI, type Runner, systemRunner, type Where, whereOf } from "../cli.ts";
 import { type GuardCheck, ME_PI_REPOCTL_GUARD_CHECK } from "../guard-protocol.ts";
+import { OUTPUT_LIMIT } from "../runner.ts";
 import { activate } from "./repoctl-activate.ts";
 import { openOldest, routeTyped, stoppedOnDrift } from "./repoctl-commands.ts";
 import { createDisplay } from "./repoctl-display.ts";
@@ -18,6 +19,7 @@ import {
 	type RepoctlSession,
 	readState,
 	stashForReload,
+	stopCommandRuns,
 } from "./repoctl-lease.ts";
 import { argumentCompletions } from "./repoctl-pickers.ts";
 import { createPoll, type Reconcile } from "./repoctl-poll.ts";
@@ -28,6 +30,8 @@ import { blocked } from "./write-fence.ts";
 
 const INTERVAL = 5_000;
 const RECONCILE_MS = 60_000;
+
+export const inPiRunner: Runner = { ...systemRunner, remoteReadTimeout: 30_000 };
 
 export const reconcileInChild = (
 	argv: string[],
@@ -40,7 +44,8 @@ export const reconcileInChild = (
 		const env = { ...process.env };
 		delete env[ME_PI_REPOCTL_GUARD_CHECK];
 		if (guardCheck) env[ME_PI_REPOCTL_GUARD_CHECK] = JSON.stringify(guardCheck);
-		execFile(process.execPath, [REPOCTL_CLI, ...argv], { cwd, timeout, signal, env }, (error, stdout, stderr) => {
+		const options = { cwd, timeout, signal, env, maxBuffer: OUTPUT_LIMIT };
+		execFile(process.execPath, [REPOCTL_CLI, ...argv], options, (error, stdout, stderr) => {
 			const out = stdout.trim();
 			if (!error) return resolve({ code: 0, out });
 			if (error.code === 1 && out.startsWith("refused: ")) return resolve({ code: 1, out });
@@ -49,7 +54,8 @@ export const reconcileInChild = (
 	});
 
 export function createRepoctl({
-	call = (argv, cwd, caller, at) => main(argv, systemRunner, cwd, caller, at),
+	runner = inPiRunner,
+	call = (argv, cwd, caller, at) => main(argv, runner, cwd, caller, at),
 	reconcile = reconcileInChild,
 	runScript = (argv, cwd, signal, guardCheck) => reconcileInChild(argv, cwd, 0, signal, guardCheck),
 	where = (cwd) => whereOf(systemRunner, cwd),
@@ -57,7 +63,6 @@ export function createRepoctl({
 	runTimeout = 60_000,
 	pid = process.pid,
 	drifted = watchDrift(),
-	runner = systemRunner,
 }: {
 	call?: Call;
 	reconcile?: Reconcile;
@@ -165,8 +170,9 @@ export function createRepoctl({
 			ctx.ui.notify(`repoctl: ${who}${what}`, "info");
 		});
 
-		pi.on("session_shutdown", (event) => {
+		pi.on("session_shutdown", (event, ctx) => {
 			session.closed = true;
+			if (event.reason !== "reload") stopCommandRuns(ctx.sessionManager.getSessionId());
 			poll.stop();
 			display.hideActivity();
 			display.hideBadge();
@@ -175,7 +181,7 @@ export function createRepoctl({
 			if (!session.held) return;
 			const repoctl = session.held;
 			session.held = undefined;
-			if (event?.reason === "reload") {
+			if (event.reason === "reload") {
 				stashForReload(repoctl);
 				return;
 			}

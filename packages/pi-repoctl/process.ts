@@ -18,6 +18,7 @@ import {
 	changed,
 	checkoutChanged,
 	commitEvent,
+	commitWhileLaunching,
 	configRef,
 	fetchForTask,
 	holdsMerges,
@@ -26,6 +27,7 @@ import {
 	prepareWorktree,
 	remoteDefault,
 	repoConfig,
+	unfinishedCreations,
 	worktreePrepared,
 } from "./git.ts";
 import { GUARD_ON, ME_PI_GUARD, ME_PI_REPOCTL_GUARD_CHECK, ME_PI_UNATTENDED } from "./guard-protocol.ts";
@@ -209,10 +211,12 @@ function consume(dir: string, runner: Runner, id: string, run: number): boolean 
 	return appended;
 }
 
-const PS_ENV = { TZ: "UTC", LC_ALL: "C" };
+export const PS_ENV = { TZ: "UTC", LC_ALL: "C" };
+
+export const PS_START = ["-o", "lstart=", "-p"];
 
 export function identity(runner: Runner, pid: number): Identity {
-	const out = runner.exec("ps", ["-o", "lstart=", "-p", String(pid)], { env: PS_ENV });
+	const out = runner.exec("ps", [...PS_START, String(pid)], { env: PS_ENV });
 	return { pid, start: out.code === 0 && out.stdout.trim() ? out.stdout.trim() : null };
 }
 
@@ -284,7 +288,12 @@ function ownerOf(runner: Runner, task: Task): Owner {
 	);
 }
 
-function runProcesses(runner: Runner, table: ProcessTable, task: Task, known: Map<number, string>) {
+function runProcesses(
+	runner: Runner,
+	table: ProcessTable,
+	task: Pick<Task, "wrapper" | "pi" | "others">,
+	known: Map<number, string>,
+) {
 	const wrapper = task.wrapper!;
 	const holder = table.get(wrapper.pid);
 	const ours = !holder || holder.start === wrapper.start;
@@ -352,6 +361,29 @@ function processTreeOf(runner: Runner, table: ProcessTable, pids: number[]): str
 	for (const root of roots) visit(root, 0);
 	for (const pid of sorted) visit(pid, 0);
 	return lines;
+}
+
+function refuseWhileCreating(dir: string, runner: Runner, { id, checkout }: Task): void {
+	const creations = unfinishedCreations(dir, id);
+	if (creations.length === 0) return;
+	const refused = (why: string) =>
+		new Refusal(`the creation of worktree ${checkout} for task ${id} never finished, and ${why}`);
+	const table = processes(runner);
+	for (const leader of creations) {
+		if (!table || !leader)
+			throw refused(
+				`whether a process of it is still running cannot be told, because ${table ? `its record in ${join(dir, "tasks", id)} cannot be read` : "the process table could not be read"}; nothing was started`,
+			);
+		const { pids, group } = runProcesses(runner, table, { wrapper: leader }, new Map());
+		if (pids.length === 0 && !group) continue;
+		const running = processTreeOf(runner, table, pids);
+		throw refused(
+			[
+				"it is still running; nothing was started or stopped. Try again once these are gone:",
+				...(running.length > 0 ? running : [`- a process of group ${leader.pid}`]),
+			].join("\n"),
+		);
+	}
 }
 
 function stopping(task: Task, left: ReturnType<typeof leftOf>): string {
@@ -591,16 +623,16 @@ async function startPi(
 	runDir: string,
 	task: { session: string; model: string; checkout: string; guarded: boolean },
 ) {
-	const prompt = readFileSync(join(taskDir, "contract.md"), "utf8");
 	const files: number[] = [];
 	const env = runEnv(task.guarded);
 	try {
+		files.push(openSync(join(taskDir, "contract.md"), "r"));
 		files.push(openSync(join(runDir, "stream.jsonl"), "w", 0o600));
 		files.push(openSync(join(runDir, "stderr.log"), "w", 0o600));
-		const pi = spawn("pi", ["-p", "--mode", "json", "--session-id", task.session, "--model", task.model, prompt], {
+		const pi = spawn("pi", ["-p", "--mode", "json", "--session-id", task.session, "--model", task.model], {
 			cwd: task.checkout,
 			env,
-			stdio: ["ignore", files[0], files[1]],
+			stdio: [files[0], files[1], files[2]],
 		});
 		const exit = new Promise<number>((resolve) => {
 			pi.once("close", (code, signal) => resolve(code ?? 128 + constants.signals[signal!]));
@@ -641,6 +673,7 @@ export function startRun(
 	if (pr && kind === "git")
 		fetchForTask(runner, repo, id, pr.base, `its ${CONFIG_FILE} cannot be read and no run was started`);
 	const config = repoConfig(runner, { kind, repo }, configRef({ pr }));
+	const closing = pr ? closingBody(pr, () => remoteDefault(runner, repo)) : [];
 	const { settings } = config;
 	const task = commitEvent(dir, runner, by, (tasks, lease, _attached, trusted) => {
 		const before = tasks.get(id)!;
@@ -650,6 +683,7 @@ export function startRun(
 		if (type === "launch") ordered(tasks, before);
 		refuseUntrusted(trusted, config);
 		room(tasks, before, before.checkout, settings.maxParallel);
+		if (unmade(before)) refuseWhileCreating(dir, runner, before);
 		let now: Looked | undefined;
 		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
 			free(tasks, before, before.checkout);
@@ -671,22 +705,12 @@ export function startRun(
 		throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}${unsent}`);
 	let pid: number | undefined;
 	try {
-		const defaultBranch = () => remoteDefault(runner, repo);
 		const delivery =
 			task.pr && !task.noAdapter
-				? prDelivery(
-						task,
-						forge.deliveryCommands(repo, REMOTE, task.pr.base, task.pr.head),
-						CI_FIX_CAP,
-						defaultBranch,
-					)
+				? prDelivery(task, forge.deliveryCommands(repo, REMOTE, task.pr.base, task.pr.head), closing, CI_FIX_CAP)
 				: undefined;
-		const closing = task.noAdapter ? closingBody(task.pr!, defaultBranch) : [];
 		if (unmade(task)) prepareWorktree(dir, runner, repo, by, task, settings.setup);
-		commitEvent(dir, runner, by, (tasks) => {
-			const now = tasks.get(id)!;
-			if (now.state !== "LAUNCHING" || now.run !== task.run)
-				throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
+		commitWhileLaunching(dir, runner, by, task, (now) => {
 			const taskDir = join(dir, "tasks", id);
 			const runDir = runDirOf(dir, id, task.run);
 			mkdirSync(runDir, { recursive: true, mode: 0o700 });

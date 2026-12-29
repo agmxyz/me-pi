@@ -60,10 +60,11 @@ const { join } = require("node:path");
 const dir = process.env.FAKE_PI;
 const script = JSON.parse(readFileSync(join(dir, "script.json"), "utf8"));
 const argv = process.argv.slice(2);
+const prompt = readFileSync(0, "utf8");
 const pgid = Number(execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }));
 writeFileSync(
 	join(dir, "call.json"),
-	JSON.stringify({ argv, cwd: process.cwd(), unattended: process.env.ME_PI_UNATTENDED, guard: process.env.ME_PI_GUARD, stdinIsTTY: !!process.stdin.isTTY, ppid: process.ppid, pgid }),
+	JSON.stringify({ argv, prompt, cwd: process.cwd(), unattended: process.env.ME_PI_UNATTENDED, guard: process.env.ME_PI_GUARD, stdinIsTTY: !!process.stdin.isTTY, ppid: process.ppid, pgid }),
 );
 if (script.children) {
 	const inGroup = spawn("sleep", ["300"], { stdio: "ignore" });
@@ -86,7 +87,7 @@ if (script.children) {
 	if (script.sh) execFileSync("sh", ["-c", script.sh], { stdio: "ignore" });
 	if (script.waitFor) while (!existsSync(join(dir, script.waitFor))) execFileSync("sleep", ["0.05"]);
 	for (const event of script.stream) console.log(JSON.stringify(event));
-	const report = /Write your report to \`([^\`]+)\`/.exec(argv.at(-1))?.[1];
+	const report = /Write your report to \`([^\`]+)\`/.exec(prompt)?.[1];
 	if (script.bash) {
 		const call = { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command: script.bash } };
 		const denied = await guard(call, { cwd: process.cwd(), hasUI: false });
@@ -455,11 +456,11 @@ export async function ran(report: string | null, extra: { signal?: string; strea
 }
 
 export const lastCall = (f: ReturnType<typeof fixture>) => {
-	const argv: string[] = f.call().argv;
+	const { argv, prompt }: { argv: string[]; prompt: string } = f.call();
 	return {
 		session: argv[argv.indexOf("--session-id") + 1],
 		model: argv[argv.indexOf("--model") + 1],
-		prompt: argv.at(-1)!,
+		prompt,
 	};
 };
 

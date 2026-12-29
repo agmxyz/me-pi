@@ -1,12 +1,30 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	fstatSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { type Forge, remoteForge } from "./forge.ts";
-import { commit as commitStore, label, parseConfig, refuseDirectoryPattern, writePrivate } from "./store.ts";
+import {
+	commit as commitStore,
+	isIdentity,
+	label,
+	parseConfig,
+	refuseDirectoryPattern,
+	writePrivate,
+} from "./store.ts";
 import {
 	type Checkout,
 	CONFIG_FILE,
 	FINISHED,
+	type Identity,
 	isPlainTask,
 	LIVE,
 	type Looked,
@@ -151,7 +169,26 @@ export const commitEvent = (
 		return typeof now === "string" ? undefined : now.at;
 	});
 
+export const commitWhileLaunching = (
+	dir: string,
+	runner: Runner,
+	by: Repoctl,
+	{ id, run }: Task,
+	step: (now: Task) => Unstamped<RepoctlEvent> | undefined,
+) =>
+	commitEvent(dir, runner, by, (tasks) => {
+		const now = tasks.get(id)!;
+		if (now.state !== "LAUNCHING" || now.run !== run)
+			throw new Error(`task ${id} is no longer launching run ${run}; nothing was started`);
+		return step(now);
+	});
+
 const LISTED = 20;
+
+const listedLines = (lines: string[]) => [
+	...lines.slice(0, LISTED).map((line) => line.slice(0, 300)),
+	...(lines.length > LISTED ? [`and ${lines.length - LISTED} more`] : []),
+];
 
 export function changed(task: Task, now: Looked): string | undefined {
 	const where = `checkout ${task.checkout}`;
@@ -185,11 +222,9 @@ function mismatch(task: Task, { at, changes }: Exclude<Looked, string>, where: s
 		return `${where} is at commit ${at.commit}, and ${run} left it at ${left.commit}: ${unexplained}`;
 	if (at.tree === left.tree) return undefined;
 	if (changes.length === 0) return `${where} has a clean tree, and ${run} left changes in it: ${unexplained}`;
-	const more = changes.length > LISTED ? [`and ${changes.length - LISTED} more`] : [];
 	return [
 		`the tree of ${where} is not as ${run} left it: ${unexplained}. \`git status\` lists:`,
-		...changes.slice(0, LISTED).map((line) => line.slice(0, 300)),
-		...more,
+		...listedLines(changes),
 	].join("\n");
 }
 
@@ -214,8 +249,18 @@ export function holdsMerges(runner: Runner, repo: string, tasks: Map<string, Tas
 	}
 }
 
+function remoteExec(runner: Runner, cwd: string, args: string[]): Result {
+	const timeout = args[0] === "fetch" || args[0] === "ls-remote" ? runner.remoteReadTimeout : undefined;
+	const out = runner.exec("git", args, { cwd, timeout });
+	if (timeout !== undefined && out.code === 124)
+		throw new Refusal(
+			`git ${args[0]} on remote ${REMOTE} was stopped: it did not finish within ${timeout / 1000} seconds`,
+		);
+	return out;
+}
+
 export function remoteGit(runner: Runner, cwd: string, args: string[]): string {
-	const out = runner.exec("git", args, { cwd });
+	const out = remoteExec(runner, cwd, args);
 	if (out.code !== 0) throw new Refusal(`git ${args[0]} on remote ${REMOTE} failed: ${out.stderr.trim()}`);
 	return out.stdout;
 }
@@ -238,7 +283,7 @@ export function remoteDefault(runner: Runner, cwd: string): string {
 
 export function onRemote(runner: Runner, cwd: string, branch: string): boolean {
 	const args = ["ls-remote", "--exit-code", "--heads", REMOTE, `refs/heads/${branch}`];
-	const out = runner.exec("git", args, { cwd });
+	const out = remoteExec(runner, cwd, args);
 	if (out.code === 2) return false;
 	if (out.code !== 0) throw new Refusal(`git ls-remote on remote ${REMOTE} failed: ${out.stderr.trim()}`);
 	return true;
@@ -294,20 +339,55 @@ function withOutput(message: string, output: string, fallback: string): string {
 	return `${message}; output ${output}: ${tail || fallback.trim().slice(-2000)}`;
 }
 
-function makeWorktree(runner: Runner, repo: string, task: Task, setupPending: boolean): void {
+const CREATING = "creating\n";
+const PENDING = "pending\n";
+const PREPARED = "prepared\n";
+
+const markerOf = (dir: string, id: string) => join(dir, "tasks", id, "setup-pending");
+
+function readMarker(dir: string, id: string): string | undefined {
+	const marker = markerOf(dir, id);
+	return existsSync(marker) ? readFileSync(marker, "utf8") : undefined;
+}
+
+const creationRecord = (dir: string, { id, run }: Task) => join(dir, "tasks", id, `creation-${run}.json`);
+
+export function unfinishedCreations(dir: string, id: string): (Identity | undefined)[] {
+	if (readMarker(dir, id) !== CREATING) return [];
+	const taskDir = join(dir, "tasks", id);
+	return readdirSync(taskDir)
+		.filter((name) => /^creation-\d+\.json$/.test(name))
+		.map((name) => {
+			let recorded: unknown;
+			try {
+				recorded = JSON.parse(readFileSync(join(taskDir, name), "utf8"));
+			} catch {
+				return undefined;
+			}
+			return isIdentity(recorded) ? recorded : undefined;
+		});
+}
+
+function creationArgs(runner: Runner, repo: string, task: Task, marked: string | undefined): string[] | undefined {
 	const { checkout, branch, base } = task as Required<Task>;
 	const now = look(runner, checkout);
-	if (typeof now !== "string" && now.at.branch === branch && now.at.commit === base && (setupPending || !now.at.tree))
-		return;
+	const setupBegan = marked === PENDING || marked === PREPARED;
+	if (typeof now !== "string" && now.at.branch === branch && now.at.commit === base && (setupBegan || !now.at.tree))
+		return undefined;
 	const other = (what: string) =>
 		new Error(
 			`${what}, which is not what the launch of task ${task.id} makes (a worktree ${checkout} on branch ${branch} at ${base}, clean); nothing was touched`,
 		);
-	if (lstatSync(checkout, { throwIfNoEntry: false })) throw other(`${checkout} exists`);
+	if (lstatSync(checkout, { throwIfNoEntry: false }))
+		throw other(`${checkout} exists${marked === CREATING ? " and its creation never finished" : ""}`);
 	const tip = runner.exec("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repo });
 	if (tip.code === 0 && tip.stdout.trim() !== base) throw other(`branch ${branch} exists at ${tip.stdout.trim()}`);
-	const args = tip.code === 0 ? [checkout, branch] : ["-b", branch, checkout, base];
-	const out = runner.exec("git", ["worktree", "add", ...args], { cwd: repo });
+	return tip.code === 0 ? [checkout, branch] : ["-b", branch, checkout, base];
+}
+
+function createWorktree(dir: string, runner: Runner, repo: string, task: Task, args: string[]): void {
+	const { checkout, branch } = task;
+	const out = runner.exec("git", ["worktree", "add", ...args], { cwd: repo, record: creationRecord(dir, task) });
 	if (out.code !== 0) throw new Error(`git made no worktree ${checkout} on branch ${branch}: ${out.stderr.trim()}`);
 }
 
@@ -320,8 +400,7 @@ const taskEnv = (repo: string, task: Task) => ({
 });
 
 export function worktreePrepared(dir: string, id: string): boolean {
-	const marker = join(dir, "tasks", id, "setup-pending");
-	return existsSync(marker) && readFileSync(marker, "utf8") === "prepared\n";
+	return readMarker(dir, id) === PREPARED;
 }
 
 export function prepareWorktree(
@@ -333,16 +412,23 @@ export function prepareWorktree(
 	setup: string | undefined,
 ): void {
 	const { id } = task;
-	const marker = join(dir, "tasks", id, "setup-pending");
-	commitEvent(dir, runner, by, (tasks) => {
-		const now = tasks.get(id)!;
-		if (now.state !== "LAUNCHING" || now.run !== task.run)
-			throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
-		makeWorktree(runner, repo, now, existsSync(marker));
+	const marker = markerOf(dir, id);
+	const whileLaunching = (step: (now: Task) => Unstamped<RepoctlEvent> | undefined) =>
+		commitWhileLaunching(dir, runner, by, task, step);
+	let creation: string[] | undefined;
+	whileLaunching((now) => {
+		creation = creationArgs(runner, repo, now, readMarker(dir, id));
 		mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
-		writePrivate(marker, "pending\n");
+		writePrivate(marker, creation ? CREATING : PENDING);
 		return undefined;
 	});
+	if (creation) {
+		createWorktree(dir, runner, repo, task, creation);
+		whileLaunching(() => {
+			writePrivate(marker, PENDING);
+			return undefined;
+		});
+	}
 	const output = setup === undefined ? undefined : join(dir, "tasks", id, `setup-${task.run}.log`);
 	if (setup !== undefined && output !== undefined) {
 		writePrivate(output, "");
@@ -361,12 +447,10 @@ export function prepareWorktree(
 			`setup changed the worktree branch or commit: ${after.at.branch} at ${after.at.commit}`,
 			output,
 		);
-	if (after.changes.length) throw setupFailure(`setup left the worktree dirty: ${after.changes.join(", ")}`, output);
-	commitEvent(dir, runner, by, (tasks) => {
-		const now = tasks.get(id)!;
-		if (now.state !== "LAUNCHING" || now.run !== task.run)
-			throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
-		if (setup !== undefined) writePrivate(marker, "prepared\n");
+	if (after.changes.length)
+		throw setupFailure(`setup left the worktree dirty: ${listedLines(after.changes).join(", ")}`, output);
+	whileLaunching(() => {
+		if (setup !== undefined) writePrivate(marker, PREPARED);
 		return { type: "worktree-created", task: id, run: task.run };
 	});
 }
@@ -390,23 +474,22 @@ export function removableCheckout(runner: Runner, checkout: string, branch: stri
 		throw new Refusal(
 			`worktree ${checkout} is on branch ${now.at.branch}, not on ${branch}, the task's branch: commits made there may be on no branch that is kept; ${kept}`,
 		);
-	const lost = [...now.changes];
+	let lost = now.changes;
 	if (attached) {
 		const ignored = runner.exec("git", IGNORED, { cwd: checkout });
 		if (ignored.code !== 0)
 			throw new Refusal(
 				`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
 			);
-		lost.push(
-			...ignored.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
+		lost = lost.concat(
+			ignored.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
 		);
 	}
 	if (lost.length > 0)
 		throw new Refusal(
 			[
 				`worktree ${checkout} holds changes or files that are in no commit, which a removal would lose; ${kept}. \`git status --ignored\` lists:`,
-				...lost.slice(0, LISTED).map((line) => line.slice(0, 300)),
-				...(lost.length > LISTED ? [`and ${lost.length - LISTED} more`] : []),
+				...listedLines(lost),
 			].join("\n"),
 		);
 	return now;
