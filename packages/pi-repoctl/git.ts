@@ -167,7 +167,7 @@ export const commitWhileLaunching = (
 
 const LISTED = 20;
 
-const listed = (lines: string[]) => [
+const listedLines = (lines: string[]) => [
 	...lines.slice(0, LISTED).map((line) => line.slice(0, 300)),
 	...(lines.length > LISTED ? [`and ${lines.length - LISTED} more`] : []),
 ];
@@ -206,7 +206,7 @@ function mismatch(task: Task, { at, changes }: Exclude<Looked, string>, where: s
 	if (changes.length === 0) return `${where} has a clean tree, and ${run} left changes in it: ${unexplained}`;
 	return [
 		`the tree of ${where} is not as ${run} left it: ${unexplained}. \`git status\` lists:`,
-		...listed(changes),
+		...listedLines(changes),
 	].join("\n");
 }
 
@@ -411,7 +411,7 @@ export function prepareWorktree(
 			output,
 		);
 	if (after.changes.length)
-		throw setupFailure(`setup left the worktree dirty: ${listed(after.changes).join(", ")}`, output);
+		throw setupFailure(`setup left the worktree dirty: ${listedLines(after.changes).join(", ")}`, output);
 	whileLaunching(() => {
 		if (setup !== undefined) writePrivate(marker, PREPARED);
 		return { type: "worktree-created", task: id, run: task.run };
@@ -452,7 +452,7 @@ export function removableCheckout(runner: Runner, checkout: string, branch: stri
 		throw new Refusal(
 			[
 				`worktree ${checkout} holds changes or files that are in no commit, which a removal would lose; ${kept}. \`git status --ignored\` lists:`,
-				...listed(lost),
+				...listedLines(lost),
 			].join("\n"),
 		);
 	return now;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import childProcess, { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -15,6 +15,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
@@ -106,6 +107,7 @@ function session(
 		reconcile = async (argv: string[], cwd: string): Promise<Answer> => main(argv, systemRunner, cwd),
 		drifted = (): string[] => [],
 		runTimeout = undefined as number | undefined,
+		defaults = false,
 	} = {},
 ) {
 	const handlers: Record<string, ((event: any, ctx: any) => unknown)[]> = {};
@@ -186,12 +188,14 @@ function session(
 	createRepoctl({
 		interval: INTERVAL,
 		runTimeout,
-		call: (argv, cwd, caller, at) => {
-			calls.push(argv.at(-1) === String(process.pid) ? "claim" : argv.at(-1)!);
-			if (caller === "user") asUser.push(argv);
-			const answer = failing(argv) ?? main(argv, runner, cwd, caller, at);
-			return argv.at(-1) === "state" && answer.code === 0 ? { ...answer, out: self.view(answer.out) } : answer;
-		},
+		call: defaults
+			? undefined
+			: (argv, cwd, caller, at) => {
+					calls.push(argv.at(-1) === String(process.pid) ? "claim" : argv.at(-1)!);
+					if (caller === "user") asUser.push(argv);
+					const answer = failing(argv) ?? main(argv, runner, cwd, caller, at);
+					return argv.at(-1) === "state" && answer.code === 0 ? { ...answer, out: self.view(answer.out) } : answer;
+				},
 		reconcile: async (argv, cwd) => {
 			calls.push("reconcile (child)");
 			self.beforeReconcile();
@@ -203,7 +207,7 @@ function session(
 			return reconcileInChild(argv, cwd, 0, signal, guardCheck);
 		},
 		drifted,
-		runner,
+		runner: defaults ? undefined : runner,
 	})(pi);
 	const ctx = {
 		mode,
@@ -4965,11 +4969,12 @@ const branchTask = (
 	checkout: string,
 	branch: string,
 	landing: "branch" | "pr" = "branch",
+	issues: number[] = [],
 ) => {
 	const commit = git(r.repo, "rev-parse", "HEAD").trim();
 	r.seed(
 		landing === "pr"
-			? { type: "task-added", task: id, landing: "pr", base: "main", head: branch, issues: [] }
+			? { type: "task-added", task: id, landing: "pr", base: "main", head: branch, issues }
 			: { type: "task-added", task: id, landing: "branch" },
 		{
 			type: "launch",
@@ -6488,21 +6493,25 @@ test("answer proposals use the answer input, retain on Esc, execute as user with
 	await a.shutdown();
 });
 
-test("a fetch that hangs inside Pi is stopped, and the typed answer, confirmed answer or typed trust ends in a refusal that names it", async (t) => {
-	t.mock.timers.enable({ apis: ["setInterval"] });
-	assert.equal(inPiRunner.remoteReadTimeout, 30_000);
+function askedOverHangingRemote(t: { after: (done: () => void) => void }) {
 	const r = repository();
-	const origin = join(r.worktrees, "origin.git");
-	git(r.repo, "init", "-q", "--bare", origin);
-	git(r.repo, "remote", "add", "origin", origin);
+	const at = (name: string) => join(r.worktrees, name);
+	git(r.repo, "init", "-q", "--bare", at("origin.git"));
+	git(r.repo, "remote", "add", "origin", at("origin.git"));
 	git(r.repo, "push", "-q", "origin", "main");
-	const hung = join(r.worktrees, "hung");
-	git(r.repo, "config", "remote.origin.uploadpack", `echo $$ >> ${hung}; exec sleep 60 #`);
+	writeFileSync(at("answers-left"), "");
+	writeFileSync(
+		at("upload-pack"),
+		`#!/bin/sh\nif [ -s ${at("answers-left")} ]; then : > ${at("answers-left")}; exec git-upload-pack "$@"; fi\necho $$ >> ${at("hung")}\nexec sleep 60\n`,
+		{ mode: 0o755 },
+	);
+	git(r.repo, "config", "remote.origin.uploadpack", at("upload-pack"));
 	t.after(() => {
-		for (const pid of readFileSync(hung, "utf8").trim().split("\n")) systemRunner.kill(Number(pid), "SIGKILL");
+		if (!existsSync(at("hung"))) return;
+		for (const pid of readFileSync(at("hung"), "utf8").trim().split("\n")) systemRunner.kill(Number(pid), "SIGKILL");
 	});
 	const commit = git(r.repo, "rev-parse", "HEAD").trim();
-	branchTask(r, "t", r.worktree, "wt", "pr");
+	branchTask(r, "t", r.worktree, "wt", "pr", [1]);
 	r.seed(
 		{ type: "run-started", task: "t", run: 1, wrapper: GONE, pi: GONE },
 		{
@@ -6515,15 +6524,32 @@ test("a fetch that hangs inside Pi is stopped, and the typed answer, confirmed a
 		},
 		{ type: "escalate", task: "t" },
 	);
-	const runner = { ...inPiRunner, remoteReadTimeout: 500, startWrapper: () => assert.fail("a run was started") };
+	mkdirSync(join(r.state, "tasks/t"), { recursive: true });
+	writeFileSync(join(r.state, "tasks/t/brief.md"), "Goal: t\nDone when: y\nLanding: pr\nScope: z\n");
+	return { ...r, answerOnce: () => writeFileSync(at("answers-left"), "once") };
+}
+
+test("a fetch or ls-remote that hangs inside Pi is stopped, and the typed answer, confirmed answer or typed trust ends in a refusal that names it and records nothing", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = askedOverHangingRemote(t);
+	const runner = { ...inPiRunner, remoteReadTimeout: 1000, startWrapper: () => assert.fail("a run was started") };
 	const a = session("a", r.repo, { runner });
 	await a.repoctl();
 	const events = r.events().length;
-	const refusals: [verb: string, act: () => Promise<unknown>][] = [
-		["answer", () => a.repoctl("answer t go on")],
-		["trust", () => a.repoctl("trust t")],
+	const refusals: [verb: string, git: string, act: () => Promise<unknown>][] = [
+		["answer", "fetch", () => a.repoctl("answer t go on")],
+		["trust", "fetch", () => a.repoctl("trust t")],
 		[
 			"answer",
+			"ls-remote",
+			async () => {
+				r.answerOnce();
+				await a.repoctl("answer t go on");
+			},
+		],
+		[
+			"answer",
+			"fetch",
 			async () => {
 				await a.repoctlTool(["propose", "answer", "t"]);
 				a.inputs = ["go on"];
@@ -6531,19 +6557,58 @@ test("a fetch that hangs inside Pi is stopped, and the typed answer, confirmed a
 			},
 		],
 	];
-	for (const [verb, act] of refusals) {
+	for (const [verb, command, act] of refusals) {
 		const from = Date.now();
 		await act();
-		assert.ok(Date.now() - from < 20_000, "the hung fetch was waited for");
+		assert.ok(Date.now() - from < 20_000, `the hung ${command} was waited for`);
 		assert.equal(a.notes.at(-1)!.type, "error");
 		assert.match(
 			a.notes.at(-1)!.text,
-			new RegExp(`^/repoctl ${verb}: refused: .*git fetch on remote origin was stopped: .*0\\.5 seconds`),
+			new RegExp(`^/repoctl ${verb}: refused: .*git ${command} on remote origin was stopped: .* 1 seconds`),
 		);
 	}
 	assert.match(a.sent.at(-1)!.message.content, /confirmed the proposal to answer task t.*git fetch on remote origin/);
 	assert.equal(r.events().length, events, "nothing was recorded");
 	await a.shutdown();
+});
+
+test("without a runner of its own, the extension gives the fetch of a typed answer and of a typed trust 30 seconds", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = askedOverHangingRemote(t);
+	const a = session("a", r.repo, { defaults: true });
+	await a.repoctl();
+	const limits: unknown[] = [];
+	const { spawnSync } = childProcess;
+	t.mock.method(childProcess, "spawnSync", (cmd: string, args: string[], options: { timeout?: number }) => {
+		if (cmd !== "git" || args[0] !== "fetch") return spawnSync(cmd, args, options);
+		limits.push(options.timeout);
+		return { error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+	});
+	syncBuiltinESMExports();
+	try {
+		await a.repoctl("answer t go on");
+		await a.repoctl("trust t");
+	} finally {
+		t.mock.restoreAll();
+		syncBuiltinESMExports();
+	}
+	assert.deepEqual(limits, [30_000, 30_000]);
+	await a.shutdown();
+});
+
+test("the output of the script's child is read whole over 1 MB", async () => {
+	const r = repository();
+	for (let i = 0; i < 60; i++)
+		r.seed(...r.launch(`t${i}`, r.repo, "main"), {
+			type: "launch-failed",
+			task: `t${i}`,
+			run: 1,
+			detail: "x".repeat(20_000),
+		});
+	const read = await reconcileInChild(["state"], r.repo);
+	assert.equal(read.code, 0);
+	assert.ok(read.out.length > 1024 * 1024);
+	assert.equal(JSON.parse(read.out).tasks.length, 60);
 });
 
 test("polling and ctrl+alt+a prune obsolete proposals", async (t) => {

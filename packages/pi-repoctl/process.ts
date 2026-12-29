@@ -642,6 +642,7 @@ export function startRun(
 	if (pr && kind === "git")
 		fetchForTask(runner, repo, id, pr.base, `its ${CONFIG_FILE} cannot be read and no run was started`);
 	const config = repoConfig(runner, { kind, repo }, configRef({ pr }));
+	const closing = pr ? closingBody(pr, () => remoteDefault(runner, repo)) : [];
 	const { settings } = config;
 	const task = commitEvent(dir, runner, by, (tasks, lease, _attached, trusted) => {
 		const before = tasks.get(id)!;
@@ -672,17 +673,10 @@ export function startRun(
 		throw new Refusal(`task ${id} is now ASKED(user), and no run was started: ${moved}${unsent}`);
 	let pid: number | undefined;
 	try {
-		const defaultBranch = () => remoteDefault(runner, repo);
 		const delivery =
 			task.pr && !task.noAdapter
-				? prDelivery(
-						task,
-						forge.deliveryCommands(repo, REMOTE, task.pr.base, task.pr.head),
-						CI_FIX_CAP,
-						defaultBranch,
-					)
+				? prDelivery(task, forge.deliveryCommands(repo, REMOTE, task.pr.base, task.pr.head), closing, CI_FIX_CAP)
 				: undefined;
-		const closing = task.noAdapter ? closingBody(task.pr!, defaultBranch) : [];
 		if (unmade(task)) prepareWorktree(dir, runner, repo, by, task, settings.setup);
 		commitWhileLaunching(dir, runner, by, task, (now) => {
 			const taskDir = join(dir, "tasks", id);
