@@ -123,7 +123,7 @@ test(
 	async (t) => {
 		const { tool, handlers, commands, messages } = setup(t, {
 			env: { FAKE_PI_MODE: "", FAKE_PI_FAIL_MODEL: HAIKU },
-			limits: { infraRetryDelaysMs: [RETRY_DELAY_MS] },
+			limits: { infraRetryDelaysMs: [1, RETRY_DELAY_MS] },
 		});
 		t.after(async () => {
 			await handlers.session_shutdown();
@@ -142,8 +142,8 @@ test(
 		assert.doesNotMatch(content, /infra/);
 		const [r] = details.round1;
 		assert.equal(r.failureClass, "model/task");
-		assert.equal(r.provenance.length, 1, "no second attempt started");
-		assert.equal(r.provenance[0].stopFacts.at(-1).cause, "cancelled");
+		assert.equal(r.provenance.length, 2, "cancelled in the second wait, before a third attempt");
+		assert.equal(r.provenance[1].stopFacts.at(-1).cause, "cancelled");
 
 		process.env.FAKE_PI_MODE = "";
 		const again = await run(tool, { task: "resume after the cancel", resume: "w1" });

@@ -132,7 +132,7 @@ export function failureClassLine(r: { failureClass?: FailureClass; infraRetries?
 		return `\nFailure class: account (quota, key, or billing limit)${retried}; BLOCKER: retrying cannot help.`;
 	if (r.failureClass === "model-access")
 		return `\nFailure class: model-access (model access or catalog: workspace permission, model not found, or unusable model ref)${retried}; BLOCKER: retrying cannot help.`;
-	return retries ? `\nFailure class: model/task${retried} after infra failures.` : "";
+	return retries ? `\nFailure class: model/task${retried} after provider or network failures.` : "";
 }
 
 export type EventRecord = Record<string, any>;

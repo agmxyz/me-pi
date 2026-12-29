@@ -115,6 +115,11 @@ test("the spend total and its last warning survive /reload and start at zero in 
 	assert.deepEqual(lines(), ["WARNING:", "BUDGET:"], "the new session has spent $7, not $18");
 	await fresh.spend(1.5);
 	assert.deepEqual(lines(), ["WARNING:", "BUDGET:", "WARNING:"]);
+	await fresh.close("resume");
+
+	const reopened = await open("resume", alpha);
+	await reopened.spend(8);
+	assert.deepEqual(lines(), ["WARNING:", "BUDGET:", "WARNING:", "WARNING:"], "only a reload keeps the total");
 });
 
 test("registers delegate in the main session; workers get only the secret-path block", (t) => {
