@@ -51,6 +51,7 @@ import {
 	renderResult,
 } from "./delegate-render.ts";
 import {
+	copySessionForFork,
 	loadSessionManifest,
 	removeSessionManifest,
 	saveSessionManifest,
@@ -917,6 +918,12 @@ export default function (pi: ExtensionAPI) {
 					sessionError = `could not create the worker session directory: ${err?.message ?? err}`;
 				}
 				if (sessionError && (resumed || forked)) return fail(sessionError);
+				let forkSource: string | undefined;
+				try {
+					if (forked) forkSource = copySessionForFork(forked, job.jobId);
+				} catch (err: any) {
+					return fail(`could not copy worker session ${JSON.stringify(forked?.handle)}: ${err?.message ?? err}`);
+				}
 				const activeCall: ActiveCall = {
 					role,
 					models,
@@ -932,7 +939,7 @@ export default function (pi: ExtensionAPI) {
 				const callSessions = resolved.map((run, index) => {
 					const reused = index === 0 ? resumed : undefined;
 					const handle = reused?.handle ?? `w${nextWorker++}`;
-					return { dir, id: reused?.id ?? handle, handle, role, job, run, forkFrom: forked?.id };
+					return { dir, id: reused?.id ?? handle, handle, role, job, run, forkFrom: forkSource };
 				});
 				try {
 					updateActivityWidget(ctx, ended);
