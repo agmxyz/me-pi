@@ -27,6 +27,8 @@ export interface ActiveCall {
 	job?: string;
 	workers?: ActiveWorker[];
 	stage?: "Workers" | "Rebuttal";
+	resuming?: string;
+	heldRuns?: number;
 }
 
 export interface CommandDeps {

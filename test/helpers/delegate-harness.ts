@@ -348,6 +348,7 @@ process.stdin.on("end", () => {
 `,
 	{ mode: 0o755 },
 );
+process.env.PI_BIN = FAKE_BIN;
 
 const CTX = {
 	cwd: REPO_ROOT,

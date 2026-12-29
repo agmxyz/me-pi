@@ -5,7 +5,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { sessionManifestPath } from "../packages/pi-workers/extensions/delegate-sessions.ts";
 import {
+	applyEnv,
 	CTX,
+	commandCtx,
 	FAKE_BIN,
 	HAIKU,
 	LOCAL_TOOLS,
@@ -378,6 +380,41 @@ test("forkFrom branches single and parallel workers from an existing handle with
 	assert.equal(launches[5].sessionId, "w3");
 	assert.equal(launches[6].fork, "w2");
 	assert.equal(launches[6].sessionId, "w5");
+});
+
+test("a session being resumed refuses resume and forkFrom until that call ends; an idle one takes several forks", async (t) => {
+	const marker = scratch("session-in-use-marker");
+	const { tool, commands, messages, handlers } = setup(t, {
+		env: { FAKE_PI_MARKER: marker, FAKE_PI_MODE: undefined },
+	});
+	t.after(async () => {
+		await handlers.session_shutdown();
+	});
+	assert.equal((await run(tool, { task: "initial" })).isError, false);
+
+	applyEnv({ FAKE_PI_MODE: "hang" });
+	const holder = await run(tool, { task: "holder", resume: "w1", background: true });
+	assert.match(text(holder), /^Started background job bg1 /);
+	for (const params of [{ resume: "w1" }, { forkFrom: "w1" }, { forkFrom: "w1", runs: [{}, {}], rebuttal: true }]) {
+		const refused = await run(tool, { task: "refused", background: true, ...params });
+		assert.equal(refused.isError, true, JSON.stringify(params));
+		assert.match(text(refused), /"w1".*wait.*\/delegate cancel bg1/);
+	}
+	await commands.delegate.handler("cancel bg1", commandCtx().ctx);
+	await waitFor(() => messages.length === 1, "the resume cancelled during startup");
+
+	applyEnv({ FAKE_PI_MODE: undefined });
+	const resumed = await run(tool, { task: "resumed again", resume: "w1" });
+	assert.equal(resumed.isError, false, text(resumed));
+
+	applyEnv({ FAKE_PI_MODE: "hang" });
+	for (const task of ["fork one", "fork two"]) {
+		const fork = await run(tool, { task, forkFrom: "w1", background: true });
+		assert.match(text(fork), /^Started background job /);
+	}
+	const launched = () => readFileSync(marker, "utf8");
+	await waitFor(() => launched().includes("fork one") && launched().includes("fork two"), "both forks");
+	assert.doesNotMatch(launched(), /refused/, "no refused call started a process");
 });
 
 test("forkFrom rejects invalid inputs before launching a worker", async (t) => {
