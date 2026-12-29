@@ -5660,6 +5660,12 @@ test("in a real repository: a launch killed in the post-checkout hook is retried
 	g.release();
 	assert.equal((await killed).code, null);
 	assert.match((await g.repoctl("status")).out, /^slow: FAILED\(launch\)/);
+	await waitUntil(
+		"the hook to end",
+		() => systemRunner.groupExists(gitPid),
+		(left) => !left,
+		30_000,
+	);
 	const again = await g.repoctl("round", "slow");
 	assert.equal(again.code, 0, again.out);
 	await g.reported("slow");

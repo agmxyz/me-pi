@@ -6048,9 +6048,9 @@ test("propose run confirms asynchronously in the main checkout, runs quotes lite
 test("propose run times out a long command, kills its process group, reports exit code 124, and clears the in-flight guard", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
-	const a = session("a", r.repo, { runTimeout: 80 });
+	const a = session("a", r.repo, { runTimeout: 2000 });
 	await a.repoctl();
-	await a.repoctlTool(["propose", "run", "--command", `node -e 'setTimeout(() => console.log("late"), 5000)'`]);
+	await a.repoctlTool(["propose", "run", "--command", `node -e 'setTimeout(() => console.log("late"), 60000)'`]);
 	a.keys = [" ", "r"];
 	await a.shortcut("ctrl+alt+a");
 	await waitFor(() =>
