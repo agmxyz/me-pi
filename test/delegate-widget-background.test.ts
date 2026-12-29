@@ -400,6 +400,73 @@ test("concurrency counts active workers rather than a call's model entries", asy
 	await waitFor(() => messages.length === 1, "the cancelled job's report");
 });
 
+const FOUR_RUNS = [{ model: OPUS }, { model: HAIKU }, { model: LUNA }, { model: LUNA }];
+
+test("a rebuttal keeps room for all its runs in round one while the widget and status show only running workers", async (t) => {
+	const { tool, commands, messages } = setup(t, {
+		env: { FAKE_PI_MODE: "rate-limit-delayed", FAKE_PI_FAIL_MODEL: OPUS, FAKE_PI_RETRY_DELAY: "60000" },
+	});
+	const ui = tuiCtx();
+	await run(tool, { task: "panel", runs: FOUR_RUNS, rebuttal: true, background: true }, undefined, undefined, ui.ctx);
+	await waitFor(() => ui.widget().length === 1, "three round-one workers to finish");
+	const status = commandCtx();
+	await commands.delegate.handler("status", status.ctx);
+	assert.equal(status.notes[0][0].match(/^ {4}Worker \d+:/gm)?.length, 1);
+
+	const over = await run(tool, { task: "one more", background: true }, undefined, undefined, ui.ctx);
+	assert.equal(over.isError, true, text(over));
+	assert.match(text(over), /^1 worker\(s\) already running and 3 held /);
+	assert.equal(ui.widget().length, 1);
+	await commands.delegate.handler("cancel bg1", commandCtx().ctx);
+	await waitFor(() => messages.length === 1, "the cancelled rebuttal");
+});
+
+test("a rebuttal cancelled between rounds holds its room until it ends, then frees all four places", async (t) => {
+	const { tool, commands } = setup(t);
+	const controller = new AbortController();
+	const between: ReturnType<typeof run>[] = [];
+	const status = commandCtx();
+	const panel = await run(
+		tool,
+		{ task: "panel", runs: FOUR_RUNS, rebuttal: true },
+		controller.signal,
+		({ details: { view } }) => {
+			if (view.stage !== "Workers" || !view.runs.every((r) => r.done)) return;
+			between.push(run(tool, { task: "between rounds" }));
+			void commands.delegate.handler("status", status.ctx);
+			controller.abort();
+		},
+	);
+	assert.equal(between.length, 1);
+	const refused = await between[0];
+	assert.equal(refused.isError, true, "no call may start between the rounds");
+	assert.match(text(refused), /^0 worker\(s\) already running and 4 held /);
+	assert.doesNotMatch(status.notes[0][0], /^ {4}Worker/m);
+	assert.deepEqual(
+		panel.details.round2.map((r) => r.failure),
+		Array(4).fill("cancelled before start"),
+	);
+	const next = await run(tool, { task: "four new workers", runs: FOUR_RUNS });
+	assert.equal(next.isError, false, text(next));
+});
+
+test("once a rebuttal's last round runs, each finished worker frees its place", async (t) => {
+	const { tool } = setup(t);
+	const extra: ReturnType<typeof run>[] = [];
+	const panel = await run(
+		tool,
+		{ task: "panel", runs: FOUR_RUNS, rebuttal: true },
+		undefined,
+		({ details: { view } }) => {
+			if (view.stage === "Rebuttal" && !extra.length && view.runs.some((r) => r.done))
+				extra.push(run(tool, { task: "freed place" }));
+		},
+	);
+	assert.equal(panel.isError, false, text(panel));
+	assert.equal(extra.length, 1);
+	assert.equal((await extra[0]).isError, false);
+});
+
 test("background: a job stopped by session shutdown delivers nothing; background must be a boolean", async (t) => {
 	const { tool, handlers, messages } = setup(t, { env: { FAKE_PI_MODE: "hang" } });
 	const { ctx } = bgCtx();
