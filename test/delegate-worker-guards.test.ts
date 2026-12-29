@@ -8,6 +8,7 @@ import { runToolCall } from "@earendil-works/pi-agent-core";
 import { HOME } from "../packages/pi-workers/extensions/delegate-config.ts";
 import { expandHome } from "../packages/pi-workers/extensions/delegate-fence.ts";
 import {
+	CTX,
 	HAIKU,
 	LOCAL_TOOLS,
 	modelSet,
@@ -67,6 +68,53 @@ test("opt-in coordinator status logs a provider-error stop and announces spend b
 	]);
 	assert.equal(statSync(log).mode & 0o777, 0o600);
 	assert.equal(notes.length, 4);
+});
+
+test("the spend total and its last warning survive /reload and start at zero in a new Pi session", async (t) => {
+	const log = join(mkdtempSync(join(TEST_HOME, "spend-")), "status.log");
+	const env = { ME_PI_STATUS_LOG: log, ME_PI_SPEND_BUDGET_USD: "10" };
+	const session = (id) => ({ ...CTX, ui: { notify: () => {} }, sessionManager: { getSessionId: () => id } });
+	const alpha = session("pi-session-spend-alpha");
+	const beta = session("pi-session-spend-beta");
+	const open = async (reason, ctx, keepHistory = true) => {
+		const { handlers } = setup(t, { env, keepHistory });
+		t.after(async () => {
+			await handlers.session_shutdown({ type: "session_shutdown", reason: "quit" }, ctx);
+		});
+		await handlers.session_start({ type: "session_start", reason }, ctx);
+		return {
+			spend: (cost) =>
+				handlers.message_end(
+					{ message: { role: "assistant", stopReason: "stop", usage: { cost: { total: cost } } } },
+					ctx,
+				),
+			close: (why) => handlers.session_shutdown({ type: "session_shutdown", reason: why }, ctx),
+		};
+	};
+	const lines = () =>
+		readFileSync(log, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => line.split(" ")[1]);
+
+	const first = await open("startup", alpha, false);
+	await first.spend(9);
+	assert.deepEqual(lines(), ["WARNING:"]);
+	await first.close("reload");
+
+	const reloaded = await open("reload", alpha);
+	await reloaded.spend(0.5);
+	assert.deepEqual(lines(), ["WARNING:"], "the warning is not repeated after a reload");
+	await reloaded.spend(0.5);
+	await reloaded.spend(1);
+	assert.deepEqual(lines(), ["WARNING:", "BUDGET:"]);
+	await reloaded.close("new");
+
+	const fresh = await open("new", beta);
+	await fresh.spend(7);
+	assert.deepEqual(lines(), ["WARNING:", "BUDGET:"], "the new session has spent $7, not $18");
+	await fresh.spend(1.5);
+	assert.deepEqual(lines(), ["WARNING:", "BUDGET:", "WARNING:"]);
 });
 
 test("registers delegate in the main session; workers get only the secret-path block", (t) => {

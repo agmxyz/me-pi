@@ -525,6 +525,20 @@ export function infraRetryable(r: RunResult, hardCostCapUsd: number | null = nul
 	);
 }
 
+export function stopBeforeRetry(r: RunResult, cause: "cancelled" | "session-ended"): RunResult {
+	const last = r.provenance?.at(-1);
+	last?.stopFacts.push({
+		owner: "delegate-parent",
+		jobId: last.jobId,
+		attempt: last.attempt,
+		cause,
+		resource: "cancellation",
+		effect: "not-started",
+	});
+	const reason = cause === "cancelled" ? "cancelled" : "session ended";
+	return { ...r, failure: `${r.failure}; stopped: ${reason} before the retry`, failureClass: "model/task" };
+}
+
 export function mergeAttempts(previous: RunResult, next: RunResult): RunResult {
 	const usage = {};
 	addUsage(usage, previous.usage);

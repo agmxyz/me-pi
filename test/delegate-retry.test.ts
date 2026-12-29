@@ -3,7 +3,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
+	bgCtx,
 	classifyProviderError,
+	commandCtx,
 	HAIKU,
 	LIMITS,
 	OPUS,
@@ -14,6 +16,7 @@ import {
 	setup,
 	TEST_HOME,
 	text,
+	waitFor,
 } from "./helpers/delegate-harness.ts";
 
 test("permanent model-access and catalog errors have their own non-retryable class", () => {
@@ -100,6 +103,72 @@ test("an infra failure without effects is retried on the same model; effects or 
 		/^Failure class: account \(quota, key, or billing limit\); BLOCKER: retrying cannot help\.$/m,
 	);
 	assert.equal(readFileSync(process.env.FAKE_PI_COUNTER, "utf8"), "1");
+});
+
+const RETRY_DELAY_MS = 61_000;
+
+function retryWait(t): Promise<void> {
+	const original = globalThis.setTimeout;
+	return new Promise((started) => {
+		t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+			if (ms === RETRY_DELAY_MS) started();
+			return original(callback, ms, ...args);
+		});
+	});
+}
+
+test(
+	"a job cancelled during a retry wait reports the cancellation and frees its session",
+	{ timeout: 20000 },
+	async (t) => {
+		const { tool, handlers, commands, messages } = setup(t, {
+			env: { FAKE_PI_MODE: "", FAKE_PI_FAIL_MODEL: HAIKU },
+			limits: { infraRetryDelaysMs: [RETRY_DELAY_MS] },
+		});
+		t.after(async () => {
+			await handlers.session_shutdown();
+		});
+		const first = await run(tool, { task: "first", runs: [{ model: HAIKU }] });
+		assert.equal(first.isError, false, text(first));
+
+		const waiting = retryWait(t);
+		process.env.FAKE_PI_MODE = "rate-limit-model";
+		await run(tool, { task: "follow up", resume: "w1", background: true }, undefined, undefined, bgCtx().ctx);
+		await waiting;
+		await commands.delegate.handler("cancel bg1", commandCtx().ctx);
+		await waitFor(() => messages.length === 1, "the cancelled job's handback");
+		const { content, details } = messages[0].message;
+		assert.match(content, /429 rate_limit_error: too many requests; stopped: cancelled before the retry/);
+		assert.doesNotMatch(content, /infra/);
+		const [r] = details.round1;
+		assert.equal(r.failureClass, "model/task");
+		assert.equal(r.provenance.length, 1, "no second attempt started");
+		assert.equal(r.provenance[0].stopFacts.at(-1).cause, "cancelled");
+
+		process.env.FAKE_PI_MODE = "";
+		const again = await run(tool, { task: "resume after the cancel", resume: "w1" });
+		assert.equal(again.isError, false, text(again));
+	},
+);
+
+test("a call whose session ends during a retry wait reports the session end", { timeout: 20000 }, async (t) => {
+	const { tool, handlers } = setup(t, {
+		env: { FAKE_PI_MODE: "rate-limit-model", FAKE_PI_FAIL_MODEL: HAIKU },
+		limits: { infraRetryDelaysMs: [RETRY_DELAY_MS] },
+	});
+	t.after(async () => {
+		await handlers.session_shutdown();
+	});
+	const waiting = retryWait(t);
+	const call = run(tool, { task: "look", runs: [{ model: HAIKU }] });
+	await waiting;
+	await handlers.session_shutdown();
+	const res = await call;
+	assert.match(text(res), /stopped: session ended before the retry/);
+	assert.doesNotMatch(text(res), /infra/);
+	const [r] = res.details.round1;
+	assert.equal(r.failureClass, "model/task");
+	assert.equal(r.provenance[0].stopFacts.at(-1).cause, "session-ended");
 });
 
 test("workspace 403 and model-not-found failures fail fast with a blocker and never fall back", async (t) => {
