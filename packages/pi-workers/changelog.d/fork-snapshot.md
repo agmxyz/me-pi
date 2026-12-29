@@ -1,0 +1,1 @@
+- Start every worker of a `forkFrom` call, retries included, from the source session as it was when the call was accepted, even if that session is resumed meanwhile.

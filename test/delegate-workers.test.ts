@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	truncateSync,
+	writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { sessionManifestPath } from "../packages/pi-workers/extensions/delegate-sessions.ts";
 import {
@@ -31,6 +41,24 @@ import {
 	waitFor,
 	workerContract,
 } from "./helpers/delegate-harness.ts";
+
+const sessionFile = (dir: string, id: string) =>
+	join(dir, readdirSync(dir).find((name) => name.endsWith(`_${id}.jsonl`))!);
+
+const sessionTasks = (file: string) =>
+	readFileSync(file, "utf8")
+		.trim()
+		.split("\n")
+		.slice(1)
+		.map((line) => JSON.parse(line).prompt.replace("Task:\n", ""));
+
+const launchesIn = (marker: string) =>
+	existsSync(marker)
+		? readFileSync(marker, "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line))
+		: [];
 
 test("a scout runs read-only, one-shot, marked as a worker, with the prompt on stdin", async (t) => {
 	const { tool } = setup(t, { config: modelSet([HAIKU, OPUS]) });
@@ -315,6 +343,9 @@ test("forkFrom branches single and parallel workers from an existing handle with
 	assert.equal(base.isError, false, text(base));
 	const source = base.details.sessions.w1;
 	assert.equal(source.sessionId, "w1");
+	const sourceFile = sessionFile(source.sessionDir, "w1");
+	truncateSync(sourceFile, statSync(sourceFile).size - 1);
+	const sourceBytes = readFileSync(sourceFile, "utf8");
 
 	const single = await run(tool, { task: "single fork check", forkFrom: "w1" });
 	assert.equal(single.isError, false, text(single));
@@ -344,6 +375,10 @@ test("forkFrom branches single and parallel workers from an existing handle with
 	assert.equal(panel.details.sessions.w4.model, OPUS);
 	assert.equal(panel.details.sessions.w4.thinking, "off");
 	assert.equal(panel.details.sessions.w4.sessionId, "w4");
+	for (const id of ["w3", "w4"])
+		assert.deepEqual(sessionTasks(sessionFile(source.sessionDir, id)), ["explore repo", "parallel review panel"]);
+	assert.equal(readFileSync(sourceFile, "utf8"), sourceBytes, "Pi repairs a missing last newline only in the copy");
+	writeFileSync(sourceFile, `${sourceBytes}\n`);
 
 	const resumedSource = await run(tool, { task: "continue source", resume: "w1" });
 	assert.equal(resumedSource.isError, false, text(resumedSource));
@@ -364,22 +399,94 @@ test("forkFrom branches single and parallel workers from an existing handle with
 	assert.equal(launches.length, 7);
 	assert.equal(launches[0].fork, undefined);
 	assert.equal(launches[1].sessionDir, source.sessionDir);
-	assert.equal(launches[1].fork, "w1");
+	assert.equal(dirname(launches[1].fork), source.sessionDir);
 	assert.equal(launches[1].sessionId, "w2");
 	const parallelLaunches = launches.slice(2, 4).sort((a, b) => a.sessionId.localeCompare(b.sessionId));
 	assert.deepEqual(
-		parallelLaunches.map((entry) => ({ sessionDir: entry.sessionDir, fork: entry.fork, sessionId: entry.sessionId })),
+		parallelLaunches.map((entry) => ({ sessionDir: entry.sessionDir, sessionId: entry.sessionId })),
 		[
-			{ sessionDir: source.sessionDir, fork: "w1", sessionId: "w3" },
-			{ sessionDir: source.sessionDir, fork: "w1", sessionId: "w4" },
+			{ sessionDir: source.sessionDir, sessionId: "w3" },
+			{ sessionDir: source.sessionDir, sessionId: "w4" },
 		],
 	);
+	assert.equal(parallelLaunches[0].fork, parallelLaunches[1].fork, "one copy serves the whole call");
+	assert.notEqual(parallelLaunches[0].fork, launches[1].fork, "each call takes its own copy");
 	assert.equal(launches[4].fork, undefined);
 	assert.equal(launches[4].sessionId, "w1");
 	assert.equal(launches[5].fork, undefined);
 	assert.equal(launches[5].sessionId, "w3");
-	assert.equal(launches[6].fork, "w2");
 	assert.equal(launches[6].sessionId, "w5");
+	assert.deepEqual(sessionTasks(sessionFile(source.sessionDir, "w5")), [
+		"explore repo",
+		"single fork check",
+		"fork from fork",
+	]);
+});
+
+test("a fork's retry starts from the source session as it was at the call, though a resume ran during the wait", async (t) => {
+	const marker = scratch("fork-retry-snapshot-marker");
+	const { tool, messages, handlers } = setup(t, {
+		config: modelSet([SONNET]),
+		limits: { infraRetryDelaysMs: [3000] },
+		env: { FAKE_PI_MARKER: marker, FAKE_PI_MODE: undefined, FAKE_PI_FAIL_MODEL: SONNET },
+	});
+	t.after(async () => {
+		await handlers.session_shutdown();
+	});
+	const initial = await run(tool, { task: "original" });
+	assert.equal(initial.isError, false, text(initial));
+	const dir = initial.details.sessions.w1.sessionDir;
+
+	applyEnv({ FAKE_PI_MODE: "rate-limit-model" });
+	const fork = await run(tool, { task: "fork", forkFrom: "w1", background: true });
+	assert.match(text(fork), /^Started background job /);
+	await waitFor(() => launchesIn(marker).length === 2, "the fork's first attempt");
+	applyEnv({ FAKE_PI_MODE: undefined });
+	const resumed = await run(tool, { task: "resumed during the wait", resume: "w1" });
+	assert.equal(resumed.isError, false, text(resumed));
+	const resumedBytes = readFileSync(sessionFile(dir, "w1"), "utf8");
+	await waitFor(() => messages.length === 1, "the fork's answer");
+
+	assert.equal(messages[0].message.details.failed, false, messages[0].message.content);
+	assert.deepEqual(
+		launchesIn(marker).map((launch) => launch.sessionId),
+		["w1", "w2", "w1", "w2-a2"],
+		"the resume ran between the fork's attempts",
+	);
+	assert.deepEqual(sessionTasks(sessionFile(dir, "w2-a2")), ["original", "fork"]);
+	assert.deepEqual(sessionTasks(sessionFile(dir, "w1")), ["original", "resumed during the wait"]);
+	assert.equal(readFileSync(sessionFile(dir, "w1"), "utf8"), resumedBytes);
+});
+
+test("a fork whose worker starts after a resume still gets the source session as it was at the call", async (t) => {
+	const marker = scratch("fork-late-start-marker");
+	const release = scratch("fork-late-start-release");
+	const { tool, messages, handlers } = setup(t, {
+		env: { FAKE_PI_MARKER: marker, FAKE_PI_MODE: undefined, FAKE_PI_START_RELEASE: undefined },
+	});
+	t.after(async () => {
+		await handlers.session_shutdown();
+	});
+	const initial = await run(tool, { task: "original" });
+	assert.equal(initial.isError, false, text(initial));
+	const dir = initial.details.sessions.w1.sessionDir;
+	chmodSync(sessionFile(dir, "w1"), 0o600);
+
+	applyEnv({ FAKE_PI_START_RELEASE: release });
+	const fork = await run(tool, { task: "fork", forkFrom: "w1", background: true });
+	assert.match(text(fork), /^Started background job /);
+	applyEnv({ FAKE_PI_START_RELEASE: undefined });
+	const resumed = await run(tool, { task: "resumed at once", resume: "w1" });
+	assert.equal(resumed.isError, false, text(resumed));
+	writeFileSync(release, "");
+	await waitFor(() => messages.length === 1, "the fork's answer");
+
+	assert.equal(messages[0].message.details.failed, false, messages[0].message.content);
+	assert.deepEqual(sessionTasks(sessionFile(dir, "w2")), ["original", "fork"]);
+	const copy = launchesIn(marker).find((launch) => launch.sessionId === "w2").fork;
+	assert.equal(statSync(copy).mode & 0o777, 0o600, "the copy keeps the session file's permissions");
+	await handlers.session_shutdown();
+	assert.equal(existsSync(copy), false, "the copy goes with the session directory");
 });
 
 test("a session being resumed refuses resume and forkFrom until that call ends; an idle one takes several forks", async (t) => {
@@ -420,7 +527,8 @@ test("a session being resumed refuses resume and forkFrom until that call ends; 
 test("forkFrom rejects invalid inputs before launching a worker", async (t) => {
 	const marker = scratch("fork-from-errors-marker");
 	const { tool } = setup(t, { env: { FAKE_PI_MARKER: marker } });
-	assert.equal((await run(tool, { task: "initial" })).isError, false);
+	const initial = await run(tool, { task: "initial" });
+	assert.equal(initial.isError, false, text(initial));
 	for (const [params, error] of [
 		[{ task: "x", forkFrom: "missing" }, /unknown worker session "missing"/],
 		[{ task: "x", forkFrom: "" }, /forkFrom must be a non-empty worker session handle/],
@@ -432,6 +540,10 @@ test("forkFrom rejects invalid inputs before launching a worker", async (t) => {
 		assert.equal(res.isError, true, JSON.stringify(params));
 		assert.match(text(res), error);
 	}
+	rmSync(sessionFile(initial.details.sessions.w1.sessionDir, "w1"));
+	const lost = await run(tool, { task: "x", forkFrom: "w1" });
+	assert.equal(lost.isError, true);
+	assert.match(text(lost), /could not copy worker session "w1"/);
 	assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 1, "only the initial worker launched");
 });
 
@@ -562,12 +674,11 @@ test("forkFrom works with rebuttal panels, partial panel failure, and infra retr
 	const rebuttalR1 = launches.slice(1, 3).sort((a, b) => a.sessionId.localeCompare(b.sessionId));
 	const rebuttalR2 = launches.slice(3, 5).sort((a, b) => a.sessionId.localeCompare(b.sessionId));
 	assert.deepEqual(
-		rebuttalR1.map((entry) => ({ fork: entry.fork, sessionId: entry.sessionId })),
-		[
-			{ fork: "w1", sessionId: "w2" },
-			{ fork: "w1", sessionId: "w3" },
-		],
+		rebuttalR1.map((entry) => entry.sessionId),
+		["w2", "w3"],
 	);
+	assert.ok(rebuttalR1[0].fork);
+	assert.equal(rebuttalR1[0].fork, rebuttalR1[1].fork);
 	assert.deepEqual(
 		rebuttalR2.map((entry) => ({ fork: entry.fork, sessionId: entry.sessionId })),
 		[
@@ -577,12 +688,11 @@ test("forkFrom works with rebuttal panels, partial panel failure, and infra retr
 	);
 	const retryLaunches = launches.slice(-2);
 	assert.deepEqual(
-		retryLaunches.map((entry) => ({ fork: entry.fork, sessionId: entry.sessionId })),
-		[
-			{ fork: "w1", sessionId: "w6" },
-			{ fork: "w1", sessionId: "w6-a2" },
-		],
+		retryLaunches.map((entry) => entry.sessionId),
+		["w6", "w6-a2"],
 	);
+	assert.ok(retryLaunches[0].fork);
+	assert.equal(retryLaunches[0].fork, retryLaunches[1].fork);
 });
 
 test("failed resume hides the prior session record without destroying it for a later retry", async (t) => {
