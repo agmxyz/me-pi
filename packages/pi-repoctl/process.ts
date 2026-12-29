@@ -27,6 +27,7 @@ import {
 	prepareWorktree,
 	remoteDefault,
 	repoConfig,
+	unfinishedCreations,
 	worktreePrepared,
 } from "./git.ts";
 import { GUARD_ON, ME_PI_GUARD, ME_PI_REPOCTL_GUARD_CHECK, ME_PI_UNATTENDED } from "./guard-protocol.ts";
@@ -210,10 +211,12 @@ function consume(dir: string, runner: Runner, id: string, run: number): boolean 
 	return appended;
 }
 
-const PS_ENV = { TZ: "UTC", LC_ALL: "C" };
+export const PS_ENV = { TZ: "UTC", LC_ALL: "C" };
+
+export const PS_START = ["-o", "lstart=", "-p"];
 
 export function identity(runner: Runner, pid: number): Identity {
-	const out = runner.exec("ps", ["-o", "lstart=", "-p", String(pid)], { env: PS_ENV });
+	const out = runner.exec("ps", [...PS_START, String(pid)], { env: PS_ENV });
 	return { pid, start: out.code === 0 && out.stdout.trim() ? out.stdout.trim() : null };
 }
 
@@ -285,7 +288,12 @@ function ownerOf(runner: Runner, task: Task): Owner {
 	);
 }
 
-function runProcesses(runner: Runner, table: ProcessTable, task: Task, known: Map<number, string>) {
+function runProcesses(
+	runner: Runner,
+	table: ProcessTable,
+	task: Pick<Task, "wrapper" | "pi" | "others">,
+	known: Map<number, string>,
+) {
 	const wrapper = task.wrapper!;
 	const holder = table.get(wrapper.pid);
 	const ours = !holder || holder.start === wrapper.start;
@@ -353,6 +361,29 @@ function processTreeOf(runner: Runner, table: ProcessTable, pids: number[]): str
 	for (const root of roots) visit(root, 0);
 	for (const pid of sorted) visit(pid, 0);
 	return lines;
+}
+
+function refuseWhileCreating(dir: string, runner: Runner, { id, checkout }: Task): void {
+	const creations = unfinishedCreations(dir, id);
+	if (creations.length === 0) return;
+	const refused = (why: string) =>
+		new Refusal(`the creation of worktree ${checkout} for task ${id} never finished, and ${why}`);
+	const table = processes(runner);
+	for (const leader of creations) {
+		if (!table || !leader)
+			throw refused(
+				`whether a process of it is still running cannot be told, because ${table ? `its record in ${join(dir, "tasks", id)} cannot be read` : "the process table could not be read"}; nothing was started`,
+			);
+		const { pids, group } = runProcesses(runner, table, { wrapper: leader }, new Map());
+		if (pids.length === 0 && !group) continue;
+		const running = processTreeOf(runner, table, pids);
+		throw refused(
+			[
+				"it is still running; nothing was started or stopped. Try again once these are gone:",
+				...(running.length > 0 ? running : [`- a process of group ${leader.pid}`]),
+			].join("\n"),
+		);
+	}
 }
 
 function stopping(task: Task, left: ReturnType<typeof leftOf>): string {
@@ -652,6 +683,7 @@ export function startRun(
 		if (type === "launch") ordered(tasks, before);
 		refuseUntrusted(trusted, config);
 		room(tasks, before, before.checkout, settings.maxParallel);
+		if (unmade(before)) refuseWhileCreating(dir, runner, before);
 		let now: Looked | undefined;
 		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
 			free(tasks, before, before.checkout);

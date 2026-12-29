@@ -185,7 +185,7 @@ export const unmade = (task: Task) => ownWorktree(task.landing) && task.worktree
 
 export const isMinutes = (minutes: unknown): minutes is number => Number.isInteger(minutes) && (minutes as number) > 0;
 
-const isIdentity = (p: unknown): p is Identity =>
+export const isIdentity = (p: unknown): p is Identity =>
 	typeof p === "object" &&
 	p !== null &&
 	Number.isInteger((p as Identity).pid) &&
