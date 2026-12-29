@@ -613,7 +613,15 @@ export default function (pi: ExtensionAPI) {
 		if (typeof value !== "string" || !value.trim())
 			return { error: `${param} must be a non-empty worker session handle` };
 		const record = workerSessions.get(value);
-		return record ? { record } : { error: `unknown worker session ${JSON.stringify(value)}` };
+		if (!record) return { error: `unknown worker session ${JSON.stringify(value)}` };
+		const holder = [...active.values()].find((call) => call.resuming === record.handle);
+		if (!holder) return { record };
+		const [by, stop] = holder.job
+			? [holder.job, `stop it with /delegate cancel ${holder.job}`]
+			: ["another call", "cancel that call"];
+		return {
+			error: `worker session ${JSON.stringify(value)} is being resumed by ${by}; wait for its answer or ${stop}.`,
+		};
 	};
 	const completeSession = (
 		session: PendingWorkerSession,
@@ -861,13 +869,16 @@ export default function (pi: ExtensionAPI) {
 				return fail(`${err.message}${classLine}`);
 			}
 			const models = resolved.map((r) => r.model ?? "session model");
-			const busy = [...active.values()].reduce(
-				(sum, a) => sum + (a.workers?.filter((worker) => worker.active).length ?? 0),
-				0,
-			);
-			if (busy + resolved.length > MAX_RUNS)
+			let busy = 0;
+			let held = 0;
+			for (const { workers = [], heldRuns = 0 } of active.values()) {
+				const live = workers.filter((worker) => worker.active).length;
+				busy += live;
+				held += Math.max(0, heldRuns - live);
+			}
+			if (busy + held + resolved.length > MAX_RUNS)
 				return fail(
-					`${busy} worker(s) already running; at most ${MAX_RUNS} run at once. Wait for a background answer or stop one with /delegate cancel <id>.`,
+					`${busy} worker(s) already running${held ? ` and ${held} held for a rebuttal's last round` : ""}; at most ${MAX_RUNS} run at once. Wait for a background answer or stop one with /delegate cancel <id>.`,
 				);
 			const callKey = `delegate-call-${++activeCallCount}`;
 			const ended = shutdown.signal;
@@ -888,14 +899,17 @@ export default function (pi: ExtensionAPI) {
 					sessionError = `could not create the worker session directory: ${err?.message ?? err}`;
 				}
 				if (sessionError && (resumed || forked)) return fail(sessionError);
-				active.set(key, {
+				const activeCall: ActiveCall = {
 					role,
 					models,
 					start,
 					job: jobId,
 					workers: initialActivity(resolved, session, start),
 					stage: "Workers",
-				});
+					resuming: resumed?.handle,
+					heldRuns: rebuttal ? resolved.length : 0,
+				};
+				active.set(key, activeCall);
 				const dir = sessionRoot;
 				const callSessions = resolved.map((run, index) => {
 					const reused = index === 0 ? resumed : undefined;
@@ -1015,6 +1029,7 @@ export default function (pi: ExtensionAPI) {
 									? { dir: session.dir, id: r.sessionId ?? session.id, resume: true }
 									: undefined;
 							});
+							activeCall.heldRuns = 0;
 							round2 = await round(
 								"Rebuttal",
 								prompts,

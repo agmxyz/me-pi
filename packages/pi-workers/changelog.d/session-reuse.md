@@ -1,0 +1,2 @@
+- Refuse `resume` and `forkFrom` on a worker session that another call is resuming, instead of letting two workers write to one session file.
+- Hold room for all of a rebuttal's runs until its second round starts, so other calls can no longer push the total past four workers.

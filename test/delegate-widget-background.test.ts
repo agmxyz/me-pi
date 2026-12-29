@@ -403,8 +403,11 @@ test("concurrency counts active workers rather than a call's model entries", asy
 const FOUR_RUNS = [{ model: OPUS }, { model: HAIKU }, { model: LUNA }, { model: LUNA }];
 
 test("a rebuttal keeps room for all its runs in round one while the widget and status show only running workers", async (t) => {
-	const { tool, commands, messages } = setup(t, {
+	const { tool, commands, messages, handlers } = setup(t, {
 		env: { FAKE_PI_MODE: "rate-limit-delayed", FAKE_PI_FAIL_MODEL: OPUS, FAKE_PI_RETRY_DELAY: "60000" },
+	});
+	t.after(async () => {
+		await handlers.session_shutdown();
 	});
 	const ui = tuiCtx();
 	await run(tool, { task: "panel", runs: FOUR_RUNS, rebuttal: true, background: true }, undefined, undefined, ui.ctx);
@@ -422,7 +425,10 @@ test("a rebuttal keeps room for all its runs in round one while the widget and s
 });
 
 test("a rebuttal cancelled between rounds holds its room until it ends, then frees all four places", async (t) => {
-	const { tool, commands } = setup(t);
+	const { tool, commands, handlers } = setup(t);
+	t.after(async () => {
+		await handlers.session_shutdown();
+	});
 	const controller = new AbortController();
 	const between: ReturnType<typeof run>[] = [];
 	const status = commandCtx();
@@ -451,7 +457,10 @@ test("a rebuttal cancelled between rounds holds its room until it ends, then fre
 });
 
 test("once a rebuttal's last round runs, each finished worker frees its place", async (t) => {
-	const { tool } = setup(t);
+	const { tool, handlers } = setup(t);
+	t.after(async () => {
+		await handlers.session_shutdown();
+	});
 	const extra: ReturnType<typeof run>[] = [];
 	const panel = await run(
 		tool,
