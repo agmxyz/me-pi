@@ -592,16 +592,16 @@ async function startPi(
 	runDir: string,
 	task: { session: string; model: string; checkout: string; guarded: boolean },
 ) {
-	const prompt = readFileSync(join(taskDir, "contract.md"), "utf8");
 	const files: number[] = [];
 	const env = runEnv(task.guarded);
 	try {
+		files.push(openSync(join(taskDir, "contract.md"), "r"));
 		files.push(openSync(join(runDir, "stream.jsonl"), "w", 0o600));
 		files.push(openSync(join(runDir, "stderr.log"), "w", 0o600));
-		const pi = spawn("pi", ["-p", "--mode", "json", "--session-id", task.session, "--model", task.model, prompt], {
+		const pi = spawn("pi", ["-p", "--mode", "json", "--session-id", task.session, "--model", task.model], {
 			cwd: task.checkout,
 			env,
-			stdio: ["ignore", files[0], files[1]],
+			stdio: [files[0], files[1], files[2]],
 		});
 		const exit = new Promise<number>((resolve) => {
 			pi.once("close", (code, signal) => resolve(code ?? 128 + constants.signals[signal!]));

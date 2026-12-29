@@ -31,7 +31,7 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 for (const name of ["ME_PI_UNATTENDED", "ME_PI_RUN", "ME_PI_GUARD"]) delete process.env[name];
 
-const { createRepoctl, reconcileInChild } = await import("../packages/pi-repoctl/extensions/repoctl.ts");
+const { createRepoctl, inPiRunner, reconcileInChild } = await import("../packages/pi-repoctl/extensions/repoctl.ts");
 const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
 	"../packages/pi-repoctl/extensions/repoctl-ui.ts"
 );
@@ -6485,6 +6485,64 @@ test("answer proposals use the answer input, retain on Esc, execute as user with
 	assert.deepEqual([answer.task, answer.by, answer.words], ["ask", "user", "use the old flag"]);
 	assert.equal(a.sent.at(-1)!.options, undefined);
 	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
+	await a.shutdown();
+});
+
+test("a fetch that hangs inside Pi is stopped, and the typed answer, confirmed answer or typed trust ends in a refusal that names it", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	assert.equal(inPiRunner.remoteReadTimeout, 30_000);
+	const r = repository();
+	const origin = join(r.worktrees, "origin.git");
+	git(r.repo, "init", "-q", "--bare", origin);
+	git(r.repo, "remote", "add", "origin", origin);
+	git(r.repo, "push", "-q", "origin", "main");
+	const hung = join(r.worktrees, "hung");
+	git(r.repo, "config", "remote.origin.uploadpack", `echo $$ >> ${hung}; exec sleep 60 #`);
+	t.after(() => {
+		for (const pid of readFileSync(hung, "utf8").trim().split("\n")) systemRunner.kill(Number(pid), "SIGKILL");
+	});
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	branchTask(r, "t", r.worktree, "wt", "pr");
+	r.seed(
+		{ type: "run-started", task: "t", run: 1, wrapper: GONE, pi: GONE },
+		{
+			type: "run-ended",
+			task: "t",
+			run: 1,
+			exit: 0,
+			found: { branch: "wt", commit, tree: "" },
+			outcome: "asked",
+		},
+		{ type: "escalate", task: "t" },
+	);
+	const runner = { ...inPiRunner, remoteReadTimeout: 500, startWrapper: () => assert.fail("a run was started") };
+	const a = session("a", r.repo, { runner });
+	await a.repoctl();
+	const events = r.events().length;
+	const refusals: [verb: string, act: () => Promise<unknown>][] = [
+		["answer", () => a.repoctl("answer t go on")],
+		["trust", () => a.repoctl("trust t")],
+		[
+			"answer",
+			async () => {
+				await a.repoctlTool(["propose", "answer", "t"]);
+				a.inputs = ["go on"];
+				await a.shortcut("ctrl+alt+a");
+			},
+		],
+	];
+	for (const [verb, act] of refusals) {
+		const from = Date.now();
+		await act();
+		assert.ok(Date.now() - from < 20_000, "the hung fetch was waited for");
+		assert.equal(a.notes.at(-1)!.type, "error");
+		assert.match(
+			a.notes.at(-1)!.text,
+			new RegExp(`^/repoctl ${verb}: refused: .*git fetch on remote origin was stopped: .*0\\.5 seconds`),
+		);
+	}
+	assert.match(a.sent.at(-1)!.message.content, /confirmed the proposal to answer task t.*git fetch on remote origin/);
+	assert.equal(r.events().length, events, "nothing was recorded");
 	await a.shutdown();
 });
 

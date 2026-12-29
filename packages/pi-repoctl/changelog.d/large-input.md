@@ -1,0 +1,3 @@
+- A run now starts however long its contract is: Pi gets the contract on standard input, because Linux limits a command-line argument to 128 KiB. Each message and answer keeps its 20,000-character limit.
+- Output of `git` and forge commands is read whole up to 64 MB. Over 1 MB it was treated as an error, which hid the files a run left and made a very large pull request ask for approval under `autoMerge`.
+- A `git fetch` or `git ls-remote` that hangs during a typed `/repoctl` command or a confirmed proposal is stopped after 30 seconds and refused by name, instead of freezing Pi. Pushes, and commands the repoctl runs through its tool, such as `launch`, keep no such limit.
