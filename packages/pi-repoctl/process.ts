@@ -18,6 +18,7 @@ import {
 	changed,
 	checkoutChanged,
 	commitEvent,
+	commitWhileLaunching,
 	configRef,
 	fetchForTask,
 	holdsMerges,
@@ -683,10 +684,7 @@ export function startRun(
 				: undefined;
 		const closing = task.noAdapter ? closingBody(task.pr!, defaultBranch) : [];
 		if (unmade(task)) prepareWorktree(dir, runner, repo, by, task, settings.setup);
-		commitEvent(dir, runner, by, (tasks) => {
-			const now = tasks.get(id)!;
-			if (now.state !== "LAUNCHING" || now.run !== task.run)
-				throw new Error(`task ${id} is no longer launching run ${task.run}; nothing was started`);
+		commitWhileLaunching(dir, runner, by, task, (now) => {
 			const taskDir = join(dir, "tasks", id);
 			const runDir = runDirOf(dir, id, task.run);
 			mkdirSync(runDir, { recursive: true, mode: 0o700 });

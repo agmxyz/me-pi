@@ -5540,6 +5540,215 @@ test("a `branch` launch whose worktree git does not make is FAILED(launch), and 
 	}
 });
 
+const HELD = "n=0; while [ ! -e '$GO' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done";
+
+function heldRepo() {
+	const g = gitRepo();
+	writeFileSync(join(g.fake, "script.json"), JSON.stringify({ stream: SETTLED, report: "DONE\n", exit: 0 }));
+	const go = join(g.fake, "go");
+	const entered = join(g.fake, "entered");
+	const held = `echo $PPID > '${entered}.tmp'; mv '${entered}.tmp' '${entered}'; ${HELD.replace("$GO", go)}`;
+	return {
+		...g,
+		held,
+		release: () => writeFileSync(go, ""),
+		entered: async () =>
+			Number(
+				await waitUntil(
+					"the creation of the worktree to be held",
+					() => (existsSync(entered) ? readFileSync(entered, "utf8") : ""),
+					(pid) => pid !== "",
+					30_000,
+				),
+			),
+		slowHook() {
+			const hook = join(g.repo, ".git/hooks/post-checkout");
+			mkdirSync(join(g.repo, ".git/hooks"), { recursive: true });
+			writeFileSync(hook, `#!/bin/sh\ncase "$PWD" in */slow) ${held};; esac\n`);
+			chmodSync(hook, 0o755);
+		},
+	};
+}
+
+test("in a real repository: while one launch waits in a slow post-checkout hook, another task launches, runs and reports, and the slow one is launched once", async (t) => {
+	const g = heldRepo();
+	t.after(g.release);
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	g.slowHook();
+	for (const id of ["slow", "fast"])
+		assert.equal((await g.repoctl("add", id, "--landing", "branch", "--brief", g.brief)).code, 0);
+	const slow = g.repoctl("launch", "slow", "--model", "m");
+	await g.entered();
+	const fast = await g.repoctl("launch", "fast", "--model", "m");
+	assert.equal(fast.code, 0, fast.out);
+	await g.reported("fast");
+	const log = readFileSync(join(g.state, "events.jsonl"), "utf8");
+	assert.match(log, /"type":"run-started","task":"fast"/);
+	assert.doesNotMatch(log, /"type":"worktree-created","task":"slow"/, "slow is still being created");
+	assert.match((await g.repoctl("launch", "slow", "--model", "m")).out, /^refused: task slow is LAUNCHING/);
+	assert.match((await g.repoctl("status")).out, /^slow: LAUNCHING/m);
+	g.release();
+	assert.equal((await slow).code, 0, (await slow).out);
+	await g.reported("slow");
+});
+
+test("in a real repository: a launch killed in the post-checkout hook is retried by a round on the worktree it made", async (t) => {
+	const g = heldRepo();
+	t.after(g.release);
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	g.slowHook();
+	assert.equal((await g.repoctl("add", "slow", "--landing", "branch", "--brief", g.brief)).code, 0);
+	const killed = g.repoctl("launch", "slow", "--model", "m");
+	const gitPid = await g.entered();
+	assert.match((await g.repoctl("status")).out, /^slow: LAUNCHING/m);
+	const events = readFileSync(join(g.state, "events.jsonl"), "utf8").trim().split("\n");
+	process.kill(JSON.parse(events.at(-1)!).launcher.pid, "SIGKILL");
+	process.kill(gitPid, "SIGKILL");
+	g.release();
+	assert.equal((await killed).code, null);
+	assert.match((await g.repoctl("status")).out, /^slow: FAILED\(launch\)/);
+	const again = await g.repoctl("round", "slow");
+	assert.equal(again.code, 0, again.out);
+	await g.reported("slow");
+});
+
+test("in a real repository: a worktree whose checkout was killed midway is refused by name and left as it is", async (t) => {
+	const g = heldRepo();
+	t.after(g.release);
+	writeFileSync(join(g.repo, ".gitattributes"), "held.txt filter=held\n");
+	writeFileSync(join(g.repo, "a.txt"), "a\n");
+	writeFileSync(join(g.repo, "held.txt"), "held\n");
+	git(g, "add", ".");
+	git(g, "commit", "-q", "-m", "first");
+	git(g, "config", "filter.held.smudge", `${g.held}; cat`);
+	assert.equal((await g.repoctl("add", "slow", "--landing", "branch", "--brief", g.brief)).code, 0);
+	const killed = g.repoctl("launch", "slow", "--model", "m");
+	await g.entered();
+	const events = readFileSync(join(g.state, "events.jsonl"), "utf8").trim().split("\n");
+	const launcher = JSON.parse(events.at(-1)!).launcher.pid;
+	const processes = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid="], { encoding: "utf8" }).stdout;
+	const rows = processes.split("\n").map((row) => row.trim().split(/\s+/).map(Number));
+	const tree = [launcher];
+	for (const parent of tree) tree.push(...rows.filter(([, ppid]) => ppid === parent).map(([pid]) => pid));
+	for (const pid of tree) systemRunner.kill(pid, "SIGKILL");
+	assert.equal((await killed).code, null);
+	const worktree = join(realpathSync(`${g.repo}.worktrees`), "slow");
+	const left = readdirSync(worktree);
+	const again = await g.repoctl("round", "slow");
+	assert.equal(again.code, 2, again.out);
+	assert.ok(again.out.includes(`${worktree} exists and its creation never finished`), again.out);
+	assert.deepEqual(readdirSync(worktree), left, "nothing on disk was touched");
+	assert.doesNotMatch(readFileSync(join(g.state, "events.jsonl"), "utf8"), /"worktree-created"|"wrapper-started"/);
+});
+
+test("a launch killed at any step of preparing its worktree is retried on what is provably its own, or refused by name", () => {
+	const dirty = ["? partial.txt"];
+	for (const { step, marker, branch, left, adds, refused } of [
+		{ step: "before the marker", adds: 1 },
+		{ step: "during creation, before git made anything", marker: "creating\n", adds: 1 },
+		{ step: "during creation, with only the branch made", marker: "creating\n", branch: true, adds: 1 },
+		{ step: "during creation, midway", marker: "creating\n", branch: true, left: dirty, adds: 0, refused: true },
+		{ step: "after creation", marker: "creating\n", branch: true, left: [], adds: 0 },
+		{ step: "during setup", marker: "pending\n", branch: true, left: dirty, adds: 0 },
+	]) {
+		const f = fixture();
+		const worktree = f.worktree("t");
+		f.trustConfig({ setup: "prepare" });
+		f.seed(
+			{ type: "task-added", task: "t", landing: "branch" },
+			{
+				task: "t",
+				...start,
+				checkout: worktree,
+				as: { branch: "t", commit: "c0", tree: "" },
+				launcher: { pid: 9, start: "gone" },
+			},
+		);
+		mkdirSync(join(f.state, "tasks/t"), { recursive: true });
+		writeFileSync(join(f.state, "tasks/t/brief.md"), BRIEF);
+		if (marker) writeFileSync(join(f.state, "tasks/t/setup-pending"), marker);
+		if (branch) f.branches.set("t", "c0");
+		if (left) {
+			mkdirSync(worktree);
+			f.checkouts.set(worktree, { branch: "t", commit: "c0", changes: left });
+		}
+		let setups = 0;
+		const exec = f.runner.exec;
+		f.runner.exec = (cmd, args, options) => {
+			if (cmd !== "sh") return exec(cmd, args, options);
+			setups++;
+			f.checkouts.set(worktree, { branch: "t", commit: "c0" });
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const again = f.run("round", "t");
+		assert.equal(f.gits.filter((line) => line.startsWith("git worktree")).length, adds, step);
+		neverForced(f);
+		assert.equal(again.code, refused ? 2 : 0, `${step}: ${again.out}`);
+		assert.deepEqual([setups, f.wrappers.length], refused ? [0, 0] : [1, 1], step);
+		if (refused) assert.ok(again.out.includes(`${worktree} exists and its creation never finished`), again.out);
+		assert.equal(existsSync(worktree), true, step);
+	}
+});
+
+test("a worktree made again after a failed setup is not taken for setup's work when its creation stops midway", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "branch", "--brief", f.brief).code, 0);
+	f.trustConfig({ setup: "prepare" });
+	const worktree = f.worktree("t");
+	const exec = f.runner.exec;
+	let stops = false;
+	let setups = 0;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			setups++;
+			return { code: 1, stdout: "", stderr: "failed" };
+		}
+		const out = exec(cmd, args, options);
+		if (!stops || cmd !== "git" || args[0] !== "worktree") return out;
+		f.checkouts.set(worktree, { branch: "t", commit: "c0", changes: ["? partial.txt"] });
+		return { code: 1, stdout: "", stderr: "stopped" };
+	};
+	assert.match(f.run("launch", "t", "--model", "m").out, /setup command failed/);
+	rmSync(worktree, { recursive: true });
+	stops = true;
+	assert.match(f.run("round", "t").out, /git made no worktree .*: stopped$/);
+	f.seed({ type: "cap-lifted", task: "t" });
+	const again = f.run("round", "t").out;
+	assert.ok(again.includes(`${worktree} exists and its creation never finished`), again);
+	assert.equal(setups, 1);
+});
+
+test("a task that changes state while its worktree is created gets no setup and no Pi, and keeps what is on disk", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "branch", "--brief", f.brief).code, 0);
+	f.trustConfig({ setup: "prepare" });
+	const exec = f.runner.exec;
+	let setups = 0;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			setups++;
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		const out = exec(cmd, args, options);
+		if (cmd === "git" && args[0] === "worktree") {
+			f.procs.delete(process.pid);
+			assert.match(f.run("status").out, /^t: FAILED\(launch\)/m);
+			f.procs.set(process.pid, { pgid: process.pid, start: START });
+		}
+		return out;
+	};
+	const launch = f.run("launch", "t", "--model", "m");
+	assert.equal(launch.code, 2);
+	assert.match(launch.out, /task t is no longer launching run 1; nothing was started/);
+	assert.deepEqual([setups, f.wrappers.length], [0, 0]);
+	assert.equal(existsSync(f.worktree("t")), true);
+	assert.equal(f.branches.get("t"), "c0");
+	assert.equal(f.events().filter((e) => e.type === "launch-failed").length, 1);
+	neverForced(f);
+	assert.equal(f.run("round", "t").code, 0);
+	assert.equal(f.gits.filter((line) => line.startsWith("git worktree")).length, 1);
+});
+
 test("accept for `branch` needs a clean worktree and the branch ahead of its base, and records the commit", async () => {
 	const same = await branchReported({ commit: "c0" });
 	const before = same.log();
