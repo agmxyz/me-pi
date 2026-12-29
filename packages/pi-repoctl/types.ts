@@ -14,7 +14,10 @@ export interface Runner {
 	exec(
 		cmd: string,
 		args: string[],
-		options?: { cwd?: string; env?: Record<string, string>; timeout?: number; output?: string; record?: string },
+		options?: { cwd?: string; env?: Record<string, string>; timeout?: number } & (
+			| { output?: undefined; record?: string }
+			| { output: string; record: string }
+		),
 	): Result;
 	startWrapper(dir: string, task: string, run: number, checkout: string): number;
 	groupExists(pgid: number): boolean;

@@ -10,16 +10,15 @@ export const OUTPUT_LIMIT = 64 * 1024 * 1024;
 
 export const REPOCTL_CLI = join(import.meta.dirname, "repoctl-cli.mjs");
 
-const RECORDED = `
-const { spawn, spawnSync } = require('node:child_process');
+const START_RECORDED = `
+const { execFile, spawn, spawnSync } = require('node:child_process');
 const { closeSync, fsyncSync, openSync, renameSync, writeSync } = require('node:fs');
-const [command, args, record, launcher, psStart, psEnv] = JSON.parse(process.argv[1]);
-const ps = args => { const out = spawnSync('ps', args, { env: { ...process.env, ...psEnv }, encoding: 'utf8' }); return out.status === 0 ? out.stdout.trim() : ''; };
+const [command, args, record, launcher, psStart, psEnv, timeout] = JSON.parse(process.argv[1]);
+const ps = args => { const out = spawnSync('ps', args, { env: { ...process.env, ...psEnv }, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL' }); return out.status === 0 ? out.stdout.trim() : ''; };
 const fail = message => { console.error(message); process.exit(1); };
 const gated = 'read go <&3 || exit 1; exec 3<&-; exec "$@"';
 const child = spawn('sh', ['-c', gated, 'sh', command, ...args], { detached: true, stdio: ['ignore', 'inherit', 'inherit', 'pipe'] });
 child.on('error', error => fail(error.message));
-child.on('exit', code => process.exit(code ?? 1));
 if (child.pid) {
   const gate = child.stdio[3];
   gate.on('error', () => {});
@@ -34,6 +33,33 @@ if (child.pid) {
   if (process.ppid !== launcher || !launching || launching.startsWith('Z')) fail('the launching process is gone, so ' + command + ' was not started');
   gate.end('go\\n');
 }`;
+
+const RECORDED = `${START_RECORDED}
+child.on('exit', code => process.exit(code ?? 1));`;
+
+const SUPERVISED = `${START_RECORDED}
+let expired = false, ended = false, status = 1, checking = false, probe;
+const kill = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; } };
+const finish = code => { clearTimeout(timer); clearInterval(poll); probe?.kill('SIGKILL'); process.exit(code); };
+const timer = setTimeout(() => { expired = true; kill(); setTimeout(() => finish(124), 2000); }, timeout);
+const poll = setInterval(() => {
+  if (!ended || checking) return;
+  checking = true;
+  probe = execFile('ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' }, (error, rows) => {
+    checking = false;
+    if (error) { console.error(error.message); kill(); finish(expired ? 124 : 1); return; }
+    const live = rows.split('\\n').some(row => { const [group, state] = row.trim().split(/\\s+/); return Number(group) === child.pid && state && !state.startsWith('Z'); });
+    if (!live) finish(expired ? 124 : status);
+  });
+}, 25);
+child.on('exit', code => { ended = true; status = code ?? 1; });`;
+
+const scriptArgs = (
+	script: string,
+	cmd: string,
+	args: string[],
+	{ record, timeout }: { record?: string; timeout?: number },
+) => ["-e", script, JSON.stringify([cmd, args, record, process.pid, PS_START, PS_ENV, timeout])];
 
 export const systemRunner: Runner = {
 	classifyCommand(_command, branch) {
@@ -101,35 +127,11 @@ export const systemRunner: Runner = {
 		if (options?.output !== undefined) {
 			const fd = openSync(options.output, "a", 0o600);
 			try {
-				const supervisor = `
-const { spawn, execFile } = require('node:child_process');
-const [command, args, timeout] = JSON.parse(process.argv[1]);
-const child = spawn(command, args, { detached: true, stdio: ['ignore', 1, 2] });
-let expired = false, ended = false, status = 1, checking = false, probe;
-const kill = () => { if (!child.pid) return; try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; } };
-const finish = code => { clearTimeout(timer); clearInterval(poll); probe?.kill('SIGKILL'); process.exit(code); };
-const timer = setTimeout(() => { expired = true; kill(); setTimeout(() => finish(124), 2000); }, timeout);
-const poll = setInterval(() => {
-  if (!ended || checking) return;
-  checking = true;
-  probe = execFile('ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' }, (error, rows) => {
-    checking = false;
-    if (error) { console.error(error.message); kill(); finish(expired ? 124 : 1); return; }
-    const live = rows.split('\\n').some(row => { const [group, state] = row.trim().split(/\\s+/); return Number(group) === child.pid && state && !state.startsWith('Z'); });
-    if (!live) finish(expired ? 124 : status);
-  });
-}, 25);
-child.on('error', error => { console.error(error.message); ended = true; });
-child.on('close', code => { ended = true; status = code ?? 1; });`;
-				const result = spawnSync(
-					process.execPath,
-					["-e", supervisor, JSON.stringify([cmd, args, options.timeout])],
-					{
-						cwd: options.cwd,
-						env,
-						stdio: ["ignore", fd, fd],
-					},
-				);
+				const result = spawnSync(process.execPath, scriptArgs(SUPERVISED, cmd, args, options), {
+					cwd: options.cwd,
+					env,
+					stdio: ["ignore", fd, fd],
+				});
 				if (result.error) throw result.error;
 				return { code: result.status ?? 1, stdout: "", stderr: "" };
 			} finally {
@@ -139,10 +141,7 @@ child.on('close', code => { ended = true; status = code ?? 1; });`;
 		const [file, argv] =
 			options?.record === undefined
 				? [cmd, args]
-				: [
-						process.execPath,
-						["-e", RECORDED, JSON.stringify([cmd, args, options.record, process.pid, PS_START, PS_ENV])],
-					];
+				: [process.execPath, scriptArgs(RECORDED, cmd, args, { record: options.record })];
 		const result = spawnSync(file, argv, {
 			cwd: options?.cwd,
 			env,
