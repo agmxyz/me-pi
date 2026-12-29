@@ -213,8 +213,10 @@ function consume(dir: string, runner: Runner, id: string, run: number): boolean 
 
 export const PS_ENV = { TZ: "UTC", LC_ALL: "C" };
 
+export const PS_START = ["-o", "lstart=", "-p"];
+
 export function identity(runner: Runner, pid: number): Identity {
-	const out = runner.exec("ps", ["-o", "lstart=", "-p", String(pid)], { env: PS_ENV });
+	const out = runner.exec("ps", [...PS_START, String(pid)], { env: PS_ENV });
 	return { pid, start: out.code === 0 && out.stdout.trim() ? out.stdout.trim() : null };
 }
 
@@ -367,18 +369,18 @@ function refuseWhileCreating(dir: string, runner: Runner, { id, checkout }: Task
 	const refused = (why: string) =>
 		new Refusal(`the creation of worktree ${checkout} for task ${id} never finished, and ${why}`);
 	const table = processes(runner);
-	for (const wrapper of creations) {
-		if (!table || !wrapper)
+	for (const leader of creations) {
+		if (!table || !leader)
 			throw refused(
 				`whether a process of it is still running cannot be told, because ${table ? `its record in ${join(dir, "tasks", id)} cannot be read` : "the process table could not be read"}; nothing was started`,
 			);
-		const { pids, group } = runProcesses(runner, table, { wrapper }, new Map());
+		const { pids, group } = runProcesses(runner, table, { wrapper: leader }, new Map());
 		if (pids.length === 0 && !group) continue;
 		const running = processTreeOf(runner, table, pids);
 		throw refused(
 			[
 				"it is still running; nothing was started or stopped. Try again once these are gone:",
-				...(running.length > 0 ? running : [`- a process of group ${wrapper.pid}`]),
+				...(running.length > 0 ? running : [`- a process of group ${leader.pid}`]),
 			].join("\n"),
 		);
 	}
