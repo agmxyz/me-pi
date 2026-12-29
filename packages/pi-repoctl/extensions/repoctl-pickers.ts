@@ -305,7 +305,8 @@ export function relayRefusals(session: RepoctlSession, repoctl: Held, dialogs: N
 			dialogs.notify(text, type);
 			if (type !== "error" || leaseLost(session, repoctl)) return;
 			const content = `The user confirmed the proposal to ${confirmed}, and it was refused or failed: ${text}`;
-			session.pi.sendMessage({ customType: KEY, content, display: true }, ANSWERED);
+			const userActsFirst = session.drifted().length > 0 || repoctl.unrecorded?.enabled;
+			session.pi.sendMessage({ customType: KEY, content, display: true }, userActsFirst ? undefined : ANSWERED);
 		},
 	};
 }

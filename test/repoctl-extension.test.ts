@@ -6078,10 +6078,10 @@ test("propose run refuses a second in-flight command, drift, lease loss, and ano
 	assert.match(a.notes.at(-1)!.text, /a proposed command is still running/);
 	assert.equal(existsSync(marker), false);
 	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
-	await waitFor(() =>
-		a.sent.some(({ options }) => options?.triggerTurn === true && options?.deliverAs === "followUp"),
-	);
-	assert.match(a.sent.at(-1)!.message.content, /first/);
+	assert.match(a.sent.at(-1)!.message.content, /confirmed the proposal to run `touch .*still running/);
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	await waitFor(() => results(a).length === 1);
+	assert.match(results(a)[0].message.content, /first/);
 	a.keys = [" ", "d"];
 	await a.shortcut("ctrl+alt+a");
 	assert.equal(existsSync(marker), false);
@@ -6113,6 +6113,8 @@ test("propose run refuses a second in-flight command, drift, lease loss, and ano
 		"pi-repoctl changed on disk since this session loaded it (extensions/repoctl-ui.ts): the run box is refused and nothing was run; type /reload, then open it with ctrl+alt+a",
 	);
 	assert.doesNotMatch(b.notes.at(-1)!.text, /\/repoctl approve/);
+	assert.match(b.sent.at(-1)!.message.content, /confirmed the proposal to run `touch .*type \/reload/);
+	assert.equal(b.sent.at(-1)!.options, undefined, "a turn would block the /reload");
 	assert.equal(existsSync(driftMarker), false);
 	assert.equal(b.widget()!.at(-1), "you: run command (ctrl+alt+a)");
 	await b.shutdown();
@@ -6435,7 +6437,10 @@ test("propose lift and the lift picker take a REPORTED task at the retry cap, an
 	);
 	const a = session("a", r.repo);
 	await a.repoctl();
-	await assert.rejects(a.repoctlTool(["propose", "lift", "low"]), /task low is REPORTED: lift is not allowed/);
+	await assert.rejects(
+		a.repoctlTool(["propose", "lift", "low"]),
+		/task low is REPORTED with 1 failed runs in a row: lift is not allowed/,
+	);
 	await a.repoctlTool(["propose", "lift", "cap"]);
 	a.selects = [undefined];
 	await a.repoctl("lift");
@@ -6567,6 +6572,8 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 		"pi-repoctl changed on disk since this session loaded it (extensions/repoctl-ui.ts): the drop box is refused and nothing was changed; type /reload, then open it with ctrl+alt+a (or use the typed `/repoctl drop` command)",
 	);
 	assert.doesNotMatch(b.notes.at(-1)!.text, /\/repoctl approve/);
+	assert.match(b.sent.at(-1)!.message.content, /confirmed the proposal to drop task t, .*type \/reload/);
+	assert.equal(b.sent.at(-1)!.options, undefined, "a turn would block the /reload");
 	assert.equal(drift.events().filter((event) => event.type === "drop").length, 0);
 	assert.equal(
 		b.asUser.some((argv) => argv.includes("drop")),
@@ -6580,6 +6587,7 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	const c = session("c", lost.repo);
 	await c.repoctl();
 	await c.repoctlTool(["propose", "drop", "t"]);
+	const toldBefore = c.sent.length;
 	c.selects = ["Yes"];
 	c.beforeSelect = () => {
 		c.beforeSelect = () => undefined;
@@ -6587,6 +6595,7 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	};
 	await c.shortcut("ctrl+alt+a");
 	assert.match(c.notes.at(-1)!.text, /refused: this session no longer holds the repoctl lease; nothing was done/);
+	assert.equal(c.sent.length, toldBefore, "a session without the lease is told nothing");
 	assert.equal(lost.events().filter((event) => event.type === "drop").length, 0);
 	assert.equal(
 		c.asUser.some((argv) => argv.includes("drop")),

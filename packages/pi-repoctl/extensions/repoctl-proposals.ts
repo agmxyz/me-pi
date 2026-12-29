@@ -95,7 +95,10 @@ export function propose(session: RepoctlSession, repoctl: Held, args: string[]):
 	pruneAgainst(repoctl, tasks);
 	const found = tasks.get(task);
 	if (!found) throw new Error(`refused: there is no task ${task}; add it first`);
-	if (!found.eligible[choice]) throw new Error(`refused: task ${task} is ${found.state}: ${choice} is not allowed`);
+	if (!found.eligible[choice]) {
+		const count = choice === "lift" ? ` with ${found.failures} failed runs in a row` : "";
+		throw new Error(`refused: task ${task} is ${found.state}${count}: ${choice} is not allowed`);
+	}
 	const status = addProposal(repoctl, choice, task);
 	if (status === "duplicate")
 		return {
