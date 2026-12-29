@@ -71,6 +71,7 @@ import {
 import {
 	ANSWER_CAP,
 	type AnswerSource,
+	CARRIED,
 	type Caller,
 	type CiRead,
 	CONFIG_FILE,
@@ -383,6 +384,11 @@ function round(argv: string[], runner: Runner, cwd: string, _caller: Caller, by:
 		if ((task.state === "REPORTED" || task.state === "GATED") && message === undefined)
 			throw new Refusal(
 				`task ${id} is ${task.state}: a round on it needs --message <file> saying what the run is to do`,
+			);
+		const waiting = task.brought.reduce((length, { text }) => length + text.length, 0);
+		if (message !== undefined && waiting > 0 && waiting + message.length > 2 * CARRIED)
+			throw new Refusal(
+				`task ${id} still carries ${waiting} characters no run has reported on, and with this message they pass ${2 * CARRIED}: shorten it, or run \`round ${id}\` without one, which brings them again`,
 			);
 		return {
 			type: "round",
