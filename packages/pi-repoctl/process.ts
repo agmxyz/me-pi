@@ -27,7 +27,7 @@ import {
 	prepareWorktree,
 	remoteDefault,
 	repoConfig,
-	unfinishedCreations,
+	unfinishedStep,
 	worktreePrepared,
 } from "./git.ts";
 import { GUARD_ON, ME_PI_GUARD, ME_PI_REPOCTL_GUARD_CHECK, ME_PI_UNATTENDED } from "./guard-protocol.ts";
@@ -363,13 +363,14 @@ function processTreeOf(runner: Runner, table: ProcessTable, pids: number[]): str
 	return lines;
 }
 
-function refuseWhileCreating(dir: string, runner: Runner, { id, checkout }: Task): void {
-	const creations = unfinishedCreations(dir, id);
-	if (creations.length === 0) return;
+function refuseWhilePreparing(dir: string, runner: Runner, { id, checkout }: Task): void {
+	const unfinished = unfinishedStep(dir, id);
+	if (!unfinished || unfinished.leaders.length === 0) return;
+	const what = unfinished.step === "setup" ? "`setup` in" : "the creation of";
 	const refused = (why: string) =>
-		new Refusal(`the creation of worktree ${checkout} for task ${id} never finished, and ${why}`);
+		new Refusal(`${what} worktree ${checkout} for task ${id} never completed, and ${why}`);
 	const table = processes(runner);
-	for (const leader of creations) {
+	for (const leader of unfinished.leaders) {
 		if (!table || !leader)
 			throw refused(
 				`whether a process of it is still running cannot be told, because ${table ? `its record in ${join(dir, "tasks", id)} cannot be read` : "the process table could not be read"}; nothing was started`,
@@ -683,7 +684,7 @@ export function startRun(
 		if (type === "launch") ordered(tasks, before);
 		refuseUntrusted(trusted, config);
 		room(tasks, before, before.checkout, settings.maxParallel);
-		if (unmade(before)) refuseWhileCreating(dir, runner, before);
+		if (unmade(before)) refuseWhilePreparing(dir, runner, before);
 		let now: Looked | undefined;
 		if (before.run > 0 && !(unmade(before) && before.state === "FAILED")) {
 			free(tasks, before, before.checkout);

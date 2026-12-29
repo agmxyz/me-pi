@@ -21,7 +21,7 @@ import test from "node:test";
 import { main, type Runner, systemRunner, wrap } from "../packages/pi-repoctl/cli.ts";
 import { ForgeUnavailable } from "../packages/pi-repoctl/forge.ts";
 import { look, places } from "../packages/pi-repoctl/git.ts";
-import { processStatus } from "../packages/pi-repoctl/process.ts";
+import { identity, processStatus } from "../packages/pi-repoctl/process.ts";
 import { commit } from "../packages/pi-repoctl/store.ts";
 import { PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-repoctl/types.ts";
 import { lookPlain, plainPlaces, plainStateDir } from "../packages/pi-repoctl/workspace.ts";
@@ -768,9 +768,10 @@ test("setup fails in bounded time after its deadline when the group probe never 
 	const bin = mkdtempSync(join(ROOT, "stalled-ps-"));
 	const holder = join(bin, "holder-pid");
 	const probe = join(bin, "probe-pid");
+	const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
 	writeFileSync(
 		join(bin, "ps"),
-		`#!/bin/sh\nsleep 600 &\necho $! > '${holder}'\necho $$ > '${probe}'\nexec sleep 600\n`,
+		`#!/bin/sh\n[ "$1" = -A ] || exec '${realPs}' "$@"\nsleep 600 &\necho $! > '${holder}'\necho $$ > '${probe}'\nexec sleep 600\n`,
 	);
 	t.after(() => {
 		if (existsSync(holder)) systemRunner.kill(Number(readFileSync(holder, "utf8")), "SIGKILL");
@@ -5605,6 +5606,14 @@ function heldRepo() {
 					30_000,
 				),
 			),
+		trust(setup: string) {
+			const config = JSON.stringify({ setup });
+			mkdirSync(join(g.repo, ".pi"));
+			writeFileSync(join(g.repo, ".pi/repoctl.json"), config);
+			git(g, "add", ".");
+			git(g, "commit", "-q", "-m", "first");
+			return () => shown(g, { type: "config-trusted", sha256: createHash("sha256").update(config).digest("hex") });
+		},
 		slowHook() {
 			const hook = join(g.repo, ".git/hooks/post-checkout");
 			mkdirSync(join(g.repo, ".git/hooks"), { recursive: true });
@@ -5656,34 +5665,40 @@ test("in a real repository: a launch killed in the post-checkout hook is retried
 	await g.reported("slow");
 });
 
-for (const only of ["the launching process", "the launching process and git"])
-	test(`in a real repository: with ${only} killed in the post-checkout hook, a round is refused until the hook ends`, async (t) => {
+for (const { slow, only } of [
+	{ slow: "post-checkout hook", only: "the launching process" },
+	{ slow: "post-checkout hook", only: "the launching process and git" },
+	{ slow: "setup", only: "the launching process" },
+	{ slow: "setup", only: "the launching process and the supervisor of setup" },
+])
+	test(`in a real repository: with ${only} killed in a slow ${slow}, a round is refused until it ends`, async (t) => {
 		const g = heldRepo();
 		t.after(g.release);
-		const setup = join(g.fake, "setup-ran");
-		mkdirSync(join(g.repo, ".pi"));
-		writeFileSync(join(g.repo, ".pi/repoctl.json"), JSON.stringify({ setup: `echo ran >> '${setup}'` }));
-		git(g, "add", ".");
-		git(g, "commit", "-q", "-m", "first");
-		g.slowHook();
+		const inSetup = slow === "setup";
+		const ran = join(g.fake, "setup-ran");
+		const setups = () => (existsSync(ran) ? readFileSync(ran, "utf8") : "");
+		const trust = g.trust(
+			`echo ran >> '${ran}'${inSetup ? `; [ $(wc -l < '${ran}') -gt 1 ] || { ${g.held}; }` : ""}`,
+		);
+		if (!inSetup) g.slowHook();
 		assert.equal((await g.repoctl("add", "slow", "--landing", "branch", "--brief", g.brief)).code, 0);
-		const config = readFileSync(join(g.repo, ".pi/repoctl.json"));
-		shown(g, { type: "config-trusted", sha256: createHash("sha256").update(config).digest("hex") });
+		trust();
 		const killed = g.repoctl("launch", "slow", "--model", "m");
-		const gitPid = await g.entered();
+		const parent = await g.entered();
 		const log = () => readFileSync(join(g.state, "events.jsonl"), "utf8");
 		process.kill(JSON.parse(log().trim().split("\n").at(-1)!).launcher.pid, "SIGKILL");
-		if (only !== "the launching process") process.kill(gitPid, "SIGKILL");
+		if (only !== "the launching process") process.kill(parent, "SIGKILL");
 		assert.equal((await killed).code, null);
 		assert.match((await g.repoctl("status")).out, /^slow: FAILED\(launch\)/m);
 		const before = log();
 		const refused = await g.repoctl("round", "slow");
 		assert.equal(refused.code, 1, refused.out);
 		assert.ok(refused.out.includes(join(realpathSync(`${g.repo}.worktrees`), "slow")), refused.out);
-		assert.match(refused.out, /- pid \d+ .*post-checkout/);
-		assert.equal(refused.out.includes(`- pid ${gitPid} `), only === "the launching process", refused.out);
+		assert.match(refused.out, inSetup ? /`setup` .*still running/ : /creation .*still running/);
+		assert.match(refused.out, inSetup ? /- pid \d+ .*echo ran/ : /- pid \d+ .*post-checkout/);
+		assert.equal(refused.out.includes(`- pid ${parent} `), !inSetup && only === "the launching process", refused.out);
 		assert.equal(log(), before, "no run was reserved");
-		assert.deepEqual([existsSync(setup), existsSync(join(g.fake, "call.json"))], [false, false]);
+		assert.deepEqual([setups(), existsSync(join(g.fake, "call.json"))], [inSetup ? "ran\n" : "", false]);
 		g.release();
 		const again = await waitUntil(
 			"the round to be accepted",
@@ -5693,120 +5708,174 @@ for (const only of ["the launching process", "the launching process and git"])
 		);
 		assert.match(again.out, /^task slow: LAUNCHING run 2/);
 		await g.reported("slow");
-		assert.equal(readFileSync(setup, "utf8"), "ran\n");
+		assert.equal(setups(), inSetup ? "ran\nran\n" : "ran\n");
 	});
+
+test("in a real repository: a process that a successful setup left behind blocks no round", async (t) => {
+	const g = heldRepo();
+	const daemon = join(g.fake, "daemon-pid");
+	t.after(() => {
+		if (existsSync(daemon)) systemRunner.kill(Number(readFileSync(daemon, "utf8")), "SIGKILL");
+	});
+	const script = join(g.fake, "leave.cjs");
+	writeFileSync(
+		script,
+		`const child = require("node:child_process").spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+child.unref();
+require("node:fs").writeFileSync(${JSON.stringify(daemon)}, String(child.pid));`,
+	);
+	const trust = g.trust(
+		`if [ -e '${daemon}' ]; then rm stray; else touch stray; '${process.execPath}' '${script}'; fi`,
+	);
+	assert.equal((await g.repoctl("add", "t", "--landing", "branch", "--brief", g.brief)).code, 0);
+	trust();
+	const launched = await g.repoctl("launch", "t", "--model", "m");
+	assert.match(launched.out, /setup left the worktree dirty/);
+	const pid = Number(readFileSync(daemon, "utf8"));
+	const round = await g.repoctl("round", "t");
+	assert.equal(round.code, 0, round.out);
+	await g.reported("t");
+	assert.equal(processStatus(systemRunner, { pid, start: identity(systemRunner, pid).start }), "live");
+});
 
 test("a command that is to be recorded is not started when it cannot be, and is recorded as the leader of its own group", () => {
 	const dir = mkdtempSync(join(ROOT, "record-"));
-	const record = join(dir, "creation-1.json");
-	const ran = systemRunner.exec("sh", ["-c", "ps -o pgid= -p $$; echo $$; echo err >&2; exit 7"], { record });
-	const { pid, start } = JSON.parse(readFileSync(record, "utf8"));
-	assert.deepEqual([ran.code, ran.stderr], [7, "err\n"]);
-	assert.deepEqual(ran.stdout.trim().split(/\s+/).map(Number), [pid, pid]);
-	assert.ok(Date.parse(start) > 0, start);
-	const touched = join(dir, "touched");
-	const unrecorded = systemRunner.exec("touch", [touched], { record: join(dir, "missing", "creation-1.json") });
-	assert.notEqual(unrecorded.code, 0);
-	assert.equal(existsSync(touched), false);
-});
-
-test("a recorded command is not started once its launching process was killed while it was being recorded", async (t) => {
-	const dir = mkdtempSync(join(ROOT, "record-"));
-	const [record, touched, entered, go] = ["creation-1.json", "touched", "entered", "go"].map((n) => join(dir, n));
-	t.after(() => writeFileSync(go, ""));
-	const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
-	const held = HELD.replace("$GO", go);
-	writeFileSync(join(dir, "ps"), `#!/bin/sh\necho $PPID > '${entered}'\n${held}\nexec '${realPs}' "$@"\n`);
+	writeFileSync(join(dir, "ps"), "#!/bin/sh\nexit 1\n");
 	chmodSync(join(dir, "ps"), 0o755);
-	const runner = JSON.stringify(join(import.meta.dirname, "../packages/pi-repoctl/runner.ts"));
-	const call = JSON.stringify([touched]);
-	const launcher = spawn(
-		process.execPath,
-		[
-			"--input-type=module",
-			"-e",
-			`const { systemRunner } = await import(${runner}); systemRunner.exec("touch", ${call}, { record: ${JSON.stringify(record)} });`,
-		],
-		{ stdio: "ignore", env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}` } },
-	);
-	const closed = new Promise((resolve) => launcher.once("close", resolve));
-	const recorder = await waitUntil(
-		"the recording to begin",
-		() => (existsSync(entered) ? readFileSync(entered, "utf8").trim() : ""),
-		(pid) => pid !== "",
-		30_000,
-	);
-	launcher.kill("SIGKILL");
-	await closed;
-	writeFileSync(go, "");
-	await waitUntil(
-		"the recorder and the command's shell to end",
-		() => {
-			const pids = [Number(recorder), ...(existsSync(record) ? [JSON.parse(readFileSync(record, "utf8")).pid] : [])];
-			return pids.map((pid) => processStatus(systemRunner, { pid, start: null }));
-		},
-		(states) => states.every((state) => state === "gone"),
-		30_000,
-	);
-	assert.equal(existsSync(record), true, "it got as far as the record");
-	assert.equal(existsSync(touched), false);
-});
-
-test("a retry goes on only when no process of an unfinished creation is left, and is refused when that cannot be told", () => {
-	const leader = { pid: 50, start: "then" };
-	type Procs = ReturnType<typeof fixture>["procs"];
-	const cases: {
-		left: string;
-		record?: string;
-		marker?: string;
-		procs?: Parameters<Procs["set"]>[];
-		blind?: boolean;
-		refused?: RegExp;
-	}[] = [
-		{ left: "git", procs: [[50, { pgid: 50, start: "then", command: "git worktree add" }]], refused: /pid 50 .*git/ },
-		{ left: "only its hook", procs: [[51, { pgid: 50, start: "x", command: "hook" }]], refused: /pid 51 .*hook/ },
-		{ left: "nothing" },
-		{ left: "a reused process id", procs: [[50, { pgid: 50, start: "later" }]] },
-		{ left: "an unreadable process table", blind: true, refused: /cannot be told/ },
-		{ left: "an unreadable record", record: "", refused: /cannot be told/ },
-		{ left: "a record with no start time", record: '{"pid":50,"start":null}', refused: /cannot be told/ },
-		{
-			left: "a process of a creation that finished",
-			marker: "pending\n",
-			procs: [[50, { pgid: 50, start: "then" }]],
-		},
-	];
-	for (const { left, record = JSON.stringify(leader), marker = "creating\n", procs = [], blind, refused } of cases) {
-		const f = fixture();
-		const worktree = f.worktree("t");
-		f.seed(
-			{ type: "task-added", task: "t", landing: "branch" },
-			{ task: "t", ...start, checkout: worktree, as: { branch: "t", commit: "c0", tree: "" } },
-			{ type: "launch-failed", task: "t", run: 1, detail: "killed" },
-		);
-		mkdirSync(join(f.state, "tasks/t"), { recursive: true });
-		writeFileSync(join(f.state, "tasks/t/brief.md"), BRIEF);
-		writeFileSync(join(f.state, "tasks/t/setup-pending"), marker);
-		writeFileSync(join(f.state, "tasks/t/creation-1.json"), record);
-		f.branches.set("t", "c0");
-		mkdirSync(worktree);
-		f.checkouts.set(worktree, { branch: "t", commit: "c0" });
-		for (const [pid, proc] of procs) f.procs.set(pid, proc);
-		const exec = f.runner.exec;
-		if (blind)
-			f.runner.exec = (cmd, args, options) =>
-				cmd === "ps" && args[0] === "-A" ? { code: 1, stdout: "", stderr: "" } : exec(cmd, args, options);
-		const before = f.log();
-		const round = f.run("round", "t");
-		assert.equal(round.code, refused ? 1 : 0, `${left}: ${round.out}`);
-		assert.equal(f.wrappers.length, refused ? 0 : 1, left);
-		assert.deepEqual(f.signals, [], left);
-		if (!refused) continue;
-		assert.match(round.out, refused, left);
-		assert.ok(round.out.includes(worktree), round.out);
-		assert.equal(f.log(), before, left);
+	const noPs = { PATH: `${dir}${delimiter}${process.env.PATH}` };
+	for (const output of [undefined, join(dir, "output.log")]) {
+		const exec = (cmd: string, args: string[], record: string, env?: Record<string, string>) => {
+			if (output === undefined) return systemRunner.exec(cmd, args, { record, env });
+			writeFileSync(output, "");
+			const { code } = systemRunner.exec(cmd, args, { record, env, output, timeout: 60_000 });
+			return { code, stdout: readFileSync(output, "utf8"), stderr: readFileSync(output, "utf8") };
+		};
+		const record = join(dir, "step-1.json");
+		const ran = exec("sh", ["-c", "ps -o pgid= -p $$; echo $$; echo err >&2; exit 7"], record);
+		const { pid, start } = JSON.parse(readFileSync(record, "utf8"));
+		assert.equal(ran.code, 7);
+		assert.match(ran.stderr, /^err$/m);
+		assert.deepEqual(ran.stdout.match(/\d+/g)?.map(Number), [pid, pid]);
+		assert.ok(Date.parse(start) > 0, start);
+		const touched = join(dir, "touched");
+		assert.notEqual(exec("touch", [touched], join(dir, "missing", "step-1.json")).code, 0);
+		const unread = exec("touch", [touched], join(dir, "step-2.json"), noPs);
+		assert.notEqual(unread.code, 0);
+		assert.match(unread.stderr, /start time of process \d+ could not be read/);
+		assert.equal(existsSync(touched), false);
 	}
 });
+
+for (const output of [undefined, "output.log"])
+	test(`a recorded command ${output ? "with an output file " : ""}is not started once its launching process was killed while it was being recorded`, async (t) => {
+		const dir = mkdtempSync(join(ROOT, "record-"));
+		const [record, touched, entered, go] = ["creation-1.json", "touched", "entered", "go"].map((n) => join(dir, n));
+		t.after(() => writeFileSync(go, ""));
+		const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+		const held = HELD.replace("$GO", go);
+		writeFileSync(join(dir, "ps"), `#!/bin/sh\necho $PPID > '${entered}'\n${held}\nexec '${realPs}' "$@"\n`);
+		chmodSync(join(dir, "ps"), 0o755);
+		const runner = JSON.stringify(join(import.meta.dirname, "../packages/pi-repoctl/runner.ts"));
+		const call = JSON.stringify([touched]);
+		const options = JSON.stringify({ record, ...(output && { output: join(dir, output), timeout: 60_000 }) });
+		const launcher = spawn(
+			process.execPath,
+			[
+				"--input-type=module",
+				"-e",
+				`const { systemRunner } = await import(${runner}); systemRunner.exec("touch", ${call}, ${options});`,
+			],
+			{ stdio: "ignore", env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}` } },
+		);
+		const closed = new Promise((resolve) => launcher.once("close", resolve));
+		const recorder = await waitUntil(
+			"the recording to begin",
+			() => (existsSync(entered) ? readFileSync(entered, "utf8").trim() : ""),
+			(pid) => pid !== "",
+			30_000,
+		);
+		launcher.kill("SIGKILL");
+		await closed;
+		writeFileSync(go, "");
+		await waitUntil(
+			"the recorder and the command's shell to end",
+			() => {
+				const pids = [
+					Number(recorder),
+					...(existsSync(record) ? [JSON.parse(readFileSync(record, "utf8")).pid] : []),
+				];
+				return pids.map((pid) => processStatus(systemRunner, { pid, start: null }));
+			},
+			(states) => states.every((state) => state === "gone"),
+			30_000,
+		);
+		assert.equal(existsSync(record), true, "it got as far as the record");
+		assert.equal(existsSync(touched), false);
+	});
+
+for (const { step, unfinished, over } of [
+	{ step: "creation", unfinished: "creating\n", over: "pending\n" },
+	{ step: "setup", unfinished: "pending\n", over: "prepared\n" },
+])
+	test(`a retry goes on only when no process of an unfinished ${step} is left, and is refused when that cannot be told`, () => {
+		const leader = { pid: 50, start: "then" };
+		type Procs = ReturnType<typeof fixture>["procs"];
+		const cases: {
+			left: string;
+			record?: string;
+			marker?: string;
+			procs?: Parameters<Procs["set"]>[];
+			blind?: boolean;
+			refused?: RegExp;
+		}[] = [
+			{ left: "its leader", procs: [[50, { pgid: 50, start: "then", command: "lead" }]], refused: /pid 50 .*lead/ },
+			{
+				left: "only its child",
+				procs: [[51, { pgid: 50, start: "x", command: "child" }]],
+				refused: /pid 51 .*child/,
+			},
+			{ left: "nothing" },
+			{ left: "a reused process id", procs: [[50, { pgid: 50, start: "later" }]] },
+			{ left: "an unreadable process table", blind: true, refused: /cannot be told/ },
+			{ left: "an unreadable record", record: "", refused: /cannot be told/ },
+			{ left: "a record with no start time", record: '{"pid":50,"start":null}', refused: /cannot be told/ },
+			{
+				left: "a process of one that finished",
+				marker: over,
+				procs: [[50, { pgid: 50, start: "then" }]],
+			},
+		];
+		for (const { left, record = JSON.stringify(leader), marker = unfinished, procs = [], blind, refused } of cases) {
+			const f = fixture();
+			const worktree = f.worktree("t");
+			f.seed(
+				{ type: "task-added", task: "t", landing: "branch" },
+				{ task: "t", ...start, checkout: worktree, as: { branch: "t", commit: "c0", tree: "" } },
+				{ type: "launch-failed", task: "t", run: 1, detail: "killed" },
+			);
+			mkdirSync(join(f.state, "tasks/t"), { recursive: true });
+			writeFileSync(join(f.state, "tasks/t/brief.md"), BRIEF);
+			writeFileSync(join(f.state, "tasks/t/setup-pending"), marker);
+			writeFileSync(join(f.state, `tasks/t/${step}-1.json`), record);
+			f.branches.set("t", "c0");
+			mkdirSync(worktree);
+			f.checkouts.set(worktree, { branch: "t", commit: "c0" });
+			for (const [pid, proc] of procs) f.procs.set(pid, proc);
+			const exec = f.runner.exec;
+			if (blind)
+				f.runner.exec = (cmd, args, options) =>
+					cmd === "ps" && args[0] === "-A" ? { code: 1, stdout: "", stderr: "" } : exec(cmd, args, options);
+			const before = f.log();
+			const round = f.run("round", "t");
+			assert.equal(round.code, refused ? 1 : 0, `${left}: ${round.out}`);
+			assert.equal(f.wrappers.length, refused ? 0 : 1, left);
+			assert.deepEqual(f.signals, [], left);
+			if (!refused) continue;
+			assert.match(round.out, refused, left);
+			assert.ok(round.out.includes(worktree), round.out);
+			assert.equal(f.log(), before, left);
+		}
+	});
 
 test("in a real repository: a worktree whose checkout was killed midway is refused by name and left as it is", async (t) => {
 	const g = heldRepo();

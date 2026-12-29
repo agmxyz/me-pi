@@ -144,7 +144,7 @@ Derive per-task names and ports from `REPOCTL_TASK`. Task IDs may start with a d
 ```
 
 - For task `417-setup-recipes` the database is `test_417_setup_recipes` and the ports start at a block of ten derived from the ID; two IDs may share a block, so check that a port is free before binding when that matters.
-- Setup may run again on a retried launch, so create only what is missing.
+- Setup may run again on a retried launch, so create only what is missing. It never runs beside an interrupted one: the retry is refused until every process of that setup is gone.
 - Postgres truncates identifiers past 63 bytes; keep task IDs short or cut the name (`| cut -c1-58`) so a rerun finds the database it made.
 
 ### Check command, test policy, and standing rules

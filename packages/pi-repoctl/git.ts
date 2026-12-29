@@ -350,22 +350,28 @@ function readMarker(dir: string, id: string): string | undefined {
 	return existsSync(marker) ? readFileSync(marker, "utf8") : undefined;
 }
 
-const creationRecord = (dir: string, { id, run }: Task) => join(dir, "tasks", id, `creation-${run}.json`);
+type Step = "creation" | "setup";
 
-export function unfinishedCreations(dir: string, id: string): (Identity | undefined)[] {
-	if (readMarker(dir, id) !== CREATING) return [];
+const recordOf = (dir: string, { id, run }: Task, step: Step) => join(dir, "tasks", id, `${step}-${run}.json`);
+
+export function unfinishedStep(dir: string, id: string): { step: Step; leaders: (Identity | undefined)[] } | undefined {
+	const marked = readMarker(dir, id);
+	if (marked !== CREATING && marked !== PENDING) return undefined;
+	const step = marked === CREATING ? "creation" : "setup";
+	const recorded = new RegExp(`^${step}-\\d+\\.json$`);
 	const taskDir = join(dir, "tasks", id);
-	return readdirSync(taskDir)
-		.filter((name) => /^creation-\d+\.json$/.test(name))
+	const leaders = readdirSync(taskDir)
+		.filter((name) => recorded.test(name))
 		.map((name) => {
-			let recorded: unknown;
+			let leader: unknown;
 			try {
-				recorded = JSON.parse(readFileSync(join(taskDir, name), "utf8"));
+				leader = JSON.parse(readFileSync(join(taskDir, name), "utf8"));
 			} catch {
 				return undefined;
 			}
-			return isIdentity(recorded) ? recorded : undefined;
+			return isIdentity(leader) ? leader : undefined;
 		});
+	return { step, leaders };
 }
 
 function creationArgs(runner: Runner, repo: string, task: Task, marked: string | undefined): string[] | undefined {
@@ -387,7 +393,7 @@ function creationArgs(runner: Runner, repo: string, task: Task, marked: string |
 
 function createWorktree(dir: string, runner: Runner, repo: string, task: Task, args: string[]): void {
 	const { checkout, branch } = task;
-	const out = runner.exec("git", ["worktree", "add", ...args], { cwd: repo, record: creationRecord(dir, task) });
+	const out = runner.exec("git", ["worktree", "add", ...args], { cwd: repo, record: recordOf(dir, task, "creation") });
 	if (out.code !== 0) throw new Error(`git made no worktree ${checkout} on branch ${branch}: ${out.stderr.trim()}`);
 }
 
@@ -437,6 +443,7 @@ export function prepareWorktree(
 			env: taskEnv(repo, task),
 			timeout: COMMAND_TIMEOUT_MS,
 			output,
+			record: recordOf(dir, task, "setup"),
 		});
 		if (result.code !== 0) throw setupFailure(`setup command failed (exit ${result.code})`, output, result.stderr);
 	}

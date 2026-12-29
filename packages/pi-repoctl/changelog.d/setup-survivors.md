@@ -1,0 +1,1 @@
+- `round` after an interrupted launch no longer runs `setup` or Pi beside a `setup` that is still running in the worktree. It is refused while a process of that `setup` is alive, or when that cannot be told; the refusal names the worktree and the processes, stops nothing and costs no retry. A launch interrupted before this update is retried as before.
