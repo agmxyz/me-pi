@@ -82,6 +82,8 @@ type Exec = (
 	options?: { cwd?: string; timeout?: number },
 ) => { code: number; stdout: string; stderr: string };
 
+const MERGE_CALL_MS = 30_000;
+
 export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 	const exec: Exec = (cmd, args, options) =>
 		run(
@@ -129,7 +131,7 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 		const detail = `${result.stderr}\n${result.stdout}`;
 		return result.code !== 0 && detail.includes(planLimitedMessage) && /\b403\b/.test(detail);
 	}
-	function pinnedPut(cwd: string, path: string, fields: string[]): "rejected" | undefined {
+	function pinnedPut(cwd: string, path: string, fields: string[], timeout?: number): "rejected" | undefined {
 		const name = repo(cwd);
 		if (!name) throw new ForgeUnavailable("repository unknown");
 		const result = exec(
@@ -144,8 +146,10 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 				`repos/${name}/${path}`,
 				...fields.flatMap((field) => ["-f", field]),
 			],
-			{ cwd },
+			{ cwd, ...(timeout !== undefined && { timeout }) },
 		);
+		if (result.code !== 0 && /merge already in progress/i.test(`${result.stdout}\n${result.stderr}`))
+			throw new ForgeUnavailable("a merge of it is already in progress");
 		if (result.code === 1 && /^HTTP\/\S+ (403|404|405|409|422)(?:\s|$)/.test(result.stdout)) return "rejected";
 		if (result.code !== 0) throw new ForgeUnavailable(result.stderr.trim() || `gh exited ${result.code}`);
 		return undefined;
@@ -271,7 +275,7 @@ export function githubForge(run: Exec, taskRemote = "origin"): Forge {
 			return MERGE_METHODS.filter((method) => enabled[method]);
 		},
 		mergePullRequest(cwd, number, head, method) {
-			return pinnedPut(cwd, `pulls/${number}/merge`, [`sha=${head}`, `merge_method=${method}`]);
+			return pinnedPut(cwd, `pulls/${number}/merge`, [`sha=${head}`, `merge_method=${method}`], MERGE_CALL_MS);
 		},
 		updateBranch(cwd, number, head) {
 			return pinnedPut(cwd, `pulls/${number}/update-branch`, [`expected_head_sha=${head}`]);
@@ -498,6 +502,7 @@ const GITLAB_MERGEABILITY: Record<string, string> = {
 	approvals_syncing: "UNKNOWN",
 	ci_still_running: "UNKNOWN",
 	ci_must_pass: "UNKNOWN",
+	status_checks_must_pass: "UNKNOWN",
 };
 
 const GITLAB_CONCLUSIONS: Record<string, string> = {
@@ -663,16 +668,20 @@ export function gitlabForge(run: Exec, taskRemote = "origin"): Forge {
 		mergePullRequest(cwd, number, head, method) {
 			const path = project(cwd);
 			if (!path) throw new ForgeUnavailable("repository unknown");
-			const result = api(cwd, [
-				"--include",
-				"--method",
-				"PUT",
-				`${encoded(path)}/merge_requests/${number}/merge`,
-				"-f",
-				`sha=${head}`,
-				"-F",
-				`squash=${method === "squash"}`,
-			]);
+			const result = api(
+				cwd,
+				[
+					"--include",
+					"--method",
+					"PUT",
+					`${encoded(path)}/merge_requests/${number}/merge`,
+					"-f",
+					`sha=${head}`,
+					"-F",
+					`squash=${method === "squash"}`,
+				],
+				MERGE_CALL_MS,
+			);
 			if (result.code !== 0 && /^HTTP\/\S+ (405|406|409|422)(?:\s|$)/.test(result.stdout)) return "rejected";
 			if (result.code !== 0) unavailable(result);
 			return undefined;

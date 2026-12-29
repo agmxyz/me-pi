@@ -1372,6 +1372,161 @@ test("status reports a closed PR with a pending intent without recording a merge
 	assert.ok(!r.events().some((e) => e.type === "merged"));
 });
 
+function unclearMerge() {
+	const r = readyToMerge();
+	const now = r.runner.now;
+	let waited = 0;
+	r.runner.now = () => new Date(now().getTime() + waited);
+	const writes: unknown[][] = [];
+	r.forge.mergePullRequest = (...args: unknown[]) => {
+		writes.push(args);
+		throw new ForgeUnavailable("timed out");
+	};
+	assert.match(r.run("merge", "t").out, /merge outcome unknown; intent pending/);
+	return {
+		...r,
+		writes,
+		wait: (minutes: number) => {
+			waited += minutes * 60_000;
+		},
+	};
+}
+
+test(
+	"merge releases a task whose PR was closed after an unclear merge, and the user can then drop it",
+	{ timeout: 5000 },
+	() => {
+		const r = unclearMerge();
+		r.pr.state = "CLOSED";
+		assert.match(userCommand(r, "drop", "t").out, /pending merge intent/);
+		assert.deepEqual(r.run("merge", "t"), {
+			code: 1,
+			out: "refused: PR #42 is not open: reopen it, or ask the user to drop the task; task t is now REPORTED",
+		});
+		assert.equal(r.writes.length, 1);
+		assert.equal(userCommand(r, "drop", "t").code, 0);
+	},
+);
+
+test(
+	"a retry the forge rejects releases the task for a fix round, unless the PR can no longer be read",
+	{ timeout: 5000 },
+	() => {
+		const r = unclearMerge();
+		r.forge.mergePullRequest = () => "rejected";
+		assert.deepEqual(r.run("merge", "t"), {
+			code: 1,
+			out: "refused: forge rejected the merge of PR #42; task t is now REPORTED",
+		});
+		assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+
+		const unread = unclearMerge();
+		const read = unread.forge.pullRequest;
+		unread.forge.mergePullRequest = () => {
+			unread.forge.pullRequest = () => null;
+			return "rejected";
+		};
+		assert.match(unread.run("merge", "t").out, /outcome unknown; intent pending/);
+		unread.forge.pullRequest = read;
+		assert.match(unread.run("status").out, /merge intent pending/);
+	},
+);
+
+for (const [what, change, why] of [
+	[
+		"red CI",
+		(r) => Object.assign(r.pr.checks[0], { conclusion: "FAILURE" }),
+		/requires a mergeable PR with passing CI/,
+	],
+	["a conflict", (r) => Object.assign(r.pr, { mergeable: "CONFLICTING" }), /requires a mergeable PR with passing CI/],
+	[
+		"a missing approval",
+		(r) => Object.assign(r.pr, { mergeable: "NOT_APPROVED" }),
+		/requires a mergeable PR with passing CI/,
+	],
+	[
+		"a base protected since",
+		(r) => Object.assign(r.forge, { branchRules: () => ({ prOnly: true, checks: [], upToDate: false }) }),
+		/base spec is protected/,
+	],
+	[
+		"a method no longer allowed",
+		(r) => Object.assign(r.forge, { mergeMethods: () => ["rebase"] }),
+		/does not allow squash/,
+	],
+] satisfies [string, (r: ReturnType<typeof unclearMerge>) => unknown, RegExp][])
+	test(
+		`an unclear merge with ${what} is released an hour after the first request, and is not sent again`,
+		{ timeout: 5000 },
+		() => {
+			const r = unclearMerge();
+			change(r);
+			r.wait(58);
+			const early = r.run("merge", "t").out;
+			assert.match(early, why);
+			assert.match(
+				early,
+				/intent pending, since the first request may still land: from \S+Z, merge releases the task instead$/,
+			);
+			assert.match(r.run("round", "t", "--message", r.brief).out, /pending merge intent/);
+			r.wait(2);
+			const released = r.run("merge", "t").out;
+			assert.match(released, why);
+			assert.match(released, /; task t is now REPORTED$/);
+			assert.equal(r.writes.length, 1);
+			assert.equal(r.run("round", "t", "--message", r.brief).code, 0);
+		},
+	);
+
+test(
+	"an unclear merge stays pending however old while the PR, its rules or its CI cannot be told",
+	{ timeout: 10000 },
+	() => {
+		for (const change of [
+			(r) => Object.assign(r.forge, { pullRequest: () => null }),
+			(r) => Object.assign(r.forge, { branchRules: () => null }),
+			(r) => Object.assign(r.pr, { mergeable: "UNKNOWN" }),
+			(r) => Object.assign(r.pr, { checks: [] }),
+			(r) => Object.assign(r.pr.checks[0], { status: "IN_PROGRESS", conclusion: null }),
+			(r) => Object.assign(r.pr, { paths: undefined }),
+			(r) => Object.assign(r.forge, { mergeMethods: () => null }),
+		] satisfies ((r: ReturnType<typeof unclearMerge>) => unknown)[]) {
+			const r = unclearMerge();
+			change(r);
+			r.wait(600);
+			assert.equal(r.run("merge", "t").code, 1, String(change));
+			assert.match(userCommand(r, "drop", "t").out, /pending merge intent/, String(change));
+		}
+	},
+);
+
+test(
+	"a retry never releases a PR that merged or is merging, even when nothing authorizes the merge any more",
+	{ timeout: 5000 },
+	() => {
+		for (const state of ["MERGED", "LOCKED"]) {
+			const r = unclearMerge();
+			Object.assign(r.forge, { branchRules: () => ({ prOnly: true, checks: [], upToDate: false }) });
+			Object.assign(r.pr, { state, ...(state === "MERGED" && { mergeCommit: mergeSha }) });
+			r.wait(61);
+			assert.equal(r.run("merge", "t").out, "refused: PR #42 is not open; see status");
+			assert.ok(!r.events().some((e) => e.type === "merge-rejected"));
+			if (state === "LOCKED") continue;
+			assert.match(r.run("status").out, /^t: MERGED /m);
+			assert.equal(r.events().find((e) => e.type === "merged").hand, undefined);
+		}
+	},
+);
+
+test("a first request that lands after its task was released is recorded as a merge", { timeout: 5000 }, () => {
+	const r = unclearMerge();
+	r.pr.checks[0].conclusion = "FAILURE";
+	r.wait(61);
+	assert.match(r.run("merge", "t").out, /task t is now REPORTED$/);
+	Object.assign(r.pr, { state: "MERGED", mergeCommit: mergeSha, mergedAt: new Date(r.runner.now()).toISOString() });
+	assert.match(r.run("status").out, /^t: MERGED /m);
+});
+
 test("a changed head on a retry invalidates the gate and does not write again", { timeout: 5000 }, (t) => {
 	const r = readyToMerge();
 	let writes = 0;

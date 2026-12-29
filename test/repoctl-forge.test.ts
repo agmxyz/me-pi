@@ -343,12 +343,22 @@ test("GitHub branch endpoints refuse any 403 that is not the plan-limit message"
 
 test("GitHub distinguishes HTTP merge rejection from an uncertain write", () => {
 	let reply = { code: 1, stdout: "HTTP/2.0 405 Method Not Allowed\r\n", stderr: "not mergeable" };
-	const forge = githubForge((cmd) =>
-		cmd === "git" ? { code: 0, stdout: "git@github.com:owner/repo.git", stderr: "" } : reply,
-	);
+	const timeouts: unknown[] = [];
+	const forge = githubForge((cmd, _args, options) => {
+		if (cmd === "git") return { code: 0, stdout: "git@github.com:owner/repo.git", stderr: "" };
+		timeouts.push(options?.timeout);
+		return reply;
+	});
 	assert.equal(forge.mergePullRequest!("/repo", 42, "abc", "squash"), "rejected");
+	assert.deepEqual(timeouts, [30_000]);
 	reply = { code: 124, stdout: "", stderr: "timed out" };
 	assert.throws(() => forge.mergePullRequest!("/repo", 42, "abc", "squash"), { message: "timed out" });
+	reply = {
+		code: 1,
+		stdout: 'HTTP/2.0 405 Method Not Allowed\r\n\r\n{"message":"Merge already in progress"}',
+		stderr: "gh: Merge already in progress (HTTP 405)",
+	};
+	assert.throws(() => forge.mergePullRequest!("/repo", 42, "abc", "squash"), ForgeUnavailable);
 });
 
 test("a required merge queue is a PR-only base", () => {
@@ -473,8 +483,10 @@ const notFound = (message: string) => ({ code: 1, stdout: "", stderr: `glab: ${m
 
 function gitlab(routes: Record<string, () => { code: number; stdout: string; stderr: string }>) {
 	const calls: string[][] = [];
-	const forge = gitlabForge((cmd, args) => {
+	const timeouts: (number | undefined)[] = [];
+	const forge = gitlabForge((cmd, args, options) => {
 		calls.push([cmd, ...args]);
+		timeouts.push(options?.timeout);
 		if (cmd === "git") {
 			assert.deepEqual(args, ["config", "--get", "remote.origin.url"]);
 			return { code: 0, stdout: gitlabRemote, stderr: "" };
@@ -486,7 +498,7 @@ function gitlab(routes: Record<string, () => { code: number; stdout: string; std
 		if (!route) throw new Error(args.join(" "));
 		return route();
 	});
-	return { forge, calls };
+	return { forge, calls, timeouts };
 }
 
 const gitlabRules = (branch: string, protectedBranches: unknown[], found: () => ReturnType<typeof ok>) =>
@@ -665,11 +677,15 @@ test("GitLab finds the same-project MR by source branch and refuses ambiguity", 
 
 test("GitLab merges pinned to the head and tells rejection from an uncertain write", () => {
 	const merge = (result: ReturnType<typeof ok>, method: "merge" | "squash" = "squash") => {
-		const { forge, calls } = gitlab({ [`${gitlabProjectPath}/merge_requests/495/merge`]: () => result });
-		return { outcome: forge.mergePullRequest?.("/repo", 495, gitlabMr.sha, method), call: calls.at(-1) };
+		const { forge, calls, timeouts } = gitlab({
+			[`${gitlabProjectPath}/merge_requests/495/merge`]: () => result,
+		});
+		const outcome = forge.mergePullRequest?.("/repo", 495, gitlabMr.sha, method);
+		return { outcome, call: calls.at(-1), timeout: timeouts.at(-1) };
 	};
 	const done = merge(ok({ state: "merged" }));
 	assert.equal(done.outcome, undefined);
+	assert.equal(done.timeout, 30_000);
 	assert.deepEqual(done.call, [
 		"glab",
 		"api",

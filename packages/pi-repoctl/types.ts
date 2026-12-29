@@ -359,7 +359,7 @@ export interface Task {
 	boxlessWords?: string;
 	boxlessConfig?: string;
 	held?: { reason: string };
-	mergeIntent?: MergeIntent;
+	mergeIntent?: MergeIntent & { at: string };
 	updateIntent?: UpdateIntent;
 	forward?: { pr: number; from: string; to: string };
 	updated?: { pr: number; from: string; to: string };
