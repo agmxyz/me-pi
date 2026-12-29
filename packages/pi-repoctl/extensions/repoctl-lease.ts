@@ -115,6 +115,7 @@ export function takeReloadStash(): ReloadStash | undefined {
 interface CommandRun {
 	session: string;
 	generation: number;
+	stop: () => void;
 	result?: string;
 }
 
@@ -131,10 +132,19 @@ export function commandRunning(cwd: string): boolean {
 	return run !== undefined && run.result === undefined;
 }
 
-export function startCommandRun(repoctl: Held): CommandRun {
-	const run = { session: repoctl.session, generation: repoctl.generation };
+export function startCommandRun(repoctl: Held, stop: () => void): CommandRun {
+	const run = { session: repoctl.session, generation: repoctl.generation, stop };
 	commandRuns().set(repoctl.places.repo, run);
 	return run;
+}
+
+export function stopCommandRuns(session: string): void {
+	const runs = commandRuns();
+	for (const [cwd, run] of runs) {
+		if (run.session !== session) continue;
+		runs.delete(cwd);
+		if (run.result === undefined) run.stop();
+	}
 }
 
 export function endCommandRun(session: RepoctlSession, cwd: string, run: CommandRun, result: string): void {
