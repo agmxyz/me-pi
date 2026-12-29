@@ -21,6 +21,7 @@ import {
 	MAX_TOOL_HISTORY,
 	mergeAttempts,
 	type RunResult,
+	stopBeforeRetry,
 } from "./delegate-attempt.ts";
 import { type ActiveCall, type ActiveWorker, type CallRecord, registerDelegateCommand } from "./delegate-command.ts";
 import {
@@ -108,12 +109,14 @@ function initialActivity(runs: ResolvedRun[], sessionModel: string | undefined, 
 
 const HISTORY_KEY = Symbol.for("me-pi.delegate.history");
 const JOB_COUNT_KEY = Symbol.for("me-pi.delegate.job-count");
+const SPEND_KEY = Symbol.for("me-pi.delegate.spend");
 const SESSION_ENDED = "session ended";
 
 export function resetDelegateState(): void {
 	const shared = globalThis as any;
 	shared[HISTORY_KEY] = [];
 	shared[JOB_COUNT_KEY] = 0;
+	shared[SPEND_KEY] = new Map();
 }
 
 function piCommand(args: string[]): { command: string; args: string[] } {
@@ -304,7 +307,8 @@ async function runWorker(
 	for (const delayMs of LIMITS.infraRetryDelaysMs) {
 		const spent = costOf(attempt.usage);
 		if (!infraRetryable(attempt, budget.hardCostCapUsd) || Date.now() + delayMs >= budget.toolDeadline) break;
-		if (!(await sleepUnlessAborted(delayMs, signal))) break;
+		if (!(await sleepUnlessAborted(delayMs, signal)))
+			return stopBeforeRetry(attempt, signal.reason === SESSION_ENDED ? "session-ended" : "cancelled");
 		const next = await runAttempt((attempt.provenance?.length ?? 0) + 1, remainingBudget(budget, spent));
 		const nextSessionId = next.sessionId;
 		attempt = mergeAttempts(attempt, next);
@@ -519,6 +523,11 @@ export const IMPLEMENT_REMOVED =
 
 const SPEND_WARN_SHARE = 0.8;
 
+interface Spend {
+	total: number;
+	announced: number;
+}
+
 function coordinatorStatus(pi: ExtensionAPI): (cost: number) => void {
 	const path = process.env.ME_PI_STATUS_LOG;
 	const budget = Number(process.env.ME_PI_SPEND_BUDGET_USD);
@@ -534,15 +543,24 @@ function coordinatorStatus(pi: ExtensionAPI): (cost: number) => void {
 			}
 		ui?.notify(text, level);
 	};
-	let spent = 0;
-	let announced = 0;
+	const shared = globalThis as any;
+	shared[SPEND_KEY] ??= new Map();
+	const spendBySession: Map<string, Spend> = shared[SPEND_KEY];
+	let spend: Spend = { total: 0, announced: 0 };
+	pi.on("session_start", (event, ctx) => {
+		const id = sessionIdOf(ctx);
+		if (!id) return;
+		const kept = event.reason === "reload" ? spendBySession.get(id) : undefined;
+		spend = kept ?? { total: 0, announced: 0 };
+		spendBySession.set(id, spend);
+	});
 	const addSpend = (cost: number) => {
-		spent += cost;
+		spend.total += cost;
 		if (!(budget > 0)) return;
-		const level = spent >= budget ? 2 : spent >= SPEND_WARN_SHARE * budget ? 1 : 0;
-		if (level <= announced) return;
-		announced = level;
-		const amounts = `estimated spend $${spent.toFixed(2)} of the $${budget.toFixed(2)} budget`;
+		const level = spend.total >= budget ? 2 : spend.total >= SPEND_WARN_SHARE * budget ? 1 : 0;
+		if (level <= spend.announced) return;
+		spend.announced = level;
+		const amounts = `estimated spend $${spend.total.toFixed(2)} of the $${budget.toFixed(2)} budget`;
 		report(level === 2 ? `BUDGET: ${amounts} reached; stop starting work` : `WARNING: ${amounts}`, "warning");
 	};
 	let providerError: string | undefined;
@@ -841,7 +859,7 @@ export default function (pi: ExtensionAPI) {
 					costCapUsd: cached ? cached.job.costCapUsd : (profile?.costCapUsd ?? set.costCapUsd),
 					timeoutSecs: cached ? cached.job.timeoutSecs : profile?.timeoutSecs,
 					toolCalls: cached ? cached.job.toolCalls : profile?.toolCalls,
-					mcp: cached ? cached.job.mcp : profile?.mcp,
+					mcp: profile?.mcp,
 					prompt: cached ? cached.job.prompt : profile?.prompt,
 				};
 				session = ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;

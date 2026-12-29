@@ -1,0 +1,4 @@
+- Report a call cancelled while it waits to retry as cancelled (or ended with the session), not as the earlier `infra` failure.
+- Refuse a profile `timeoutSecs` above 2147483, which overflowed the timer and stopped the worker at once.
+- Take `mcp` from the current profile on `resume` and `forkFrom`, so MCP access removed from a profile no longer survives in follow-ups.
+- Keep the `ME_PI_SPEND_BUDGET_USD` total and the last warning over `/reload`; a new Pi session still starts at zero.

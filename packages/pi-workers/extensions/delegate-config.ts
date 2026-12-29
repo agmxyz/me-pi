@@ -38,6 +38,8 @@ export interface ModelSet {
 	profiles?: Record<string, WorkerProfile>;
 }
 
+const MAX_TIMEOUT_SECS = Math.floor((2 ** 31 - 1) / 1000);
+
 const defaultModelSet = (): ModelSet => ({
 	version: 3,
 	scout: { models: [] },
@@ -162,8 +164,7 @@ function workerProfile(raw: unknown, where: string): WorkerProfile {
 			throw new Error(`${where}.thinking must be one of ${THINKING_LEVELS.join(", ")}`);
 		result.thinking = profile.thinking;
 	}
-	if (profile.timeoutSecs !== undefined)
-		result.timeoutSecs = positiveNumber(profile.timeoutSecs, `${where}.timeoutSecs`);
+	if (profile.timeoutSecs !== undefined) result.timeoutSecs = timeoutSecs(profile.timeoutSecs, `${where}.timeoutSecs`);
 	if (profile.costCapUsd !== undefined) result.costCapUsd = costCap(profile.costCapUsd, `${where}.costCapUsd`);
 	if (profile.toolCalls !== undefined) {
 		if (
@@ -193,9 +194,10 @@ function workerProfile(raw: unknown, where: string): WorkerProfile {
 	return result;
 }
 
-function positiveNumber(value: unknown, where: string): number {
+function timeoutSecs(value: unknown, where: string): number {
 	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0)
 		throw new Error(`${where} must be a positive finite number`);
+	if (value > MAX_TIMEOUT_SECS) throw new Error(`${where} must be at most ${MAX_TIMEOUT_SECS}`);
 	return value;
 }
 

@@ -479,6 +479,28 @@ test("failed forkFrom preserves the source handle and does not publish failed ha
 	assert.equal(sourceStillWorks.details.sessions.w1.sessionId, first.details.sessions.w1.sessionId);
 });
 
+test("resume and forkFrom take mcp from the current profile and keep the stored cost cap", async (t) => {
+	const config = (general) => ({ ...modelSet([HAIKU, OPUS]), profiles: { general } });
+	const { tool, handlers } = setup(t, {
+		config: config({ mcp: true, costCapUsd: 2 }),
+		env: { FAKE_PI_MODE: "" },
+	});
+	t.after(async () => {
+		await handlers.session_shutdown();
+	});
+	const first = await run(tool, { task: "with MCP" });
+	assert.match(text(first), / mcp=on /);
+	writeFileSync(process.env.ME_PI_DELEGATE_CONFIG, JSON.stringify(config({ costCapUsd: 5 })));
+	for (const followUp of [{ resume: "w1" }, { forkFrom: "w1" }]) {
+		const res = await run(tool, { task: "MCP removed", ...followUp });
+		assert.equal(res.isError, false, text(res));
+		assert.match(text(res), new RegExp(` tools=${LOCAL_TOOLS} .* mcp=off `));
+	}
+	process.env.FAKE_PI_MODE = "echo-budget";
+	const budget = await run(tool, { task: "budget", resume: "w1" });
+	assert.equal(JSON.parse(text(budget).split("\n")[0]).cost, 1.6);
+});
+
 test("forkFrom works with rebuttal panels, partial panel failure, and infra retries", async (t) => {
 	const marker = scratch("fork-lifecycle-marker");
 	const counter = scratch("fork-retry-counter");
