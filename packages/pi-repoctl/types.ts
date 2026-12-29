@@ -9,6 +9,7 @@ export interface Result {
 
 export interface Runner {
 	forge?: Forge;
+	remoteReadTimeout?: number;
 	classifyCommand?(command: string, branch: string): string | undefined;
 	exec(
 		cmd: string,

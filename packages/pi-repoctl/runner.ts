@@ -5,6 +5,8 @@ import { ME_PI_REPOCTL_GUARD_CHECK } from "./guard-protocol.ts";
 import { runDirOf } from "./store.ts";
 import type { Runner } from "./types.ts";
 
+export const OUTPUT_LIMIT = 64 * 1024 * 1024;
+
 export const REPOCTL_CLI = join(import.meta.dirname, "repoctl-cli.mjs");
 
 export const systemRunner: Runner = {
@@ -112,6 +114,7 @@ child.on('close', code => { ended = true; status = code ?? 1; });`;
 			cwd: options?.cwd,
 			env,
 			encoding: "utf8",
+			maxBuffer: OUTPUT_LIMIT,
 			timeout: options?.timeout,
 			killSignal: "SIGKILL",
 		});

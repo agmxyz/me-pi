@@ -1090,16 +1090,8 @@ test("launch on a `none` task runs pi unattended in the checkout with the model 
 	assert.equal(call.unattended, "1");
 	assert.equal(call.stdinIsTTY, false);
 	const contract = readFileSync(join(f.state, "tasks/hello/contract.md"), "utf8");
-	assert.deepEqual(call.argv, [
-		"-p",
-		"--mode",
-		"json",
-		"--session-id",
-		"hello-1",
-		"--model",
-		"provider/model-x",
-		contract,
-	]);
+	assert.deepEqual(call.argv, ["-p", "--mode", "json", "--session-id", "hello-1", "--model", "provider/model-x"]);
+	assert.equal(call.prompt, contract);
 	assert.match(contract, /Goal: say hello\./);
 	assert.deepEqual(f.run("status"), { code: 0, out: "hello: REPORTED (landing none, run 1, model provider/model-x)" });
 
@@ -2183,15 +2175,7 @@ test("the script run as a process launches a detached wrapper in its own process
 	assert.equal(call.pgid, wrapper, "pi runs in the wrapper's own process group");
 	assert.equal(call.cwd, realpathSync(g.repo));
 	assert.equal(call.unattended, "1");
-	assert.deepEqual(call.argv.slice(0, 7), [
-		"-p",
-		"--mode",
-		"json",
-		"--session-id",
-		"real-1",
-		"--model",
-		"provider/model-x",
-	]);
+	assert.deepEqual(call.argv, ["-p", "--mode", "json", "--session-id", "real-1", "--model", "provider/model-x"]);
 	const events = readFileSync(join(g.state, "events.jsonl"), "utf8")
 		.trim()
 		.split("\n")
@@ -2360,8 +2344,68 @@ test("the contract carries the brief, what the landing requires, the report path
 	assert.equal(contract.includes("get an independent review"), false);
 
 	await f.runWrapper();
-	assert.equal(f.call().argv.at(-1), contract);
+	assert.equal(f.call().prompt, contract);
 	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1, model m)");
+});
+
+test("a contract over 200 KB, and one that starts with `-` or `@`, reaches pi byte for byte on standard input", async () => {
+	for (const lead of ["", "--help\n", "@brief.md\n"]) {
+		const f = fixture();
+		writeFileSync(f.brief, `${BRIEF}${"Scope: é — ünïcode\n".repeat(15_000)}`);
+		f.add("t");
+		f.script({});
+		assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+		const path = join(f.state, "tasks/t/contract.md");
+		const contract = `${lead}${readFileSync(path, "utf8")}`;
+		writeFileSync(path, contract);
+		assert.ok(Buffer.byteLength(contract) > 300_000);
+		await f.runWrapper();
+		assert.equal(f.call().prompt === contract, true, `pi did not receive the contract starting ${lead}`);
+		assert.deepEqual(f.call().argv, ["-p", "--mode", "json", "--session-id", "t-1", "--model", "m"]);
+		assert.match(f.run("status").out, /^t: REPORTED/);
+	}
+});
+
+test("over 1 MB of `git status` output is read whole, and the refusal lists its files", () => {
+	const r = remoteRepo();
+	const runner: Runner = { ...systemRunner, startWrapper: () => assert.fail("a run was started") };
+	const commit = r.gitIn(r.repo, "rev-parse", "HEAD");
+	const as = { branch: "main", commit, tree: "" };
+	for (const line of [
+		{ type: "task-added", task: "t", landing: "none" },
+		{ ...start, task: "t", checkout: r.repo, as },
+		{ ...started, task: "t" },
+		{ ...ended({ outcome: "failed", reason: "crash", detail: "x" }), task: "t", found: as },
+	])
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", ...line })}\n`);
+	mkdirSync(join(r.state, "tasks/t"), { recursive: true });
+	writeFileSync(join(r.state, "tasks/t/brief.md"), BRIEF);
+	for (let i = 0; i < 4500; i++) writeFileSync(join(r.repo, `${String(i).padStart(4, "0")}${"a".repeat(240)}`), "");
+	const status = systemRunner.exec("git", ["status", "--porcelain=v2", "--untracked-files=all"], { cwd: r.repo });
+	assert.ok(status.stdout.length > 1024 * 1024, `${status.stdout.length} characters; ${status.stderr}`);
+	const refused = main(["--session", "s", "--generation", "1", "round", "t"], runner, r.repo);
+	assert.equal(refused.code, 1, refused.out);
+	assert.match(refused.out, /`git status` lists:\n\?\? 0000a{240}\n\?\? 0001a{240}\n/);
+	assert.match(refused.out, /\nand 4480 more$/);
+});
+
+test("only fetch and ls-remote take the runner's remote read limit: a push has none, and neither has a launch by the script", () => {
+	const r = remoteRepo();
+	const limits: [command: string, timeout: number | undefined][] = [];
+	const exec: Runner["exec"] = (cmd, args, options) => {
+		if (cmd === "git" && ["fetch", "ls-remote", "push"].includes(args[0])) limits.push([args[0], options?.timeout]);
+		return r.runner.exec(cmd, args, options);
+	};
+	const as = (runner: Runner, ...argv: string[]) => {
+		const done = main(["--session", "s", "--generation", "1", ...argv], runner, r.repo);
+		assert.equal(done.code, 0, done.out);
+	};
+	as({ ...r.runner, exec, remoteReadTimeout: 30_000 }, "base", "spec");
+	assert.deepEqual(new Set(limits.map(String)), new Set(["ls-remote,30000", "fetch,30000", "push,"]));
+	limits.length = 0;
+	as({ ...r.runner, exec }, "add", "t", "--landing", "pr", "--brief", r.brief);
+	as({ ...r.runner, exec }, "launch", "t", "--model", "m");
+	assert.deepEqual(new Set(limits.map(String)), new Set(["ls-remote,", "fetch,"]));
 });
 
 test("every landing's generated contract asks for an executor feedback section in the report", () => {
