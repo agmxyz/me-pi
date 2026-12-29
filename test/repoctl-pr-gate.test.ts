@@ -947,6 +947,51 @@ test("a BLOCKED fix report and answer do not erase prior gate-red CI", { timeout
 	assert.match(r.run("round", "t").out, /FAILED 2 runs in a row/);
 });
 
+test("a REPORTED task at the retry cap can be lifted, and a round then starts", { timeout: 5000 }, () => {
+	const r = reportedForGate();
+	const inspected = () => JSON.parse(r.run("inspect").out).tasks[0];
+	const seen = () => {
+		const { state, failures, eligible } = inspected();
+		return { state, failures, lift: eligible.lift };
+	};
+	const message = join(r.dir, "message");
+	writeFileSync(message, "One more change.\n");
+	const again = () => r.run("round", "t", "--message", message);
+	const append = (event: object) =>
+		appendFileSync(
+			join(r.state, "events.jsonl"),
+			`${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", task: "t", ...event })}\n`,
+		);
+	r.pr.checks[0].conclusion = "FAILURE";
+	assert.match(r.gate().out, /now FAILED\(ci\)/);
+	assert.equal(r.run("round", "t").code, 0);
+	completePrRun(r, 2, "DONE");
+	assert.deepEqual(seen(), { state: "REPORTED", failures: 1, lift: false });
+	const events = r.events().length;
+	assert.match(userCommand(r, "lift", "t").out, /^refused: .*there is nothing to lift/);
+	assert.equal(r.events().length, events, "a refused lift records nothing");
+	assert.match(r.run("status", "--short").out, /next: gate t$/m);
+
+	assert.deepEqual([again().code, inspected().state], [0, "LAUNCHING"]);
+	const found = { branch: "t", commit: r.head, tree: "" };
+	append({ type: "run-started", run: 3, wrapper: { pid: 1, start: "x" }, pi: { pid: 2, start: "y" } });
+	append({ type: "run-ended", run: 3, exit: 1, found, outcome: "failed", reason: "crash", detail: "d" });
+	assert.deepEqual(seen(), { state: "FAILED(crash)", failures: 2, lift: true });
+	append({ type: "checkout-changed", detail: "the checkout moved", found });
+	assert.deepEqual(seen(), { state: "ASKED(user)", failures: 2, lift: false });
+	assert.match(userCommand(r, "lift", "t").out, /^refused: task t is ASKED\(user\): lift is not allowed/);
+	assert.equal(userCommand(r, "answer", "t", "--words=go on").code, 0);
+	completePrRun(r, 4, "DONE");
+	assert.deepEqual(seen(), { state: "REPORTED", failures: 2, lift: true });
+	assert.match(again().out, /waits until the user lifts the cap/);
+	assert.match(r.run("status", "--short").out, /next: gate t, or ask: \/repoctl lift t$/m);
+
+	assert.equal(r.run("lift", "t").code, 1, "only the user lifts");
+	assert.equal(userCommand(r, "lift", "t").code, 0);
+	assert.deepEqual(seen(), { state: "REPORTED", failures: 0, lift: false });
+	assert.deepEqual([again().code, inspected().state], [0, "LAUNCHING"]);
+});
+
 test("merge pins an unprotected PR without approval or a custom subject or body", { timeout: 5000 }, (t) => {
 	const r = readyToMerge();
 	Object.assign(r.forge, {

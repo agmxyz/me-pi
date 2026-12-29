@@ -18,6 +18,7 @@ import {
 	type RepoctlSession,
 	readState,
 	stashForReload,
+	stopCommandRuns,
 } from "./repoctl-lease.ts";
 import { argumentCompletions } from "./repoctl-pickers.ts";
 import { createPoll, type Reconcile } from "./repoctl-poll.ts";
@@ -165,8 +166,9 @@ export function createRepoctl({
 			ctx.ui.notify(`repoctl: ${who}${what}`, "info");
 		});
 
-		pi.on("session_shutdown", (event) => {
+		pi.on("session_shutdown", (event, ctx) => {
 			session.closed = true;
+			if (event.reason !== "reload") stopCommandRuns(ctx.sessionManager.getSessionId());
 			poll.stop();
 			display.hideActivity();
 			display.hideBadge();
@@ -175,7 +177,7 @@ export function createRepoctl({
 			if (!session.held) return;
 			const repoctl = session.held;
 			session.held = undefined;
-			if (event?.reason === "reload") {
+			if (event.reason === "reload") {
 				stashForReload(repoctl);
 				return;
 			}

@@ -6370,6 +6370,82 @@ test("proposal confirmations run cleanup and lift as user with follow-up turns, 
 	await a.shutdown();
 });
 
+test("a confirmed proposal the script refuses or fails sends the repoctl one message, and the same typed command sends none", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "cx", r.worktree, "wt");
+	r.seed(failedOnce("cx"));
+	seedAsked(r, "ask", true);
+	writeFileSync(join(r.worktree, "unsaved.txt"), "work\n");
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const sent = a.sent.length;
+	await a.repoctl("cleanup cx");
+	const refusal = a.notes.at(-1)!;
+	assert.equal(refusal.type, "error");
+	assert.match(refusal.text, /unsaved\.txt/);
+	assert.equal(a.sent.length, sent, "a typed refusal stays with the user");
+
+	await a.repoctlTool(["propose", "cleanup", "cx"]);
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	await tick(t, 2);
+	assert.deepEqual(a.notes.at(-1), refusal, "the user still sees the refusal");
+	assert.equal(a.sent.length, sent + 1);
+	assert.ok(a.sent.at(-1)!.message.content.includes(refusal.text));
+	assert.match(a.sent.at(-1)!.message.content, /confirmed the proposal to cleanup task cx/);
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	assert.equal(existsSync(join(r.worktree, "unsaved.txt")), true);
+
+	await a.repoctlTool(["propose", "answer", "ask"]);
+	a.inputs = ["go on"];
+	a.fail = "--words=go on";
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.sent.length, sent + 2);
+	assert.match(a.sent.at(-1)!.message.content, /answer task ask, .*may or may not have recorded it.*boom/s);
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	await a.shutdown();
+});
+
+test("propose lift and the lift picker take a REPORTED task at the retry cap, and not one below it", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const as = { branch: "wt", commit: git(r.repo, "rev-parse", "HEAD").trim(), tree: "" };
+	const redGate = (task: string) => [
+		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task, run: 1, exit: 0, found: as, outcome: "reported" },
+		{ type: "gate-ci-failed", task, gate: { pr: 7, head: as.commit, review: "ok" } },
+	];
+	const round = (task: string, run: number, end: object) => [
+		{ type: "round", task, session: `${task}-${run}`, launcher: GONE },
+		{ type: "run-started", task, run, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task, run, exit: 0, found: as, ...end },
+	];
+	const reported = { outcome: "reported" };
+	const crashed = { outcome: "failed", reason: "crash", detail: "d" };
+	branchTask(r, "low", r.worktree, "wt", "pr");
+	r.seed(...redGate("low"), ...round("low", 2, reported));
+	branchTask(r, "cap", r.worktree, "wt", "pr");
+	r.seed(...redGate("cap"), ...round("cap", 2, crashed));
+	const [, ...afterAnswer] = round("cap", 3, reported);
+	r.seed(
+		{ type: "checkout-changed", task: "cap", detail: "moved", found: as },
+		{ type: "answer", task: "cap", by: "user", words: "go", found: as, session: "cap-3", launcher: GONE },
+		...afterAnswer,
+	);
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await assert.rejects(a.repoctlTool(["propose", "lift", "low"]), /task low is REPORTED: lift is not allowed/);
+	await a.repoctlTool(["propose", "lift", "cap"]);
+	a.selects = [undefined];
+	await a.repoctl("lift");
+	assert.match(a.dialogs.at(-1)!.title, /^Lift the retry cap of task cap\?/);
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual([r.events().at(-1).type, r.events().at(-1).task], ["cap-lifted", "cap"]);
+	await a.shutdown();
+});
+
 test("answer proposals use the answer input, retain on Esc, execute as user with words, and clear on submit", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -6449,6 +6525,10 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	assert.match(
 		a.notes.at(-1)!.text,
 		/^\/repoctl drop: refused: task t changed while the box was open; nothing was done$/,
+	);
+	assert.match(
+		a.sent.at(-1)!.message.content,
+		/confirmed the proposal to drop task t, .*changed while the box was open/,
 	);
 	assert.equal(r.events().filter((event) => event.type === "drop").length, 0);
 	assert.equal(
@@ -6629,17 +6709,17 @@ test("a matching reload drops and notifies a restored run proposal the reloaded 
 const RUN_SLOWLY = (go: string) =>
 	`node -e 'const fs = require("fs"); const t = setInterval(() => { if (fs.existsSync("${go}")) { clearInterval(t); console.log("slow done"); } }, 20)'`;
 
-async function runningAcross(t: any, reason: string) {
+async function runningAcrossReload(t: any) {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
-	const go = join(r.worktrees, `go-${reason}`);
+	const go = join(r.worktrees, "go");
 	const a = session("a", r.repo);
 	await a.repoctl();
 	await a.repoctlTool(["propose", "run", "--command", RUN_SLOWLY(go)]);
 	a.keys = [" ", " ", "r"];
 	await a.shortcut("ctrl+alt+a");
 	const sent = a.sent.length;
-	await a.shutdown(reason);
+	await a.shutdown("reload");
 	const finish = async () => {
 		writeFileSync(go, "");
 		const runs = (globalThis as any)[Symbol.for("pi-repoctl.command-runs")];
@@ -6653,7 +6733,7 @@ const results = (s: ReturnType<typeof session>) =>
 
 for (const when of ["before", "after"])
 	test(`a proposed command that ends ${when} the reloaded session starts hands it the result once`, async (t) => {
-		const { r, a, sent, finish } = await runningAcross(t, "reload");
+		const { r, a, sent, finish } = await runningAcrossReload(t);
 		if (when === "before") await finish();
 		const reloaded = session("a", r.repo);
 		await reloaded.start("reload");
@@ -6675,7 +6755,7 @@ for (const when of ["before", "after"])
 	});
 
 test("a result waiting for the reloaded session is not lost when another command is confirmed first", async (t) => {
-	const { r, finish } = await runningAcross(t, "reload");
+	const { r, finish } = await runningAcrossReload(t);
 	await finish();
 	const reloaded = session("a", r.repo);
 	await reloaded.start("reload");
@@ -6702,20 +6782,57 @@ test("a proposed command whose detached child keeps its output open still ends a
 	await a.shutdown();
 });
 
-test("a proposed command that outlives its session sends its result to no other session", async (t) => {
-	const { r, a, sent, finish } = await runningAcross(t, "new");
-	const next = session("b", r.repo);
-	await next.repoctl();
-	await finish();
-	await tick(t, 2);
-	assert.equal(a.sent.length, sent);
-	assert.deepEqual(results(next), []);
-	await next.repoctlTool(["propose", "run", "--command", "printf free"]);
-	next.keys = [" ", "r"];
-	await next.shortcut("ctrl+alt+a");
-	await waitFor(() => results(next).length === 1);
-	await next.shutdown();
-});
+const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
+
+for (const [reason, reloadFirst] of [
+	["quit", false],
+	["new", false],
+	["resume", false],
+	["fork", false],
+	["quit", true],
+] as const)
+	test(`${reason}${reloadFirst ? " after a reload" : ""} stops a proposed command with its process group, and no session gets its result`, async (t) => {
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const r = repository();
+		const file = join(r.worktrees, "pids");
+		let a = session("a", r.repo);
+		await a.repoctl();
+		const program = `const c = require("child_process").spawn("sleep", ["30"]); require("fs").writeFileSync("${file}", process.pid + " " + c.pid + "."); setInterval(() => {}, 1000)`;
+		await a.repoctlTool(["propose", "run", "--command", `node -e '${program}'`]);
+		a.keys = [" ", " ", " ", "r"];
+		await a.shortcut("ctrl+alt+a");
+		await waitFor(() => existsSync(file) && readFileSync(file, "utf8").endsWith("."));
+		const pids = readFileSync(file, "utf8").split(" ").map(Number.parseFloat);
+		t.after(() => {
+			for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
+		});
+		if (reloadFirst) {
+			await a.shutdown("reload");
+			a = session("a", r.repo);
+			await a.start("reload");
+		}
+		assert.deepEqual(pids.map(alive), [true, true]);
+		const sent = a.sent.length;
+		await a.shutdown(reason);
+		const next = session("b", r.repo);
+		await next.repoctl();
+		await next.repoctlTool(["propose", "run", "--command", "printf free"]);
+		next.keys = [" ", "r"];
+		await next.shortcut("ctrl+alt+a");
+		await waitFor(() => !pids.some(alive) && results(next).length > 0);
+		await tick(t, 2);
+		assert.equal(a.sent.length, sent);
+		assert.equal(results(next).length, 1);
+		assert.match(results(next)[0].message.content, /Output:\nfree$/);
+		await next.shutdown();
+	});
 
 test("a run that ends while a reload is under way wakes the reloaded session once, and one already told does not", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });

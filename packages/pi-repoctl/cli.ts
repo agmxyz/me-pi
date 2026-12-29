@@ -47,6 +47,7 @@ import {
 import { systemRunner } from "./runner.ts";
 import { readCi, renderStatus, type StatusView, stateView, type Where } from "./status.ts";
 import {
+	atFailureCap,
 	carriable,
 	comesAfter,
 	free,
@@ -57,6 +58,7 @@ import {
 	isSha256,
 	label,
 	leaseLabel,
+	liftable,
 	modelRef,
 	needsCommit,
 	needsTrust,
@@ -75,7 +77,6 @@ import {
 	type Caller,
 	type CiRead,
 	CONFIG_FILE,
-	FAILURE_CAP,
 	FINISHED,
 	IDLE,
 	isPlainTask,
@@ -952,7 +953,7 @@ function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): strin
 			ended: task.endedRun,
 			failures: task.failures,
 			finished: FINISHED.includes(task.state),
-			waitsOnUser: task.state === "ASKED(user)" || (task.state === "FAILED" && task.failures >= 2),
+			waitsOnUser: task.state === "ASKED(user)" || (task.state === "FAILED" && atFailureCap(task)),
 			...(task.pr && {
 				pr: {
 					base: task.pr.base,
@@ -969,7 +970,7 @@ function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): strin
 			dependents,
 			eligible: {
 				drop: common && IDLE.includes(task.state),
-				lift: common && task.state === "FAILED" && task.failures >= FAILURE_CAP,
+				lift: common && liftable(task),
 				cleanup: common && CLEANUP_STATES.includes(task.state) && task.worktree === "made",
 				answer: common && task.state === "ASKED(user)",
 			},

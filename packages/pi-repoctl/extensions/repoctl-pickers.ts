@@ -297,6 +297,19 @@ export interface TaskBoxHooks {
 	beforeExecute?: () => void;
 }
 
+type Notifier = Pick<ExtensionCommandContext["ui"], "notify">;
+
+export function relayRefusals(session: RepoctlSession, repoctl: Held, dialogs: Notifier, confirmed: string): Notifier {
+	return {
+		notify: (text, type) => {
+			dialogs.notify(text, type);
+			if (type !== "error" || leaseLost(session, repoctl)) return;
+			const content = `The user confirmed the proposal to ${confirmed}, and it was refused or failed: ${text}`;
+			session.pi.sendMessage({ customType: KEY, content, display: true }, ANSWERED);
+		},
+	};
+}
+
 export async function openTaskBox(
 	session: RepoctlSession,
 	guard: Guard,
@@ -308,6 +321,7 @@ export async function openTaskBox(
 	reload: ReloadHook | undefined,
 	hooks: TaskBoxHooks = {},
 ) {
+	const outcome = hooks.proposal ? relayRefusals(session, repoctl, dialogs, `${verb} task ${targets[0].id}`) : dialogs;
 	if (verb === "answer") {
 		const target = targets[0];
 		const stamp = JSON.stringify(target);
@@ -322,7 +336,7 @@ export async function openTaskBox(
 		const checked = await recheckTargets(
 			session,
 			repoctl,
-			dialogs,
+			outcome,
 			reload,
 			verb,
 			new Map([[target.id, stamp]]),
@@ -336,7 +350,7 @@ export async function openTaskBox(
 		);
 		if (checked.refused) return;
 		hooks.beforeExecute?.();
-		runUserArgv(session, guard, repoctl, ["answer", target.id, `--words=${trimmed}`], dialogs);
+		runUserArgv(session, guard, repoctl, ["answer", target.id, `--words=${trimmed}`], outcome);
 		return;
 	}
 	const ids = targets.map((task) => task.id);
@@ -347,14 +361,14 @@ export async function openTaskBox(
 	const choice = await confirmationBox(dialogs, title, facts, yes);
 	if (choice === undefined) return;
 	if (choice === "no") {
-		const outcome = hooks.onDecline ? await hooks.onDecline() : "notify";
-		if (outcome !== "notify") return;
+		const declined = hooks.onDecline ? await hooks.onDecline() : "notify";
+		if (declined !== "notify") return;
 		return dialogs.notify(VERB_TEXT[verb].nothing, "info");
 	}
 	const checked = await recheckTargets(
 		session,
 		repoctl,
-		dialogs,
+		outcome,
 		reload,
 		verb,
 		stamps,
@@ -367,7 +381,7 @@ export async function openTaskBox(
 	);
 	if (checked.refused) return;
 	hooks.beforeExecute?.();
-	runUserArgv(session, guard, repoctl, verb === "cleanup" ? ["cleanup", ...ids] : [verb, ids[0]], dialogs, {
+	runUserArgv(session, guard, repoctl, verb === "cleanup" ? ["cleanup", ...ids] : [verb, ids[0]], outcome, {
 		followUp: hooks.followUp,
 	});
 }
