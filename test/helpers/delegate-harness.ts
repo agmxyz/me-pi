@@ -164,9 +164,10 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => { prompt += c; });
 process.stdin.on("end", async () => {
   const release = process.env.FAKE_PI_START_RELEASE;
-  while (release && !existsSync(release)) await new Promise((r) => setTimeout(r, 25));
+  const held = !process.env.FAKE_PI_HOLD_MODEL || process.env.FAKE_PI_HOLD_MODEL === flag("--model");
+  while (release && held && !existsSync(release)) await new Promise((r) => setTimeout(r, 25));
   if (flag("--session-dir")) recordSession(flag("--session-dir"), flag("--session-id"), flag("--fork"));
-  if (process.env.FAKE_PI_MARKER) appendFileSync(process.env.FAKE_PI_MARKER, JSON.stringify({ model: flag("--model"), thinking: flag("--thinking"), skills: process.env.ME_PI_SKILLS, sessionDir: flag("--session-dir"), sessionId: flag("--session-id"), fork: flag("--fork"), prompt }) + "\\n");
+  if (process.env.FAKE_PI_MARKER) appendFileSync(process.env.FAKE_PI_MARKER, JSON.stringify({ pid: process.pid, model: flag("--model"), thinking: flag("--thinking"), skills: process.env.ME_PI_SKILLS, sessionDir: flag("--session-dir"), sessionId: flag("--session-id"), fork: flag("--fork"), prompt }) + "\\n");
   if (process.env.FAKE_PI_PIDFILE) writeFileSync(process.env.FAKE_PI_PIDFILE, String(process.pid));
   if (mode === "rebuttal-rate-limit-model" && prompt.includes("## Round 2 (rebuttal)") && flag("--model") === process.env.FAKE_PI_FAIL_MODEL) {
     retryable("429 rate_limit_error: rebuttal unavailable");

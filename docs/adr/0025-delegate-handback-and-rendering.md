@@ -10,6 +10,8 @@ A worker's answer is cut to a cap before it enters the coordinator's context, an
 - A line break inside a line has no width but still moves the cursor, so every line is flattened before it is cut to the terminal width.
 - Pi's `Box` keeps its padding on a terminal narrower than that padding, so delegate cuts what the box draws.
 - Sessions saved by older versions must still render, so the renderer accepts handbacks that lack later fields such as the job id and the worker's persona.
+- A round's progress updates run in worker event handlers and timers, where a thrown error would end Pi, hang the call, or free the places of workers still running. So an error from such an update is caught there, and the first one is put in the answer's footer, where both the coordinator and the user see it. It does not mark the call failed: the workers' answers are whole.
+- A call keeps its record, and so its places, until every worker it started has ended, even when one of them rejects.
 
 ## Consequences
 

@@ -6,10 +6,14 @@ import {
 	CTX,
 	commandCtx,
 	HAIKU,
+	isAlive,
+	LIMITS,
 	LUNA,
 	modelSet,
 	OPUS,
 	POOL_SET,
+	REGISTRY_MODELS,
+	registryFixture,
 	run,
 	scratch,
 	setup,
@@ -475,6 +479,176 @@ test("once a rebuttal's last round runs, each finished worker frees its place", 
 	assert.equal(extra.length, 1);
 	assert.equal((await extra[0]).isError, false);
 });
+
+const launchedPids = (marker: string): number[] =>
+	existsSync(marker)
+		? readFileSync(marker, "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line).pid)
+		: [];
+
+test(
+	"a progress callback that throws when a worker ends keeps the others' places and every answer",
+	{ timeout: 30000 },
+	async (t) => {
+		const marker = scratch("throwing-progress-marker");
+		const release = scratch("throwing-progress-release");
+		const { tool, handlers } = setup(t, {
+			env: {
+				FAKE_PI_MODE: undefined,
+				FAKE_PI_MARKER: marker,
+				FAKE_PI_START_RELEASE: release,
+				FAKE_PI_HOLD_MODEL: OPUS,
+			},
+		});
+		t.after(async () => {
+			await handlers.session_shutdown();
+		});
+		let threw = false;
+		const panel = run(
+			tool,
+			{ task: "panel", runs: [{ model: HAIKU }, { model: OPUS }, { model: OPUS }, { model: OPUS }] },
+			undefined,
+			({ details: { view } }) => {
+				if (!view.runs.some((r) => r.done)) return;
+				threw = true;
+				throw new Error("display broke");
+			},
+		);
+		await waitFor(() => threw, "the first worker to end");
+		const refused = await run(tool, { task: "two more", runs: [{ model: HAIKU }, { model: HAIKU }] });
+		assert.equal(refused.isError, true, text(refused));
+		assert.match(text(refused), /^3 worker\(s\) already running; /);
+
+		writeFileSync(release, "");
+		const result = await panel;
+		const pids = launchedPids(marker);
+		assert.deepEqual(pids.filter(isAlive), []);
+		assert.equal(pids.length, 4, "the refused call started no worker");
+		assert.equal(result.isError, false, text(result));
+		assert.equal(text(result).match(/^DONE model=/gm)?.length, 4);
+		assert.match(text(result), /display broke/);
+		assert.match(result.details.view.footer, /display broke/);
+		const next = await run(tool, { task: "four new workers", runs: FOUR_RUNS });
+		assert.equal(next.isError, false, text(next));
+		assert.doesNotMatch(text(next), /display broke/);
+	},
+);
+
+test(
+	"a progress callback that throws on every update, tool starts included, does not end a rebuttal",
+	{ timeout: 30000 },
+	async (t) => {
+		const { tool, handlers } = setup(t, {
+			env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" },
+		});
+		t.after(async () => {
+			await handlers.session_shutdown();
+		});
+		const seen = new Set<string>();
+		const result = await run(tool, { task: "panel", runs: FOUR_RUNS, rebuttal: true }, undefined, (update) => {
+			const { stage, runs } = update.details.view;
+			if (runs.some((r) => !r.done && r.turns === 0 && r.lastTool)) seen.add(`${stage} tool start`);
+			if (runs.some((r) => !r.done && r.turns > 0)) seen.add(`${stage} answer`);
+			if (runs.every((r) => r.done)) seen.add(`${stage} end`);
+			throw new Error("display broke");
+		});
+		assert.deepEqual([...seen].sort(), [
+			"Rebuttal answer",
+			"Rebuttal end",
+			"Rebuttal tool start",
+			"Workers answer",
+			"Workers end",
+			"Workers tool start",
+		]);
+		assert.equal(result.isError, false, text(result));
+		assert.deepEqual(
+			result.details.round2.map((r) => r.failure),
+			Array(4).fill(undefined),
+		);
+		assert.equal(text(result).match(/^activity answer$/gm)?.length, 4);
+		assert.match(text(result), /display broke/);
+	},
+);
+
+test(
+	"a worker that cannot be launched fails its call only after the others have ended",
+	{ timeout: 30000 },
+	async (t) => {
+		const marker = scratch("failed-launch-marker");
+		const release = scratch("failed-launch-release");
+		const { tool, handlers } = setup(t, {
+			env: { FAKE_PI_MODE: undefined, FAKE_PI_MARKER: marker, FAKE_PI_START_RELEASE: release },
+		});
+		t.after(async () => {
+			await handlers.session_shutdown();
+		});
+		const unlaunchable = "anthropic/null\0byte";
+		const ctx = { ...CTX, modelRegistry: registryFixture({ catalog: [...REGISTRY_MODELS, unlaunchable] }) };
+		let failure: Error | undefined;
+		const panel = run(
+			tool,
+			{ task: "panel", runs: [{ model: unlaunchable }, { model: OPUS }, { model: OPUS }] },
+			undefined,
+			undefined,
+			ctx,
+		).catch((err) => {
+			failure = err;
+		});
+		await new Promise((r) => setTimeout(r, 100));
+		assert.equal(failure, undefined, "the call waits for its running workers");
+		const refused = await run(tool, {
+			task: "three more",
+			runs: [{ model: HAIKU }, { model: HAIKU }, { model: HAIKU }],
+		});
+		assert.equal(refused.isError, true, text(refused));
+		assert.match(text(refused), /^2 worker\(s\) already running; /);
+
+		writeFileSync(release, "");
+		await panel;
+		assert.match(failure?.message ?? "", /null bytes/);
+		const pids = launchedPids(marker);
+		assert.equal(pids.length, 2);
+		assert.deepEqual(pids.filter(isAlive), []);
+		const next = await run(tool, { task: "four new workers", runs: FOUR_RUNS });
+		assert.equal(next.isError, false, text(next));
+	},
+);
+
+for (const { ending, failure, end, timeoutSecs } of [
+	{ ending: "cancel", failure: /stopped: cancelled/, end: "cancel" },
+	{ ending: "session end", failure: /stopped: session ended/, end: "shutdown" },
+	{ ending: "timeout", failure: /stopped: timeout/, timeoutSecs: 1.5 },
+])
+	test(`${ending} releases every place when the progress callback throws`, { timeout: 30000 }, async (t) => {
+		const marker = scratch("throwing-progress-end-marker");
+		const { tool, handlers } = setup(t, { env: { FAKE_PI_MODE: "hang", FAKE_PI_MARKER: marker } });
+		t.after(async () => {
+			await handlers.session_shutdown();
+		});
+		const usualTimeout = LIMITS.timeoutSecs;
+		if (timeoutSecs) LIMITS.timeoutSecs = timeoutSecs;
+		const controller = new AbortController();
+		let updates = 0;
+		const panel = run(tool, { task: "panel", runs: FOUR_RUNS }, controller.signal, () => {
+			updates++;
+			throw new Error("display broke");
+		});
+		if (end) await waitFor(() => updates >= 4, "an update from every worker");
+		if (end === "cancel") controller.abort();
+		if (end === "shutdown") await handlers.session_shutdown();
+		const result = await panel;
+		assert.deepEqual(launchedPids(marker).filter(isAlive), []);
+		assert.equal(result.details.round1.length, 4);
+		for (const r of result.details.round1) assert.match(r.failure, failure);
+		assert.match(text(result), /display broke/);
+
+		LIMITS.timeoutSecs = usualTimeout;
+		process.env.FAKE_PI_MODE = "";
+		const next = await run(tool, { task: "four new workers", runs: FOUR_RUNS });
+		assert.equal(next.isError, false, text(next));
+	});
 
 test("background: a job stopped by session shutdown delivers nothing; background must be a boolean", async (t) => {
 	const { tool, handlers, messages } = setup(t, { env: { FAKE_PI_MODE: "hang" } });
