@@ -45,6 +45,13 @@ import {
 } from "./types.ts";
 import { holds, lookPlain, plainPlaces } from "./workspace.ts";
 
+const STDERR_KEPT = 2000;
+
+function stderrEnd({ stderr }: Pick<Result, "stderr">): string {
+	const said = stderr.trim();
+	return said.length <= STDERR_KEPT ? said : `[cut to the last ${STDERR_KEPT} characters] ${said.slice(-STDERR_KEPT)}`;
+}
+
 const sameCheckout = (a: Checkout | undefined, b: Checkout | undefined) =>
 	a === b || (!!a && !!b && a.branch === b.branch && a.commit === b.commit && a.tree === b.tree);
 
@@ -62,7 +69,7 @@ export function places(runner: Runner, cwd: string): Places {
 	const out = runner.exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
 	if (out.code !== 0) {
 		if (out.code === 128 && !hasGitMarker(cwd)) return plainPlaces(cwd);
-		throw new Refusal(`${cwd} is not in a git checkout: ${out.stderr.trim()}`);
+		throw new Refusal(`${cwd} is not in a git checkout: ${stderrEnd(out)}`);
 	}
 	const repo = dirname(out.stdout.trim());
 	const worktrees = `${repo}.worktrees`;
@@ -89,8 +96,7 @@ export function committedConfig(runner: Runner, kind: Places["kind"], repo: stri
 	const blob = runner.exec("git", ["rev-parse", "--verify", "--quiet", `${ref}:${CONFIG_FILE}`], { cwd: repo });
 	if (blob.code !== 0) return empty;
 	const shown = runner.exec("git", ["cat-file", "blob", blob.stdout.trim()], { cwd: repo });
-	if (shown.code !== 0)
-		throw new Error(`git could not read ${CONFIG_FILE} at ${ref} of ${repo}: ${shown.stderr.trim()}`);
+	if (shown.code !== 0) throw new Error(`git could not read ${CONFIG_FILE} at ${ref} of ${repo}: ${stderrEnd(shown)}`);
 	const text = shown.stdout;
 	try {
 		const settings = parseConfig(text);
@@ -107,7 +113,7 @@ function refuseDirectoryPatterns(runner: Runner, repo: string, ref: string, prot
 		if (/[*?]/.test(pattern) || protect.includes(`${pattern}/**`)) continue;
 		const listed = runner.exec("git", ["--literal-pathspecs", "ls-tree", ref, "--", pattern], { cwd: repo });
 		if (listed.code !== 0)
-			throw new Refusal(`git could not list ${pattern} at ${ref} of ${repo}: ${listed.stderr.trim()}`);
+			throw new Refusal(`git could not list ${pattern} at ${ref} of ${repo}: ${stderrEnd(listed)}`);
 		if (listed.stdout.split("\t")[0].split(" ")[1] === "tree") refuseDirectoryPattern(pattern);
 	}
 }
@@ -130,11 +136,11 @@ export function look(runner: Runner, checkout: string): Looked {
 			});
 			if (common.code === 128 && !hasGitMarker(checkout)) return lookPlain(checkout);
 		}
-		return existsSync(checkout) ? `git finds no working tree there: ${top.stderr.trim()}` : "the directory is gone";
+		return existsSync(checkout) ? `git finds no working tree there: ${stderrEnd(top)}` : "the directory is gone";
 	}
 	if (topOf(top) !== checkout) return `it is no longer the top of a working tree, which is ${topOf(top)}`;
 	const out = runner.exec("git", STATUS, { cwd: checkout });
-	if (out.code !== 0) return `git status failed there: ${out.stderr.trim()}`;
+	if (out.code !== 0) return `git status failed there: ${stderrEnd(out)}`;
 	const entries = out.stdout.split("\0").filter(Boolean);
 	const header = (name: string) => entries.find((line) => line.startsWith(`# branch.${name} `))?.split(" ")[2];
 	const [branch, commit] = [header("head"), header("oid")];
@@ -251,7 +257,7 @@ export function holdsMerges(runner: Runner, repo: string, tasks: Map<string, Tas
 
 function remoteExec(runner: Runner, cwd: string, args: string[]): Result {
 	const timeout = args[0] === "fetch" || args[0] === "ls-remote" ? runner.remoteReadTimeout : undefined;
-	const out = runner.exec("git", args, { cwd, timeout });
+	const out = runner.exec("git", args, { cwd, timeout, askFirst: true });
 	if (timeout !== undefined && out.code === 124)
 		throw new Refusal(
 			`git ${args[0]} on remote ${REMOTE} was stopped: it did not finish within ${timeout / 1000} seconds`,
@@ -261,7 +267,7 @@ function remoteExec(runner: Runner, cwd: string, args: string[]): Result {
 
 export function remoteGit(runner: Runner, cwd: string, args: string[]): string {
 	const out = remoteExec(runner, cwd, args);
-	if (out.code !== 0) throw new Refusal(`git ${args[0]} on remote ${REMOTE} failed: ${out.stderr.trim()}`);
+	if (out.code !== 0) throw new Refusal(`git ${args[0]} on remote ${REMOTE} failed: ${stderrEnd(out)}`);
 	return out.stdout;
 }
 
@@ -285,7 +291,7 @@ export function onRemote(runner: Runner, cwd: string, branch: string): boolean {
 	const args = ["ls-remote", "--exit-code", "--heads", REMOTE, `refs/heads/${branch}`];
 	const out = remoteExec(runner, cwd, args);
 	if (out.code === 2) return false;
-	if (out.code !== 0) throw new Refusal(`git ls-remote on remote ${REMOTE} failed: ${out.stderr.trim()}`);
+	if (out.code !== 0) throw new Refusal(`git ls-remote on remote ${REMOTE} failed: ${stderrEnd(out)}`);
 	return true;
 }
 
@@ -394,7 +400,7 @@ function creationArgs(runner: Runner, repo: string, task: Task, marked: string |
 function createWorktree(dir: string, runner: Runner, repo: string, task: Task, args: string[]): void {
 	const { checkout, branch } = task;
 	const out = runner.exec("git", ["worktree", "add", ...args], { cwd: repo, record: recordOf(dir, task, "creation") });
-	if (out.code !== 0) throw new Error(`git made no worktree ${checkout} on branch ${branch}: ${out.stderr.trim()}`);
+	if (out.code !== 0) throw new Error(`git made no worktree ${checkout} on branch ${branch}: ${stderrEnd(out)}`);
 }
 
 const COMMAND_TIMEOUT_MS = 900_000;
@@ -486,7 +492,7 @@ export function removableCheckout(runner: Runner, checkout: string, branch: stri
 		const ignored = runner.exec("git", IGNORED, { cwd: checkout });
 		if (ignored.code !== 0)
 			throw new Refusal(
-				`the ignored files of worktree ${checkout} could not be listed: ${ignored.stderr.trim()}; ${kept}`,
+				`the ignored files of worktree ${checkout} could not be listed: ${stderrEnd(ignored)}; ${kept}`,
 			);
 		lost = lost.concat(
 			ignored.stdout.split("\0").flatMap((entry) => (entry.startsWith("! ") ? [`!! ${entry.slice(2)}`] : [])),
@@ -505,7 +511,7 @@ export function removableCheckout(runner: Runner, checkout: string, branch: stri
 export function removeWorktree(runner: Runner, repo: string, checkout: string, before?: Checkout): void {
 	const removed = runner.exec("git", ["worktree", "remove", checkout], { cwd: repo });
 	if (removed.code === 0) return;
-	const said = `git did not remove worktree ${checkout}, and a removal is never forced: ${removed.stderr.trim()}`;
+	const said = `git did not remove worktree ${checkout}, and a removal is never forced: ${stderrEnd(removed)}`;
 	const after = look(runner, checkout);
 	if (before && typeof after !== "string" && sameCheckout(after.at, before))
 		throw new Refusal(`${said}; ${NOTHING_REMOVED}`);
@@ -590,10 +596,9 @@ export function fastForwardMain(
 			REMOTE,
 			`+refs/heads/${base}:refs/remotes/${REMOTE}/${base}`,
 		],
-		{ cwd: repo, timeout: 30_000 },
+		{ cwd: repo, timeout: 30_000, askFirst: true },
 	);
-	if (fetched.code !== 0)
-		return `fetching ${REMOTE}/${base} failed: ${fetched.stderr.trim() || `exit ${fetched.code}`}`;
+	if (fetched.code !== 0) return `fetching ${REMOTE}/${base} failed: ${stderrEnd(fetched) || `exit ${fetched.code}`}`;
 	let held: string | undefined;
 	commitEvent(dir, runner, by, (tasks) => {
 		held = fastForwardMainHold(runner, repo, tasks, base);
@@ -601,14 +606,14 @@ export function fastForwardMain(
 		const out = runner.exec("git", ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", tip], {
 			cwd: repo,
 		});
-		if (out.code !== 0) held = `git merge --ff-only did not reach ${tip}: ${out.stderr.trim() || `exit ${out.code}`}`;
+		if (out.code !== 0) held = `git merge --ff-only did not reach ${tip}: ${stderrEnd(out) || `exit ${out.code}`}`;
 		return undefined;
 	});
 	return held;
 }
 
 export function pruneOrigin(runner: Runner, repo: string): { refs: string[] } | { failed: string } {
-	const out = runner.exec("git", ["remote", "prune", REMOTE], { cwd: repo, timeout: 30_000 });
+	const out = runner.exec("git", ["remote", "prune", REMOTE], { cwd: repo, timeout: 30_000, askFirst: true });
 	if (out.code !== 0)
 		return { failed: out.stderr.trim().split("\n")[0] || `git remote prune ${REMOTE} exited ${out.code}` };
 	const pruned = `${out.stdout}\n${out.stderr}`.split("\n").flatMap((line) => {
@@ -630,6 +635,7 @@ export function behindBase(runner: Runner, repo: string, base: string, head: str
 	const fetched = runner.exec("git", ["fetch", "--no-tags", "--quiet", REMOTE, `+refs/heads/${base}:${ref}`], {
 		cwd: repo,
 		timeout: 30_000,
+		askFirst: true,
 	});
 	if (fetched.code !== 0) return undefined;
 	const contained = runner.exec("git", ["merge-base", "--is-ancestor", ref, head], { cwd: repo });
@@ -642,7 +648,7 @@ export function fastForwardTask(dir: string, runner: Runner, repo: string, by: R
 	const fetched = runner.exec(
 		"git",
 		["fetch", "--no-tags", "--quiet", REMOTE, `+refs/heads/${branch}:refs/remotes/${REMOTE}/${branch}`],
-		{ cwd: repo, timeout: 30_000 },
+		{ cwd: repo, timeout: 30_000, askFirst: true },
 	);
 	return commitEvent(dir, runner, by, (tasks) => {
 		const current = tasks.get(task.id)!;
@@ -658,7 +664,7 @@ export function fastForwardTask(dir: string, runner: Runner, repo: string, by: R
 						: found.at.commit !== from
 							? `its tip is ${found.at.commit}, not ${from}, the gated commit`
 							: fetched.code !== 0
-								? `fetching ${branch} failed: ${fetched.stderr.trim()}`
+								? `fetching ${branch} failed: ${stderrEnd(fetched)}`
 								: undefined;
 		if (why === undefined) {
 			const out = runner.exec("git", ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", to], {
@@ -673,7 +679,7 @@ export function fastForwardTask(dir: string, runner: Runner, repo: string, by: R
 				after.at.tree === ""
 			)
 				return { type: "worktree-fast-forwarded", task: task.id, found: after.at };
-			why = `git merge --ff-only did not reach ${to}: ${out.stderr.trim() || `exit ${out.code}`}`;
+			why = `git merge --ff-only did not reach ${to}: ${stderrEnd(out) || `exit ${out.code}`}`;
 		}
 		return checkoutChanged(
 			task.id,

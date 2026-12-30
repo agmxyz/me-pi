@@ -54,6 +54,25 @@ const poll = setInterval(() => {
 }, 25);
 child.on('exit', code => { ended = true; status = code ?? 1; });`;
 
+const ASK_FIRST = `
+const { spawn } = require('node:child_process');
+const [command, args, timeout, grace] = JSON.parse(process.argv[1]);
+let expired = false;
+const child = spawn(command, args, { stdio: ['inherit', 'pipe', 'pipe'] });
+child.stdout.pipe(process.stdout);
+child.stderr.pipe(process.stderr);
+child.on('error', error => { clearTimeout(timer); console.error(error.message); process.exitCode = error.code === 'ENOENT' ? 127 : 1; });
+const timer = setTimeout(() => {
+  expired = true;
+  console.error(command + ' was stopped: it did not finish within ' + timeout / 1000 + ' seconds');
+  if (!child.kill('SIGTERM')) process.exit(124);
+  setTimeout(() => { child.kill('SIGKILL'); process.exit(124); }, grace);
+}, timeout);
+child.on('exit', () => { if (expired) process.exit(124); });
+child.on('close', code => { clearTimeout(timer); process.exitCode ??= code ?? 1; });`;
+
+const STOP_GRACE = 2000;
+
 const scriptArgs = (
 	script: string,
 	cmd: string,
@@ -138,16 +157,19 @@ export const systemRunner: Runner = {
 				closeSync(fd);
 			}
 		}
+		const askFirst = options?.askFirst && options.timeout !== undefined;
 		const [file, argv] =
-			options?.record === undefined
-				? [cmd, args]
-				: [process.execPath, scriptArgs(RECORDED, cmd, args, { record: options.record })];
+			options?.record !== undefined
+				? [process.execPath, scriptArgs(RECORDED, cmd, args, { record: options.record })]
+				: askFirst
+					? [process.execPath, ["-e", ASK_FIRST, JSON.stringify([cmd, args, options.timeout, STOP_GRACE])]]
+					: [cmd, args];
 		const result = spawnSync(file, argv, {
 			cwd: options?.cwd,
 			env,
 			encoding: "utf8",
 			maxBuffer: OUTPUT_LIMIT,
-			timeout: options?.timeout,
+			timeout: askFirst ? options.timeout! + 2 * STOP_GRACE : options?.timeout,
 			killSignal: "SIGKILL",
 		});
 		if (result.error) {

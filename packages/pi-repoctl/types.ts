@@ -14,7 +14,7 @@ export interface Runner {
 	exec(
 		cmd: string,
 		args: string[],
-		options?: { cwd?: string; env?: Record<string, string>; timeout?: number } & (
+		options?: { cwd?: string; env?: Record<string, string>; timeout?: number; askFirst?: boolean } & (
 			| { output?: undefined; record?: string }
 			| { output: string; record: string }
 		),

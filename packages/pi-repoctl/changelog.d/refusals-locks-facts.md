@@ -1,0 +1,4 @@
+- A refusal of a proposal you confirmed is no longer lost when you press Esc while the repoctl is replying. When it was refused because guard was not yet recorded, the repoctl gets a turn once guard is.
+- A `git fetch`, `git ls-remote` or `git remote prune` that reaches its 30-second limit is asked to stop before it is killed, so it no longer leaves a `.lock` file that makes later fetches fail.
+- Proposals, their boxes and typed commands read Git only for their own task, a picker only for the tasks it offers, and Tab completion not at all. With 20 finished tasks, opening a proposal's box starts 9 processes instead of 192.
+- Git's error output in an event or a reply is cut to its last 2,000 characters and says so. A failing `post-checkout` hook could put megabytes in the event log.

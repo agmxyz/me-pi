@@ -3,7 +3,7 @@ import { accessSync, constants, lstatSync, readlinkSync, realpathSync, statSync 
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { gitSubcommand, pushCommandTargets } from "../approvals.ts";
-import { type InspectTask, systemRunner } from "../cli.ts";
+import { type LoggedTask, systemRunner } from "../cli.ts";
 import { type Forge, ForgeUnavailable, forgeMergeCommandReason, readBranchRules, tryForge } from "../forge.ts";
 import { forgeOf } from "../git.ts";
 import { GUARD_CLASSIFY_EVENT, type GuardClassifyQuery } from "../guard-protocol.ts";
@@ -53,7 +53,7 @@ export interface ProposeResult {
 	command?: string;
 }
 
-export function pruneProposals(repoctl: Held, tasks: readonly Pick<InspectTask, "id" | "eligible">[]): void {
+export function pruneProposals(repoctl: Held, tasks: readonly Pick<LoggedTask, "id" | "eligible">[]): void {
 	const eligible = new Map(tasks.map((task) => [task.id, task.eligible]));
 	repoctl.proposals = repoctl.proposals.filter(
 		(proposal) => proposal.verb === "run" || eligible.get(proposal.task)?.[proposal.verb],
@@ -78,9 +78,8 @@ export function propose(session: RepoctlSession, repoctl: Held, args: string[]):
 		throw new Error("refused: this session no longer holds the repoctl lease; nothing was proposed");
 	const read = readInspect(session, repoctl);
 	if (!read.ok) throw new Error(read.out.startsWith("refused:") ? read.out : `refused: ${read.out}`);
-	const tasks = new Map(read.view.tasks.map((found) => [found.id, found]));
-	pruneProposals(repoctl, read.view.tasks);
-	const found = tasks.get(task);
+	pruneProposals(repoctl, read.view.log);
+	const found = read.view.log.find((logged) => logged.id === task);
 	if (!found) throw new Error(`refused: there is no task ${task}; add it first`);
 	if (!found.eligible[choice]) {
 		const count = choice === "lift" ? ` with ${found.failures} failed runs in a row` : "";
@@ -721,14 +720,14 @@ async function openRunProposal(
 	session: RepoctlSession,
 	repoctl: Held,
 	command: string,
-	tasks: readonly InspectTask[],
+	tasks: readonly LoggedTask[],
 	dialogs: ExtensionUIContext,
 	reload?: ReloadHook,
 ): Promise<void> {
 	const { pi } = session;
 	const cwd = repoctl.places.repo;
 	const notes = tasks
-		.filter((task) => task.landing === "none" && task.checkout?.path === cwd && !task.finished)
+		.filter((task) => task.landing === "none" && task.path === cwd && !task.finished)
 		.map(
 			(task) => `Note: task ${task.id} (landing none, ${task.state}) occupies the main checkout and awaits accept`,
 		);
@@ -819,13 +818,12 @@ export async function openOldestProposal(
 			);
 		return dialogs.notify("no approval request is waiting", "info");
 	}
-	const fresh = readInspect(session, repoctl);
-	if (!fresh.ok) {
+	const logged = readInspect(session, repoctl);
+	if (!logged.ok) {
 		if (repoctl.proposals.length === 0) return dialogs.notify("no approval request is waiting", "info");
-		return dialogs.notify(`the proposal box: ${fresh.out}`, "error");
+		return dialogs.notify(`the proposal box: ${logged.out}`, "error");
 	}
-	const tasks = new Map(fresh.view.tasks.map((task) => [task.id, task]));
-	pruneProposals(repoctl, fresh.view.tasks);
+	pruneProposals(repoctl, logged.view.log);
 	if (repoctl.proposals.length === 0) return dialogs.notify("no approval request is waiting", "info");
 	const next = repoctl.proposals[0]!;
 	if (next.verb === "run") {
@@ -843,16 +841,21 @@ export async function openOldestProposal(
 			return;
 		session.dialogOpen = true;
 		try {
-			await openRunProposal(session, repoctl, next.command, fresh.view.tasks, dialogs, reload);
+			await openRunProposal(session, repoctl, next.command, logged.view.log, dialogs, reload);
 		} finally {
 			session.dialogOpen = false;
 		}
 		return;
 	}
-	const live = tasks.get(next.task);
-	if (!live) {
+	const fresh = readInspect(session, repoctl, [next.task]);
+	if (!fresh.ok) return dialogs.notify(`the proposal box: ${fresh.out}`, "error");
+	const live = fresh.view.tasks[0];
+	if (!live?.eligible[next.verb]) {
 		dropProposal(repoctl, next.verb, next.task);
-		return dialogs.notify("no approval request is waiting", "info");
+		return dialogs.notify(
+			`task ${next.task} changed, and ${next.verb} is no longer allowed; nothing was done`,
+			"info",
+		);
 	}
 	if (
 		await refuseDrift(

@@ -38,6 +38,7 @@ export interface Held {
 	isIdle: () => boolean;
 	model: () => string | undefined;
 	unrecorded?: GuardState;
+	refusalOwesTurn?: boolean;
 }
 
 export interface RepoctlSession {
@@ -76,7 +77,7 @@ export function heldBy({ call }: RepoctlSession, repoctl: Held): StateView | und
 
 export const PROPOSAL_CAP = 8;
 
-type Seen = Pick<Held, "ended" | "overdue" | "stalled" | "resumed" | "ciWoken">;
+type Seen = Pick<Held, "ended" | "overdue" | "stalled" | "resumed" | "ciWoken" | "refusalOwesTurn">;
 
 export interface ReloadStash {
 	session: string;
@@ -91,13 +92,13 @@ const STASH_KEY = Symbol.for("pi-repoctl.reload-proposals");
 const stashHost = () => globalThis as { [key: symbol]: ReloadStash | undefined };
 
 export function stashForReload(repoctl: Held): void {
-	const { ended, overdue, stalled, resumed, ciWoken } = repoctl;
+	const { ended, overdue, stalled, resumed, ciWoken, refusalOwesTurn } = repoctl;
 	stashHost()[STASH_KEY] = {
 		session: repoctl.session,
 		generation: repoctl.generation,
 		repo: repoctl.places.repo,
 		proposals: repoctl.proposals.map((proposal) => ({ ...proposal })),
-		seen: { ended, overdue, stalled, resumed, ciWoken },
+		seen: { ended, overdue, stalled, resumed, ciWoken, refusalOwesTurn },
 	};
 }
 

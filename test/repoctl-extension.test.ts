@@ -6120,7 +6120,7 @@ test("propose run refuses a second in-flight command, drift, lease loss, and ano
 	);
 	assert.doesNotMatch(b.notes.at(-1)!.text, /\/repoctl approve/);
 	assert.match(b.sent.at(-1)!.message.content, /confirmed the proposal to run `touch .*type \/reload/);
-	assert.equal(b.sent.at(-1)!.options, undefined, "a turn would block the /reload");
+	assert.deepEqual(b.sent.at(-1)!.options, { triggerTurn: false }, "a turn would block the /reload");
 	assert.equal(existsSync(driftMarker), false);
 	assert.equal(b.widget()!.at(-1), "you: run command (ctrl+alt+a)");
 	await b.shutdown();
@@ -6415,6 +6415,84 @@ test("a confirmed proposal the script refuses or fails sends the repoctl one mes
 	await a.shutdown();
 });
 
+test("a drift refusal of a confirmed proposal while the repoctl replies is kept out of the queue and starts no turn, even after the reply", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "t", r.worktree, "wt");
+	r.seed(failedOnce("t"));
+	let changed: string[] = [];
+	const a = session("a", r.repo, { drifted: () => changed });
+	await a.repoctl();
+	await a.repoctlTool(["propose", "drop", "t"]);
+	const wakes = a.wakes().length;
+	a.idle = false;
+	a.selects = ["Yes"];
+	a.beforeSelect = () => {
+		changed = ["cli.ts"];
+	};
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.sent.at(-1)!.message.content, /confirmed the proposal to drop task t, .*type \/reload/);
+	assert.deepEqual(a.sent.at(-1)!.options, { triggerTurn: false });
+	a.idle = true;
+	await tick(t, 2);
+	assert.equal(a.wakes().length, wakes);
+	await a.shutdown();
+});
+
+for (const reload of [false, true])
+	test(`a proposal refused for an unrecorded guard state gives the repoctl one turn once guard is recorded${reload ? " by the reloaded session" : ""}`, async (t) => {
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const r = repository();
+		seedAsked(r, "ask", true);
+		let a = session("a", r.repo, { guard: true });
+		await a.repoctl();
+		await a.repoctlTool(["propose", "answer", "ask"]);
+		a.inputs = ["go on"];
+		a.fail = "guard";
+		let turnedOn: Promise<void> | undefined;
+		a.beforeInput = () => {
+			turnedOn = a.guard("on");
+		};
+		await a.shortcut("ctrl+alt+a");
+		await turnedOn;
+		assert.match(a.sent.at(-1)!.message.content, /confirmed the proposal to answer task ask, .*guard is on/);
+		assert.deepEqual(a.sent.at(-1)!.options, { triggerTurn: false });
+		await tick(t, 2);
+		assert.deepEqual(a.wakes(), [], "a turn before guard is recorded could run nothing");
+		if (reload) {
+			await a.shutdown("reload");
+			a = session("a", r.repo, { guard: true });
+			await a.start("reload");
+		} else a.fail = undefined;
+		await tick(t);
+		assert.equal(a.wakes().length, 1);
+		await tick(t, 3);
+		assert.equal(a.wakes().length, 1);
+		await a.shutdown();
+	});
+
+test("a script refusal of a confirmed proposal while the repoctl replies is kept out of the queue, and gives one turn after the reply", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "cx", r.worktree, "wt");
+	r.seed(failedOnce("cx"));
+	writeFileSync(join(r.worktree, "unsaved.txt"), "work\n");
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await a.repoctlTool(["propose", "cleanup", "cx"]);
+	a.idle = false;
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	assert.match(a.sent.at(-1)!.message.content, /unsaved\.txt/);
+	assert.deepEqual(a.sent.at(-1)!.options, { triggerTurn: false });
+	await tick(t, 2);
+	assert.deepEqual(a.wakes(), []);
+	a.idle = true;
+	await tick(t, 3);
+	assert.equal(a.wakes().length, 1);
+	await a.shutdown();
+});
+
 test("propose lift and the lift picker take a REPORTED task at the retry cap, and not one below it", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -6581,9 +6659,11 @@ test("without a runner of its own, the extension gives the fetch of a typed answ
 	const limits: unknown[] = [];
 	const { spawnSync } = childProcess;
 	t.mock.method(childProcess, "spawnSync", (cmd: string, args: string[], options: { timeout?: number }) => {
-		if (cmd !== "git" || args[0] !== "fetch") return spawnSync(cmd, args, options);
-		limits.push(options.timeout);
-		return { error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+		const [asked, gitArgs, limit] = args[0] === "-e" ? JSON.parse(args[2]) : [cmd, args, options.timeout];
+		if (asked !== "git" || gitArgs[0] !== "fetch") return spawnSync(cmd, args, options);
+		limits.push(limit);
+		assert.ok(options.timeout! <= 35_000, "Pi is never frozen for longer");
+		return { status: 124, stdout: "", stderr: "" };
 	});
 	syncBuiltinESMExports();
 	try {
@@ -6704,6 +6784,72 @@ test("a look with a waiting proposal starts one process however many tasks the l
 	await a.shutdown();
 });
 
+test("finished tasks add no process to queueing, opening, confirming, typing or completing one task's verb, and its box still refuses a change", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const measured = async (finished: number) => {
+		const r = repository();
+		const where = whereOf(systemRunner, r.repo);
+		branchTask(r, "t", r.worktree, "wt");
+		r.seed(failedOnce("t"));
+		seedAsked(r, "ask", true);
+		for (let i = 0; i < finished; i++) {
+			branchTask(r, `done${i}`, join(r.worktrees, `done${i}`), `done${i}`);
+			r.seed(failedOnce(`done${i}`), { type: "drop", task: `done${i}` });
+		}
+		const spawned: string[] = [];
+		const a = session("a", r.repo, { runner: fakeGit(r, spawned), where: () => where });
+		await a.repoctl();
+		const during = async (act: () => unknown) => {
+			spawned.length = 0;
+			await act();
+			return [...spawned];
+		};
+		const queue = await during(() => a.repoctlTool(["propose", "drop", "t"]));
+		a.selects = [undefined];
+		const open = await during(() => a.shortcut("ctrl+alt+a"));
+		const facts = a.dialogs.at(-1)!.title;
+		a.inputs = [undefined];
+		const typed = await during(() => a.repoctl("answer ask"));
+		a.selects = [undefined];
+		const picker = await during(() => a.repoctl("drop"));
+		const tab = await during(() => a.completions("drop "));
+		const offered = (await a.completions("drop ")).map((item: any) => item.label);
+		a.selects = ["Yes"];
+		a.beforeSelect = () => {
+			a.beforeSelect = () => undefined;
+			spawned.length = 0;
+			r.seed({ type: "checkout-changed", task: "t", detail: "moved" });
+		};
+		await a.shortcut("ctrl+alt+a");
+		assert.match(a.notes.at(-1)!.text, /task t changed while the box was open/);
+		a.selects = ["Yes"];
+		a.beforeSelect = () => {
+			spawned.length = 0;
+		};
+		await a.shortcut("ctrl+alt+a");
+		const confirm = [...spawned];
+		assert.ok(r.events().some((event) => event.type === "drop" && event.task === "t"));
+		await a.shutdown();
+		return { queue, open, typed, picker, tab, confirm, offered, facts: facts.replaceAll(r.worktrees, "") };
+	};
+	const alone = await measured(0);
+	const crowded = await measured(20);
+	const counts = (all: typeof alone) =>
+		Object.fromEntries(
+			(["queue", "open", "typed", "picker", "tab", "confirm"] as const).map((name) => [name, all[name].length]),
+		);
+	t.diagnostic(`processes with 20 finished tasks: ${JSON.stringify(counts(crowded))}`);
+	assert.deepEqual(counts(crowded), counts(alone));
+	assert.deepEqual(crowded.tab, []);
+	assert.deepEqual(crowded.offered, ["t", "ask"]);
+	assert.deepEqual(
+		crowded.queue.filter((line) => line.startsWith("git ")),
+		[],
+	);
+	assert.match(crowded.facts, /removes the worktree and local branch/);
+	assert.equal(crowded.facts, alone.facts);
+});
+
 test("a look keeps a proposal of each verb while its task allows it and prunes it once the task changed", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -6792,7 +6938,7 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	);
 	assert.doesNotMatch(b.notes.at(-1)!.text, /\/repoctl approve/);
 	assert.match(b.sent.at(-1)!.message.content, /confirmed the proposal to drop task t, .*type \/reload/);
-	assert.equal(b.sent.at(-1)!.options, undefined, "a turn would block the /reload");
+	assert.deepEqual(b.sent.at(-1)!.options, { triggerTurn: false }, "a turn would block the /reload");
 	assert.equal(drift.events().filter((event) => event.type === "drop").length, 0);
 	assert.equal(
 		b.asUser.some((argv) => argv.includes("drop")),
