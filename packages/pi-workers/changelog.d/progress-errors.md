@@ -1,0 +1,1 @@
+- Keep a `delegate` call and its places until all its workers have ended, even if its progress callback throws; the answer then says `Progress updates failed: <error>`.

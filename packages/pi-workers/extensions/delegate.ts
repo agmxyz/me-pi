@@ -935,6 +935,7 @@ export default function (pi: ExtensionAPI) {
 					heldRuns: rebuttal ? resolved.length : 0,
 				};
 				active.set(key, activeCall);
+				let progressError: string | undefined;
 				const dir = sessionRoot;
 				const callSessions = resolved.map((run, index) => {
 					const reused = index === 0 ? resumed : undefined;
@@ -978,17 +979,21 @@ export default function (pi: ExtensionAPI) {
 									active: !finished[i],
 									lastTool: run.lastTool,
 								}));
-								updateActivityWidget(ctx, ended);
 							}
-							if (!emit) return;
-							const lines = progressLines(view);
-							onUpdate?.({
-								content: [{ type: "text", text: lines.join("\n") }],
-								details: { view },
-							});
+							try {
+								updateActivityWidget(ctx, ended);
+								if (!emit) return;
+								const lines = progressLines(view);
+								onUpdate?.({
+									content: [{ type: "text", text: lines.join("\n") }],
+									details: { view },
+								});
+							} catch (err: any) {
+								progressError ??= String(err?.message ?? err);
+							}
 						};
 						progress(false);
-						return Promise.all(
+						const settled = await Promise.allSettled(
 							runs.map(async (r, i) => {
 								const p = runWorker(
 									job,
@@ -1008,12 +1013,16 @@ export default function (pi: ExtensionAPI) {
 									states[i] = await p;
 								} finally {
 									running.delete(p);
+									finished[i] = true;
+									progress();
 								}
-								finished[i] = true;
-								progress();
 								return states[i] as RunResult;
 							}),
 						);
+						return settled.map((outcome) => {
+							if (outcome.status === "rejected") throw outcome.reason;
+							return outcome.value;
+						});
 					};
 
 					const round1 = await round(
@@ -1093,8 +1102,12 @@ export default function (pi: ExtensionAPI) {
 					if (history.length > HISTORY_SIZE) history.shift();
 					const usage: Record<string, any> = {};
 					for (const r of all) addUsage(usage, r.usage);
-					const footer =
-						all.length > 1 ? `Total: ${all.length} runs, $${costOf(usage).toFixed(4)}. ${note}` : note;
+					const footer = [
+						progressError && `Progress updates failed: ${progressError}`,
+						all.length > 1 ? `Total: ${all.length} runs, $${costOf(usage).toFixed(4)}. ${note}` : note,
+					]
+						.filter(Boolean)
+						.join("\n");
 					const sections = shown.map(({ run, failedRound2: r2 }, index) =>
 						r2
 							? `✗ round 2 failed: ${r2.failure}${filesLine(r2)}\nRound-1 answer:\n${formatRun(run)}`
