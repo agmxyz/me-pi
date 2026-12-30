@@ -5398,7 +5398,7 @@ test("approve records what became of a run first, like every command on an exist
 	);
 });
 
-test("lifting the retry cap is refused on a task that is not FAILED, whoever asks", () => {
+test("lifting the retry cap is refused on a QUEUED task, whoever asks", () => {
 	const f = fixture();
 	f.add("t");
 	for (const run of [f.run, f.runAsUser])

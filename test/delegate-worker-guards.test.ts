@@ -78,9 +78,6 @@ test("the spend total and its last warning survive /reload and start at zero in 
 	const beta = session("pi-session-spend-beta");
 	const open = async (reason, ctx, keepHistory = true) => {
 		const { handlers } = setup(t, { env, keepHistory });
-		t.after(async () => {
-			await handlers.session_shutdown({ type: "session_shutdown", reason: "quit" }, ctx);
-		});
 		await handlers.session_start({ type: "session_start", reason }, ctx);
 		return {
 			spend: (cost) =>

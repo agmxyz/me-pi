@@ -29,7 +29,9 @@ import {
 	pool,
 	progressLines,
 	REPO_ROOT,
+	RETRY_DELAY_MS,
 	ROLES,
+	retryWait,
 	run,
 	SONNET,
 	scratch,
@@ -425,26 +427,25 @@ test("forkFrom branches single and parallel workers from an existing handle with
 
 test("a fork's retry starts from the source session as it was at the call, though a resume ran during the wait", async (t) => {
 	const marker = scratch("fork-retry-snapshot-marker");
-	const { tool, messages, handlers } = setup(t, {
+	const { tool, messages } = setup(t, {
 		config: modelSet([SONNET]),
-		limits: { infraRetryDelaysMs: [3000] },
+		limits: { infraRetryDelaysMs: [RETRY_DELAY_MS] },
 		env: { FAKE_PI_MARKER: marker, FAKE_PI_MODE: undefined, FAKE_PI_FAIL_MODEL: SONNET },
-	});
-	t.after(async () => {
-		await handlers.session_shutdown();
 	});
 	const initial = await run(tool, { task: "original" });
 	assert.equal(initial.isError, false, text(initial));
 	const dir = initial.details.sessions.w1.sessionDir;
 
+	const wait = retryWait(t);
 	applyEnv({ FAKE_PI_MODE: "rate-limit-model" });
 	const fork = await run(tool, { task: "fork", forkFrom: "w1", background: true });
 	assert.match(text(fork), /^Started background job /);
-	await waitFor(() => launchesIn(marker).length === 2, "the fork's first attempt");
+	await wait.started;
 	applyEnv({ FAKE_PI_MODE: undefined });
 	const resumed = await run(tool, { task: "resumed during the wait", resume: "w1" });
 	assert.equal(resumed.isError, false, text(resumed));
 	const resumedBytes = readFileSync(sessionFile(dir, "w1"), "utf8");
+	wait.end();
 	await waitFor(() => messages.length === 1, "the fork's answer");
 
 	assert.equal(messages[0].message.details.failed, false, messages[0].message.content);
@@ -463,9 +464,6 @@ test("a fork whose worker starts after a resume still gets the source session as
 	const release = scratch("fork-late-start-release");
 	const { tool, messages, handlers } = setup(t, {
 		env: { FAKE_PI_MARKER: marker, FAKE_PI_MODE: undefined, FAKE_PI_START_RELEASE: undefined },
-	});
-	t.after(async () => {
-		await handlers.session_shutdown();
 	});
 	const initial = await run(tool, { task: "original" });
 	assert.equal(initial.isError, false, text(initial));
@@ -491,11 +489,8 @@ test("a fork whose worker starts after a resume still gets the source session as
 
 test("a session being resumed refuses resume and forkFrom until that call ends; an idle one takes several forks", async (t) => {
 	const marker = scratch("session-in-use-marker");
-	const { tool, commands, messages, handlers } = setup(t, {
+	const { tool, commands, messages } = setup(t, {
 		env: { FAKE_PI_MARKER: marker, FAKE_PI_MODE: undefined },
-	});
-	t.after(async () => {
-		await handlers.session_shutdown();
 	});
 	assert.equal((await run(tool, { task: "initial" })).isError, false);
 
@@ -593,12 +588,9 @@ test("failed forkFrom preserves the source handle and does not publish failed ha
 
 test("resume and forkFrom take mcp from the current profile and keep the stored cost cap", async (t) => {
 	const config = (general) => ({ ...modelSet([HAIKU, OPUS]), profiles: { general } });
-	const { tool, handlers } = setup(t, {
+	const { tool } = setup(t, {
 		config: config({ mcp: true, costCapUsd: 2 }),
 		env: { FAKE_PI_MODE: "" },
-	});
-	t.after(async () => {
-		await handlers.session_shutdown();
 	});
 	const first = await run(tool, { task: "with MCP" });
 	assert.match(text(first), / mcp=on /);

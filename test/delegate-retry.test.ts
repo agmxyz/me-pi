@@ -10,6 +10,8 @@ import {
 	LIMITS,
 	OPUS,
 	pool,
+	RETRY_DELAY_MS,
+	retryWait,
 	run,
 	SONNET,
 	scratch,
@@ -105,36 +107,21 @@ test("an infra failure without effects is retried on the same model; effects or 
 	assert.equal(readFileSync(process.env.FAKE_PI_COUNTER, "utf8"), "1");
 });
 
-const RETRY_DELAY_MS = 61_000;
-
-function retryWait(t): Promise<void> {
-	const original = globalThis.setTimeout;
-	return new Promise((started) => {
-		t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
-			if (ms === RETRY_DELAY_MS) started();
-			return original(callback, ms, ...args);
-		});
-	});
-}
-
 test(
 	"a job cancelled during a retry wait reports the cancellation and frees its session",
 	{ timeout: 20000 },
 	async (t) => {
-		const { tool, handlers, commands, messages } = setup(t, {
+		const { tool, commands, messages } = setup(t, {
 			env: { FAKE_PI_MODE: "", FAKE_PI_FAIL_MODEL: HAIKU },
 			limits: { infraRetryDelaysMs: [1, RETRY_DELAY_MS] },
-		});
-		t.after(async () => {
-			await handlers.session_shutdown();
 		});
 		const first = await run(tool, { task: "first", runs: [{ model: HAIKU }] });
 		assert.equal(first.isError, false, text(first));
 
-		const waiting = retryWait(t);
+		const { started } = retryWait(t);
 		process.env.FAKE_PI_MODE = "rate-limit-model";
 		await run(tool, { task: "follow up", resume: "w1", background: true }, undefined, undefined, bgCtx().ctx);
-		await waiting;
+		await started;
 		await commands.delegate.handler("cancel bg1", commandCtx().ctx);
 		await waitFor(() => messages.length === 1, "the cancelled job's handback");
 		const { content, details } = messages[0].message;
@@ -156,12 +143,9 @@ test("a call whose session ends during a retry wait reports the session end", { 
 		env: { FAKE_PI_MODE: "rate-limit-model", FAKE_PI_FAIL_MODEL: HAIKU },
 		limits: { infraRetryDelaysMs: [RETRY_DELAY_MS] },
 	});
-	t.after(async () => {
-		await handlers.session_shutdown();
-	});
-	const waiting = retryWait(t);
+	const { started } = retryWait(t);
 	const call = run(tool, { task: "look", runs: [{ model: HAIKU }] });
-	await waiting;
+	await started;
 	await handlers.session_shutdown();
 	const res = await call;
 	assert.match(text(res), /stopped: session ended before the retry/);
