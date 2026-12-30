@@ -949,7 +949,7 @@ test("a BLOCKED fix report and answer do not erase prior gate-red CI", { timeout
 
 test("a REPORTED task at the retry cap can be lifted, and a round then starts", { timeout: 5000 }, () => {
 	const r = reportedForGate();
-	const inspected = () => JSON.parse(r.run("inspect").out).tasks[0];
+	const inspected = () => JSON.parse(r.run("inspect").out).log[0];
 	const seen = () => {
 		const { state, failures, eligible } = inspected();
 		return { state, failures, lift: eligible.lift };
