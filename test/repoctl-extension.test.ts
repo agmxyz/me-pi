@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import childProcess, { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -15,6 +15,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
@@ -31,7 +32,7 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 process.on("exit", () => rmSync(ROOT, { recursive: true, force: true }));
 for (const name of ["ME_PI_UNATTENDED", "ME_PI_RUN", "ME_PI_GUARD"]) delete process.env[name];
 
-const { createRepoctl, reconcileInChild } = await import("../packages/pi-repoctl/extensions/repoctl.ts");
+const { createRepoctl, inPiRunner, reconcileInChild } = await import("../packages/pi-repoctl/extensions/repoctl.ts");
 const { activityRow, approvalOverlay, borderLabel, labelBorder } = await import(
 	"../packages/pi-repoctl/extensions/repoctl-ui.ts"
 );
@@ -106,6 +107,7 @@ function session(
 		reconcile = async (argv: string[], cwd: string): Promise<Answer> => main(argv, systemRunner, cwd),
 		drifted = (): string[] => [],
 		runTimeout = undefined as number | undefined,
+		defaults = false,
 	} = {},
 ) {
 	const handlers: Record<string, ((event: any, ctx: any) => unknown)[]> = {};
@@ -186,12 +188,14 @@ function session(
 	createRepoctl({
 		interval: INTERVAL,
 		runTimeout,
-		call: (argv, cwd, caller, at) => {
-			calls.push(argv.at(-1) === String(process.pid) ? "claim" : argv.at(-1)!);
-			if (caller === "user") asUser.push(argv);
-			const answer = failing(argv) ?? main(argv, runner, cwd, caller, at);
-			return argv.at(-1) === "state" && answer.code === 0 ? { ...answer, out: self.view(answer.out) } : answer;
-		},
+		call: defaults
+			? undefined
+			: (argv, cwd, caller, at) => {
+					calls.push(argv.at(-1) === String(process.pid) ? "claim" : argv.at(-1)!);
+					if (caller === "user") asUser.push(argv);
+					const answer = failing(argv) ?? main(argv, runner, cwd, caller, at);
+					return argv.at(-1) === "state" && answer.code === 0 ? { ...answer, out: self.view(answer.out) } : answer;
+				},
 		reconcile: async (argv, cwd) => {
 			calls.push("reconcile (child)");
 			self.beforeReconcile();
@@ -203,7 +207,7 @@ function session(
 			return reconcileInChild(argv, cwd, 0, signal, guardCheck);
 		},
 		drifted,
-		runner,
+		runner: defaults ? undefined : runner,
 	})(pi);
 	const ctx = {
 		mode,
@@ -1311,6 +1315,7 @@ test("state reads the log for a session that is not the repoctl, and records not
 		waitsOnUser: false,
 		finishedThisGeneration: false,
 		waitsForCi: false,
+		eligible: { drop: task.id === "q", lift: false, cleanup: false, answer: false },
 		landing: "none",
 	}));
 	const lease = { session: "a", generation: 1, pid: process.pid, process: "live" };
@@ -4965,11 +4970,12 @@ const branchTask = (
 	checkout: string,
 	branch: string,
 	landing: "branch" | "pr" = "branch",
+	issues: number[] = [],
 ) => {
 	const commit = git(r.repo, "rev-parse", "HEAD").trim();
 	r.seed(
 		landing === "pr"
-			? { type: "task-added", task: id, landing: "pr", base: "main", head: branch, issues: [] }
+			? { type: "task-added", task: id, landing: "pr", base: "main", head: branch, issues }
 			: { type: "task-added", task: id, landing: "branch" },
 		{
 			type: "launch",
@@ -6042,9 +6048,9 @@ test("propose run confirms asynchronously in the main checkout, runs quotes lite
 test("propose run times out a long command, kills its process group, reports exit code 124, and clears the in-flight guard", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
-	const a = session("a", r.repo, { runTimeout: 80 });
+	const a = session("a", r.repo, { runTimeout: 2000 });
 	await a.repoctl();
-	await a.repoctlTool(["propose", "run", "--command", `node -e 'setTimeout(() => console.log("late"), 5000)'`]);
+	await a.repoctlTool(["propose", "run", "--command", `node -e 'setTimeout(() => console.log("late"), 60000)'`]);
 	a.keys = [" ", "r"];
 	await a.shortcut("ctrl+alt+a");
 	await waitFor(() =>
@@ -6078,10 +6084,10 @@ test("propose run refuses a second in-flight command, drift, lease loss, and ano
 	assert.match(a.notes.at(-1)!.text, /a proposed command is still running/);
 	assert.equal(existsSync(marker), false);
 	assert.equal(a.widget()!.at(-1), "you: run command (ctrl+alt+a)");
-	await waitFor(() =>
-		a.sent.some(({ options }) => options?.triggerTurn === true && options?.deliverAs === "followUp"),
-	);
-	assert.match(a.sent.at(-1)!.message.content, /first/);
+	assert.match(a.sent.at(-1)!.message.content, /confirmed the proposal to run `touch .*still running/);
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	await waitFor(() => results(a).length === 1);
+	assert.match(results(a)[0].message.content, /first/);
 	a.keys = [" ", "d"];
 	await a.shortcut("ctrl+alt+a");
 	assert.equal(existsSync(marker), false);
@@ -6113,6 +6119,8 @@ test("propose run refuses a second in-flight command, drift, lease loss, and ano
 		"pi-repoctl changed on disk since this session loaded it (extensions/repoctl-ui.ts): the run box is refused and nothing was run; type /reload, then open it with ctrl+alt+a",
 	);
 	assert.doesNotMatch(b.notes.at(-1)!.text, /\/repoctl approve/);
+	assert.match(b.sent.at(-1)!.message.content, /confirmed the proposal to run `touch .*type \/reload/);
+	assert.equal(b.sent.at(-1)!.options, undefined, "a turn would block the /reload");
 	assert.equal(existsSync(driftMarker), false);
 	assert.equal(b.widget()!.at(-1), "you: run command (ctrl+alt+a)");
 	await b.shutdown();
@@ -6370,6 +6378,85 @@ test("proposal confirmations run cleanup and lift as user with follow-up turns, 
 	await a.shutdown();
 });
 
+test("a confirmed proposal the script refuses or fails sends the repoctl one message, and the same typed command sends none", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "cx", r.worktree, "wt");
+	r.seed(failedOnce("cx"));
+	seedAsked(r, "ask", true);
+	writeFileSync(join(r.worktree, "unsaved.txt"), "work\n");
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const sent = a.sent.length;
+	await a.repoctl("cleanup cx");
+	const refusal = a.notes.at(-1)!;
+	assert.equal(refusal.type, "error");
+	assert.match(refusal.text, /unsaved\.txt/);
+	assert.equal(a.sent.length, sent, "a typed refusal stays with the user");
+
+	await a.repoctlTool(["propose", "cleanup", "cx"]);
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	await tick(t, 2);
+	assert.deepEqual(a.notes.at(-1), refusal, "the user still sees the refusal");
+	assert.equal(a.sent.length, sent + 1);
+	assert.ok(a.sent.at(-1)!.message.content.includes(refusal.text));
+	assert.match(a.sent.at(-1)!.message.content, /confirmed the proposal to cleanup task cx/);
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	assert.equal(existsSync(join(r.worktree, "unsaved.txt")), true);
+
+	await a.repoctlTool(["propose", "answer", "ask"]);
+	a.inputs = ["go on"];
+	a.fail = "--words=go on";
+	await a.shortcut("ctrl+alt+a");
+	assert.equal(a.sent.length, sent + 2);
+	assert.match(a.sent.at(-1)!.message.content, /answer task ask, .*may or may not have recorded it.*boom/s);
+	assert.deepEqual(a.sent.at(-1)!.options, ANSWERED);
+	await a.shutdown();
+});
+
+test("propose lift and the lift picker take a REPORTED task at the retry cap, and not one below it", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const as = { branch: "wt", commit: git(r.repo, "rev-parse", "HEAD").trim(), tree: "" };
+	const redGate = (task: string) => [
+		{ type: "run-started", task, run: 1, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task, run: 1, exit: 0, found: as, outcome: "reported" },
+		{ type: "gate-ci-failed", task, gate: { pr: 7, head: as.commit, review: "ok" } },
+	];
+	const round = (task: string, run: number, end: object) => [
+		{ type: "round", task, session: `${task}-${run}`, launcher: GONE },
+		{ type: "run-started", task, run, wrapper: GONE, pi: GONE },
+		{ type: "run-ended", task, run, exit: 0, found: as, ...end },
+	];
+	const reported = { outcome: "reported" };
+	const crashed = { outcome: "failed", reason: "crash", detail: "d" };
+	branchTask(r, "low", r.worktree, "wt", "pr");
+	r.seed(...redGate("low"), ...round("low", 2, reported));
+	branchTask(r, "cap", r.worktree, "wt", "pr");
+	r.seed(...redGate("cap"), ...round("cap", 2, crashed));
+	const [, ...afterAnswer] = round("cap", 3, reported);
+	r.seed(
+		{ type: "checkout-changed", task: "cap", detail: "moved", found: as },
+		{ type: "answer", task: "cap", by: "user", words: "go", found: as, session: "cap-3", launcher: GONE },
+		...afterAnswer,
+	);
+	const a = session("a", r.repo);
+	await a.repoctl();
+	await assert.rejects(
+		a.repoctlTool(["propose", "lift", "low"]),
+		/task low is REPORTED with 1 failed runs in a row: lift is not allowed/,
+	);
+	await a.repoctlTool(["propose", "lift", "cap"]);
+	a.selects = [undefined];
+	await a.repoctl("lift");
+	assert.match(a.dialogs.at(-1)!.title, /^Lift the retry cap of task cap\?/);
+	a.selects = ["Yes"];
+	await a.shortcut("ctrl+alt+a");
+	assert.deepEqual([r.events().at(-1).type, r.events().at(-1).task], ["cap-lifted", "cap"]);
+	await a.shutdown();
+});
+
 test("answer proposals use the answer input, retain on Esc, execute as user with words, and clear on submit", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -6407,6 +6494,124 @@ test("answer proposals use the answer input, retain on Esc, execute as user with
 	await a.shutdown();
 });
 
+function askedOverHangingRemote(t: { after: (done: () => void) => void }) {
+	const r = repository();
+	const at = (name: string) => join(r.worktrees, name);
+	git(r.repo, "init", "-q", "--bare", at("origin.git"));
+	git(r.repo, "remote", "add", "origin", at("origin.git"));
+	git(r.repo, "push", "-q", "origin", "main");
+	writeFileSync(at("answers-left"), "");
+	writeFileSync(
+		at("upload-pack"),
+		`#!/bin/sh\nif [ -s ${at("answers-left")} ]; then : > ${at("answers-left")}; exec git-upload-pack "$@"; fi\necho $$ >> ${at("hung")}\nexec sleep 60\n`,
+		{ mode: 0o755 },
+	);
+	git(r.repo, "config", "remote.origin.uploadpack", at("upload-pack"));
+	t.after(() => {
+		if (!existsSync(at("hung"))) return;
+		for (const pid of readFileSync(at("hung"), "utf8").trim().split("\n")) systemRunner.kill(Number(pid), "SIGKILL");
+	});
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	branchTask(r, "t", r.worktree, "wt", "pr", [1]);
+	r.seed(
+		{ type: "run-started", task: "t", run: 1, wrapper: GONE, pi: GONE },
+		{
+			type: "run-ended",
+			task: "t",
+			run: 1,
+			exit: 0,
+			found: { branch: "wt", commit, tree: "" },
+			outcome: "asked",
+		},
+		{ type: "escalate", task: "t" },
+	);
+	mkdirSync(join(r.state, "tasks/t"), { recursive: true });
+	writeFileSync(join(r.state, "tasks/t/brief.md"), "Goal: t\nDone when: y\nLanding: pr\nScope: z\n");
+	return { ...r, answerOnce: () => writeFileSync(at("answers-left"), "once") };
+}
+
+test("a fetch or ls-remote that hangs inside Pi is stopped, and the typed answer, confirmed answer or typed trust ends in a refusal that names it and records nothing", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = askedOverHangingRemote(t);
+	const runner = { ...inPiRunner, remoteReadTimeout: 1000, startWrapper: () => assert.fail("a run was started") };
+	const a = session("a", r.repo, { runner });
+	await a.repoctl();
+	const events = r.events().length;
+	const refusals: [verb: string, git: string, act: () => Promise<unknown>][] = [
+		["answer", "fetch", () => a.repoctl("answer t go on")],
+		["trust", "fetch", () => a.repoctl("trust t")],
+		[
+			"answer",
+			"ls-remote",
+			async () => {
+				r.answerOnce();
+				await a.repoctl("answer t go on");
+			},
+		],
+		[
+			"answer",
+			"fetch",
+			async () => {
+				await a.repoctlTool(["propose", "answer", "t"]);
+				a.inputs = ["go on"];
+				await a.shortcut("ctrl+alt+a");
+			},
+		],
+	];
+	for (const [verb, command, act] of refusals) {
+		const from = Date.now();
+		await act();
+		assert.ok(Date.now() - from < 20_000, `the hung ${command} was waited for`);
+		assert.equal(a.notes.at(-1)!.type, "error");
+		assert.match(
+			a.notes.at(-1)!.text,
+			new RegExp(`^/repoctl ${verb}: refused: .*git ${command} on remote origin was stopped: .* 1 seconds`),
+		);
+	}
+	assert.match(a.sent.at(-1)!.message.content, /confirmed the proposal to answer task t.*git fetch on remote origin/);
+	assert.equal(r.events().length, events, "nothing was recorded");
+	await a.shutdown();
+});
+
+test("without a runner of its own, the extension gives the fetch of a typed answer and of a typed trust 30 seconds", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = askedOverHangingRemote(t);
+	const a = session("a", r.repo, { defaults: true });
+	await a.repoctl();
+	const limits: unknown[] = [];
+	const { spawnSync } = childProcess;
+	t.mock.method(childProcess, "spawnSync", (cmd: string, args: string[], options: { timeout?: number }) => {
+		if (cmd !== "git" || args[0] !== "fetch") return spawnSync(cmd, args, options);
+		limits.push(options.timeout);
+		return { error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+	});
+	syncBuiltinESMExports();
+	try {
+		await a.repoctl("answer t go on");
+		await a.repoctl("trust t");
+	} finally {
+		t.mock.restoreAll();
+		syncBuiltinESMExports();
+	}
+	assert.deepEqual(limits, [30_000, 30_000]);
+	await a.shutdown();
+});
+
+test("the output of the script's child is read whole over 1 MB", async () => {
+	const r = repository();
+	for (let i = 0; i < 60; i++)
+		r.seed(...r.launch(`t${i}`, r.repo, "main"), {
+			type: "launch-failed",
+			task: `t${i}`,
+			run: 1,
+			detail: "x".repeat(20_000),
+		});
+	const read = await reconcileInChild(["state"], r.repo);
+	assert.equal(read.code, 0);
+	assert.ok(read.out.length > 1024 * 1024);
+	assert.equal(JSON.parse(read.out).tasks.length, 60);
+});
+
 test("polling and ctrl+alt+a prune obsolete proposals", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -6432,6 +6637,101 @@ test("polling and ctrl+alt+a prune obsolete proposals", async (t) => {
 	await a.shutdown();
 });
 
+const fakeGit = (r: ReturnType<typeof repository>, spawned: string[]) => {
+	const commit = git(r.repo, "rev-parse", "HEAD").trim();
+	const branchAt = (checkout: string) => (checkout === r.repo ? "main" : checkout.slice(r.worktrees.length + 1));
+	const answer = (cmd: string, args: string[], cwd = r.repo): string => {
+		const line = args.join(" ");
+		if (cmd === "ps") return `S    ${LIVE.start}\n`;
+		if (line === "rev-parse --show-toplevel") return `${cwd}\n`;
+		if (line.endsWith("--git-common-dir")) return `${join(r.repo, ".git")}\n`;
+		if (line === "rev-parse --verify --quiet HEAD:.pi/repoctl.json") return `${commit}\n`;
+		if (args[0] === "cat-file") return "{}";
+		if (line.includes("--ignored=")) return "";
+		if (line.includes("status --porcelain=v2")) return `# branch.oid ${commit}\0# branch.head ${branchAt(cwd)}\0`;
+		if (args[0] === "rev-list") return "0\n";
+		if (line.startsWith("worktree list"))
+			return ["main", "wt", ...Array.from({ length: 20 }, (_, i) => `done${i}`)]
+				.map((name) => {
+					const path = name === "main" ? r.repo : join(r.worktrees, name);
+					return `worktree ${path}\0HEAD ${commit}\0branch refs/heads/${name}\0\0`;
+				})
+				.join("");
+		if (line.startsWith("for-each-ref") && line.includes("--contains=")) return "refs/heads/main\0\n";
+		if (args[0] === "for-each-ref") return `${args.at(-1)}\0${commit}\0\n`;
+		throw new Error(`the fake runner has no answer for ${cmd} ${line}`);
+	};
+	return {
+		...systemRunner,
+		exec: (cmd: string, args: string[], options?: Parameters<typeof systemRunner.exec>[2]) => {
+			spawned.push([cmd, ...args].join(" "));
+			return { code: 0, stdout: answer(cmd, args, options?.cwd), stderr: "" };
+		},
+	};
+};
+
+test("a look with a waiting proposal starts one process however many tasks the log holds, and its box still reads Git", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	const where = whereOf(systemRunner, r.repo);
+	branchTask(r, "t", r.worktree, "wt");
+	r.seed(failedOnce("t"));
+	const spawned: string[] = [];
+	const a = session("a", r.repo, { runner: fakeGit(r, spawned), where: () => where });
+	await a.repoctl();
+	await a.repoctlTool(["propose", "drop", "t"]);
+	const look = async () => {
+		spawned.length = 0;
+		await tick(t);
+		return [...spawned];
+	};
+	const holder = `ps -o stat= -o lstart= -p ${process.pid}`;
+	assert.deepEqual(await look(), [holder]);
+	for (let i = 0; i < 20; i++) {
+		branchTask(r, `done${i}`, join(r.worktrees, `done${i}`), `done${i}`);
+		r.seed(failedOnce(`done${i}`), { type: "drop", task: `done${i}` });
+	}
+	assert.deepEqual(await look(), [holder], "20 finished tasks add no process");
+	assert.equal(a.widget()!.at(-1), "you: decide drop t (ctrl+alt+a)");
+	a.selects = [undefined];
+	spawned.length = 0;
+	await a.shortcut("ctrl+alt+a");
+	assert.ok(spawned.some((line) => line.startsWith("git ") && line.includes("status --porcelain=v2")));
+	assert.match(a.dialogs.at(-1)!.title, /removes the worktree and local branch/);
+	r.seed({ type: "drop", task: "t" });
+	assert.deepEqual(await look(), [holder]);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")), "the changed task's proposal is pruned");
+	await a.shutdown();
+});
+
+test("a look keeps a proposal of each verb while its task allows it and prunes it once the task changed", async (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const r = repository();
+	branchTask(r, "cx", r.worktree, "wt");
+	r.seed(failedOnce("cx"));
+	seedTwoFailures(r, "cap");
+	seedAsked(r, "ask", true);
+	r.seed({ type: "task-added", task: "q", landing: "none" });
+	const a = session("a", r.repo);
+	await a.repoctl();
+	const changes: [string, string, object][] = [
+		["cleanup", "cx", { type: "cleanup", task: "cx" }],
+		["lift", "cap", { type: "cap-lifted", task: "cap" }],
+		["answer", "ask", { type: "drop", task: "ask" }],
+		["drop", "q", { type: "drop", task: "q" }],
+	];
+	for (const [verb, task] of changes) await a.repoctlTool(["propose", verb, task]);
+	for (const [i, [verb, task, change]] of changes.entries()) {
+		await tick(t);
+		const more = changes.length - 1 - i;
+		assert.equal(a.widget()!.at(-1), `you: decide ${verb} ${task} (ctrl+alt+a)${more ? ` +${more} more` : ""}`);
+		r.seed(change);
+	}
+	await tick(t);
+	assert.ok(!a.widget()?.some((line) => line.includes("you: decide")));
+	await a.shutdown();
+});
+
 test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, and unrecorded guard on answer", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
@@ -6449,6 +6749,10 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	assert.match(
 		a.notes.at(-1)!.text,
 		/^\/repoctl drop: refused: task t changed while the box was open; nothing was done$/,
+	);
+	assert.match(
+		a.sent.at(-1)!.message.content,
+		/confirmed the proposal to drop task t, .*changed while the box was open/,
 	);
 	assert.equal(r.events().filter((event) => event.type === "drop").length, 0);
 	assert.equal(
@@ -6487,6 +6791,8 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 		"pi-repoctl changed on disk since this session loaded it (extensions/repoctl-ui.ts): the drop box is refused and nothing was changed; type /reload, then open it with ctrl+alt+a (or use the typed `/repoctl drop` command)",
 	);
 	assert.doesNotMatch(b.notes.at(-1)!.text, /\/repoctl approve/);
+	assert.match(b.sent.at(-1)!.message.content, /confirmed the proposal to drop task t, .*type \/reload/);
+	assert.equal(b.sent.at(-1)!.options, undefined, "a turn would block the /reload");
 	assert.equal(drift.events().filter((event) => event.type === "drop").length, 0);
 	assert.equal(
 		b.asUser.some((argv) => argv.includes("drop")),
@@ -6500,6 +6806,7 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	const c = session("c", lost.repo);
 	await c.repoctl();
 	await c.repoctlTool(["propose", "drop", "t"]);
+	const toldBefore = c.sent.length;
 	c.selects = ["Yes"];
 	c.beforeSelect = () => {
 		c.beforeSelect = () => undefined;
@@ -6507,6 +6814,7 @@ test("proposal boxes refuse stale changes, drift, lease loss, dialog overlap, an
 	};
 	await c.shortcut("ctrl+alt+a");
 	assert.match(c.notes.at(-1)!.text, /refused: this session no longer holds the repoctl lease; nothing was done/);
+	assert.equal(c.sent.length, toldBefore, "a session without the lease is told nothing");
 	assert.equal(lost.events().filter((event) => event.type === "drop").length, 0);
 	assert.equal(
 		c.asUser.some((argv) => argv.includes("drop")),
@@ -6629,17 +6937,17 @@ test("a matching reload drops and notifies a restored run proposal the reloaded 
 const RUN_SLOWLY = (go: string) =>
 	`node -e 'const fs = require("fs"); const t = setInterval(() => { if (fs.existsSync("${go}")) { clearInterval(t); console.log("slow done"); } }, 20)'`;
 
-async function runningAcross(t: any, reason: string) {
+async function runningAcrossReload(t: any) {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const r = repository();
-	const go = join(r.worktrees, `go-${reason}`);
+	const go = join(r.worktrees, "go");
 	const a = session("a", r.repo);
 	await a.repoctl();
 	await a.repoctlTool(["propose", "run", "--command", RUN_SLOWLY(go)]);
 	a.keys = [" ", " ", "r"];
 	await a.shortcut("ctrl+alt+a");
 	const sent = a.sent.length;
-	await a.shutdown(reason);
+	await a.shutdown("reload");
 	const finish = async () => {
 		writeFileSync(go, "");
 		const runs = (globalThis as any)[Symbol.for("pi-repoctl.command-runs")];
@@ -6653,7 +6961,7 @@ const results = (s: ReturnType<typeof session>) =>
 
 for (const when of ["before", "after"])
 	test(`a proposed command that ends ${when} the reloaded session starts hands it the result once`, async (t) => {
-		const { r, a, sent, finish } = await runningAcross(t, "reload");
+		const { r, a, sent, finish } = await runningAcrossReload(t);
 		if (when === "before") await finish();
 		const reloaded = session("a", r.repo);
 		await reloaded.start("reload");
@@ -6675,7 +6983,7 @@ for (const when of ["before", "after"])
 	});
 
 test("a result waiting for the reloaded session is not lost when another command is confirmed first", async (t) => {
-	const { r, finish } = await runningAcross(t, "reload");
+	const { r, finish } = await runningAcrossReload(t);
 	await finish();
 	const reloaded = session("a", r.repo);
 	await reloaded.start("reload");
@@ -6702,20 +7010,57 @@ test("a proposed command whose detached child keeps its output open still ends a
 	await a.shutdown();
 });
 
-test("a proposed command that outlives its session sends its result to no other session", async (t) => {
-	const { r, a, sent, finish } = await runningAcross(t, "new");
-	const next = session("b", r.repo);
-	await next.repoctl();
-	await finish();
-	await tick(t, 2);
-	assert.equal(a.sent.length, sent);
-	assert.deepEqual(results(next), []);
-	await next.repoctlTool(["propose", "run", "--command", "printf free"]);
-	next.keys = [" ", "r"];
-	await next.shortcut("ctrl+alt+a");
-	await waitFor(() => results(next).length === 1);
-	await next.shutdown();
-});
+const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
+
+for (const [reason, reloadFirst] of [
+	["quit", false],
+	["new", false],
+	["resume", false],
+	["fork", false],
+	["quit", true],
+] as const)
+	test(`${reason}${reloadFirst ? " after a reload" : ""} stops a proposed command with its process group, and no session gets its result`, async (t) => {
+		t.mock.timers.enable({ apis: ["setInterval"] });
+		const r = repository();
+		const file = join(r.worktrees, "pids");
+		let a = session("a", r.repo);
+		await a.repoctl();
+		const program = `const c = require("child_process").spawn("sleep", ["30"]); require("fs").writeFileSync("${file}", process.pid + " " + c.pid + "."); setInterval(() => {}, 1000)`;
+		await a.repoctlTool(["propose", "run", "--command", `node -e '${program}'`]);
+		a.keys = [" ", " ", " ", "r"];
+		await a.shortcut("ctrl+alt+a");
+		await waitFor(() => existsSync(file) && readFileSync(file, "utf8").endsWith("."));
+		const pids = readFileSync(file, "utf8").split(" ").map(Number.parseFloat);
+		t.after(() => {
+			for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
+		});
+		if (reloadFirst) {
+			await a.shutdown("reload");
+			a = session("a", r.repo);
+			await a.start("reload");
+		}
+		assert.deepEqual(pids.map(alive), [true, true]);
+		const sent = a.sent.length;
+		await a.shutdown(reason);
+		const next = session("b", r.repo);
+		await next.repoctl();
+		await next.repoctlTool(["propose", "run", "--command", "printf free"]);
+		next.keys = [" ", "r"];
+		await next.shortcut("ctrl+alt+a");
+		await waitFor(() => !pids.some(alive) && results(next).length > 0);
+		await tick(t, 2);
+		assert.equal(a.sent.length, sent);
+		assert.equal(results(next).length, 1);
+		assert.match(results(next)[0].message.content, /Output:\nfree$/);
+		await next.shutdown();
+	});
 
 test("a run that ends while a reload is under way wakes the reloaded session once, and one already told does not", async (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });

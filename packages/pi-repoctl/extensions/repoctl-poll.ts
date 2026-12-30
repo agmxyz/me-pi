@@ -139,7 +139,7 @@ export function createPoll(
 		}
 		shown = undefined;
 		wake(repoctl, view);
-		pruneProposals(session, repoctl);
+		pruneProposals(repoctl, view.tasks);
 		display.showActivity(view);
 		display.showBadge();
 		for (const task of view.tasks) {

@@ -1,0 +1,3 @@
+- When a proposal you confirmed is refused or fails, the repoctl now gets a message saying why. Refusals of commands you typed still go only to you.
+- `lift` now works on a `REPORTED` task at the retry cap, and the picker, `propose lift` and `status --short` offer it. Before, `round` asked for a lift that was refused.
+- Quit, `/new`, `/resume` and `/fork` now stop a running `propose run` command and its process group. `/reload` still lets it finish and hands over the result.

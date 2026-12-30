@@ -21,6 +21,7 @@ import {
 	MAX_TOOL_HISTORY,
 	mergeAttempts,
 	type RunResult,
+	stopBeforeRetry,
 } from "./delegate-attempt.ts";
 import { type ActiveCall, type ActiveWorker, type CallRecord, registerDelegateCommand } from "./delegate-command.ts";
 import {
@@ -50,6 +51,7 @@ import {
 	renderResult,
 } from "./delegate-render.ts";
 import {
+	copySessionForFork,
 	loadSessionManifest,
 	removeSessionManifest,
 	saveSessionManifest,
@@ -108,12 +110,14 @@ function initialActivity(runs: ResolvedRun[], sessionModel: string | undefined, 
 
 const HISTORY_KEY = Symbol.for("me-pi.delegate.history");
 const JOB_COUNT_KEY = Symbol.for("me-pi.delegate.job-count");
+const SPEND_KEY = Symbol.for("me-pi.delegate.spend");
 const SESSION_ENDED = "session ended";
 
 export function resetDelegateState(): void {
 	const shared = globalThis as any;
 	shared[HISTORY_KEY] = [];
 	shared[JOB_COUNT_KEY] = 0;
+	shared[SPEND_KEY] = new Map();
 }
 
 function piCommand(args: string[]): { command: string; args: string[] } {
@@ -304,7 +308,8 @@ async function runWorker(
 	for (const delayMs of LIMITS.infraRetryDelaysMs) {
 		const spent = costOf(attempt.usage);
 		if (!infraRetryable(attempt, budget.hardCostCapUsd) || Date.now() + delayMs >= budget.toolDeadline) break;
-		if (!(await sleepUnlessAborted(delayMs, signal))) break;
+		if (!(await sleepUnlessAborted(delayMs, signal)))
+			return stopBeforeRetry(attempt, signal.reason === SESSION_ENDED ? "session-ended" : "cancelled");
 		const next = await runAttempt((attempt.provenance?.length ?? 0) + 1, remainingBudget(budget, spent));
 		const nextSessionId = next.sessionId;
 		attempt = mergeAttempts(attempt, next);
@@ -519,6 +524,11 @@ export const IMPLEMENT_REMOVED =
 
 const SPEND_WARN_SHARE = 0.8;
 
+interface Spend {
+	total: number;
+	announced: number;
+}
+
 function coordinatorStatus(pi: ExtensionAPI): (cost: number) => void {
 	const path = process.env.ME_PI_STATUS_LOG;
 	const budget = Number(process.env.ME_PI_SPEND_BUDGET_USD);
@@ -534,15 +544,24 @@ function coordinatorStatus(pi: ExtensionAPI): (cost: number) => void {
 			}
 		ui?.notify(text, level);
 	};
-	let spent = 0;
-	let announced = 0;
+	const shared = globalThis as any;
+	shared[SPEND_KEY] ??= new Map();
+	const spendBySession: Map<string, Spend> = shared[SPEND_KEY];
+	let spend: Spend = { total: 0, announced: 0 };
+	pi.on("session_start", (event, ctx) => {
+		const id = sessionIdOf(ctx);
+		if (!id) return;
+		const kept = event.reason === "reload" ? spendBySession.get(id) : undefined;
+		spend = kept ?? { total: 0, announced: 0 };
+		spendBySession.set(id, spend);
+	});
 	const addSpend = (cost: number) => {
-		spent += cost;
+		spend.total += cost;
 		if (!(budget > 0)) return;
-		const level = spent >= budget ? 2 : spent >= SPEND_WARN_SHARE * budget ? 1 : 0;
-		if (level <= announced) return;
-		announced = level;
-		const amounts = `estimated spend $${spent.toFixed(2)} of the $${budget.toFixed(2)} budget`;
+		const level = spend.total >= budget ? 2 : spend.total >= SPEND_WARN_SHARE * budget ? 1 : 0;
+		if (level <= spend.announced) return;
+		spend.announced = level;
+		const amounts = `estimated spend $${spend.total.toFixed(2)} of the $${budget.toFixed(2)} budget`;
 		report(level === 2 ? `BUDGET: ${amounts} reached; stop starting work` : `WARNING: ${amounts}`, "warning");
 	};
 	let providerError: string | undefined;
@@ -613,7 +632,15 @@ export default function (pi: ExtensionAPI) {
 		if (typeof value !== "string" || !value.trim())
 			return { error: `${param} must be a non-empty worker session handle` };
 		const record = workerSessions.get(value);
-		return record ? { record } : { error: `unknown worker session ${JSON.stringify(value)}` };
+		if (!record) return { error: `unknown worker session ${JSON.stringify(value)}` };
+		const holder = [...active.values()].find((call) => call.resuming === record.handle);
+		if (!holder) return { record };
+		const [by, stop] = holder.job
+			? [holder.job, `stop it with /delegate cancel ${holder.job}`]
+			: ["another call", "cancel that call"];
+		return {
+			error: `worker session ${JSON.stringify(value)} is being resumed by ${by}; wait for its answer or ${stop}.`,
+		};
 	};
 	const completeSession = (
 		session: PendingWorkerSession,
@@ -833,7 +860,7 @@ export default function (pi: ExtensionAPI) {
 					costCapUsd: cached ? cached.job.costCapUsd : (profile?.costCapUsd ?? set.costCapUsd),
 					timeoutSecs: cached ? cached.job.timeoutSecs : profile?.timeoutSecs,
 					toolCalls: cached ? cached.job.toolCalls : profile?.toolCalls,
-					mcp: cached ? cached.job.mcp : profile?.mcp,
+					mcp: profile?.mcp,
 					prompt: cached ? cached.job.prompt : profile?.prompt,
 				};
 				session = ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
@@ -861,13 +888,16 @@ export default function (pi: ExtensionAPI) {
 				return fail(`${err.message}${classLine}`);
 			}
 			const models = resolved.map((r) => r.model ?? "session model");
-			const busy = [...active.values()].reduce(
-				(sum, a) => sum + (a.workers?.filter((worker) => worker.active).length ?? 0),
-				0,
-			);
-			if (busy + resolved.length > MAX_RUNS)
+			let busy = 0;
+			let held = 0;
+			for (const { workers = [], heldRuns = 0 } of active.values()) {
+				const live = workers.filter((worker) => worker.active).length;
+				busy += live;
+				held += Math.max(0, heldRuns - live);
+			}
+			if (busy + held + resolved.length > MAX_RUNS)
 				return fail(
-					`${busy} worker(s) already running; at most ${MAX_RUNS} run at once. Wait for a background answer or stop one with /delegate cancel <id>.`,
+					`${busy} worker(s) already running${held ? ` and ${held} held for a rebuttal's last round` : ""}; at most ${MAX_RUNS} run at once. Wait for a background answer or stop one with /delegate cancel <id>.`,
 				);
 			const callKey = `delegate-call-${++activeCallCount}`;
 			const ended = shutdown.signal;
@@ -888,19 +918,28 @@ export default function (pi: ExtensionAPI) {
 					sessionError = `could not create the worker session directory: ${err?.message ?? err}`;
 				}
 				if (sessionError && (resumed || forked)) return fail(sessionError);
-				active.set(key, {
+				let forkSource: string | undefined;
+				try {
+					if (forked) forkSource = copySessionForFork(forked, job.jobId);
+				} catch (err: any) {
+					return fail(`could not copy worker session ${JSON.stringify(forked?.handle)}: ${err?.message ?? err}`);
+				}
+				const activeCall: ActiveCall = {
 					role,
 					models,
 					start,
 					job: jobId,
 					workers: initialActivity(resolved, session, start),
 					stage: "Workers",
-				});
+					resuming: resumed?.handle,
+					heldRuns: rebuttal ? resolved.length : 0,
+				};
+				active.set(key, activeCall);
 				const dir = sessionRoot;
 				const callSessions = resolved.map((run, index) => {
 					const reused = index === 0 ? resumed : undefined;
 					const handle = reused?.handle ?? `w${nextWorker++}`;
-					return { dir, id: reused?.id ?? handle, handle, role, job, run, forkFrom: forked?.id };
+					return { dir, id: reused?.id ?? handle, handle, role, job, run, forkFrom: forkSource };
 				});
 				try {
 					updateActivityWidget(ctx, ended);
@@ -1015,6 +1054,7 @@ export default function (pi: ExtensionAPI) {
 									? { dir: session.dir, id: r.sessionId ?? session.id, resume: true }
 									: undefined;
 							});
+							activeCall.heldRuns = 0;
 							round2 = await round(
 								"Rebuttal",
 								prompts,

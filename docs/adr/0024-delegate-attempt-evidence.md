@@ -10,6 +10,8 @@ Delegate retries an attempt that failed on provider or network trouble, on the s
 - Only the latest assistant reply decides the stop reason and the provider error: Pi may retry after a transient error and then answer.
 - A final answer wins over trouble that comes after it, such as a stop or a stray process holding the pipes open.
 - Delegate's own stops (limits, cancellation) are never classed `infra`, whatever the provider said before them. The failure class says nothing about side effects.
+- Every attempt of a fork starts from one copy of the source session, taken before the call first yields: a retry waits up to a minute, and a `resume` may write to the source meanwhile. Refusing that `resume` was rejected, because users would notice it.
+- The copy sits beside the session files but has no `.jsonl` suffix: Pi finds a session by the id in the header of each `.jsonl` file, so a copy with the suffix could be resumed in place of its source. Pi's `--fork` takes it by path.
 
 ## Considered options
 

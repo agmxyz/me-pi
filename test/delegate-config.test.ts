@@ -296,6 +296,10 @@ test("profiles validate names, defaults, and MCP allowlists without changing pro
 	});
 	assert.deepEqual(loadModelSet(write({ ...base, profiles: {} })).profiles, {});
 	assert.deepEqual(loadModelSet(write({ ...base, profiles: { reader: { mcp: [] } } })).profiles?.reader.mcp, []);
+	assert.equal(
+		loadModelSet(write({ ...base, profiles: { slow: { timeoutSecs: 2147483 } } })).profiles?.slow.timeoutSecs,
+		2147483,
+	);
 
 	for (const name of ["implement", "Implement", "1ops", "ops_reader", ""])
 		assert.throws(
@@ -310,6 +314,7 @@ test("profiles validate names, defaults, and MCP allowlists without changing pro
 		[{ thinking: "huge" }, /\.thinking must be one of off, minimal/],
 		[{ timeoutSecs: 0 }, /\.timeoutSecs must be a positive finite number/],
 		[{ timeoutSecs: null }, /\.timeoutSecs must be a positive finite number/],
+		[{ timeoutSecs: 2147484 }, /\.timeoutSecs must be at most 2147483$/],
 		[{ costCapUsd: 0 }, /\.costCapUsd must be a positive number/],
 		[{ toolCalls: 1.5 }, /\.toolCalls must be a positive integer/],
 		[{ toolCalls: 0 }, /\.toolCalls must be a positive integer/],

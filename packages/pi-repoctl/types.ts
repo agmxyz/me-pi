@@ -9,11 +9,15 @@ export interface Result {
 
 export interface Runner {
 	forge?: Forge;
+	remoteReadTimeout?: number;
 	classifyCommand?(command: string, branch: string): string | undefined;
 	exec(
 		cmd: string,
 		args: string[],
-		options?: { cwd?: string; env?: Record<string, string>; timeout?: number; output?: string },
+		options?: { cwd?: string; env?: Record<string, string>; timeout?: number } & (
+			| { output?: undefined; record?: string }
+			| { output: string; record: string }
+		),
 	): Result;
 	startWrapper(dir: string, task: string, run: number, checkout: string): number;
 	groupExists(pgid: number): boolean;
@@ -423,6 +427,13 @@ export interface RepoConfig {
 	text?: string;
 }
 
+export interface Eligibility {
+	drop: boolean;
+	lift: boolean;
+	cleanup: boolean;
+	answer: boolean;
+}
+
 export interface StateView {
 	kind: WorkspaceKind;
 	repo: string;
@@ -449,6 +460,7 @@ export interface StateView {
 		waitsOnUser: boolean;
 		finishedThisGeneration: boolean;
 		waitsForCi: string | false;
+		eligible: Eligibility;
 		reason?: FailReason;
 		detail?: string;
 		resumeAfter?: string;

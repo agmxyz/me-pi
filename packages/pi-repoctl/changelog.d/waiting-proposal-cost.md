@@ -1,0 +1,1 @@
+- A waiting proposal no longer makes each poll run `git` for every task in the log, finished ones included: a poll with one waiting proposal and 20 finished tasks starts 1 process instead of 187. Full facts are still read when the box opens and again before a confirmed proposal is carried out.

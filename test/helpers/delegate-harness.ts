@@ -131,7 +131,7 @@ const PI_EVENTS = new URL("./pi-events.ts", import.meta.url).href;
 writeFileSync(
 	FAKE_BIN,
 	`#!/usr/bin/env node
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { guardDenial, guardDenialFact, malformedRetry, providerRetry, reply, safeRead, textResult, toolEnd, toolStart, unfinishedCall, usage } from ${JSON.stringify(PI_EVENTS)};
@@ -142,10 +142,30 @@ const selectedModel = () => flag("--model") || "anthropic/session-default";
 const print = (...events) => { for (const event of events) console.log(JSON.stringify(event)); };
 const emit = (text, options) => print(reply(selectedModel(), text, options));
 const retryable = (errorMessage) => print(...providerRetry(selectedModel(), errorMessage));
+const recordSession = (dir, id, fork) => {
+  const fileOf = (wanted) => {
+    const name = readdirSync(dir).find((file) => file.endsWith("_" + wanted + ".jsonl"));
+    return name && join(dir, name);
+  };
+  const entry = JSON.stringify({ type: "message", prompt }) + "\\n";
+  const existing = fileOf(id);
+  if (existing) return appendFileSync(existing, entry);
+  let history = "";
+  if (fork) {
+    const source = fork.includes("/") ? fork : fileOf(fork);
+    const content = readFileSync(source, "utf8");
+    if (!content.endsWith("\\n")) appendFileSync(source, "\\n");
+    history = content.trimEnd().split("\\n").slice(1).map((line) => line + "\\n").join("");
+  }
+  writeFileSync(join(dir, Date.now() + "_" + id + ".jsonl"), JSON.stringify({ type: "session", id }) + "\\n" + history + entry);
+};
 let prompt = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => { prompt += c; });
-process.stdin.on("end", () => {
+process.stdin.on("end", async () => {
+  const release = process.env.FAKE_PI_START_RELEASE;
+  while (release && !existsSync(release)) await new Promise((r) => setTimeout(r, 25));
+  if (flag("--session-dir")) recordSession(flag("--session-dir"), flag("--session-id"), flag("--fork"));
   if (process.env.FAKE_PI_MARKER) appendFileSync(process.env.FAKE_PI_MARKER, JSON.stringify({ model: flag("--model"), thinking: flag("--thinking"), skills: process.env.ME_PI_SKILLS, sessionDir: flag("--session-dir"), sessionId: flag("--session-id"), fork: flag("--fork"), prompt }) + "\\n");
   if (process.env.FAKE_PI_PIDFILE) writeFileSync(process.env.FAKE_PI_PIDFILE, String(process.pid));
   if (mode === "rebuttal-rate-limit-model" && prompt.includes("## Round 2 (rebuttal)") && flag("--model") === process.env.FAKE_PI_FAIL_MODEL) {
@@ -348,6 +368,7 @@ process.stdin.on("end", () => {
 `,
 	{ mode: 0o755 },
 );
+process.env.PI_BIN = FAKE_BIN;
 
 const CTX = {
 	cwd: REPO_ROOT,

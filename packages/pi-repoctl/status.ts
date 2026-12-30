@@ -25,10 +25,13 @@ import {
 import { blocked, processStatus, settle } from "./process.ts";
 import { lastProgress, overdue, stallOf } from "./stall.ts";
 import {
+	atFailureCap,
+	eligibility,
 	finished,
 	greenRequestHolder,
 	heldBack,
 	label,
+	liftable,
 	mergedElsewhere,
 	mergeMethodOf,
 	namesTasks,
@@ -41,7 +44,6 @@ import {
 	ANSWER_CAP,
 	type CiRead,
 	CONFIG_FILE,
-	FAILURE_CAP,
 	GREEN_ACTION,
 	GREEN_ACTION_NAME,
 	type GreenVoid,
@@ -93,8 +95,7 @@ export { lastProgress };
 
 const late = (task: Task) => `run ${task.run} is past its deadline of ${task.deadline} minutes; nothing was stopped`;
 
-const waitsOnUser = (task: Task) =>
-	task.state === "ASKED(user)" || (task.state === "FAILED" && task.failures >= FAILURE_CAP);
+const waitsOnUser = (task: Task) => task.state === "ASKED(user)" || (task.state === "FAILED" && atFailureCap(task));
 
 const prLine = ({ base, head, issues }: PrFields) =>
 	`base ${base}, head branch ${head}, ${issues.length ? `issues ${issues.map((n) => `#${n}`).join(", ")}` : "no issues"}`;
@@ -161,10 +162,12 @@ function nextStep(
 			task.reason === "provider" ? `round ${id} --model <provider/id>` : `round ${id}`,
 		);
 	if (state === "GATED") return step("needs the repoctl", refusals.has(id) ? `request ${id} --merge` : `merge ${id}`);
-	if (state === "REPORTED")
+	if (state === "REPORTED") {
+		const orLift = liftable(task) ? `, or ask: /repoctl lift ${id}` : "";
 		return task.pr && !task.noAdapter
-			? step(waitsForCi(task) ? "waiting" : "needs the repoctl", `gate ${id}`)
-			: step("needs the repoctl", `accept ${id}`);
+			? step(waitsForCi(task) ? "waiting" : "needs the repoctl", `gate ${id}${orLift}`)
+			: step("needs the repoctl", `accept ${id}${orLift}`);
+	}
 	return step("waiting", `status ${id}`);
 }
 
@@ -469,6 +472,7 @@ export function stateView(runner: Runner, cwd: string, at: Where = whereOf(runne
 				waitsOnUser: waitsOnUser(task),
 				finishedThisGeneration: finished(task) && !!held && task.finishedInGeneration === held.generation,
 				waitsForCi: waitsForCi(task) && task.updated!.to,
+				eligible: eligibility(task),
 				...(task.state === "FAILED" && {
 					reason: task.reason,
 					...(task.detail !== undefined && { detail: task.detail }),

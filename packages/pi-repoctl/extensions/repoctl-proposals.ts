@@ -17,7 +17,6 @@ import {
 	type Held,
 	KEY,
 	PROPOSAL_CAP,
-	type Proposal,
 	type ProposalVerb,
 	type RepoctlSession,
 	startCommandRun,
@@ -29,6 +28,7 @@ import {
 	type ReloadHook,
 	readInspect,
 	refuseDrift,
+	relayRefusals,
 } from "./repoctl-pickers.ts";
 import { APPROVE_KEY, asciiOnly, type RunChoice, runOverlay } from "./repoctl-ui.ts";
 
@@ -53,23 +53,11 @@ export interface ProposeResult {
 	command?: string;
 }
 
-function keptProposal(proposal: Proposal, tasks: Map<string, InspectTask>): boolean {
-	if (proposal.verb === "run") return true;
-	return tasks.get(proposal.task)?.eligible[proposal.verb] === true;
-}
-
-function pruneAgainst(repoctl: Held, tasks: Map<string, InspectTask>): boolean {
-	const kept = repoctl.proposals.filter((proposal) => keptProposal(proposal, tasks));
-	if (kept.length === repoctl.proposals.length) return false;
-	repoctl.proposals.splice(0, repoctl.proposals.length, ...kept);
-	return true;
-}
-
-export function pruneProposals(session: RepoctlSession, repoctl: Held): boolean {
-	if (repoctl.proposals.length === 0) return false;
-	const read = readInspect(session, repoctl);
-	if (!read.ok) return false;
-	return pruneAgainst(repoctl, new Map(read.view.tasks.map((task) => [task.id, task])));
+export function pruneProposals(repoctl: Held, tasks: readonly Pick<InspectTask, "id" | "eligible">[]): void {
+	const eligible = new Map(tasks.map((task) => [task.id, task.eligible]));
+	repoctl.proposals = repoctl.proposals.filter(
+		(proposal) => proposal.verb === "run" || eligible.get(proposal.task)?.[proposal.verb],
+	);
 }
 
 export function propose(session: RepoctlSession, repoctl: Held, args: string[]): ProposeResult {
@@ -91,10 +79,13 @@ export function propose(session: RepoctlSession, repoctl: Held, args: string[]):
 	const read = readInspect(session, repoctl);
 	if (!read.ok) throw new Error(read.out.startsWith("refused:") ? read.out : `refused: ${read.out}`);
 	const tasks = new Map(read.view.tasks.map((found) => [found.id, found]));
-	pruneAgainst(repoctl, tasks);
+	pruneProposals(repoctl, read.view.tasks);
 	const found = tasks.get(task);
 	if (!found) throw new Error(`refused: there is no task ${task}; add it first`);
-	if (!found.eligible[choice]) throw new Error(`refused: task ${task} is ${found.state}: ${choice} is not allowed`);
+	if (!found.eligible[choice]) {
+		const count = choice === "lift" ? ` with ${found.failures} failed runs in a row` : "";
+		throw new Error(`refused: task ${task} is ${found.state}${count}: ${choice} is not allowed`);
+	}
 	const status = addProposal(repoctl, choice, task);
 	if (status === "duplicate")
 		return {
@@ -651,8 +642,13 @@ interface RunResult {
 	timedOut: boolean;
 }
 
-function runCommand(argv: readonly string[], cwd: string, timeout: number): Promise<RunResult> {
-	return new Promise((resolveRun) => {
+function runCommand(
+	argv: readonly string[],
+	cwd: string,
+	timeout: number,
+): { done: Promise<RunResult>; stop: () => void } {
+	let stop = () => {};
+	const done = new Promise<RunResult>((resolveRun) => {
 		const chunks: Buffer[] = [];
 		let size = 0;
 		let truncated = false;
@@ -681,16 +677,20 @@ function runCommand(argv: readonly string[], cwd: string, timeout: number): Prom
 			clearTimeout(timer);
 			resolveRun({ code, output: Buffer.concat(chunks).toString("utf8"), truncated, timedOut });
 		};
-		const timer = setTimeout(() => {
-			timedOut = true;
+		stop = () => {
+			if (settled) return;
 			if (child?.pid) {
 				try {
 					process.kill(-child.pid, "SIGKILL");
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
 				}
-			} else child?.kill("SIGKILL");
+			}
 			setTimeout(() => finish(124), KILL_GRACE).unref();
+		};
+		const timer = setTimeout(() => {
+			timedOut = true;
+			stop();
 		}, timeout);
 		timer.unref();
 		try {
@@ -714,6 +714,7 @@ function runCommand(argv: readonly string[], cwd: string, timeout: number): Prom
 			finish(timedOut ? 124 : (code ?? (failed ? 127 : signal ? 128 : 1)));
 		});
 	});
+	return { done, stop };
 }
 
 async function openRunProposal(
@@ -767,16 +768,17 @@ async function openRunProposal(
 		});
 		return;
 	}
+	const relayed = relayRefusals(session, repoctl, dialogs, `run \`${asciiOnly(command)}\``);
 	if (leaseLost(session, repoctl)) {
 		dialogs.notify("/repoctl run: refused: this session no longer holds the repoctl lease; nothing was run", "error");
 		return;
 	}
 	if (
-		await refuseDrift(session, dialogs, reload, "run", "the run box is refused and nothing was run", undefined, true)
+		await refuseDrift(session, relayed, reload, "run", "the run box is refused and nothing was run", undefined, true)
 	)
 		return;
 	if (commandRunning(cwd)) {
-		dialogs.notify(
+		relayed.notify(
 			"/repoctl run: refused: a proposed command is still running in this checkout; wait for it to finish",
 			"error",
 		);
@@ -785,8 +787,9 @@ async function openRunProposal(
 	const timeout = session.runTimeout ?? RUN_TIMEOUT;
 	dropProposal(repoctl, "run", command);
 	deliverCommandRun(session, repoctl);
-	const run = startCommandRun(repoctl);
-	runCommand(parsed.argv, cwd, timeout).then((result) => {
+	const running = runCommand(parsed.argv, cwd, timeout);
+	const run = startCommandRun(repoctl, running.stop);
+	running.done.then((result) => {
 		const content = [
 			`The user ran the proposed command in ${asciiOnly(cwd)}: \`${asciiOnly(command)}\` — exit code ${result.code}${result.timedOut ? ` (timed out after ${timeout === RUN_TIMEOUT ? "60 seconds" : `${timeout} ms`})` : ""}`,
 			...(result.truncated ? ["Output was truncated at 8 KB."] : []),
@@ -822,7 +825,7 @@ export async function openOldestProposal(
 		return dialogs.notify(`the proposal box: ${fresh.out}`, "error");
 	}
 	const tasks = new Map(fresh.view.tasks.map((task) => [task.id, task]));
-	pruneAgainst(repoctl, tasks);
+	pruneProposals(repoctl, fresh.view.tasks);
 	if (repoctl.proposals.length === 0) return dialogs.notify("no approval request is waiting", "info");
 	const next = repoctl.proposals[0]!;
 	if (next.verb === "run") {

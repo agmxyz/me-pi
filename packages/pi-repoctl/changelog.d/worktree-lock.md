@@ -1,0 +1,1 @@
+- `launch` and `round` no longer hold the repo lock while `git worktree add` runs, so a large checkout or a slow `post-checkout` hook in one task's worktree no longer fails another task's launch or run. A launch interrupted during creation is retried by `round` when the worktree is intact, and otherwise refused with the leftover directory's name; nothing is deleted.

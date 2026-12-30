@@ -21,7 +21,7 @@ import test from "node:test";
 import { main, type Runner, systemRunner, wrap } from "../packages/pi-repoctl/cli.ts";
 import { ForgeUnavailable } from "../packages/pi-repoctl/forge.ts";
 import { look, places } from "../packages/pi-repoctl/git.ts";
-import { processStatus } from "../packages/pi-repoctl/process.ts";
+import { identity, processStatus } from "../packages/pi-repoctl/process.ts";
 import { commit } from "../packages/pi-repoctl/store.ts";
 import { PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-repoctl/types.ts";
 import { lookPlain, plainPlaces, plainStateDir } from "../packages/pi-repoctl/workspace.ts";
@@ -768,9 +768,10 @@ test("setup fails in bounded time after its deadline when the group probe never 
 	const bin = mkdtempSync(join(ROOT, "stalled-ps-"));
 	const holder = join(bin, "holder-pid");
 	const probe = join(bin, "probe-pid");
+	const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
 	writeFileSync(
 		join(bin, "ps"),
-		`#!/bin/sh\nsleep 600 &\necho $! > '${holder}'\necho $$ > '${probe}'\nexec sleep 600\n`,
+		`#!/bin/sh\n[ "$1" = -A ] || exec '${realPs}' "$@"\nsleep 600 &\necho $! > '${holder}'\necho $$ > '${probe}'\nexec sleep 600\n`,
 	);
 	t.after(() => {
 		if (existsSync(holder)) systemRunner.kill(Number(readFileSync(holder, "utf8")), "SIGKILL");
@@ -1090,16 +1091,8 @@ test("launch on a `none` task runs pi unattended in the checkout with the model 
 	assert.equal(call.unattended, "1");
 	assert.equal(call.stdinIsTTY, false);
 	const contract = readFileSync(join(f.state, "tasks/hello/contract.md"), "utf8");
-	assert.deepEqual(call.argv, [
-		"-p",
-		"--mode",
-		"json",
-		"--session-id",
-		"hello-1",
-		"--model",
-		"provider/model-x",
-		contract,
-	]);
+	assert.deepEqual(call.argv, ["-p", "--mode", "json", "--session-id", "hello-1", "--model", "provider/model-x"]);
+	assert.equal(call.prompt, contract);
 	assert.match(contract, /Goal: say hello\./);
 	assert.deepEqual(f.run("status"), { code: 0, out: "hello: REPORTED (landing none, run 1, model provider/model-x)" });
 
@@ -2183,15 +2176,7 @@ test("the script run as a process launches a detached wrapper in its own process
 	assert.equal(call.pgid, wrapper, "pi runs in the wrapper's own process group");
 	assert.equal(call.cwd, realpathSync(g.repo));
 	assert.equal(call.unattended, "1");
-	assert.deepEqual(call.argv.slice(0, 7), [
-		"-p",
-		"--mode",
-		"json",
-		"--session-id",
-		"real-1",
-		"--model",
-		"provider/model-x",
-	]);
+	assert.deepEqual(call.argv, ["-p", "--mode", "json", "--session-id", "real-1", "--model", "provider/model-x"]);
 	const events = readFileSync(join(g.state, "events.jsonl"), "utf8")
 		.trim()
 		.split("\n")
@@ -2360,8 +2345,68 @@ test("the contract carries the brief, what the landing requires, the report path
 	assert.equal(contract.includes("get an independent review"), false);
 
 	await f.runWrapper();
-	assert.equal(f.call().argv.at(-1), contract);
+	assert.equal(f.call().prompt, contract);
 	assert.equal(f.run("status").out, "t: REPORTED (landing none, run 1, model m)");
+});
+
+test("a contract over 200 KB, and one that starts with `-` or `@`, reaches pi byte for byte on standard input", async () => {
+	for (const lead of ["", "--help\n", "@brief.md\n"]) {
+		const f = fixture();
+		writeFileSync(f.brief, `${BRIEF}${"Scope: é — ünïcode\n".repeat(15_000)}`);
+		f.add("t");
+		f.script({});
+		assert.equal(f.run("launch", "t", "--model", "m").code, 0);
+		const path = join(f.state, "tasks/t/contract.md");
+		const contract = `${lead}${readFileSync(path, "utf8")}`;
+		writeFileSync(path, contract);
+		assert.ok(Buffer.byteLength(contract) > 300_000);
+		await f.runWrapper();
+		assert.equal(f.call().prompt === contract, true, `pi did not receive the contract starting ${lead}`);
+		assert.deepEqual(f.call().argv, ["-p", "--mode", "json", "--session-id", "t-1", "--model", "m"]);
+		assert.match(f.run("status").out, /^t: REPORTED/);
+	}
+});
+
+test("over 1 MB of `git status` output is read whole, and the refusal lists its files", () => {
+	const r = remoteRepo();
+	const runner: Runner = { ...systemRunner, startWrapper: () => assert.fail("a run was started") };
+	const commit = r.gitIn(r.repo, "rev-parse", "HEAD");
+	const as = { branch: "main", commit, tree: "" };
+	for (const line of [
+		{ type: "task-added", task: "t", landing: "none" },
+		{ ...start, task: "t", checkout: r.repo, as },
+		{ ...started, task: "t" },
+		{ ...ended({ outcome: "failed", reason: "crash", detail: "x" }), task: "t", found: as },
+	])
+		appendFileSync(join(r.state, "events.jsonl"), `${JSON.stringify({ at: "2026-11-27T10:00:00.000Z", ...line })}\n`);
+	mkdirSync(join(r.state, "tasks/t"), { recursive: true });
+	writeFileSync(join(r.state, "tasks/t/brief.md"), BRIEF);
+	for (let i = 0; i < 4500; i++) writeFileSync(join(r.repo, `${String(i).padStart(4, "0")}${"a".repeat(240)}`), "");
+	const status = systemRunner.exec("git", ["status", "--porcelain=v2", "--untracked-files=all"], { cwd: r.repo });
+	assert.ok(status.stdout.length > 1024 * 1024, `${status.stdout.length} characters; ${status.stderr}`);
+	const refused = main(["--session", "s", "--generation", "1", "round", "t"], runner, r.repo);
+	assert.equal(refused.code, 1, refused.out);
+	assert.match(refused.out, /`git status` lists:\n\?\? 0000a{240}\n\?\? 0001a{240}\n/);
+	assert.match(refused.out, /\nand 4480 more$/);
+});
+
+test("only fetch and ls-remote take the runner's remote read limit: a push has none, and neither has a launch by the script", () => {
+	const r = remoteRepo();
+	const limits: [command: string, timeout: number | undefined][] = [];
+	const exec: Runner["exec"] = (cmd, args, options) => {
+		if (cmd === "git" && ["fetch", "ls-remote", "push"].includes(args[0])) limits.push([args[0], options?.timeout]);
+		return r.runner.exec(cmd, args, options);
+	};
+	const as = (runner: Runner, ...argv: string[]) => {
+		const done = main(["--session", "s", "--generation", "1", ...argv], runner, r.repo);
+		assert.equal(done.code, 0, done.out);
+	};
+	as({ ...r.runner, exec, remoteReadTimeout: 30_000 }, "base", "spec");
+	assert.deepEqual(new Set(limits.map(String)), new Set(["ls-remote,30000", "fetch,30000", "push,"]));
+	limits.length = 0;
+	as({ ...r.runner, exec }, "add", "t", "--landing", "pr", "--brief", r.brief);
+	as({ ...r.runner, exec }, "launch", "t", "--model", "m");
+	assert.deepEqual(new Set(limits.map(String)), new Set(["ls-remote,", "fetch,"]));
 });
 
 test("every landing's generated contract asks for an executor feedback section in the report", () => {
@@ -5538,6 +5583,441 @@ test("a `branch` launch whose worktree git does not make is FAILED(launch), and 
 		assert.deepEqual(k.wrappers, []);
 		neverForced(k);
 	}
+});
+
+const HELD = "n=0; while [ ! -e '$GO' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done";
+
+function heldRepo() {
+	const g = gitRepo();
+	writeFileSync(join(g.fake, "script.json"), JSON.stringify({ stream: SETTLED, report: "DONE\n", exit: 0 }));
+	const go = join(g.fake, "go");
+	const entered = join(g.fake, "entered");
+	const held = `echo $PPID > '${entered}.tmp'; mv '${entered}.tmp' '${entered}'; ${HELD.replace("$GO", go)}`;
+	return {
+		...g,
+		held,
+		release: () => writeFileSync(go, ""),
+		entered: async () =>
+			Number(
+				await waitUntil(
+					"the creation of the worktree to be held",
+					() => (existsSync(entered) ? readFileSync(entered, "utf8") : ""),
+					(pid) => pid !== "",
+					30_000,
+				),
+			),
+		trust(setup: string) {
+			const config = JSON.stringify({ setup });
+			mkdirSync(join(g.repo, ".pi"));
+			writeFileSync(join(g.repo, ".pi/repoctl.json"), config);
+			git(g, "add", ".");
+			git(g, "commit", "-q", "-m", "first");
+			return () => shown(g, { type: "config-trusted", sha256: createHash("sha256").update(config).digest("hex") });
+		},
+		slowHook() {
+			const hook = join(g.repo, ".git/hooks/post-checkout");
+			mkdirSync(join(g.repo, ".git/hooks"), { recursive: true });
+			writeFileSync(hook, `#!/bin/sh\ncase "$PWD" in */slow) ${held};; esac\n`);
+			chmodSync(hook, 0o755);
+		},
+	};
+}
+
+test("in a real repository: while one launch waits in a slow post-checkout hook, another task launches, runs and reports, and the slow one is launched once", async (t) => {
+	const g = heldRepo();
+	t.after(g.release);
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	g.slowHook();
+	for (const id of ["slow", "fast"])
+		assert.equal((await g.repoctl("add", id, "--landing", "branch", "--brief", g.brief)).code, 0);
+	const slow = g.repoctl("launch", "slow", "--model", "m");
+	await g.entered();
+	const fast = await g.repoctl("launch", "fast", "--model", "m");
+	assert.equal(fast.code, 0, fast.out);
+	await g.reported("fast");
+	const log = readFileSync(join(g.state, "events.jsonl"), "utf8");
+	assert.match(log, /"type":"run-started","task":"fast"/);
+	assert.doesNotMatch(log, /"type":"worktree-created","task":"slow"/, "slow is still being created");
+	assert.match((await g.repoctl("launch", "slow", "--model", "m")).out, /^refused: task slow is LAUNCHING/);
+	assert.match((await g.repoctl("status")).out, /^slow: LAUNCHING/m);
+	g.release();
+	assert.equal((await slow).code, 0, (await slow).out);
+	await g.reported("slow");
+});
+
+test("in a real repository: a launch killed in the post-checkout hook is retried by a round on the worktree it made", async (t) => {
+	const g = heldRepo();
+	t.after(g.release);
+	git(g, "commit", "-q", "--allow-empty", "-m", "first");
+	g.slowHook();
+	assert.equal((await g.repoctl("add", "slow", "--landing", "branch", "--brief", g.brief)).code, 0);
+	const killed = g.repoctl("launch", "slow", "--model", "m");
+	const gitPid = await g.entered();
+	assert.match((await g.repoctl("status")).out, /^slow: LAUNCHING/m);
+	const events = readFileSync(join(g.state, "events.jsonl"), "utf8").trim().split("\n");
+	process.kill(JSON.parse(events.at(-1)!).launcher.pid, "SIGKILL");
+	process.kill(gitPid, "SIGKILL");
+	g.release();
+	assert.equal((await killed).code, null);
+	assert.match((await g.repoctl("status")).out, /^slow: FAILED\(launch\)/);
+	await waitUntil(
+		"the hook to end",
+		() => systemRunner.groupExists(gitPid),
+		(left) => !left,
+		30_000,
+	);
+	const again = await g.repoctl("round", "slow");
+	assert.equal(again.code, 0, again.out);
+	await g.reported("slow");
+});
+
+for (const { slow, only } of [
+	{ slow: "post-checkout hook", only: "the launching process" },
+	{ slow: "post-checkout hook", only: "the launching process and git" },
+	{ slow: "setup", only: "the launching process" },
+	{ slow: "setup", only: "the launching process and the supervisor of setup" },
+])
+	test(`in a real repository: with ${only} killed in a slow ${slow}, a round is refused until it ends`, async (t) => {
+		const g = heldRepo();
+		t.after(g.release);
+		const inSetup = slow === "setup";
+		const ran = join(g.fake, "setup-ran");
+		const setups = () => (existsSync(ran) ? readFileSync(ran, "utf8") : "");
+		const trust = g.trust(
+			`echo ran >> '${ran}'${inSetup ? `; [ $(wc -l < '${ran}') -gt 1 ] || { ${g.held}; }` : ""}`,
+		);
+		if (!inSetup) g.slowHook();
+		assert.equal((await g.repoctl("add", "slow", "--landing", "branch", "--brief", g.brief)).code, 0);
+		trust();
+		const killed = g.repoctl("launch", "slow", "--model", "m");
+		const parent = await g.entered();
+		const log = () => readFileSync(join(g.state, "events.jsonl"), "utf8");
+		process.kill(JSON.parse(log().trim().split("\n").at(-1)!).launcher.pid, "SIGKILL");
+		if (only !== "the launching process") process.kill(parent, "SIGKILL");
+		assert.equal((await killed).code, null);
+		assert.match((await g.repoctl("status")).out, /^slow: FAILED\(launch\)/m);
+		const before = log();
+		const refused = await g.repoctl("round", "slow");
+		assert.equal(refused.code, 1, refused.out);
+		assert.ok(refused.out.includes(join(realpathSync(`${g.repo}.worktrees`), "slow")), refused.out);
+		assert.match(refused.out, inSetup ? /`setup` .*still running/ : /creation .*still running/);
+		assert.match(refused.out, inSetup ? /- pid \d+ .*echo ran/ : /- pid \d+ .*post-checkout/);
+		assert.equal(refused.out.includes(`- pid ${parent} `), !inSetup && only === "the launching process", refused.out);
+		assert.equal(log(), before, "no run was reserved");
+		assert.deepEqual([setups(), existsSync(join(g.fake, "call.json"))], [inSetup ? "ran\n" : "", false]);
+		g.release();
+		const again = await waitUntil(
+			"the round to be accepted",
+			() => g.repoctl("round", "slow"),
+			(round) => round.code === 0,
+			30_000,
+		);
+		assert.match(again.out, /^task slow: LAUNCHING run 2/);
+		await g.reported("slow");
+		assert.equal(setups(), inSetup ? "ran\nran\n" : "ran\n");
+	});
+
+test("in a real repository: a process that a successful setup left behind blocks no round", async (t) => {
+	const g = heldRepo();
+	const daemon = join(g.fake, "daemon-pid");
+	t.after(() => {
+		if (existsSync(daemon)) systemRunner.kill(Number(readFileSync(daemon, "utf8")), "SIGKILL");
+	});
+	const script = join(g.fake, "leave.cjs");
+	writeFileSync(
+		script,
+		`const child = require("node:child_process").spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+child.unref();
+require("node:fs").writeFileSync(${JSON.stringify(daemon)}, String(child.pid));`,
+	);
+	const trust = g.trust(
+		`if [ -e '${daemon}' ]; then rm stray; else touch stray; '${process.execPath}' '${script}'; fi`,
+	);
+	assert.equal((await g.repoctl("add", "t", "--landing", "branch", "--brief", g.brief)).code, 0);
+	trust();
+	const launched = await g.repoctl("launch", "t", "--model", "m");
+	assert.match(launched.out, /setup left the worktree dirty/);
+	const pid = Number(readFileSync(daemon, "utf8"));
+	const round = await g.repoctl("round", "t");
+	assert.equal(round.code, 0, round.out);
+	await g.reported("t");
+	assert.equal(processStatus(systemRunner, { pid, start: identity(systemRunner, pid).start }), "live");
+});
+
+test("a command that is to be recorded is not started when it cannot be, and is recorded as the leader of its own group", () => {
+	const dir = mkdtempSync(join(ROOT, "record-"));
+	writeFileSync(join(dir, "ps"), "#!/bin/sh\nexit 1\n");
+	chmodSync(join(dir, "ps"), 0o755);
+	const noPs = { PATH: `${dir}${delimiter}${process.env.PATH}` };
+	for (const output of [undefined, join(dir, "output.log")]) {
+		const exec = (cmd: string, args: string[], record: string, env?: Record<string, string>) => {
+			if (output === undefined) return systemRunner.exec(cmd, args, { record, env });
+			writeFileSync(output, "");
+			const { code } = systemRunner.exec(cmd, args, { record, env, output, timeout: 60_000 });
+			return { code, stdout: readFileSync(output, "utf8"), stderr: readFileSync(output, "utf8") };
+		};
+		const record = join(dir, "step-1.json");
+		const ran = exec("sh", ["-c", "ps -o pgid= -p $$; echo $$; echo err >&2; exit 7"], record);
+		const { pid, start } = JSON.parse(readFileSync(record, "utf8"));
+		assert.equal(ran.code, 7);
+		assert.match(ran.stderr, /^err$/m);
+		assert.deepEqual(ran.stdout.match(/\d+/g)?.map(Number), [pid, pid]);
+		assert.ok(Date.parse(start) > 0, start);
+		const touched = join(dir, "touched");
+		assert.notEqual(exec("touch", [touched], join(dir, "missing", "step-1.json")).code, 0);
+		const unread = exec("touch", [touched], join(dir, "step-2.json"), noPs);
+		assert.notEqual(unread.code, 0);
+		assert.match(unread.stderr, /start time of process \d+ could not be read/);
+		assert.equal(existsSync(touched), false);
+	}
+});
+
+for (const output of [undefined, "output.log"])
+	test(`a recorded command ${output ? "with an output file " : ""}is not started once its launching process was killed while it was being recorded`, async (t) => {
+		const dir = mkdtempSync(join(ROOT, "record-"));
+		const [record, touched, entered, go] = ["creation-1.json", "touched", "entered", "go"].map((n) => join(dir, n));
+		t.after(() => writeFileSync(go, ""));
+		const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+		const held = HELD.replace("$GO", go);
+		writeFileSync(join(dir, "ps"), `#!/bin/sh\necho $PPID > '${entered}'\n${held}\nexec '${realPs}' "$@"\n`);
+		chmodSync(join(dir, "ps"), 0o755);
+		const runner = JSON.stringify(join(import.meta.dirname, "../packages/pi-repoctl/runner.ts"));
+		const call = JSON.stringify([touched]);
+		const options = JSON.stringify({ record, ...(output && { output: join(dir, output), timeout: 60_000 }) });
+		const launcher = spawn(
+			process.execPath,
+			[
+				"--input-type=module",
+				"-e",
+				`const { systemRunner } = await import(${runner}); systemRunner.exec("touch", ${call}, ${options});`,
+			],
+			{ stdio: "ignore", env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}` } },
+		);
+		const closed = new Promise((resolve) => launcher.once("close", resolve));
+		const recorder = await waitUntil(
+			"the recording to begin",
+			() => (existsSync(entered) ? readFileSync(entered, "utf8").trim() : ""),
+			(pid) => pid !== "",
+			30_000,
+		);
+		launcher.kill("SIGKILL");
+		await closed;
+		writeFileSync(go, "");
+		await waitUntil(
+			"the recorder and the command's shell to end",
+			() => {
+				const pids = [
+					Number(recorder),
+					...(existsSync(record) ? [JSON.parse(readFileSync(record, "utf8")).pid] : []),
+				];
+				return pids.map((pid) => processStatus(systemRunner, { pid, start: null }));
+			},
+			(states) => states.every((state) => state === "gone"),
+			30_000,
+		);
+		assert.equal(existsSync(record), true, "it got as far as the record");
+		assert.equal(existsSync(touched), false);
+	});
+
+for (const { step, unfinished, over } of [
+	{ step: "creation", unfinished: "creating\n", over: "pending\n" },
+	{ step: "setup", unfinished: "pending\n", over: "prepared\n" },
+])
+	test(`a retry goes on only when no process of an unfinished ${step} is left, and is refused when that cannot be told`, () => {
+		const leader = { pid: 50, start: "then" };
+		type Procs = ReturnType<typeof fixture>["procs"];
+		const cases: {
+			left: string;
+			record?: string;
+			marker?: string;
+			procs?: Parameters<Procs["set"]>[];
+			blind?: boolean;
+			refused?: RegExp;
+		}[] = [
+			{ left: "its leader", procs: [[50, { pgid: 50, start: "then", command: "lead" }]], refused: /pid 50 .*lead/ },
+			{
+				left: "only its child",
+				procs: [[51, { pgid: 50, start: "x", command: "child" }]],
+				refused: /pid 51 .*child/,
+			},
+			{ left: "nothing" },
+			{ left: "a reused process id", procs: [[50, { pgid: 50, start: "later" }]] },
+			{ left: "an unreadable process table", blind: true, refused: /cannot be told/ },
+			{ left: "an unreadable record", record: "", refused: /cannot be told/ },
+			{ left: "a record with no start time", record: '{"pid":50,"start":null}', refused: /cannot be told/ },
+			{
+				left: "a process of one that finished",
+				marker: over,
+				procs: [[50, { pgid: 50, start: "then" }]],
+			},
+		];
+		for (const { left, record = JSON.stringify(leader), marker = unfinished, procs = [], blind, refused } of cases) {
+			const f = fixture();
+			const worktree = f.worktree("t");
+			f.seed(
+				{ type: "task-added", task: "t", landing: "branch" },
+				{ task: "t", ...start, checkout: worktree, as: { branch: "t", commit: "c0", tree: "" } },
+				{ type: "launch-failed", task: "t", run: 1, detail: "killed" },
+			);
+			mkdirSync(join(f.state, "tasks/t"), { recursive: true });
+			writeFileSync(join(f.state, "tasks/t/brief.md"), BRIEF);
+			writeFileSync(join(f.state, "tasks/t/setup-pending"), marker);
+			writeFileSync(join(f.state, `tasks/t/${step}-1.json`), record);
+			f.branches.set("t", "c0");
+			mkdirSync(worktree);
+			f.checkouts.set(worktree, { branch: "t", commit: "c0" });
+			for (const [pid, proc] of procs) f.procs.set(pid, proc);
+			const exec = f.runner.exec;
+			if (blind)
+				f.runner.exec = (cmd, args, options) =>
+					cmd === "ps" && args[0] === "-A" ? { code: 1, stdout: "", stderr: "" } : exec(cmd, args, options);
+			const before = f.log();
+			const round = f.run("round", "t");
+			assert.equal(round.code, refused ? 1 : 0, `${left}: ${round.out}`);
+			assert.equal(f.wrappers.length, refused ? 0 : 1, left);
+			assert.deepEqual(f.signals, [], left);
+			if (!refused) continue;
+			assert.match(round.out, refused, left);
+			assert.ok(round.out.includes(worktree), round.out);
+			assert.equal(f.log(), before, left);
+		}
+	});
+
+test("in a real repository: a worktree whose checkout was killed midway is refused by name and left as it is", async (t) => {
+	const g = heldRepo();
+	t.after(g.release);
+	writeFileSync(join(g.repo, ".gitattributes"), "held.txt filter=held\n");
+	writeFileSync(join(g.repo, "a.txt"), "a\n");
+	writeFileSync(join(g.repo, "held.txt"), "held\n");
+	git(g, "add", ".");
+	git(g, "commit", "-q", "-m", "first");
+	git(g, "config", "filter.held.smudge", `${g.held}; cat`);
+	assert.equal((await g.repoctl("add", "slow", "--landing", "branch", "--brief", g.brief)).code, 0);
+	const killed = g.repoctl("launch", "slow", "--model", "m");
+	await g.entered();
+	const events = readFileSync(join(g.state, "events.jsonl"), "utf8").trim().split("\n");
+	const launcher = JSON.parse(events.at(-1)!).launcher.pid;
+	const processes = spawnSync("ps", ["-A", "-o", "pid=", "-o", "ppid="], { encoding: "utf8" }).stdout;
+	const rows = processes.split("\n").map((row) => row.trim().split(/\s+/).map(Number));
+	const tree = [launcher];
+	for (const parent of tree) tree.push(...rows.filter(([, ppid]) => ppid === parent).map(([pid]) => pid));
+	for (const pid of tree) systemRunner.kill(pid, "SIGKILL");
+	assert.equal((await killed).code, null);
+	const worktree = join(realpathSync(`${g.repo}.worktrees`), "slow");
+	const left = readdirSync(worktree);
+	const again = await g.repoctl("round", "slow");
+	assert.equal(again.code, 2, again.out);
+	assert.ok(again.out.includes(`${worktree} exists and its creation never finished`), again.out);
+	assert.deepEqual(readdirSync(worktree), left, "nothing on disk was touched");
+	assert.doesNotMatch(readFileSync(join(g.state, "events.jsonl"), "utf8"), /"worktree-created"|"wrapper-started"/);
+});
+
+test("a launch killed at any step of preparing its worktree is retried on what is provably its own, or refused by name", () => {
+	const dirty = ["? partial.txt"];
+	for (const { step, marker, branch, left, adds, refused } of [
+		{ step: "before the marker", adds: 1 },
+		{ step: "during creation, before git made anything", marker: "creating\n", adds: 1 },
+		{ step: "during creation, with only the branch made", marker: "creating\n", branch: true, adds: 1 },
+		{ step: "during creation, midway", marker: "creating\n", branch: true, left: dirty, adds: 0, refused: true },
+		{ step: "after creation", marker: "creating\n", branch: true, left: [], adds: 0 },
+		{ step: "during setup", marker: "pending\n", branch: true, left: dirty, adds: 0 },
+	]) {
+		const f = fixture();
+		const worktree = f.worktree("t");
+		f.trustConfig({ setup: "prepare" });
+		f.seed(
+			{ type: "task-added", task: "t", landing: "branch" },
+			{
+				task: "t",
+				...start,
+				checkout: worktree,
+				as: { branch: "t", commit: "c0", tree: "" },
+				launcher: { pid: 9, start: "gone" },
+			},
+		);
+		mkdirSync(join(f.state, "tasks/t"), { recursive: true });
+		writeFileSync(join(f.state, "tasks/t/brief.md"), BRIEF);
+		if (marker) writeFileSync(join(f.state, "tasks/t/setup-pending"), marker);
+		if (branch) f.branches.set("t", "c0");
+		if (left) {
+			mkdirSync(worktree);
+			f.checkouts.set(worktree, { branch: "t", commit: "c0", changes: left });
+		}
+		let setups = 0;
+		const exec = f.runner.exec;
+		f.runner.exec = (cmd, args, options) => {
+			if (cmd !== "sh") return exec(cmd, args, options);
+			setups++;
+			f.checkouts.set(worktree, { branch: "t", commit: "c0" });
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const again = f.run("round", "t");
+		assert.equal(f.gits.filter((line) => line.startsWith("git worktree")).length, adds, step);
+		neverForced(f);
+		assert.equal(again.code, refused ? 2 : 0, `${step}: ${again.out}`);
+		assert.deepEqual([setups, f.wrappers.length], refused ? [0, 0] : [1, 1], step);
+		if (refused) assert.ok(again.out.includes(`${worktree} exists and its creation never finished`), again.out);
+		assert.equal(existsSync(worktree), true, step);
+	}
+});
+
+test("a worktree made again after a failed setup is not taken for setup's work when its creation stops midway", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "branch", "--brief", f.brief).code, 0);
+	f.trustConfig({ setup: "prepare" });
+	const worktree = f.worktree("t");
+	const exec = f.runner.exec;
+	let stops = false;
+	let setups = 0;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			setups++;
+			return { code: 1, stdout: "", stderr: "failed" };
+		}
+		const out = exec(cmd, args, options);
+		if (!stops || cmd !== "git" || args[0] !== "worktree") return out;
+		f.checkouts.set(worktree, { branch: "t", commit: "c0", changes: ["? partial.txt"] });
+		return { code: 1, stdout: "", stderr: "stopped" };
+	};
+	assert.match(f.run("launch", "t", "--model", "m").out, /setup command failed/);
+	rmSync(worktree, { recursive: true });
+	stops = true;
+	assert.match(f.run("round", "t").out, /git made no worktree .*: stopped$/);
+	f.seed({ type: "cap-lifted", task: "t" });
+	const again = f.run("round", "t").out;
+	assert.ok(again.includes(`${worktree} exists and its creation never finished`), again);
+	assert.equal(setups, 1);
+});
+
+test("a task that changes state while its worktree is created gets no setup and no Pi, and keeps what is on disk", () => {
+	const f = fixture();
+	assert.equal(f.run("add", "t", "--landing", "branch", "--brief", f.brief).code, 0);
+	f.trustConfig({ setup: "prepare" });
+	const exec = f.runner.exec;
+	let setups = 0;
+	f.runner.exec = (cmd, args, options) => {
+		if (cmd === "sh") {
+			setups++;
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		const out = exec(cmd, args, options);
+		if (cmd === "git" && args[0] === "worktree") {
+			f.procs.delete(process.pid);
+			assert.match(f.run("status").out, /^t: FAILED\(launch\)/m);
+			f.procs.set(process.pid, { pgid: process.pid, start: START });
+		}
+		return out;
+	};
+	const launch = f.run("launch", "t", "--model", "m");
+	assert.equal(launch.code, 2);
+	assert.match(launch.out, /task t is no longer launching run 1; nothing was started/);
+	assert.deepEqual([setups, f.wrappers.length], [0, 0]);
+	assert.equal(existsSync(f.worktree("t")), true);
+	assert.equal(f.branches.get("t"), "c0");
+	assert.equal(f.events().filter((e) => e.type === "launch-failed").length, 1);
+	neverForced(f);
+	assert.equal(f.run("round", "t").code, 0);
+	assert.equal(f.gits.filter((line) => line.startsWith("git worktree")).length, 1);
 });
 
 test("accept for `branch` needs a clean worktree and the branch ahead of its base, and records the commit", async () => {

@@ -1,5 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ResolvedRun } from "./delegate-config.ts";
@@ -18,6 +29,14 @@ export interface SessionManifest {
 	sessionRoot: string;
 	nextWorker: number;
 	sessions: WorkerSessionRecord[];
+}
+
+export function copySessionForFork({ dir, id }: WorkerSession, callId: string): string {
+	const name = readdirSync(dir).find((file) => file.endsWith(`_${id}.jsonl`));
+	if (!name) throw new Error(`no session file for ${id} in ${dir}`);
+	const copy = join(dir, `fork-source-${callId}`);
+	copyFileSync(join(dir, name), copy);
+	return copy;
 }
 
 function manifestDir(): string {
