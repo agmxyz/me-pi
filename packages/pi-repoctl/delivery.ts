@@ -28,6 +28,7 @@ import {
 	removableCheckout,
 	removeWorktree,
 	repoConfig,
+	stderrEnd,
 } from "./git.ts";
 import { lockCleanup, request } from "./process.ts";
 import {
@@ -1005,7 +1006,7 @@ export function automaticCleanup(
 					if (cleanupWorktrees(runner, repo).some((entry) => entry.includes(`branch ${ref}`)))
 						throw new Refusal("the branch is checked out in another worktree");
 					const deleted = runner.exec("git", ["update-ref", "--no-deref", "-d", ref, expected], { cwd: repo });
-					if (deleted.code !== 0) throw new Refusal(deleted.stderr.trim());
+					if (deleted.code !== 0) throw new Refusal(stderrEnd(deleted));
 				}
 				return { type: "auto-cleaned", task: id };
 			} finally {

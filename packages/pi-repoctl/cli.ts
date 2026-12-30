@@ -30,6 +30,7 @@ import {
 	remoteGit,
 	repoConfig,
 	stateDir,
+	stderrEnd,
 	topOf,
 	withRemote,
 } from "./git.ts";
@@ -333,7 +334,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	let here = at.repo;
 	if (at.kind === "git") {
 		const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
-		if (top.code !== 0) throw new Refusal(`${cwd} has no working tree: ${top.stderr.trim()}`);
+		if (top.code !== 0) throw new Refusal(`${cwd} has no working tree: ${stderrEnd(top)}`);
 		here = topOf(top);
 	}
 	const requested = request(at.dir, runner, by, id, "launch");
@@ -824,7 +825,7 @@ function inspectCheckout(runner: Runner, repo: string, task: Task, attached: boo
 		facts.dirtyEntries.push(`... and ${looked.changes.length - INSPECT_LISTED} more`);
 	if (attached) {
 		const ignored = runner.exec("git", INSPECT_IGNORED, { cwd: path });
-		if (ignored.code !== 0) facts.ignoredError = ignored.stderr.trim() || `exit ${ignored.code}`;
+		if (ignored.code !== 0) facts.ignoredError = stderrEnd(ignored) || `exit ${ignored.code}`;
 		else {
 			const entries = ignored.stdout
 				.split("\0")

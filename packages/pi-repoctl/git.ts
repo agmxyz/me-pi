@@ -47,7 +47,7 @@ import { holds, lookPlain, plainPlaces } from "./workspace.ts";
 
 const STDERR_KEPT = 2000;
 
-function stderrEnd({ stderr }: Pick<Result, "stderr">): string {
+export function stderrEnd({ stderr }: Pick<Result, "stderr">): string {
 	const said = stderr.trim();
 	return said.length <= STDERR_KEPT ? said : `[cut to the last ${STDERR_KEPT} characters] ${said.slice(-STDERR_KEPT)}`;
 }
@@ -615,7 +615,10 @@ export function fastForwardMain(
 export function pruneOrigin(runner: Runner, repo: string): { refs: string[] } | { failed: string } {
 	const out = runner.exec("git", ["remote", "prune", REMOTE], { cwd: repo, timeout: 30_000, askFirst: true });
 	if (out.code !== 0)
-		return { failed: out.stderr.trim().split("\n")[0] || `git remote prune ${REMOTE} exited ${out.code}` };
+		return {
+			failed:
+				stderrEnd({ stderr: out.stderr.trim().split("\n")[0] }) || `git remote prune ${REMOTE} exited ${out.code}`,
+		};
 	const pruned = `${out.stdout}\n${out.stderr}`.split("\n").flatMap((line) => {
 		const current = /^\s*\*\s+\[pruned\]\s+(\S+)\s*$/.exec(line)?.[1];
 		const legacy = /^Pruning\s+(\S+)\s*$/.exec(line)?.[1];
@@ -706,7 +709,7 @@ export function landedLine(runner: Runner, repo: string, task: Task): string {
 	const branch = head.stdout.trim();
 	const cherry = runner.exec("git", ["cherry", branch, task.accepted!, task.base!], { cwd: repo });
 	if (cherry.code !== 0)
-		return `landed: unknown, git cannot tell: ${cherry.stderr.trim().split("\n")[0] || `git cherry exited ${cherry.code}`}`;
+		return `landed: unknown, git cannot tell: ${stderrEnd({ stderr: cherry.stderr.trim().split("\n")[0] }) || `git cherry exited ${cherry.code}`}`;
 	const missing = cherry.stdout.split("\n").some((line) => line.startsWith("+"));
 	return `${missing ? "not landed" : "landed"} on branch ${branch}`;
 }

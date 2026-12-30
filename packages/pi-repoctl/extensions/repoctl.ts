@@ -135,6 +135,10 @@ export function createRepoctl({
 			return { block: true, reason };
 		});
 
+		pi.on("before_agent_start", () => {
+			if (session.held && !session.held.unrecorded?.enabled) session.held.refusalOwesTurn = false;
+		});
+
 		pi.on("session_start", (event, ctx) => {
 			const reload = event?.reason === "reload";
 			if (!reload) dropReloadStash();

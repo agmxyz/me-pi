@@ -301,6 +301,7 @@ function session(
 		completions: (prefix: string) => commands.repoctl.getArgumentCompletions?.(prefix) as any,
 		shortcut: (key: string) => shortcuts[key].handler(ctx),
 		guard: (args = "") => commands.guard.handler(args, ctx),
+		beginRun: () => fire("before_agent_start"),
 		start: (reason = "startup") => fire("session_start", { reason }),
 		reloads: () => reloads,
 		shutdown: (reason = "quit") => fire("session_shutdown", { reason }),
@@ -6439,8 +6440,8 @@ test("a drift refusal of a confirmed proposal while the repoctl replies is kept 
 	await a.shutdown();
 });
 
-for (const reload of [false, true])
-	test(`a proposal refused for an unrecorded guard state gives the repoctl one turn once guard is recorded${reload ? " by the reloaded session" : ""}`, async (t) => {
+for (const then of ["recorded", "recorded by the reloaded session", "recorded and the user started a run"])
+	test(`a proposal refused for an unrecorded guard state gives the repoctl one turn in all once guard is ${then}`, async (t) => {
 		t.mock.timers.enable({ apis: ["setInterval"] });
 		const r = repository();
 		seedAsked(r, "ask", true);
@@ -6459,15 +6460,21 @@ for (const reload of [false, true])
 		assert.deepEqual(a.sent.at(-1)!.options, { triggerTurn: false });
 		await tick(t, 2);
 		assert.deepEqual(a.wakes(), [], "a turn before guard is recorded could run nothing");
-		if (reload) {
+		await a.beginRun();
+		if (then === "recorded by the reloaded session") {
 			await a.shutdown("reload");
 			a = session("a", r.repo, { guard: true });
 			await a.start("reload");
 		} else a.fail = undefined;
+		const userRan = then === "recorded and the user started a run";
+		if (userRan) {
+			await a.guard("on");
+			await a.beginRun();
+		}
 		await tick(t);
-		assert.equal(a.wakes().length, 1);
+		assert.equal(a.wakes().length, userRan ? 0 : 1);
 		await tick(t, 3);
-		assert.equal(a.wakes().length, 1);
+		assert.equal(a.wakes().length, userRan ? 0 : 1);
 		await a.shutdown();
 	});
 
