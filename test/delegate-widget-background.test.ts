@@ -28,15 +28,10 @@ test(
 	{ timeout: 20000 },
 	async (t) => {
 		const release = scratch("activity-release");
-		let shutdown: (() => Promise<void>) | undefined;
-		t.after(async () => {
-			await shutdown?.();
-		});
-		const { tool, messages, handlers } = setup(t, {
+		const { tool, messages } = setup(t, {
 			config: POOL_SET,
 			env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_RELEASE: release },
 		});
-		shutdown = () => handlers.session_shutdown();
 		const intervals = trackIntervals(t);
 		const ui = tuiCtx();
 		const first = await run(
@@ -171,10 +166,7 @@ test("the TUI widget cleans up on cancellation and session replacement", async (
 test("non-TUI background execution creates no widget or elapsed timer", async (t) => {
 	const intervals = trackIntervals(t);
 	let widgetCalls = 0;
-	const { tool, handlers } = setup(t, { env: { FAKE_PI_MODE: "hang" } });
-	t.after(async () => {
-		await handlers.session_shutdown();
-	});
+	const { tool } = setup(t, { env: { FAKE_PI_MODE: "hang" } });
 	const rpcCtx = {
 		...CTX,
 		mode: "rpc",
@@ -194,9 +186,6 @@ test("non-TUI background execution creates no widget or elapsed timer", async (t
 
 	let tuiWidgetCalls = 0;
 	const tui = setup(t, { env: { FAKE_PI_MODE: "hang" } });
-	t.after(async () => {
-		await tui.handlers.session_shutdown();
-	});
 	const tuiStarted = await run(
 		tui.tool,
 		{ role: "scout", task: "not interactive", background: true },
@@ -407,11 +396,8 @@ test("concurrency counts active workers rather than a call's model entries", asy
 const FOUR_RUNS = [{ model: OPUS }, { model: HAIKU }, { model: LUNA }, { model: LUNA }];
 
 test("a rebuttal keeps room for all its runs in round one while the widget and status show only running workers", async (t) => {
-	const { tool, commands, messages, handlers } = setup(t, {
+	const { tool, commands, messages } = setup(t, {
 		env: { FAKE_PI_MODE: "rate-limit-delayed", FAKE_PI_FAIL_MODEL: OPUS, FAKE_PI_RETRY_DELAY: "60000" },
-	});
-	t.after(async () => {
-		await handlers.session_shutdown();
 	});
 	const ui = tuiCtx();
 	await run(tool, { task: "panel", runs: FOUR_RUNS, rebuttal: true, background: true }, undefined, undefined, ui.ctx);
@@ -429,10 +415,7 @@ test("a rebuttal keeps room for all its runs in round one while the widget and s
 });
 
 test("a rebuttal cancelled between rounds holds its room until it ends, then frees all four places", async (t) => {
-	const { tool, commands, handlers } = setup(t);
-	t.after(async () => {
-		await handlers.session_shutdown();
-	});
+	const { tool, commands } = setup(t);
 	const controller = new AbortController();
 	const between: ReturnType<typeof run>[] = [];
 	const status = commandCtx();
@@ -461,10 +444,7 @@ test("a rebuttal cancelled between rounds holds its room until it ends, then fre
 });
 
 test("once a rebuttal's last round runs, each finished worker frees its place", async (t) => {
-	const { tool, handlers } = setup(t);
-	t.after(async () => {
-		await handlers.session_shutdown();
-	});
+	const { tool } = setup(t);
 	const extra: ReturnType<typeof run>[] = [];
 	const panel = await run(
 		tool,
@@ -494,16 +474,13 @@ test(
 	async (t) => {
 		const marker = scratch("throwing-progress-marker");
 		const release = scratch("throwing-progress-release");
-		const { tool, handlers } = setup(t, {
+		const { tool } = setup(t, {
 			env: {
 				FAKE_PI_MODE: undefined,
 				FAKE_PI_MARKER: marker,
 				FAKE_PI_START_RELEASE: release,
 				FAKE_PI_HOLD_MODEL: OPUS,
 			},
-		});
-		t.after(async () => {
-			await handlers.session_shutdown();
 		});
 		let threw = false;
 		const panel = run(
@@ -540,11 +517,8 @@ test(
 	"a progress callback that throws on every update, tool starts included, does not end a rebuttal",
 	{ timeout: 30000 },
 	async (t) => {
-		const { tool, handlers } = setup(t, {
+		const { tool } = setup(t, {
 			env: { FAKE_PI_MODE: "tool-activity", FAKE_PI_ACTIVITY_DELAY: "300" },
-		});
-		t.after(async () => {
-			await handlers.session_shutdown();
 		});
 		const seen = new Set<string>();
 		const result = await run(tool, { task: "panel", runs: FOUR_RUNS, rebuttal: true }, undefined, (update) => {
@@ -578,11 +552,8 @@ test(
 	async (t) => {
 		const marker = scratch("failed-launch-marker");
 		const release = scratch("failed-launch-release");
-		const { tool, handlers } = setup(t, {
+		const { tool } = setup(t, {
 			env: { FAKE_PI_MODE: undefined, FAKE_PI_MARKER: marker, FAKE_PI_START_RELEASE: release },
-		});
-		t.after(async () => {
-			await handlers.session_shutdown();
 		});
 		const unlaunchable = "anthropic/null\0byte";
 		const ctx = { ...CTX, modelRegistry: registryFixture({ catalog: [...REGISTRY_MODELS, unlaunchable] }) };
@@ -624,9 +595,6 @@ for (const { ending, failure, end, timeoutSecs } of [
 	test(`${ending} releases every place when the progress callback throws`, { timeout: 30000 }, async (t) => {
 		const marker = scratch("throwing-progress-end-marker");
 		const { tool, handlers } = setup(t, { env: { FAKE_PI_MODE: "hang", FAKE_PI_MARKER: marker } });
-		t.after(async () => {
-			await handlers.session_shutdown();
-		});
 		const usualTimeout = LIMITS.timeoutSecs;
 		if (timeoutSecs) LIMITS.timeoutSecs = timeoutSecs;
 		const controller = new AbortController();

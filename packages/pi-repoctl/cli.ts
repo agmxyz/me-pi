@@ -46,9 +46,8 @@ import {
 	wrap,
 } from "./process.ts";
 import { systemRunner } from "./runner.ts";
-import { readCi, renderStatus, type StatusView, stateView, type Where } from "./status.ts";
+import { readCi, renderStatus, type StatusView, stateView, type Where, waitsOnUser } from "./status.ts";
 import {
-	atFailureCap,
 	carriable,
 	comesAfter,
 	eligibility,
@@ -945,7 +944,7 @@ function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): strin
 			ended: task.endedRun,
 			failures: task.failures,
 			finished: FINISHED.includes(task.state),
-			waitsOnUser: task.state === "ASKED(user)" || (task.state === "FAILED" && atFailureCap(task)),
+			waitsOnUser: waitsOnUser(task),
 			...(task.pr && {
 				pr: {
 					base: task.pr.base,

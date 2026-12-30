@@ -95,7 +95,8 @@ export { lastProgress };
 
 const late = (task: Task) => `run ${task.run} is past its deadline of ${task.deadline} minutes; nothing was stopped`;
 
-const waitsOnUser = (task: Task) => task.state === "ASKED(user)" || (task.state === "FAILED" && atFailureCap(task));
+export const waitsOnUser = (task: Task) =>
+	task.state === "ASKED(user)" || (task.state === "FAILED" && atFailureCap(task));
 
 const prLine = ({ base, head, issues }: PrFields) =>
 	`base ${base}, head branch ${head}, ${issues.length ? `issues ${issues.map((n) => `#${n}`).join(", ")}` : "no issues"}`;
