@@ -96,7 +96,7 @@ This is not a sandbox: Pi extensions and the coordinator's Bash run with Pi's op
 - **Wrap-up.** Tool calls are blocked at 80% of the time or cost limit to prompt a final answer; a worker that ignores three such blocks is terminated on the next blocked call. An `output: true` worker can still `write` into its own directory after that point, and each such write counts as one of the three.
 - **Tool calls.** `scout` is capped at 60; `general` and custom roles have no count limit. A profile can set a positive `toolCalls` cap or disable the built-in cap with `false`. The count starts again with each retry and each rebuttal round, unlike the cost cap and time limit, which those share.
 - **Concurrency.** At most four workers run at once, across calls. A `rebuttal: true` call holds room for all its runs until round two starts, so another call can be refused while fewer than four workers show as running.
-- **Progress errors.** An error while showing progress does not stop a call or free its workers' places. The answer comes back as usual, with the first such error in its footer as `Progress updates failed: <error>`.
+- **Progress errors.** An error from a progress update while workers run does not stop the call or free their places. The answer comes back as usual, with the first such error in its footer as `Progress updates failed: <error>`.
 - **Answers.** Workers are asked for answers under ~300 words. An answer over 4 KiB reaches the main session as its head, `[N bytes cut]`, up to three cut `BLOCKED:` lines, and its last 600 bytes, with a path to the full answer.
 
 The coordinator itself has no cap: whoever started it watches for one that is stuck or looping.

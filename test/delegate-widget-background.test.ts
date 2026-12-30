@@ -12,6 +12,8 @@ import {
 	modelSet,
 	OPUS,
 	POOL_SET,
+	REGISTRY_MODELS,
+	registryFixture,
 	run,
 	scratch,
 	setup,
@@ -567,6 +569,50 @@ test(
 		);
 		assert.equal(text(result).match(/^activity answer$/gm)?.length, 4);
 		assert.match(text(result), /display broke/);
+	},
+);
+
+test(
+	"a worker that cannot be launched fails its call only after the others have ended",
+	{ timeout: 30000 },
+	async (t) => {
+		const marker = scratch("failed-launch-marker");
+		const release = scratch("failed-launch-release");
+		const { tool, handlers } = setup(t, {
+			env: { FAKE_PI_MODE: undefined, FAKE_PI_MARKER: marker, FAKE_PI_START_RELEASE: release },
+		});
+		t.after(async () => {
+			await handlers.session_shutdown();
+		});
+		const unlaunchable = "anthropic/null\0byte";
+		const ctx = { ...CTX, modelRegistry: registryFixture({ catalog: [...REGISTRY_MODELS, unlaunchable] }) };
+		let failure: Error | undefined;
+		const panel = run(
+			tool,
+			{ task: "panel", runs: [{ model: unlaunchable }, { model: OPUS }, { model: OPUS }] },
+			undefined,
+			undefined,
+			ctx,
+		).catch((err) => {
+			failure = err;
+		});
+		await new Promise((r) => setTimeout(r, 100));
+		assert.equal(failure, undefined, "the call waits for its running workers");
+		const refused = await run(tool, {
+			task: "three more",
+			runs: [{ model: HAIKU }, { model: HAIKU }, { model: HAIKU }],
+		});
+		assert.equal(refused.isError, true, text(refused));
+		assert.match(text(refused), /^2 worker\(s\) already running; /);
+
+		writeFileSync(release, "");
+		await panel;
+		assert.match(failure?.message ?? "", /null bytes/);
+		const pids = launchedPids(marker);
+		assert.equal(pids.length, 2);
+		assert.deepEqual(pids.filter(isAlive), []);
+		const next = await run(tool, { task: "four new workers", runs: FOUR_RUNS });
+		assert.equal(next.isError, false, text(next));
 	},
 );
 

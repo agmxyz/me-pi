@@ -989,7 +989,7 @@ export default function (pi: ExtensionAPI) {
 									details: { view },
 								});
 							} catch (err: any) {
-								progressError ??= String(err?.message ?? err);
+								progressError ??= String(err?.message || err);
 							}
 						};
 						progress(false);
