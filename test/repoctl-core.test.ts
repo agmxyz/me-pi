@@ -20,7 +20,7 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import { main, type Runner, systemRunner, wrap } from "../packages/pi-repoctl/cli.ts";
 import { ForgeUnavailable } from "../packages/pi-repoctl/forge.ts";
-import { look, places } from "../packages/pi-repoctl/git.ts";
+import { fetchBase, look, places } from "../packages/pi-repoctl/git.ts";
 import { identity, processStatus } from "../packages/pi-repoctl/process.ts";
 import { commit } from "../packages/pi-repoctl/store.ts";
 import { PLAIN_BRANCH, PLAIN_COMMIT } from "../packages/pi-repoctl/types.ts";
@@ -6635,6 +6635,80 @@ test("attach, detach, propose, decline, decision and withdraw are no commands, a
 			new RegExp(`a ${type} event is only replayed from an old log, never recorded`),
 		);
 	assert.equal(f.log(), before);
+});
+
+const SAYS_STOPPED = /git fetch on remote origin was stopped: it did not finish within 1 seconds/;
+
+test("a fetch at its limit is asked to stop, so Git removes the lock of the ref it was updating and the next fetch works", (t) => {
+	const r = remoteRepo();
+	const tip = r.advance("main", "more");
+	const lock = join(r.repo, ".git/refs/remotes/origin/main.lock");
+	const held = join(r.repo, "..", "held");
+	const hook = join(r.repo, ".git/hooks/reference-transaction");
+	mkdirSync(join(r.repo, ".git/hooks"), { recursive: true });
+	writeFileSync(
+		hook,
+		`#!/bin/sh\n[ "$1" = prepared ] && [ -e ${lock} ] || exit 0\necho $$ > ${held}\nexec sleep 60\n`,
+		{ mode: 0o755 },
+	);
+	t.after(() => {
+		if (existsSync(held)) systemRunner.kill(Number(readFileSync(held, "utf8")), "SIGKILL");
+	});
+	const runner = { ...systemRunner, remoteReadTimeout: 1000 };
+	assert.throws(() => fetchBase(runner, r.repo, "main"), SAYS_STOPPED);
+	assert.equal(existsSync(held), true, "the fetch held the lock when its limit came");
+	assert.equal(existsSync(lock), false);
+	rmSync(hook);
+	assert.equal(fetchBase(runner, r.repo, "main"), tip);
+});
+
+test("a fetch that ignores the request to stop is killed, and its refusal comes within 5 seconds of its limit", (t) => {
+	const bin = mkdtempSync(join(ROOT, "stubborn-git-"));
+	const pidFile = join(bin, "pid");
+	writeFileSync(
+		join(bin, "git"),
+		`#!/bin/sh\ntrap 'echo asked >> ${join(bin, "asked")}' TERM\necho $$ > ${pidFile}\nwhile :; do sleep 0.2; done\n`,
+		{ mode: 0o755 },
+	);
+	const path = process.env.PATH;
+	process.env.PATH = `${bin}${delimiter}${path}`;
+	t.after(() => {
+		process.env.PATH = path;
+		if (existsSync(pidFile)) systemRunner.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+	});
+	const from = Date.now();
+	assert.throws(() => fetchBase({ ...systemRunner, remoteReadTimeout: 1000 }, bin, "main"), SAYS_STOPPED);
+	assert.ok(Date.now() - from < 1000 + 5000, `${Date.now() - from} ms`);
+	assert.equal(readFileSync(join(bin, "asked"), "utf8"), "asked\n");
+	assert.throws(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0), { code: "ESRCH" });
+});
+
+test("a command that is asked to stop first keeps its output and exit status when it ends in time", () => {
+	const run = (cmd: string, ...args: string[]) => systemRunner.exec(cmd, args, { timeout: 20_000, askFirst: true });
+	const { code, stdout, stderr } = run("sh", "-c", "yes x | head -c 3000000; echo why >&2; exit 7");
+	assert.deepEqual([code, stdout.length, stderr], [7, 3_000_000, "why\n"]);
+	assert.equal(run("no-such-command").code, 127);
+});
+
+test("a worktree creation that fails with over 1 MB of hook output stores and shows only its marked end", () => {
+	const r = remoteRepo();
+	mkdirSync(join(r.repo, ".git/hooks"), { recursive: true });
+	writeFileSync(
+		join(r.repo, ".git/hooks/post-checkout"),
+		"#!/bin/sh\nyes noise | head -c 1200000 >&2\necho the cause >&2\nexit 3\n",
+		{ mode: 0o755 },
+	);
+	const runner = { ...r.runner, exec: systemRunner.exec };
+	const run = (...argv: string[]) => main(["--session", "s", "--generation", "1", ...argv], runner, r.repo);
+	assert.equal(run("add", "t", "--landing", "branch", "--brief", r.brief).code, 0);
+	const failed = run("launch", "t", "--model", "m");
+	assert.equal(failed.code, 2);
+	const { type, detail } = r.events().at(-1);
+	assert.equal(type, "launch-failed");
+	for (const text of [failed.out, detail, run("status", "t").out]) {
+		assert.match(text, /git made no worktree .*\[cut to the last 2000 characters\] [\s\S]*the cause/);
+		assert.ok(text.length < 5000, `${text.length} characters`);
+	}
 });
 
 test("external command timeout terminates a hung process", () => {

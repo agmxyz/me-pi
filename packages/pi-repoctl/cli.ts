@@ -30,6 +30,7 @@ import {
 	remoteGit,
 	repoConfig,
 	stateDir,
+	stderrEnd,
 	topOf,
 	withRemote,
 } from "./git.ts";
@@ -333,7 +334,7 @@ function launch(argv: string[], runner: Runner, cwd: string, _caller: Caller, by
 	let here = at.repo;
 	if (at.kind === "git") {
 		const top = runner.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
-		if (top.code !== 0) throw new Refusal(`${cwd} has no working tree: ${top.stderr.trim()}`);
+		if (top.code !== 0) throw new Refusal(`${cwd} has no working tree: ${stderrEnd(top)}`);
 		here = topOf(top);
 	}
 	const requested = request(at.dir, runner, by, id, "launch");
@@ -748,7 +749,7 @@ export interface InspectCheckout {
 	commitsAhead?: number | null;
 }
 
-export interface InspectTask {
+export interface LoggedTask {
 	id: string;
 	state: string;
 	stateCode: State;
@@ -762,15 +763,20 @@ export interface InspectTask {
 	branch?: string;
 	base?: string;
 	worktree?: "made" | "removed";
+	path?: string;
+	dependents: string[];
+	eligible: Eligibility;
+}
+
+export interface InspectTask extends LoggedTask {
 	checkout?: InspectCheckout;
 	autoCleanPreview: string;
 	dropAutoCleanPreview: string;
-	dependents: string[];
-	eligible: Eligibility;
 	stamp: string;
 }
 
 export interface InspectView {
+	log: LoggedTask[];
 	tasks: InspectTask[];
 }
 
@@ -819,7 +825,7 @@ function inspectCheckout(runner: Runner, repo: string, task: Task, attached: boo
 		facts.dirtyEntries.push(`... and ${looked.changes.length - INSPECT_LISTED} more`);
 	if (attached) {
 		const ignored = runner.exec("git", INSPECT_IGNORED, { cwd: path });
-		if (ignored.code !== 0) facts.ignoredError = ignored.stderr.trim() || `exit ${ignored.code}`;
+		if (ignored.code !== 0) facts.ignoredError = stderrEnd(ignored) || `exit ${ignored.code}`;
 		else {
 			const entries = ignored.stdout
 				.split("\0")
@@ -920,12 +926,10 @@ function autoCleanPreview(
 }
 
 function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): string {
-	if (argv.length > 0) throw new Refusal("inspect takes nothing; usage: cli.ts inspect");
 	const where = at ?? places(runner, cwd);
 	const log = replay(where.dir);
 	const all = [...log.tasks.values()];
-	const tasks: InspectTask[] = all.map((task) => {
-		const checkout = inspectCheckout(runner, where.repo, task, log.attachedCheckouts.has(task.checkout ?? ""));
+	const logged = (task: Task): LoggedTask => {
 		const dependents = all
 			.filter(
 				(other) => other.id !== task.id && !FINISHED.includes(other.state) && (other.after ?? []).includes(task.id),
@@ -952,15 +956,23 @@ function inspect(argv: string[], runner: Runner, cwd: string, at?: Where): strin
 			...(task.branch !== undefined && { branch: task.branch }),
 			...(task.base !== undefined && { base: task.base }),
 			...(task.worktree !== undefined && { worktree: task.worktree }),
+			...(task.checkout !== undefined && { path: task.checkout }),
+			dependents,
+			eligible: eligibility(task),
+		};
+	};
+	const withGit = (task: Task): InspectTask => {
+		const checkout = inspectCheckout(runner, where.repo, task, log.attachedCheckouts.has(task.checkout ?? ""));
+		return {
+			...logged(task),
 			...(checkout && { checkout }),
 			autoCleanPreview: autoCleanPreview(runner, where.repo, task, checkout, task.state),
 			dropAutoCleanPreview: autoCleanPreview(runner, where.repo, task, checkout, "DROPPED"),
-			dependents,
-			eligible: eligibility(task),
 			stamp: JSON.stringify({ task, checkout }),
 		};
-	});
-	return JSON.stringify({ tasks } satisfies InspectView);
+	};
+	const tasks = all.filter((task) => argv.includes(task.id)).map(withGit);
+	return JSON.stringify({ log: all.map(logged), tasks } satisfies InspectView);
 }
 
 function ciRead(argv: string[], runner: Runner, cwd: string): string {

@@ -243,6 +243,20 @@ test(
 	},
 );
 
+test("update: a fast-forward Git refuses with a long stderr records only its marked end", { timeout: 10000 }, () => {
+	const r = behindGated();
+	const { exec } = r.runner;
+	r.runner.exec = (cmd, args, options) =>
+		args[0] === "merge" && args[1] === "--ff-only"
+			? { code: 1, stdout: "", stderr: `${"noise\n".repeat(200_000)}the cause\n` }
+			: exec(cmd, args, options);
+	assert.equal(r.run("merge", "t").code, 0);
+	const { type, detail } = r.events().at(-1);
+	assert.equal(type, "checkout-changed");
+	assert.match(detail, /did not reach .*\[cut to the last 2000 characters\] [\s\S]*the cause/);
+	assert.ok(detail.length < 5000, `${detail.length} characters`);
+});
+
 test("update: a base with no up-to-date rule merges a behind PR without an update", { timeout: 10000 }, (t) => {
 	const r = behindGated("spec");
 	r.forge.updateBranch = () => assert.fail("a base with no rule is never updated for being behind");

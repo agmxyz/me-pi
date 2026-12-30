@@ -1,5 +1,5 @@
 import type { ExtensionCommandContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import type { InspectTask, InspectView } from "../cli.ts";
+import type { InspectTask, InspectView, LoggedTask } from "../cli.ts";
 import { driftNote } from "./repoctl-drift.ts";
 import type { Guard } from "./repoctl-guard.ts";
 import {
@@ -103,8 +103,9 @@ export function runUserArgv(
 export function readInspect(
 	session: RepoctlSession,
 	repoctl: Held,
+	withGit: string[] = [],
 ): { ok: true; view: InspectView } | { ok: false; out: string } {
-	const read = session.call(["inspect"], repoctl.places.repo, undefined, repoctl.at);
+	const read = session.call(["inspect", ...withGit], repoctl.places.repo, undefined, repoctl.at);
 	if (read.code !== 0) return { ok: false, out: read.out };
 	return { ok: true, view: JSON.parse(read.out) as InspectView };
 }
@@ -171,13 +172,13 @@ const DROP_RANK: Record<string, number> = {
 	QUEUED: 5,
 };
 
-function pickerRank(verb: PickVerb, task: InspectTask): number {
+function pickerRank(verb: PickVerb, task: LoggedTask): number {
 	if (verb === "drop") return DROP_RANK[task.stateCode] ?? 6;
 	if (verb === "answer") return task.stateCode === "ASKED(user)" ? 0 : 1;
 	if (verb === "cleanup") return task.stateCode === "FAILED" || task.stateCode === "ASKED(user)" ? 0 : 1;
 	return 0;
 }
-function sortTasks(verb: PickVerb, tasks: InspectTask[]): InspectTask[] {
+function sortTasks<T extends LoggedTask>(verb: PickVerb, tasks: T[]): T[] {
 	return [...tasks].sort(
 		(left, right) =>
 			pickerRank(verb, left) - pickerRank(verb, right) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
@@ -274,7 +275,7 @@ export async function recheckTargets(
 		return { refused: true };
 	}
 	if (await refuseDrift(session, dialogs, reload, verb, text.drift, undefined, proposal)) return { refused: true };
-	const fresh = readInspect(session, repoctl);
+	const fresh = readInspect(session, repoctl, [...baseline.keys()]);
 	if (!fresh.ok) {
 		dialogs.notify(`/repoctl ${verb}: ${fresh.out}`, "error");
 		return { refused: true };
@@ -305,8 +306,13 @@ export function relayRefusals(session: RepoctlSession, repoctl: Held, dialogs: N
 			dialogs.notify(text, type);
 			if (type !== "error" || leaseLost(session, repoctl)) return;
 			const content = `The user confirmed the proposal to ${confirmed}, and it was refused or failed: ${text}`;
-			const userActsFirst = session.drifted().length > 0 || repoctl.unrecorded?.enabled;
-			session.pi.sendMessage({ customType: KEY, content, display: true }, userActsFirst ? undefined : ANSWERED);
+			const drifted = session.drifted().length > 0;
+			const turnNow = !drifted && !repoctl.unrecorded?.enabled && repoctl.isIdle();
+			if (!turnNow && !drifted) repoctl.refusalOwesTurn = true;
+			session.pi.sendMessage(
+				{ customType: KEY, content, display: true },
+				turnNow ? ANSWERED : { triggerTurn: false },
+			);
 		},
 	};
 }
@@ -402,7 +408,10 @@ export async function routePickers(
 	session.dialogOpen = true;
 	try {
 		if (verb === "answer" && !ensureAnswerGuard(guard, repoctl, dialogs)) return;
-		const initial = readInspect(session, repoctl);
+		const logged = taskId === undefined ? readInspect(session, repoctl) : undefined;
+		if (logged && !logged.ok) return dialogs.notify(`/repoctl ${verb}: ${logged.out}`, "error");
+		const offered = logged ? logged.view.log.filter((task) => task.eligible[verb]).map((task) => task.id) : [taskId!];
+		const initial = readInspect(session, repoctl, offered);
 		if (!initial.ok) return dialogs.notify(`/repoctl ${verb}: ${initial.out}`, "error");
 		let targets: InspectTask[] = [];
 		let batch = false;
@@ -512,7 +521,7 @@ export function argumentCompletions(session: RepoctlSession, prefix: string) {
 		if (verb !== "cleanup" && priorDone.length > 0) return [];
 		const read = readInspect(session, repoctl);
 		if (!read.ok) return [];
-		const tasks = read.view.tasks;
+		const tasks = read.view.log;
 		const pickVerb = verb === "drop" || verb === "lift" || verb === "cleanup" || verb === "answer" ? verb : undefined;
 		const eligibleTasks = pickVerb ? tasks.filter((task) => task.eligible[pickVerb]) : tasks;
 		const eligible =

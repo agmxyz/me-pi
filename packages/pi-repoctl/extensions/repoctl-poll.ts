@@ -20,6 +20,7 @@ const CI_EVERY_LOOKS = 6;
 const CI_READ_MS = 20_000;
 
 const WAKE = "repoctl: status changed; call the `repoctl` tool with `status --short`.";
+const REFUSED = "repoctl: a proposal the user confirmed was refused or failed; the message about it above says why.";
 
 export type Reconcile = (argv: string[], cwd: string, timeout?: number) => Promise<Answer>;
 
@@ -94,8 +95,11 @@ export function createPoll(
 				(quotaDue(task) && !repoctl.resumed.has(runOf(task))),
 		);
 		const ci = ciNews(repoctl, view);
-		if ((news.length === 0 && ci.length === 0) || !repoctl.isIdle() || repoctl.unrecorded?.enabled) return;
-		pi.sendMessage({ customType: KEY, content: WAKE, display: true }, { triggerTurn: true });
+		const changed = news.length > 0 || ci.length > 0;
+		const owed = repoctl.refusalOwesTurn && session.drifted().length === 0;
+		if ((!changed && !owed) || !repoctl.isIdle() || repoctl.unrecorded?.enabled) return;
+		pi.sendMessage({ customType: KEY, content: changed ? WAKE : REFUSED, display: true }, { triggerTurn: true });
+		repoctl.refusalOwesTurn = false;
 		for (const task of view.tasks) {
 			repoctl.ended.set(task.id, task.ended);
 			if (task.overdue) repoctl.overdue.add(runOf(task));
